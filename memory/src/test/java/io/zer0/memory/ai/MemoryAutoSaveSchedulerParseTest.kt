@@ -22,6 +22,28 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class MemoryAutoSaveSchedulerParseTest {
+    @Test
+    fun terminalModelErrorSurvivesExtraction() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val scheduler = MemoryAutoSaveScheduler(
+            factDbProvider = FactDbProvider(context),
+            scope = this,
+            llmClient = object : MemoryLlmClient {
+                override suspend fun callText(
+                    systemPrompt: String,
+                    userContent: String,
+                    model: Model?,
+                    temperature: Float,
+                    maxTokens: Int,
+                    timeoutMs: Long,
+                ): String = throw java.io.IOException("HTTP 401")
+            },
+        )
+        val failure = runCatching {
+            scheduler.extractEntities(listOf(UIMessage(role = MessageRole.USER, content = "test")), null, null)
+        }.exceptionOrNull()
+        assertTrue(io.zer0.memory.observe.FailureClassifier.isTerminalQuotaOrAuth(failure))
+    }
 
     @Test
     fun `fingerprint includes the full LLM input window instead of only the first 200 chars`() {
@@ -172,5 +194,60 @@ class MemoryAutoSaveSchedulerParseTest {
         assertTrue(capturedHistory.contains("**工具**: tool result"))
         assertFalse(capturedHistory.contains("**助手**: system instruction"))
         assertFalse(capturedHistory.contains("**助手**: tool result"))
+    }
+
+    @Test
+    fun ambiguousTitlesCannotUpdateOrMergeButExactTargetIdentifiersCan() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val scheduler = MemoryAutoSaveScheduler(
+            factDbProvider = FactDbProvider(context),
+            llmClient = object : MemoryLlmClient {
+                override suspend fun callText(
+                    systemPrompt: String,
+                    userContent: String,
+                    model: Model?,
+                    temperature: Float,
+                    maxTokens: Int,
+                    timeoutMs: Long,
+                ) = "{}"
+            },
+            scope = CoroutineScope(Dispatchers.Unconfined),
+        )
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, io.zer0.memory.fact.FactDb::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            val dao = db.factDao()
+            val store = io.zer0.memory.fact.FactStore(dao, db)
+            val first = dao.insert(
+                io.zer0.memory.fact.FactEntity(fact = "the lighting project uses graphite", createdAt = "2025-01-01T00:00:00Z"),
+            )
+            val second = dao.insert(
+                io.zer0.memory.fact.FactEntity(fact = "the lighting project uses brass", createdAt = "2025-01-02T00:00:00Z"),
+            )
+            val targets = mapOf("M1" to checkNotNull(store.getById(first)), "M2" to checkNotNull(store.getById(second)))
+            val result = scheduler.applyAnalysis(
+                ParsedAnalysis(
+                    updatedEntities = listOf(
+                        ParsedUpdate(matchTitle = "the lighting project", newContent = "Ambiguous rewrite"),
+                        ParsedUpdate(matchTitle = "M2", newContent = "the lighting project uses copper"),
+                    ),
+                    mergedEntities = listOf(
+                        ParsedMerge(sourceTitles = listOf("M1", "M2", "M3"), mergedContent = "Invalid merge"),
+                    ),
+                ),
+                store,
+                db.memoryLinkDao(),
+                "session",
+                "default",
+                "main",
+                targets = targets,
+            )
+            assertEquals(1, result.updated)
+            assertEquals(0, result.merged)
+            assertEquals("the lighting project uses graphite", store.getById(first)?.fact)
+            assertEquals("the lighting project uses copper", store.getById(second)?.fact)
+        } finally {
+            db.close()
+        }
     }
 }

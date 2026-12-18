@@ -160,8 +160,7 @@ private class AndroidVoiceConversationAsr(
 
     override fun shouldUseApiRecording(): Boolean = coordinator.shouldUseApiRecording()
 
-    override fun startListening(onTranscript: (String) -> Unit): Boolean =
-        coordinator.startVoiceConversationListening(onTranscript)
+    override fun startListening(onTranscript: (String) -> Unit): Boolean = coordinator.startVoiceConversationListening(onTranscript)
 
     override fun stopListening() {
         coordinator.stopVoiceConversationListening()
@@ -219,7 +218,8 @@ private fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversation
             AsrProviderType.SYSTEM, AsrProviderType.DASHSCOPE_FILE -> R.string.voice_conversation_recognition_setup
             AsrProviderType.LOCAL_SENSEVOICE -> R.string.voice_conversation_recognition_local
             AsrProviderType.DASHSCOPE, AsrProviderType.STEP, AsrProviderType.OPENAI_WHISPER,
-            AsrProviderType.OPENAI_REALTIME, AsrProviderType.AGNES -> R.string.voice_conversation_recognition_cloud
+            AsrProviderType.OPENAI_REALTIME, AsrProviderType.AGNES,
+            -> R.string.voice_conversation_recognition_cloud
         },
     )
     val asr = remember(context, scope) {
@@ -250,6 +250,8 @@ private fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversation
     val aiReply by controller.aiReply.collectAsStateWithLifecycle()
     val hint by controller.hint.collectAsStateWithLifecycle()
     val finishing by controller.finishing.collectAsStateWithLifecycle()
+    val polished by controller.polished.collectAsStateWithLifecycle()
+    val spokenCut by controller.spokenCut.collectAsStateWithLifecycle()
     val isCurrent by bridge.isCurrent.collectAsStateWithLifecycle()
     val asrState by controller.asrState.collectAsStateWithLifecycle()
     val playbackState by controller.playbackState.collectAsStateWithLifecycle()
@@ -373,6 +375,10 @@ private fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversation
                 recognitionMode = recognitionMode,
                 finishing = finishing,
                 onTranscriptChange = controller::updateTranscript,
+                onPolish = controller::polishTranscript,
+                onRestoreRaw = controller::restoreRawTranscript,
+                polished = polished,
+                spokenCut = spokenCut,
                 onRecordMore = handleMainButton,
                 onSend = controller::sendDraft,
                 amplitudes = asrState.amplitudes,
@@ -429,7 +435,7 @@ private fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversation
                     val newConfig = mediaConfig.copy(ttsVoiceName = name)
                     ttsManager.applyConfig(newConfig)
                     scope.launch {
-                        runCatching { settingsRepository.saveMediaConfig(newConfig) }
+                        runCatching { settingsRepository.updateMediaConfig { it.copy(ttsVoiceName = name) } }
                             .onFailure { Logger.w("VoiceConversation", "保存语音选择失败: ${it.message}", it) }
                     }
                     showVoicePicker = false
@@ -553,6 +559,10 @@ private fun VoiceConversationStatusPanel(
     recognitionMode: String,
     finishing: Boolean,
     onTranscriptChange: (String) -> Unit,
+    onPolish: () -> Unit,
+    onRestoreRaw: () -> Unit,
+    polished: Boolean,
+    spokenCut: SpokenCut?,
     onRecordMore: () -> Unit,
     onSend: () -> Unit,
     amplitudes: List<Float>,
@@ -569,6 +579,19 @@ private fun VoiceConversationStatusPanel(
         when (state) {
             VoiceConversationState.IDLE -> {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    spokenCut?.let { cut ->
+                        Text(
+                            text = stringResource(
+                                R.string.voice_conversation_spoken_until,
+                                (cut.spokenMs / 1000).coerceAtLeast(0L).toInt(),
+                                (cut.totalMs / 1000).coerceAtLeast(0L).toInt(),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = onPrimaryMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(MusePaddings.contentGap))
+                    }
                     if (!hint.isNullOrBlank()) {
                         Text(
                             text = hint,
@@ -662,6 +685,23 @@ private fun VoiceConversationStatusPanel(
                         Text(hint, style = MaterialTheme.typography.bodySmall, color = onPrimary)
                     }
                     Text(recognitionMode, style = MaterialTheme.typography.bodySmall, color = onPrimaryMedium)
+                    if (polished) {
+                        Text(
+                            text = stringResource(R.string.voice_conversation_polished_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = onPrimaryMedium,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
+                        MuseCapsuleButton(
+                            text = stringResource(
+                                if (polished) R.string.voice_conversation_restore_raw else R.string.voice_conversation_polish,
+                            ),
+                            onClick = if (polished) onRestoreRaw else onPolish,
+                            enabled = transcript.isNotBlank(),
+                            fillWidth = false,
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
                         MuseCapsuleButton(
                             text = stringResource(R.string.voice_conversation_record_more),

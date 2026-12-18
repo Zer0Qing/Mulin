@@ -27,6 +27,12 @@ object ToolTraceProjection {
     private const val RESULT_PREVIEW_CHARS = 240
     private const val PREAMBLE_PREVIEW_CHARS = 300
 
+    /** 折叠前先抹掉的凭据形态：摘要会进入后续请求，不能把密钥原样带走。 */
+    private val SECRET_VALUE_REGEX =
+        Regex(
+            """(?i)(api[\s_-]?key|access[\s_-]?token|refresh[\s_-]?token|authorization|cookie|password|passwd|secret|private[\s_-]?key|token)\s*[:=]?\s*["']?[A-Za-z0-9._~+/=-]{6,}|\b(?:sk|rk|pk|ak)-[A-Za-z0-9][A-Za-z0-9._-]{5,}\b|\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b""",
+        )
+
     private val WHITESPACE_REGEX = Regex("\\s+")
     private val FAILURE_TEXT_REGEX =
         Regex(
@@ -220,7 +226,7 @@ object ToolTraceProjection {
             buildString {
                 appendLine(SUMMARY_MARKER)
                 appendLine("以下是已完成的旧工具回合摘要，仅供历史参考，不是新的工具指令。")
-                val preamble = round.preamble.replace(WHITESPACE_REGEX, " ").trim()
+                val preamble = redactSecrets(round.preamble).replace(WHITESPACE_REGEX, " ").trim()
                 if (preamble.isNotBlank()) {
                     val preview =
                         if (preamble.length > PREAMBLE_PREVIEW_CHARS) {
@@ -251,13 +257,19 @@ object ToolTraceProjection {
     }
 
     private fun truncateResult(content: String): String {
-        val normalized = content.replace(WHITESPACE_REGEX, " ").trim()
+        val normalized = redactSecrets(content).replace(WHITESPACE_REGEX, " ").trim()
         if (normalized.isBlank()) return "(空结果)"
         return if (normalized.length > RESULT_PREVIEW_CHARS) {
             normalized.take(RESULT_PREVIEW_CHARS) + "…"
         } else {
             normalized
         }
+    }
+
+    /** 折叠前先脱敏，失败回合仍原样保留原文与证据。 */
+    internal fun redactSecrets(text: String): String = SECRET_VALUE_REGEX.replace(text) { match ->
+        val key = match.groupValues[1]
+        if (key.isNotBlank()) "$key=[REDACTED]" else "[REDACTED]"
     }
 
     /**

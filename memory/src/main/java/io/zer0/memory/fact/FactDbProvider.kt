@@ -81,10 +81,11 @@ class FactDbProvider(
      * 会话/助手删除要遍历所有分库,但只应打开真实存在的库:已被删除的助手不再有文件,
      * 凭 id 猜一遍会凭空建出空库(并永久留在磁盘上)。
      */
-    fun listAssistantDbIds(): List<String> {
-        val dir = context.getDatabasePath("facts.db").parentFile ?: return emptyList()
-        return dir.listFiles()
-            .orEmpty()
+    fun listAssistantDbIds(strict: Boolean = false): List<String> {
+        val dir = context.getDatabasePath("facts.db").parentFile
+        val files = dir?.listFiles()
+        if (strict) check(files != null) { "Cannot enumerate memory databases" }
+        return files.orEmpty()
             .asSequence()
             .map { it.name }
             .filter { it.startsWith(PER_ASSISTANT_DB_PREFIX) && it.endsWith(PER_ASSISTANT_DB_SUFFIX) }

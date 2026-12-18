@@ -1,6 +1,7 @@
 package io.zer0.muse.util
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import androidx.activity.result.ActivityResultLauncher
@@ -8,11 +9,7 @@ import androidx.core.content.FileProvider
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.theme.MuseDateFormats
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * 分享/Chooser 启动安全工具。
@@ -28,6 +25,8 @@ object ShareIntentHelper {
 
     private const val EXTRA_TEXT_MAX_BYTES = 96 * 1024
 
+    internal fun requiresFileForText(byteCount: Int): Boolean = byteCount > EXTRA_TEXT_MAX_BYTES
+
     /**
      * 安全启动分享 Chooser。
      *
@@ -36,13 +35,22 @@ object ShareIntentHelper {
      * @param chooserTitle chooser 标题(可空)
      */
     fun startChooserSafely(context: Context, shareIntent: Intent, chooserTitle: String? = null) {
-        runCatching {
-            context.startActivity(buildChooserIntent(context, shareIntent, chooserTitle))
-        }.onFailure { error ->
-            // 没有可处理分享的应用或 URI 授权失败时，分享入口不能再次让应用崩溃。
-            Logger.w("ShareIntentHelper", "无法启动分享 chooser: ${error.message}", error)
+        if (!tryStartChooser(context, shareIntent, chooserTitle)) {
             MuseToast.show(context.getString(R.string.tool_share_failed))
         }
+    }
+
+    /** 只报告选择器是否启动，用户取消或最终是否发送均不可由此推断。 */
+    internal fun tryStartChooser(context: Context, shareIntent: Intent, chooserTitle: String?): Boolean = try {
+        if (shareIntent.action == Intent.ACTION_SENDTO && shareIntent.resolveActivity(context.packageManager) == null) {
+            false
+        } else {
+            context.startActivity(buildChooserIntent(context, shareIntent, chooserTitle))
+            true
+        }
+    } catch (error: RuntimeException) {
+        Logger.w("ShareIntentHelper", "Chooser unavailable: " + error.javaClass.simpleName)
+        false
     }
 
     /**
@@ -58,36 +66,49 @@ object ShareIntentHelper {
         filePrefix: String = "muse-share",
         fileExtension: String = "txt",
     ) {
-        val bytes = content.toByteArray(Charsets.UTF_8)
-        if (bytes.size <= EXTRA_TEXT_MAX_BYTES) {
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        runCatching {
+            buildTextOrFileIntent(context, mime, content, subject, filePrefix, fileExtension)
+        }.onSuccess { intent ->
+            startChooserSafely(context, intent, chooserTitle)
+        }.onFailure { error ->
+            Logger.w("ShareIntentHelper", "Could not prepare shared text: " + error.javaClass.simpleName)
+            MuseToast.show(context.getString(R.string.chat_share_failed_no_uri))
+        }
+    }
+
+    internal fun buildTextOrFileIntent(
+        context: Context,
+        mime: String,
+        content: String,
+        subject: String,
+        filePrefix: String,
+        fileExtension: String,
+    ): Intent {
+        val bytes = content.encodeToByteArray()
+        if (!requiresFileForText(bytes.size)) {
+            return Intent(Intent.ACTION_SEND).apply {
                 type = mime
                 putExtra(Intent.EXTRA_TEXT, content)
                 putExtra(Intent.EXTRA_SUBJECT, subject)
             }
-            startChooserSafely(context, shareIntent, chooserTitle)
-            return
         }
-        runCatching {
-            val exportDir = File(context.cacheDir, "export").apply { mkdirs() }
-            val timestamp = SimpleDateFormat(MuseDateFormats.FILE_TIMESTAMP, Locale.US).format(Date())
-            val file = File(exportDir, "$filePrefix-$timestamp.$fileExtension")
-            file.writeBytes(bytes)
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file,
-            )
-            val fileIntent = Intent(Intent.ACTION_SEND).apply {
-                type = mime
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, subject)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startChooserSafely(context, fileIntent, chooserTitle)
-        }.onFailure { error ->
-            Logger.w("ShareIntentHelper", "大文本改写导出文件分享失败: ${error.message}", error)
-            MuseToast.show(context.getString(R.string.chat_share_failed_no_uri))
+        return buildFileIntent(context, writeShareFile(context, filePrefix, fileExtension, bytes), mime, subject)
+    }
+
+    internal fun writeShareFile(context: Context, prefix: String, extension: String, content: ByteArray): File {
+        val directory = File(context.cacheDir, "export").apply { mkdirs() }
+        // A recipient may read the URI after another share has already been started.
+        return File.createTempFile("$prefix-", ".$extension", directory).apply { writeBytes(content) }
+    }
+
+    internal fun buildFileIntent(context: Context, file: File, mime: String, subject: String): Intent {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        return Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            clipData = ClipData.newRawUri(subject, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 
@@ -95,6 +116,22 @@ object ShareIntentHelper {
     internal fun buildChooserIntent(context: Context, shareIntent: Intent, chooserTitle: String? = null): Intent {
         // 分享文件需授予读取权限(EXTRA_STREAM 场景)
         if (shareIntent.hasExtra(Intent.EXTRA_STREAM)) {
+            if (shareIntent.action == Intent.ACTION_SEND) {
+                val source = androidx.core.content.IntentCompat.getParcelableExtra(
+                    shareIntent,
+                    Intent.EXTRA_STREAM,
+                    android.net.Uri::class.java,
+                )
+                if (source != null && source.scheme == "file") {
+                    val file = File(requireNotNull(source.path))
+                    require(file.isFile)
+                    val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+                    shareIntent.putExtra(Intent.EXTRA_STREAM, uri)
+                    shareIntent.clipData = ClipData.newRawUri(file.name, uri)
+                } else if (source != null && shareIntent.clipData == null) {
+                    shareIntent.clipData = ClipData.newRawUri("file", source)
+                }
+            }
             shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = if (chooserTitle != null) {

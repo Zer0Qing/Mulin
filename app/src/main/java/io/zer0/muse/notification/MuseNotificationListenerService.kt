@@ -1,6 +1,7 @@
 package io.zer0.muse.notification
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
@@ -11,6 +12,7 @@ import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.muse.data.notification.NotificationHistoryStore
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,7 +24,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.builtins.ListSerializer
+import java.io.File
+import java.util.UUID
 
 /**
  * 通知监听服务 — 感知其他 App 的通知作为事件源。
@@ -65,6 +70,13 @@ class MuseNotificationListenerService : NotificationListenerService() {
         private const val PREFS_NAME = "muse_notification_listener"
         private const val KEY_RECORDS = "records_json"
         private const val KEY_UNLOCKED_PACKAGES = "unlocked_packages"
+        private const val KEY_DELETED = "deleted_post_hashes"
+        private const val KEY_CLEARED_AT = "cleared_at"
+        private const val KEY_CLEARED_POSTS = "cleared_post_hashes"
+        private const val RETENTION_MS = NotificationHistoryStore.DEFAULT_RETENTION_DAYS * 86_400_000L
+        private var clearedAt = 0L
+        private var deletedPosts: Set<String> = emptySet()
+        private var clearedPosts: Set<String> = emptySet()
         private const val TAG = "MuseNotifListener"
         private const val REBIND_BACKOFF_MS = 30_000L
         private val stateLock = Any()
@@ -75,6 +87,9 @@ class MuseNotificationListenerService : NotificationListenerService() {
         private var persistenceSequence = 0L
         private var persistedSequence = 0L
         private var preferences: SharedPreferences? = null
+        private var appContext: Context? = null
+        private var history: NotificationHistoryStore? = null
+        private var accessGeneration = 0L
 
         @Volatile
         private var serviceInstance: MuseNotificationListenerService? = null
@@ -118,19 +133,63 @@ class MuseNotificationListenerService : NotificationListenerService() {
 
         fun shouldHideBody(pkg: String): Boolean = pkg in SENSITIVE_PACKAGES && !isPackageUnlocked(pkg)
 
-        fun visibleRecord(record: NotificationRecord): NotificationRecord =
-            if (shouldHideBody(record.packageName)) {
-                record.copy(title = "[敏感通知]", text = "(已隐藏正文,来源: ${record.packageName})")
-            } else {
-                record
-            }
+        fun visibleRecord(record: NotificationRecord): NotificationRecord = if (shouldHideBody(record.packageName)) {
+            record.copy(title = "[敏感通知]", text = "(已隐藏正文,来源: ${record.packageName})")
+        } else {
+            record
+        }
 
         /** 设置某包的正文读取授权并持久化。 */
-        fun setPackageUnlocked(pkg: String, unlocked: Boolean) {
-            if (pkg.isBlank()) return
+        fun setPackageUnlocked(pkg: String, unlocked: Boolean): Boolean = synchronized(stateLock) {
+            if (pkg !in SENSITIVE_PACKAGES) return@synchronized false
+            val context = appContext
+            if (context != null && !verifyListenerAccess(context)) return@synchronized false
             val updated = if (unlocked) unlockedPackages.value + pkg else unlockedPackages.value - pkg
+            if (unlocked && context != null && !historyStore(context).redactPackage(pkg)) return@synchronized false
+            val permissionChanged = updated != unlockedPackages.value
             unlockedPackages.value = updated
-            preferences?.edit()?.putStringSet(KEY_UNLOCKED_PACKAGES, updated)?.apply()
+            val historyOk = unlocked || context == null || historyStore(context).redactPackage(pkg)
+            val saved = persistDecision(
+                normalize(
+                    _recentNotifications.value.map { record ->
+                        val visible = visibleRecord(record)
+                        if (permissionChanged && record.packageName == pkg) {
+                            visible.copy(historyVersion = UUID.randomUUID().toString())
+                        } else {
+                            visible
+                        }
+                    },
+                ),
+            )
+            if (!saved && unlocked) unlockedPackages.value = updated - pkg
+            saved && historyOk
+        }
+
+        fun postId(record: NotificationRecord): String = postId(keyOf(record), record.timestamp)
+
+        private fun postId(key: String, timestamp: Long): String {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(key.toByteArray(Charsets.UTF_8))
+            return "$timestamp:" + android.util.Base64.encodeToString(digest, android.util.Base64.NO_WRAP)
+        }
+
+        private fun persistDecision(records: List<NotificationRecord>): Boolean {
+            _recentNotifications.value = records
+            persistedSequence = ++persistenceSequence
+            return commitDecision(records)
+        }
+
+        private fun commitDecision(records: List<NotificationRecord>, clearedMarkers: Set<String> = clearedPosts): Boolean {
+            val prefs = preferences ?: return appContext == null
+            return runCatching {
+                prefs.edit()
+                    .putString(KEY_RECORDS, AppJson.encodeToString(ListSerializer(NotificationRecord.serializer()), records))
+                    .putStringSet(KEY_UNLOCKED_PACKAGES, unlockedPackages.value)
+                    .putLong(KEY_CLEARED_AT, clearedAt)
+                    .putStringSet(KEY_DELETED, deletedPosts)
+                    .putStringSet(KEY_CLEARED_POSTS, clearedMarkers)
+                    .commit()
+            }.onFailure { Logger.w(TAG, "保存通知变更失败", it) }.getOrDefault(false)
         }
 
         /** 请求服务从系统重新同步当前仍存在的通知。 */
@@ -153,7 +212,26 @@ class MuseNotificationListenerService : NotificationListenerService() {
         /** 初始化持久化存储;可由 UI 先调用,不必等系统绑定监听服务。 */
         fun initialize(context: Context) {
             synchronized(stateLock) {
-                if (initialized) return
+                val application = context.applicationContext
+                if (appContext !== application) {
+                    appContext = application
+                    initialized = false
+                    preferences = null
+                    history?.close()
+                    history = null
+                    deletedPosts = emptySet()
+                    clearedPosts = emptySet()
+                    clearedAt = 0L
+                    unlockedPackages.value = emptySet()
+                    accessGeneration++
+                    _recentNotifications.value = emptyList()
+                }
+                if (!verifyListenerAccess(context)) return
+                if (initialized) {
+                    val recent = normalize(_recentNotifications.value)
+                    if (recent.size != _recentNotifications.value.size) updateRecords { recent }
+                    return
+                }
                 val prefs = context.applicationContext
                     .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 preferences = prefs
@@ -170,31 +248,72 @@ class MuseNotificationListenerService : NotificationListenerService() {
                         }.getOrNull()
                     }
                     .orEmpty()
-                _recentNotifications.value = normalize(restored)
                 unlockedPackages.value = prefs.getStringSet(KEY_UNLOCKED_PACKAGES, emptySet())
                     ?.toSet()
                     .orEmpty()
+                clearedAt = prefs.getLong(KEY_CLEARED_AT, 0L)
+                deletedPosts = prefs.getStringSet(KEY_DELETED, emptySet()).orEmpty().toSet()
+                clearedPosts = prefs.getStringSet(KEY_CLEARED_POSTS, emptySet()).orEmpty().toSet()
+                val visible = normalize(restored.map(::visibleRecord))
+                _recentNotifications.value = visible
+                if (visible != restored) persistAsync(visible)
+                val generation = accessGeneration
+                persistenceScope.launch {
+                    synchronized(stateLock) {
+                        if (generation == accessGeneration && application === appContext) {
+                            historyStore(application).prune(System.currentTimeMillis())
+                        }
+                    }
+                }
                 initialized = true
             }
         }
 
         /** 当前应用是否已在系统通知使用权列表中。 */
         fun hasListenerAccess(context: Context): Boolean = runCatching {
-            NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                val component = ComponentName(context, MuseNotificationListenerService::class.java)
+                context.getSystemService(NotificationManager::class.java)?.isNotificationListenerAccessGranted(component) == true
+            } else {
+                NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+            }
         }.onFailure { error ->
             Logger.w(TAG, "读取通知使用权失败: ${error.message}", error)
-        }.getOrDefault(connected)
+        }.getOrDefault(false)
+
+        private fun verifyListenerAccess(context: Context): Boolean = synchronized(stateLock) {
+            if (hasListenerAccess(context)) return@synchronized true
+            connected = false
+            accessGeneration++
+            _recentNotifications.value = emptyList()
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            initialized = false
+            unlockedPackages.value = emptySet()
+            if ((prefs.contains(KEY_RECORDS) || prefs.contains(KEY_UNLOCKED_PACKAGES)) &&
+                !prefs.edit().remove(KEY_RECORDS).remove(KEY_UNLOCKED_PACKAGES).commit()
+            ) {
+                Logger.w(TAG, "撤销通知使用权后清除通知缓存失败")
+            }
+            historyStore(context).clear()
+            false
+        }
+
+        private fun historyStore(context: Context): NotificationHistoryStore =
+            history ?: NotificationHistoryStore(File(context.filesDir, NotificationHistoryStore.FILE_NAME)).also { history = it }
 
         /** 查询最近通知(供 ToolRegistry 调用)。 */
         fun getRecent(
+            context: Context,
             limit: Int = 20,
             packageName: String? = null,
             query: String? = null,
             unreadOnly: Boolean = false,
             activeOnly: Boolean = false,
-        ): List<NotificationRecord> {
+        ): List<NotificationRecord>? = synchronized(stateLock) {
+            initialize(context)
+            if (!verifyListenerAccess(context)) return@synchronized null
             val normalizedQuery = query?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
-            return _recentNotifications.value
+            val records = _recentNotifications.value
                 .map(::visibleRecord)
                 .let { list ->
                     list.filter { record ->
@@ -205,6 +324,17 @@ class MuseNotificationListenerService : NotificationListenerService() {
                     }
                 }
                 .take(limit.coerceIn(1, MAX_RECENT_NOTIFICATIONS))
+            records.takeIf { verifyListenerAccess(context) }
+        }
+
+        fun readAuthorizedHistory(context: Context, limit: Int): List<NotificationHistoryStore.Entry>? = synchronized(stateLock) {
+            initialize(context)
+            if (!verifyListenerAccess(context)) return@synchronized null
+            val store = historyStore(context)
+            val entries = store.recent(limit.coerceAtMost(NotificationHistoryStore.MAX_ENTRIES)).map { entry ->
+                if (shouldHideBody(entry.packageName)) entry.copy(title = "", text = "") else entry
+            }
+            entries.takeIf { verifyListenerAccess(context) }
         }
 
         /** 当前已出现过的来源包名,供 UI 筛选菜单使用。 */
@@ -225,34 +355,120 @@ class MuseNotificationListenerService : NotificationListenerService() {
             .takeIf { it.isNotBlank() }
             ?: "legacy:${record.packageName}:${record.timestamp}:${record.title}:${record.text}"
 
-        /** 标记单条已读。 */
-        fun markRead(record: NotificationRecord) {
-            updateRecords { current ->
-                current.map { item ->
-                    if (keyOf(item) == keyOf(record)) item.copy(isRead = true) else item
-                }
+        internal fun markHistoryRead(selection: Set<String>): NotificationHistoryChange = synchronized(stateLock) {
+            val context = appContext ?: return@synchronized NotificationHistoryChange.Failed
+            if (!verifyListenerAccess(context)) return@synchronized NotificationHistoryChange.Failed
+            val records = normalize(_recentNotifications.value)
+            val selected = selectHistoryVersions(records, selection)
+                ?: return@synchronized NotificationHistoryChange.Changed
+            if (selected.all { it.isRead }) return@synchronized NotificationHistoryChange.Applied
+            val updated = records.map { record ->
+                if (record.historyVersion in selection && !record.isRead) record.copy(isRead = true) else record
             }
+            if (!commitDecision(updated)) {
+                if (!commitDecision(records)) Logger.w(TAG, "标读失败后无法恢复最近通知缓存")
+                return@synchronized NotificationHistoryChange.Failed
+            }
+            persistedSequence = ++persistenceSequence
+            _recentNotifications.value = updated
+            NotificationHistoryChange.Applied
         }
 
-        /** 标记全部已读。 */
-        fun markAllRead() {
-            updateRecords { current -> current.map { it.copy(isRead = true) } }
-        }
+        private fun selectHistoryVersions(records: List<NotificationRecord>, selection: Set<String>): List<NotificationRecord>? =
+            records.filter { it.historyVersion in selection }.takeIf { it.isNotEmpty() && it.size == selection.size }
 
         /** 删除单条记录。 */
-        fun delete(record: NotificationRecord) {
-            updateRecords { current -> current.filterNot { keyOf(it) == keyOf(record) } }
+        fun delete(record: NotificationRecord): Boolean = synchronized(stateLock) {
+            val context = appContext ?: return@synchronized false
+            if (!verifyListenerAccess(context)) return@synchronized false
+            val id = postId(record)
+            if (_recentNotifications.value.none { it.historyVersion == record.historyVersion }) return@synchronized false
+            if (!historyStore(context).removeRecord(record.packageName, keyOf(record), record.timestamp)) {
+                return@synchronized false
+            }
+            val earliest = System.currentTimeMillis() - RETENTION_MS
+            deletedPosts = (deletedPosts.filter { it.substringBefore(':').toLongOrNull()?.let { at -> at >= earliest } == true } + id)
+                .sortedByDescending { it.substringBefore(':').toLongOrNull() }
+                .take(NotificationHistoryStore.MAX_ENTRIES).toSet()
+            persistDecision(_recentNotifications.value.filterNot { postId(it) == id })
         }
 
-        /** 导出当前已保存的通知记录 JSON,由 UI 通过 SAF 写入用户选择的位置。 */
-        fun exportJson(): String = AppJson.encodeToString(
-            ListSerializer(NotificationRecord.serializer()),
-            _recentNotifications.value,
-        )
+        fun exportJson(selection: Set<String>? = null): String = synchronized(stateLock) {
+            val allowed = appContext?.let(::verifyListenerAccess) == true
+            val records = if (allowed) {
+                normalize(_recentNotifications.value)
+                    .filter { selection == null || postId(it) in selection }.map(::visibleRecord)
+            } else {
+                emptyList()
+            }
+            AppJson.encodeToString(ListSerializer(NotificationRecord.serializer()), records)
+        }
 
-        /** 清空通知记录。 */
-        fun clearAll() {
-            updateRecords { emptyList() }
+        internal fun exportHistory(selection: Set<String>): String? = synchronized(stateLock) {
+            val context = appContext ?: return@synchronized null
+            if (!verifyListenerAccess(context)) return@synchronized null
+            val selected = selectHistoryVersions(normalize(_recentNotifications.value), selection)
+                ?: return@synchronized null
+            AppJson.encodeToString(ListSerializer(NotificationRecord.serializer()), selected.map(::visibleRecord))
+                .takeIf { verifyListenerAccess(context) }
+        }
+
+        internal fun canExportHistory(selection: Set<String>): Boolean = synchronized(stateLock) {
+            val context = appContext ?: return@synchronized false
+            verifyListenerAccess(context) && selectHistoryVersions(normalize(_recentNotifications.value), selection) != null
+        }
+
+        internal fun prepareHistoryClear(filter: NotificationHistoryFilter): NotificationHistoryClearPlan? = synchronized(stateLock) {
+            val context = appContext ?: return@synchronized null
+            if (!verifyListenerAccess(context)) return@synchronized null
+            val entries = historyEntriesForClear(context) ?: return@synchronized null
+            NotificationHistoryClearPlan.capture(filter, accessGeneration, normalize(_recentNotifications.value), entries)
+        }
+
+        internal fun clearHistory(plan: NotificationHistoryClearPlan): NotificationHistoryChange = synchronized(stateLock) {
+            val context = appContext ?: return@synchronized NotificationHistoryChange.Failed
+            if (!verifyListenerAccess(context)) return@synchronized NotificationHistoryChange.Failed
+            val records = normalize(_recentNotifications.value)
+            val entries = historyEntriesForClear(context) ?: return@synchronized NotificationHistoryChange.Failed
+            val current = NotificationHistoryClearPlan.capture(plan.filter, accessGeneration, records, entries)
+            if (plan.totalCount == 0 || plan != current) return@synchronized NotificationHistoryChange.Changed
+
+            // Reject replay of cleared posts when synchronizing the system tray. Live callbacks can
+            // still deliver a new post, even if it arrived before the disk write or reuses a key.
+            val earliest = System.currentTimeMillis() - RETENTION_MS
+            val clearedMarkers = clearedPosts.filterTo(mutableSetOf()) { marker ->
+                marker.substringBefore(':').toLongOrNull()?.let { it >= earliest } == true
+            }.apply {
+                records.mapTo(this, ::postId)
+                entries.filter { it.sourceKey.isNotBlank() }.mapTo(this) { postId(it.sourceKey, it.atMillis) }
+            }
+            if (!commitDecision(emptyList(), clearedMarkers) || !historyStore(context).clear()) {
+                if (!commitDecision(records)) Logger.w(TAG, "清空历史失败后无法恢复最近通知缓存")
+                return@synchronized NotificationHistoryChange.Failed
+            }
+            clearedPosts = clearedMarkers
+            accessGeneration++
+            persistedSequence = ++persistenceSequence
+            _recentNotifications.value = emptyList()
+            NotificationHistoryChange.Applied
+        }
+
+        private fun historyEntriesForClear(context: Context): List<NotificationHistoryStore.Entry>? {
+            val file = File(context.filesDir, NotificationHistoryStore.FILE_NAME)
+            if (file.exists() && (!file.isFile || !file.canRead())) {
+                Logger.w(TAG, "无法读取待清空的本机通知历史")
+                return null
+            }
+            return historyStore(context).recent(NotificationHistoryStore.MAX_ENTRIES)
+        }
+
+        fun clearAll(): Boolean = synchronized(stateLock) {
+            val context = appContext ?: return@synchronized false
+            if (!historyStore(context).clear()) return@synchronized false
+            accessGeneration++
+            clearedAt = System.currentTimeMillis()
+            deletedPosts = emptySet()
+            persistDecision(emptyList())
         }
 
         private fun markRecordsNotActive(activeKeys: Set<String>) {
@@ -284,25 +500,30 @@ class MuseNotificationListenerService : NotificationListenerService() {
                 Logger.w(TAG, "通知记录序列化失败: ${error.message}", error)
                 return
             }
-            val sequence = synchronized(stateLock) {
+            val (sequence, generation) = synchronized(stateLock) {
+                if (snapshot !== _recentNotifications.value) return
                 persistenceSequence += 1
-                persistenceSequence
+                persistenceSequence to accessGeneration
             }
             persistenceScope.launch {
                 persistenceMutex.withLock {
                     // IO 调度可能乱序,旧快照即使后拿到锁也不能覆盖新快照。
-                    if (sequence < persistedSequence) return@withLock
-                    if (prefs.edit().putString(KEY_RECORDS, encoded).commit()) {
-                        persistedSequence = sequence
+                    synchronized(stateLock) {
+                        val context = appContext ?: return@withLock
+                        if (sequence < persistedSequence || generation != accessGeneration || !verifyListenerAccess(context)) return@withLock
+                        if (prefs.edit().putString(KEY_RECORDS, encoded).commit()) persistedSequence = sequence
                     }
                 }
             }
         }
 
-        private fun normalize(records: List<NotificationRecord>): List<NotificationRecord> = records
-            .distinctBy(::keyOf)
-            .sortedByDescending { it.timestamp }
-            .take(MAX_RECENT_NOTIFICATIONS)
+        private fun normalize(records: List<NotificationRecord>): List<NotificationRecord> {
+            val earliest = System.currentTimeMillis() - RETENTION_MS
+            return records.filter { it.timestamp >= earliest }
+                .distinctBy(::keyOf)
+                .sortedByDescending { it.timestamp }
+                .take(MAX_RECENT_NOTIFICATIONS)
+        }
     }
 
     private var lastRebindRequestAt = 0L
@@ -320,6 +541,8 @@ class MuseNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onListenerConnected() {
+        initialize(this)
+        if (!verifyListenerAccess(this)) return
         connected = true
         Logger.i(TAG, "通知监听服务已连接")
         // 系统重新绑定服务时补读当前仍存在的通知,避免授权重连期间页面长期空白。
@@ -334,6 +557,7 @@ class MuseNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         connected = false
+        if (!verifyListenerAccess(this)) return
         Logger.w(TAG, "通知监听服务已断开")
         // Android 可能因系统回收/权限切换主动解绑;请求一次系统重绑,但做退避防止日志/IPC 风暴。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -347,18 +571,6 @@ class MuseNotificationListenerService : NotificationListenerService() {
                 }
             }
         }
-    }
-
-    /**
-     * 通知历史（有界 + 保留期限），与"当前通知列表"分开存。
-     *
-     * 用 `applicationContext` 且延迟到首次使用：Service 构造时还没 attach，
-     * 那时候碰 Context 会拿到空实现。
-     */
-    private val historyStore by lazy {
-        io.zer0.muse.data.notification.NotificationHistoryStore(
-            java.io.File(applicationContext.filesDir, io.zer0.muse.data.notification.NotificationHistoryStore.FILE_NAME),
-        )
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
@@ -419,27 +631,52 @@ class MuseNotificationListenerService : NotificationListenerService() {
             isOngoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0,
         )
 
-        val (snapshot, isNew) = synchronized(stateLock) {
+        val (snapshot, isNew, generation) = synchronized(stateLock) {
+            if (!verifyListenerAccess(this)) return
+            if (record.timestamp <= clearedAt || record.timestamp < System.currentTimeMillis() - RETENTION_MS ||
+                (deletedPosts.isNotEmpty() && postId(record) in deletedPosts) ||
+                (!recordHistory && clearedPosts.isNotEmpty() && postId(record) in clearedPosts)
+            ) {
+                return
+            }
             val recordKey = keyOf(record)
             val old = _recentNotifications.value.firstOrNull { keyOf(it) == recordKey }
-            val preservedRead = old?.takeIf {
+            if (old != null && old.timestamp > record.timestamp) return
+            val unchangedBody = old?.takeIf {
                 it.title == record.title && it.text == record.text
-            }?.isRead ?: false
-            val updatedRecord = record.copy(isRead = preservedRead)
+            }
+            val existingVersion = unchangedBody?.takeIf { !recordHistory && it.timestamp == record.timestamp }
+            val updatedRecord = visibleRecord(
+                record.copy(
+                    isRead = unchangedBody?.isRead ?: false,
+                    historyVersion = existingVersion?.historyVersion ?: record.historyVersion,
+                ),
+            )
             val updated = normalize(
                 listOf(updatedRecord) + _recentNotifications.value.filterNot { keyOf(it) == recordKey },
             )
             _recentNotifications.value = updated
-            updated to (old == null)
+            Triple(updated, old == null, accessGeneration)
         }
         if (recordHistory || isNew) {
-            val entry = io.zer0.muse.data.notification.NotificationHistoryStore.Entry(
+            val entry = NotificationHistoryStore.Entry(
                 atMillis = sbn.postTime,
                 packageName = pkg,
                 title = safeTitle,
                 text = safeText,
+                sourceKey = keyOf(record),
             )
-            persistenceScope.launch { historyStore.append(entry) }
+            persistenceScope.launch {
+                synchronized(stateLock) {
+                    if (generation == accessGeneration && verifyListenerAccess(applicationContext) &&
+                        _recentNotifications.value.any { it.historyVersion == record.historyVersion }
+                    ) {
+                        val store = historyStore(applicationContext)
+                        val visible = if (shouldHideBody(pkg)) entry.copy(title = "", text = "") else entry
+                        store.append(visible)
+                    }
+                }
+            }
         }
         persistAsync(snapshot)
     }
@@ -507,6 +744,8 @@ data class NotificationRecord(
     /** 移除时间与系统移除原因(旧数据为空)。 */
     val removedAt: Long? = null,
     val removedReason: Int? = null,
+    // Picker selections expire when a post is replaced or when the app process ends.
+    @Transient internal val historyVersion: String = UUID.randomUUID().toString(),
 )
 
 private fun NotificationRecord.matches(query: String): Boolean = packageName.lowercase().contains(query) ||

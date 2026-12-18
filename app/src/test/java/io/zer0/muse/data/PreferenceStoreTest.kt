@@ -1,6 +1,8 @@
 package io.zer0.muse.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -32,6 +34,30 @@ class PreferenceStoreTest {
     fun setUp() = runTest {
         store = PreferenceStore(context)
         store.clear()
+    }
+
+    @Test
+    fun `explicit replacement retains history and rejects a stale editor`() = runTest {
+        store.add("Use bullet points", "Always use bullet points")
+        val original = store.enabledPreferences().single()
+
+        assertEquals(
+            PreferenceEditResult.UPDATED,
+            store.replace(original.id, original.rule, "Use numbered lists", "From now on use numbered lists"),
+        )
+        assertEquals(PreferenceEditResult.STALE, store.replace(original.id, original.rule, "Use tables"))
+        val current = store.enabledPreferences().single()
+        assertEquals(original.id, current.id)
+        assertEquals("Use numbered lists", current.rule)
+        assertEquals(original.rule, current.history.single().rule)
+        assertEquals(original.source, current.history.single().source)
+    }
+
+    @Test
+    fun `one turn instructions do not qualify as global preferences`() {
+        assertFalse(io.zer0.muse.tools.UserPreferenceTool.hasLastingPreference("Use numbers this time", "Use numbers this time"))
+        assertFalse(io.zer0.muse.tools.UserPreferenceTool.hasLastingPreference("Use numbers this time", "Always use numbers"))
+        assertTrue(io.zer0.muse.tools.UserPreferenceTool.hasLastingPreference("From now on use numbers", "From now on use numbers"))
     }
 
     @Test
@@ -133,5 +159,105 @@ class PreferenceStoreTest {
         store.add("有效偏好")
 
         assertTrue(store.enabledPreferences().all { it.rule.isNotBlank() })
+    }
+
+    @Test
+    fun `legacy entries stay global with normal priority`() = runTest {
+        context.museSettingsDataStore.edit { preferences ->
+            preferences[stringPreferencesKey("user_preferences")] =
+                """[{"id":"pref_legacy","rule":"Use examples","source":"Always use examples","enabled":true}]"""
+        }
+        val assistantScope = PreferenceScope("assistant-a", "space-one")
+        val global = store.capturePrompt(assistantScope, includeGlobal = true).rules.single()
+
+        assertEquals("pref_legacy", global.id)
+        assertEquals("Always use examples", global.source)
+        assertEquals(PreferencePriority.NORMAL, global.priority)
+        assertEquals(null, global.scope)
+        assertTrue(store.capturePrompt(assistantScope, includeGlobal = false).rules.isEmpty())
+    }
+
+    @Test
+    fun `prompt matches both assistant and space and applies priority before scope`() = runTest {
+        val local = PreferenceScope("assistant-a", "space-one")
+        store.insert("Start with a summary", "", null, PreferencePriority.HIGH) { true }
+        store.add("Use diagrams")
+        store.insert("Use diagrams.", "", local, PreferencePriority.NORMAL) { true }
+        store.insert("Show the calculation", "", local, PreferencePriority.HIGH) { true }
+        store.insert("Include a citation", "", local, PreferencePriority.LOW) { true }
+        store.insert("Use metric units", "", PreferenceScope("assistant-a", "space-two"), PreferencePriority.HIGH) { true }
+        store.insert("Use short sentences", "", PreferenceScope("assistant-b", "space-one"), PreferencePriority.HIGH) { true }
+
+        val reloaded = PreferenceStore(context)
+        assertEquals(
+            listOf("Show the calculation", "Start with a summary", "Use diagrams.", "Include a citation"),
+            reloaded.capturePrompt(local, includeGlobal = true).rules.map { it.rule },
+        )
+        assertEquals(
+            listOf("Show the calculation", "Use diagrams.", "Include a citation"),
+            reloaded.capturePrompt(local, includeGlobal = false).rules.map { it.rule },
+        )
+        assertEquals(listOf("Use metric units"), reloaded.capturePrompt(local.copy(spaceId = "space-two"), false).rules.map { it.rule })
+        assertEquals(
+            listOf("Use short sentences"),
+            reloaded.capturePrompt(local.copy(assistantId = "assistant-b"), false).rules.map { it.rule },
+        )
+        assertEquals(listOf("Start with a summary", "Use diagrams"), reloaded.capturePrompt(null, true).rules.map { it.rule })
+    }
+
+    @Test
+    fun `scope changes require current state and the global tool cannot replace scoped rows`() = runTest {
+        val local = PreferenceScope("assistant-a", "space-one")
+        store.add("Use tables")
+        val original = store.preferencesFlow.first().single()
+
+        assertEquals(PreferenceEditResult.STALE, store.update(original, original.rule, local, PreferencePriority.HIGH) { false })
+        assertEquals(PreferenceEditResult.UPDATED, store.update(original, original.rule, local, PreferencePriority.HIGH) { true })
+        assertEquals(PreferenceEditResult.STALE, store.update(original, "Use charts", null, PreferencePriority.LOW) { true })
+        assertEquals(PreferenceEditResult.STALE, store.replace(original.id, original.rule, "Use charts"))
+        assertTrue(store.enabledPreferences().isEmpty())
+        assertEquals(PreferencePriority.HIGH, store.capturePrompt(local, false).rules.single().priority)
+    }
+
+    @Test
+    fun `restoring history restores its source and makes the replaced text recoverable`() = runTest {
+        val local = PreferenceScope("assistant-a", "space-one")
+        store.insert("Use tables", "Always use tables", local, PreferencePriority.LOW) { true }
+        val original = store.preferencesFlow.first().single()
+        store.update(original, "Use charts", local, PreferencePriority.HIGH) { true }
+        val edited = store.preferencesFlow.first().single()
+        val version = edited.history.single()
+
+        assertEquals(PreferenceEditResult.STALE, store.restore(edited, version) { false })
+        assertEquals(PreferenceEditResult.UPDATED, store.restore(edited, version) { true })
+        assertEquals(PreferenceEditResult.STALE, store.restore(edited, version) { true })
+        val restored = store.capturePrompt(local, false).rules.single()
+        assertEquals(original.rule, restored.rule)
+        assertEquals(original.source, restored.source)
+        assertEquals(PreferencePriority.HIGH, restored.priority)
+        assertEquals("Use charts", restored.history.last().rule)
+    }
+
+    @Test
+    fun `disabling and deleting invalidate captured rules only for the affected scope`() = runTest {
+        val local = PreferenceScope("assistant-a", "space-one")
+        val other = PreferenceScope("assistant-a", "space-two")
+        store.insert("Use tables", "", local, PreferencePriority.NORMAL) { true }
+        store.insert("Use diagrams", "", other, PreferencePriority.NORMAL) { true }
+        val localRequest = store.capturePrompt(local, false)
+        val otherRequest = store.capturePrompt(other, false)
+
+        assertTrue(store.setEnabled(localRequest.rules.single(), false) { true })
+        assertFalse(localRequest.isCurrent())
+        assertTrue(otherRequest.isCurrent())
+        assertTrue(store.capturePrompt(local, false).rules.isEmpty())
+
+        val disabled = store.preferencesFlow.first().single { it.scope == local }
+        assertTrue(store.setEnabled(disabled, true) { true })
+        val reenabled = store.capturePrompt(local, false)
+        assertTrue(store.remove(reenabled.rules.single()) { true })
+        assertFalse(reenabled.isCurrent())
+        assertTrue(otherRequest.isCurrent())
+        assertTrue(store.capturePrompt(local, false).rules.isEmpty())
     }
 }

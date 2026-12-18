@@ -83,4 +83,56 @@ class ContextBudgetTest {
         assertTrue("实际长度 ${result.text.length}", result.text.length <= 500)
         assertTrue(result.text.contains("内容已按上下文预算截断"))
     }
+
+    @Test
+    fun `surrogate pairs straddling the budget cut are dropped whole`() {
+        // 非基本平面汉字(U+20000)与 emoji 各占两个 char;任意预算下都不应留下孤立代理
+        val section = ContextSection.RELEVANT_MEMORY
+        val text = "a" + "\uD840\uDC00".repeat(300)
+        (60..200).forEach { limit ->
+            val notice = ContextBudget.truncationNotice(section, text.length, limit)
+            val headLength = limit - notice.length
+            val result = ContextBudget(mapOf(section to limit)).clamp(section, text)
+            assertTrue("上限 $limit 结果 ${result.text.length} 超了", result.text.length <= limit)
+            assertTrue("上限 $limit 留下了孤立代理", result.text.hasNoDanglingSurrogate())
+            assertTrue("上限 $limit 未标记截断", result.truncated)
+            if (headLength > 0) {
+                assertTrue("上限 $limit 应保留注记", result.text.contains("内容已按上下文预算截断"))
+                assertTrue("上限 $limit 应保留头部", result.text.startsWith("a"))
+            }
+        }
+    }
+
+    @Test
+    fun `tiny budget drops the notice instead of exceeding the limit`() {
+        val section = ContextSection.RELEVANT_MEMORY
+        val text = "\uD83D\uDE00".repeat(100)
+        listOf(1, 2, 3, 5, 9).forEach { limit ->
+            val result = ContextBudget(mapOf(section to limit)).clamp(section, text)
+            assertTrue("上限 $limit 结果 ${result.text.length} 超了", result.text.length <= limit)
+            assertTrue("上限 $limit 留下了孤立代理", result.text.hasNoDanglingSurrogate())
+            assertTrue(result.truncated)
+            assertEquals(text.length, result.originalChars)
+        }
+        // 上限 3:首字符是代理对占 2 char,无法在 3 char 内保留整对加半个,只能留整对
+        val three = ContextBudget(mapOf(section to 3)).clamp(section, text)
+        assertEquals("\uD83D\uDE00", three.text)
+    }
+
+    @Test
+    fun `non-positive limit yields empty truncated result`() {
+        val section = ContextSection.RELEVANT_MEMORY
+        val result = ContextBudget(mapOf(section to 0)).clamp(section, "任意内容")
+        assertTrue(result.truncated)
+        assertEquals("", result.text)
+        assertEquals(4, result.originalChars)
+    }
+
+    private fun String.hasNoDanglingSurrogate(): Boolean {
+        forEachIndexed { i, c ->
+            if (c.isHighSurrogate() && (i + 1 >= length || !this[i + 1].isLowSurrogate())) return false
+            if (c.isLowSurrogate() && (i == 0 || !this[i - 1].isHighSurrogate())) return false
+        }
+        return true
+    }
 }

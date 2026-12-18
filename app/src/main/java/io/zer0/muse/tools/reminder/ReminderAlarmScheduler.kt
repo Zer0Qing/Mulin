@@ -39,8 +39,9 @@ object ReminderAlarmScheduler {
     /** 当前是否具备精确闹钟权限（API < 31 视为始终具备）。 */
     fun canScheduleExact(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
-        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        return am.canScheduleExactAlarms()
+        val am = context.getSystemService(AlarmManager::class.java) ?: return false
+        return runCatching { am.canScheduleExactAlarms() }
+            .onFailure { Logger.w(TAG, "无法检查精确闹钟权限，改用普通闹钟", it) }.getOrDefault(false)
     }
 
     /**
@@ -76,13 +77,16 @@ object ReminderAlarmScheduler {
         message: String,
         targetType: String,
         targetId: String,
+        triggerAtMillis: Long,
     ): PendingIntent {
         val intent = Intent(context, ReminderAlarmReceiver::class.java).apply {
+            if (targetType == ReminderAlarmReceiver.TARGET_CHAT_AGREEMENT) data = chatAlarmIdentity(id)
             putExtra(ReminderAlarmReceiver.EXTRA_ID, id)
             putExtra(ReminderAlarmReceiver.EXTRA_TITLE, title)
             putExtra(ReminderAlarmReceiver.EXTRA_MESSAGE, message)
             putExtra(ReminderAlarmReceiver.EXTRA_TARGET_TYPE, targetType)
             putExtra(ReminderAlarmReceiver.EXTRA_TARGET_ID, targetId)
+            putExtra(ReminderAlarmReceiver.EXTRA_TRIGGER_AT, triggerAtMillis)
         }
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -109,7 +113,7 @@ object ReminderAlarmScheduler {
         val exactAvailable = canScheduleExact(context)
         return resultOf {
             val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            val pi = buildPendingIntent(context, id, title, message, targetType, targetId)
+            val pi = buildPendingIntent(context, id, title, message, targetType, targetId, triggerAtMillis)
             if (exactAvailable) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
@@ -140,10 +144,15 @@ object ReminderAlarmScheduler {
     }
 
     /** 取消一条提醒的闹钟（不影响其它条目的 PendingIntent）。 */
-    fun cancel(context: Context, id: String) {
+    internal fun chatAlarmIdentity(id: String): android.net.Uri =
+        android.net.Uri.Builder().scheme("muse-reminder-alarm").authority("agreement").appendPath(id).build()
+
+    fun cancel(context: Context, id: String, scoped: Boolean = false) {
         resultOf {
             val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            val intent = Intent(context, ReminderAlarmReceiver::class.java)
+            val intent = Intent(context, ReminderAlarmReceiver::class.java).apply {
+                if (scoped) data = chatAlarmIdentity(id)
+            }
             val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             } else {

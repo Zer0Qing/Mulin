@@ -39,12 +39,11 @@ class ContactToolsTest {
         val context = object : ContextWrapper(ApplicationProvider.getApplicationContext<Context>()) {
             override fun getContentResolver(): ContentResolver = resolver
 
-            override fun checkSelfPermission(permission: String): Int =
-                if (canRead && permission == Manifest.permission.READ_CONTACTS) {
-                    PackageManager.PERMISSION_GRANTED
-                } else {
-                    PackageManager.PERMISSION_DENIED
-                }
+            override fun checkSelfPermission(permission: String): Int = if (canRead && permission == Manifest.permission.READ_CONTACTS) {
+                PackageManager.PERMISSION_GRANTED
+            } else {
+                PackageManager.PERMISSION_DENIED
+            }
 
             override fun startActivity(intent: Intent) {
                 if (!canOpenForm) throw ActivityNotFoundException()

@@ -2,6 +2,8 @@ package io.zer0.muse.ui.common.form
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -12,10 +14,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import io.zer0.muse.R
@@ -25,7 +28,6 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.pill
-import java.util.Locale
 
 /**
  * 24 小时制时间选择弹窗（Muse 设计系统统一件）。
@@ -41,84 +43,14 @@ fun MuseTimePickerDialog(
     onDismiss: () -> Unit,
     onConfirm: (hour: Int, minute: Int) -> Unit,
 ) {
-    var hour by remember(initialHour) { mutableIntStateOf(initialHour.coerceIn(0, MAX_HOUR)) }
-    var minute by remember(initialMinute) { mutableIntStateOf(initialMinute.coerceIn(0, MAX_MINUTE)) }
-
-    val hourLabel = stringResource(R.string.time_picker_hour)
-    val minuteLabel = stringResource(R.string.time_picker_minute)
-    val increaseLabel = stringResource(R.string.time_picker_increase)
-    val decreaseLabel = stringResource(R.string.time_picker_decrease)
+    var hour by rememberSaveable(initialHour) { mutableIntStateOf(initialHour.coerceIn(0, MAX_HOUR)) }
+    var minute by rememberSaveable(initialMinute) { mutableIntStateOf(initialMinute.coerceIn(0, MAX_MINUTE)) }
 
     MuseDialog(
         onDismissRequest = onDismiss,
         title = title,
         content = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
-                ) {
-                    TimeUnitStepper(
-                        label = hourLabel,
-                        value = hour,
-                        increaseCd = "$increaseLabel $hourLabel",
-                        decreaseCd = "$decreaseLabel $hourLabel",
-                        onIncrement = { hour = (hour + 1) % HOURS_IN_DAY },
-                        onDecrement = { hour = (hour + HOURS_IN_DAY - 1) % HOURS_IN_DAY },
-                    )
-                    Text(
-                        text = ":",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = MuseSpacing.lg),
-                    )
-                    TimeUnitStepper(
-                        label = minuteLabel,
-                        value = minute,
-                        increaseCd = "$increaseLabel $minuteLabel",
-                        decreaseCd = "$decreaseLabel $minuteLabel",
-                        onIncrement = { minute = (minute + 1) % MINUTES_IN_HOUR },
-                        onDecrement = { minute = (minute + MINUTES_IN_HOUR - 1) % MINUTES_IN_HOUR },
-                    )
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    QUARTER_MINUTES.forEach { preset ->
-                        val selected = minute == preset
-                        Surface(
-                            onClick = { minute = preset },
-                            shape = MuseShapes.pill,
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
-                        ) {
-                            Text(
-                                text = String.format(Locale.US, ":%02d", preset),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                maxLines = 1,
-                                modifier = Modifier.padding(
-                                    horizontal = MuseSpacing.md,
-                                    vertical = MuseSpacing.xs,
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
+            MuseTimeControls(hour, minute, { hour = it }, { minute = it })
         },
         onConfirm = {
             onConfirm(hour, minute)
@@ -126,6 +58,89 @@ fun MuseTimePickerDialog(
         },
         onDismiss = onDismiss,
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun MuseTimeControls(
+    hour: Int,
+    minute: Int,
+    onHourChange: (Int) -> Unit,
+    onMinuteChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val locale = LocalConfiguration.current.locales[0]
+    val hourLabel = stringResource(R.string.time_picker_hour)
+    val minuteLabel = stringResource(R.string.time_picker_minute)
+    val increaseLabel = stringResource(R.string.time_picker_increase)
+    val decreaseLabel = stringResource(R.string.time_picker_decrease)
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
+        ) {
+            TimeUnitStepper(
+                label = hourLabel,
+                value = hour,
+                increaseCd = "$increaseLabel $hourLabel",
+                decreaseCd = "$decreaseLabel $hourLabel",
+                onIncrement = { onHourChange((hour + 1) % HOURS_IN_DAY) },
+                onDecrement = { onHourChange((hour + HOURS_IN_DAY - 1) % HOURS_IN_DAY) },
+            )
+            Text(
+                text = ":",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = MuseSpacing.lg),
+            )
+            TimeUnitStepper(
+                label = minuteLabel,
+                value = minute,
+                increaseCd = "$increaseLabel $minuteLabel",
+                decreaseCd = "$decreaseLabel $minuteLabel",
+                onIncrement = { onMinuteChange((minute + 1) % MINUTES_IN_HOUR) },
+                onDecrement = { onMinuteChange((minute + MINUTES_IN_HOUR - 1) % MINUTES_IN_HOUR) },
+            )
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+        ) {
+            QUARTER_MINUTES.forEach { preset ->
+                val selected = minute == preset
+                Surface(
+                    onClick = { onMinuteChange(preset) },
+                    shape = MuseShapes.pill,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                ) {
+                    Text(
+                        text = String.format(locale, ":%02d", preset),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        modifier = Modifier.padding(
+                            horizontal = MuseSpacing.md,
+                            vertical = MuseSpacing.xs,
+                        ),
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -158,7 +173,7 @@ private fun TimeUnitStepper(
             color = MaterialTheme.colorScheme.surfaceVariant,
         ) {
             Text(
-                text = String.format(Locale.US, "%02d", value),
+                text = String.format(LocalConfiguration.current.locales[0], "%02d", value),
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,

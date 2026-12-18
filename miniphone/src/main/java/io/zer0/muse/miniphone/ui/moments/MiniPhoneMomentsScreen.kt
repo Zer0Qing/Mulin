@@ -27,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import io.zer0.muse.miniphone.R
+import io.zer0.muse.miniphone.data.moment.MpMomentAudience
 import io.zer0.muse.miniphone.ui.chat.MiniPhoneChatAvatar
 import io.zer0.muse.miniphone.ui.chat.MiniPhoneGalleryViewer
 import io.zer0.muse.miniphone.ui.icons.MiniPhoneIcons
@@ -63,7 +65,7 @@ import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
 
 /**
- * 朋友圈页入口:取自己的 ViewModel,把返回键交给系统。
+ * 朋友圈页入口:取自己的 ViewModel，把返回操作交给外壳。
  *
  * 两种模式各用各的 ViewModel:[onlyMine] 只查本机用户的动态(我页的「我的朋友圈」),
  * 否则看全部。以模式作 ViewModel 键 —— 从两个入口分别进来不能共用一份时间线窗口。
@@ -74,18 +76,18 @@ import org.koin.core.parameter.parametersOf
 internal fun MiniPhoneMomentsRoute(onlyMine: Boolean = false, onBack: () -> Unit, modifier: Modifier = Modifier) {
     val viewModel: MiniPhoneMomentsViewModel = koinViewModel(key = if (onlyMine) MINE_KEY else ALL_KEY) { parametersOf(onlyMine) }
     val state by viewModel.uiState.collectAsState()
-    BackHandler(onBack = onBack)
     MiniPhoneMomentsScreen(
         state = state,
         onBack = onBack,
         actions = MomentActions(
             onRefresh = viewModel::refresh,
             onLoadMore = viewModel::loadMore,
-            onPublish = viewModel::publish,
+            onPublish = viewModel::publishAndWait,
             onToggleLike = viewModel::toggleLike,
-            onComment = viewModel::comment,
+            onComment = viewModel::commentAndWait,
             onDelete = viewModel::deleteMoment,
             onDeleteComment = viewModel::deleteComment,
+            onReadingPositionChange = viewModel::saveReadingPosition,
         ),
         modifier = modifier,
         onlyMine = onlyMine,
@@ -102,11 +104,12 @@ internal fun MiniPhoneMomentsRoute(onlyMine: Boolean = false, onBack: () -> Unit
 internal class MomentActions(
     val onRefresh: () -> Unit = {},
     val onLoadMore: () -> Unit = {},
-    val onPublish: (String, List<Uri>, Boolean) -> Unit = { _, _, _ -> },
+    val onPublish: suspend (String, List<Uri>, MpMomentAudience) -> Unit = { _, _, _ -> },
     val onToggleLike: (String) -> Unit = {},
-    val onComment: (String, String?, String) -> Unit = { _, _, _ -> },
+    val onComment: suspend (String, String?, String) -> Unit = { _, _, _ -> },
     val onDelete: (String) -> Unit = {},
     val onDeleteComment: (String, String) -> Unit = { _, _ -> },
+    val onReadingPositionChange: (Int, Int) -> Unit = { _, _ -> },
 )
 
 /**
@@ -134,6 +137,7 @@ internal fun MiniPhoneMomentsScreen(
     var viewingIndex by rememberSaveable { mutableIntStateOf(0) }
     val viewing = viewingImages.isNotEmpty()
     // 看图页盖在最上层时,返回键先关它
+    BackHandler(enabled = composing && !viewing) { composing = false }
     BackHandler(enabled = viewing) { viewingImages = emptyList() }
     Box(
         modifier = modifier
@@ -163,14 +167,17 @@ internal fun MiniPhoneMomentsScreen(
                         viewingImages = images
                         viewingIndex = index
                     },
+                    onReadingPositionChange = actions.onReadingPositionChange,
                 )
             }
         }
         if (composing) {
+            BackHandler { composing = false }
             MomentPublishScreen(
+                characters = state.characters,
                 onClose = { composing = false },
-                onPublish = { content, uris, onlySelf ->
-                    actions.onPublish(content, uris, onlySelf)
+                onPublish = { content, uris, audience ->
+                    actions.onPublish(content, uris, audience)
                     composing = false
                 },
             )
@@ -249,9 +256,32 @@ private fun MomentsTopBar(onBack: () -> Unit, title: String, onCompose: () -> Un
  * 封面放在列表里而不是固定在上方:往下翻时它跟着走,内容区不被永久吃掉一百多像素。
  */
 @Composable
-private fun MomentsTimeline(state: MomentsUiState, actions: MomentActions, onlyMine: Boolean, onOpenImage: (List<String>, Int) -> Unit) {
+private fun MomentsTimeline(
+    state: MomentsUiState,
+    actions: MomentActions,
+    onlyMine: Boolean,
+    onOpenImage: (List<String>, Int) -> Unit,
+    onReadingPositionChange: (Int, Int) -> Unit,
+) {
     val dimens = MiniPhoneTheme.dimens
-    val listState = rememberLazyListState()
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = state.readingPosition?.index ?: 0,
+        initialFirstVisibleItemScrollOffset = state.readingPosition?.offset ?: 0,
+    )
+    // 首屏状态可能晚于列表组合到达;到了之后把用户上次的位置滚回来(只在首次恢复时做)
+    LaunchedEffect(state.isLoaded, state.readingPosition) {
+        val position = state.readingPosition
+        if (state.isLoaded && position != null && listState.firstVisibleItemIndex == 0 && position.index > 0) {
+            listState.scrollToItem(position.index, position.offset)
+        }
+    }
+    // 离开页面时记下当前位置;按读者与模式分开存,下次进来从同一位置继续
+    val latestSave by rememberUpdatedState(onReadingPositionChange)
+    DisposableEffect(listState) {
+        onDispose {
+            latestSave(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+        }
+    }
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(bottom = 16.dp),

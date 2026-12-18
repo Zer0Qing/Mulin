@@ -144,7 +144,7 @@ data class ChatMessageUi(
      * 只认自己发的文本:重发走的是「再要一次回复」那条链,图片和语音都拿不出可重发的正文,
      * 对角色说的话也不存在「重发」这个动作。
      */
-    val canResend: Boolean get() = isMine && type == MpMessageType.TEXT
+    val canResend: Boolean get() = isMine && type == MpMessageType.TEXT && !isSending
 }
 
 /** 列表里的一行:要么是消息,要么是时间分隔。 */

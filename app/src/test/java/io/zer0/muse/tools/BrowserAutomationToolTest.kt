@@ -1,7 +1,12 @@
 package io.zer0.muse.tools
 
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
 import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -10,6 +15,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * 浏览器动作的**结果合同**（对比清单 P1-11）。
@@ -22,16 +30,30 @@ import org.junit.Test
  *  - 没发生 → `success=false` + 可行动原因；
  *  - 发生了但看不到效果 → `success=true` + `verified=false`（并写明"页面变化未验证"）。
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = BrowserAutomationToolTest.FixtureApplication::class, sdk = [33])
 class BrowserAutomationToolTest {
+    class FixtureApplication : Application()
 
     private lateinit var browser: BrowserManager
 
     @Before
     fun setUp() {
-        browser = mockk(relaxed = true)
+        val settings = BrowserSettingsStore.of(ApplicationProvider.getApplicationContext<FixtureApplication>())
+        browser = mockk()
+        every { browser.browserSettings } returns settings
+        // H72：点击/输入需已知的当前页面域名 + 本次用户真实审批 + 审批前固定的域名；夹具统一给同域名并固定。
+        every { browser.currentUrl } returns MutableStateFlow("https://page.example.test/")
     }
 
-    private fun run(tool: String, args: Map<String, String>): JsonObject = BrowserAutomationTool.executeFromArgs(tool, args, browser).let {
+    private fun run(tool: String, args: Map<String, String>): JsonObject =
+        BrowserAutomationTool.executeFromArgs(
+            tool,
+            args,
+            browser,
+            userApproved = true,
+            approvedOrigin = "https://page.example.test",
+        ).let {
         io.zer0.common.AppJson.parseToJsonElement(it).jsonObject
     }
 
@@ -111,6 +133,8 @@ class BrowserAutomationToolTest {
         val result = run(BrowserAutomationTool.TOOL_TYPE, mapOf("selector" to "#gone", "text" to "x"))
 
         assertFalse(result.success())
+        assertTrue("选择器未命中应返回对应原因: " + result.error(), result.error().contains("未命中"))
+        coVerify(exactly = 1) { browser.type("#gone", "x") }
     }
 
     @Test
@@ -120,5 +144,19 @@ class BrowserAutomationToolTest {
 
         assertTrue("脚本要判 tagName/isContentEditable: $script", script.contains("isContentEditable"))
         assertTrue("脚本要返回明确的不可编辑信号: $script", script.contains("NOT_EDITABLE"))
+    }
+
+    @Test
+    fun htmlRequiresLiveDocumentAndNeverVerifiesAnUnavailablePage() {
+        coEvery { browser.readCurrentPage() } returns Result.failure(IllegalStateException("not ready"))
+        val blocked = run(BrowserAutomationTool.TOOL_GET_HTML, emptyMap())
+        assertFalse(blocked.success())
+        assertFalse(blocked.verified() == true)
+        assertEquals("not ready", blocked.error())
+        coEvery { browser.readCurrentPage() } returns Result.success(BrowserPage("https://page.invalid/", "fresh body"))
+        val current = run(BrowserAutomationTool.TOOL_GET_HTML, emptyMap())
+        assertTrue(current.verified() == true)
+        assertTrue(current.data().contains("fresh body"))
+        assertTrue(current.data().contains("page.invalid"))
     }
 }

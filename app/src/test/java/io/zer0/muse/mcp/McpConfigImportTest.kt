@@ -6,6 +6,30 @@ import org.junit.Test
 
 class McpConfigImportTest {
     @Test
+    fun mixedBatchPreservesExplicitDisabledFlagsAndDefault() {
+        val servers = checkNotNull(
+            McpConfigImport.parse(
+                """{"mcpServers":{
+                "local":{"command":"node","enabled":false},
+                "remote":{"url":"https://example.test/mcp","disabled":true},
+                "active":{"command":"node","enabled":true,"disabled":false},
+                "default":{"url":"https://example.test/mcp"}
+            }}""",
+            ),
+        )
+        assertEquals(listOf(false, false, true, true), servers.map { it.enabled })
+        assertEquals(listOf("active", "default"), servers.filter { it.isConnectable() }.map { it.name })
+    }
+
+    @Test
+    fun malformedOrContradictoryFlagsRejectTheWholeBatch() {
+        listOf(""""enabled":true,"disabled":true""", """"disabled":"true"""", """"enabled":null""", """"enabled":0""")
+            .forEach { flag ->
+                assertNull(McpConfigImport.parse("""{"mcpServers":{"one":{"command":"node"},"two":{"command":"node",$flag}}}"""))
+            }
+    }
+
+    @Test
     fun `imports a collection without starting servers and keeps native command arguments`() {
         val input = """
             {"mcpServers":{

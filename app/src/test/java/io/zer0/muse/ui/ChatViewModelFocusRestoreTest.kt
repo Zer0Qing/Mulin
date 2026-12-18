@@ -223,6 +223,22 @@ class ChatViewModelFocusRestoreTest {
     }
 
     @Test
+    fun sessionListRetryKeepsReceivingNewRowsAfterTheFirstEmission() = runTest(testDispatcher) {
+        val restored = MutableStateFlow(listOf(oldSession))
+        every { sessionRepository.observeSessions() } returns
+            kotlinx.coroutines.flow.flow<List<SessionEntity>> { error("read failed") } andThen restored
+        testDispatcher.scheduler.advanceUntilIdle()
+        org.junit.Assert.assertNotNull(viewModel.state.value.sessionsError)
+        viewModel.retryLoadSessions()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf(oldSession), viewModel.state.value.sessions)
+        restored.value = listOf(newSession, oldSession)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(restored.value, viewModel.state.value.sessions)
+        org.junit.Assert.assertNull(viewModel.state.value.sessionsError)
+    }
+
+    @Test
     fun `outbox 重放不改写查看焦点`() = runTest(testDispatcher) {
         testDispatcher.scheduler.advanceUntilIdle()
         // 不变量：outbox 重放只能补消息，不得把焦点挪到生成会话上。

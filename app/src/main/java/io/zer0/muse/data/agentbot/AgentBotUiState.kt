@@ -75,14 +75,19 @@ enum class AgentBotError {
 
     ATTACHMENT_FAILED,
 
-    ATTACHMENT_LIMIT,
 
     HISTORY_LOAD_FAILED,
     TASK_HISTORY_READ_FAILED,
-    TASK_OUTPUT_UNAVAILABLE,
+    TASK_DETAILS_UNAVAILABLE,
     CANDIDATE_UNAVAILABLE,
     SELECTED_SKILL_UNAVAILABLE,
 }
+
+internal const val TASK_DECISION_MAX_CHARS = 2_000
+
+internal enum class TaskDecisionStatus { IDLE, SUBMITTING, CHANGED, FAILED }
+
+internal data class TaskOutputRequest(val reference: String, val loading: Boolean = true)
 
 /**
  * 任务行上"需要用户做什么"的提示。
@@ -141,6 +146,7 @@ class AgentBotUiState {
         val botId: String = "",
         val quotedMessage: PublishedMessage? = null,
         val editingMessageId: String? = null,
+        val fromPrediction: Boolean = false,
     )
 
     /** 一条已发布的对外消息。只从 PublicationOutbox 的 COMMITTED 状态来。 */
@@ -158,7 +164,11 @@ class AgentBotUiState {
         val reasoningDurationMs: Long? = null,
         val mood: String = "",
         val citationUrls: List<String> = emptyList(),
+        val ragCitations: List<io.zer0.ai.core.RagCitation> = emptyList(),
         val modelId: String? = null,
+        val reasoningReceiptJson: String? = null,
+        val userBubbles: List<io.zer0.ai.core.UserBubblePart> = emptyList(),
+        internal val goalPlanDraftSource: Boolean = false,
     )
 
     enum class Role { USER, BOT }
@@ -195,6 +205,9 @@ class AgentBotUiState {
         val selectedOptionId: String = "",
         val createdAt: Long = 0L,
         val payloadJson: String = "{}",
+        val updatedAt: Long = 0L,
+        val restoreGeneration: Long = 0L,
+        val reconnectTarget: ReconnectTarget? = null,
     )
 
     /** 正在流式输出的回复草稿；与 Composer/TaskBoard 隔离，避免流式打字引发整页重组。 */
@@ -207,6 +220,7 @@ class AgentBotUiState {
         val isThinkingActive: Boolean = false,
         val mood: String = "",
         val citationUrls: List<String> = emptyList(),
+        val replyPublished: Boolean = false,
     )
 
     /** 任务看板上的一行。只放用户需要知道的部分，不放子 Agent 与工具流水。 */
@@ -236,6 +250,23 @@ class AgentBotUiState {
         val createdAt: Long = 0L,
         val updatedAt: Long = 0L,
         val revision: Int = 0,
+        val retryTaskId: String? = null,
+        val savedAsRoutine: Boolean = false,
+        val actionFeedback: TaskCardActionFeedback? = null,
+        val verifiedOutputs: List<VerifiedOutput> = emptyList(),
+        val executorId: String = "",
+    ) {
+        val hasVerifiedOutputs: Boolean get() = verifiedOutputs.isNotEmpty()
+    }
+
+    data class VerifiedOutput(val id: String, val name: String)
+
+    enum class TaskCardOperation { RETRY, CANCEL, SAVE_ROUTINE }
+
+    data class TaskCardActionFeedback(
+        val operation: TaskCardOperation,
+        val pending: Boolean,
+        val retryTaskId: String? = null,
     )
 
     /** 任务行上可用的操作。 */
@@ -282,7 +313,9 @@ class AgentBotUiState {
         val resourceVersion: String,
         /** 过期时刻。卡片据此显示倒计时，过期不伪造用户拒绝。 */
         val expiresAt: Long,
+        val restoreGeneration: Long,
         val resourceScope: String = "",
+        val executionDevice: TaskDeviceChoice? = null,
     )
 
     /** 暂存区里的一条候选（V04 的审计入口）。 */
@@ -322,6 +355,10 @@ class AgentBotUiState {
         val workspaceOutput: Boolean = false,
         val generatedFileTitle: String? = null,
         val generatedMedia: io.zer0.muse.data.media.ReviewedMediaBytes? = null,
+        val workspaceReceipt: WorkspaceCandidateReceipt? = null,
+        val saveActionBusy: Boolean = false,
+        val saveActionRejected: Boolean = false,
+        val comparisonDiff: String? = null,
     )
 
     data class TaskBoard(
@@ -364,13 +401,13 @@ class AgentBotUiState {
 
     // ── 写入口（全部是值语义，StateFlow 可合并）────────────────────────
 
-    fun setComposerText(text: String) = _composer.update { it.copy(text = text) }
+    fun setComposerText(text: String, fromPrediction: Boolean? = null) = _composer.update {
+        it.copy(text = text, fromPrediction = text.isNotEmpty() && (fromPrediction ?: it.fromPrediction))
+    }
 
     fun addPendingImage(imageBase64: String): Boolean {
         val current = _composer.value
-        if (imageBase64.isBlank() || imageBase64 in current.pendingImages ||
-            current.pendingImages.size >= MAX_PENDING_IMAGES
-        ) {
+        if (imageBase64.isBlank() || imageBase64 in current.pendingImages) {
             return false
         }
         _composer.value = current.copy(pendingImages = current.pendingImages + imageBase64)
@@ -382,7 +419,7 @@ class AgentBotUiState {
     }
 
     fun replacePendingImages(images: List<String>) = _composer.update { state ->
-        state.copy(pendingImages = images.distinct().take(MAX_PENDING_IMAGES))
+        state.copy(pendingImages = images.distinct())
     }
 
     fun setComposerBot(botId: String) = _composer.update {
@@ -396,6 +433,7 @@ class AgentBotUiState {
                 pendingImages = emptyList(),
                 quotedMessage = null,
                 editingMessageId = null,
+                fromPrediction = false,
             )
         }
     }
@@ -405,7 +443,11 @@ class AgentBotUiState {
     }
 
     fun setEditingMessage(messageId: String?, text: String) = _composer.update {
-        it.copy(editingMessageId = messageId, text = text)
+        it.copy(editingMessageId = messageId, text = text, fromPrediction = text.isNotEmpty() && it.fromPrediction)
+    }
+
+    internal fun replaceComposer(composer: Composer) {
+        _composer.value = composer
     }
 
     fun appendPublished(message: PublishedMessage) = _transcript.update { current ->
@@ -430,10 +472,6 @@ class AgentBotUiState {
 
     fun clearStreaming() {
         _streaming.value = StreamingBubble()
-    }
-
-    companion object {
-        const val MAX_PENDING_IMAGES = 10
     }
 }
 
@@ -461,6 +499,9 @@ data class AgentBotProjection(
     val annotationsByMessage: Map<String, List<AgentBotUiState.MessageReactionUi>> = emptyMap(),
     val cards: List<AgentBotUiState.MessageCardUi> = emptyList(),
     val stepsByTask: Map<String, List<AgentBotUiState.TaskStepUi>> = emptyMap(),
+    val contextRestartSequence: Long = 0L,
+    val hiddenConversationTaskIds: Set<String> = emptySet(),
+    val hiddenConversationCardIds: Set<String> = emptySet(),
 ) {
 
     /** 三段时间顺序：在做什么 → 等我做什么 → 最近做完的。 */

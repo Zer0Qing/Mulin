@@ -49,20 +49,22 @@ class CardInteractionWiringTest {
     @Test
     fun `chat screen passes one shared bridge into the task card path`() {
         val screen = readUi("ChatScreen.kt")
-        val taskCardCall = screen.substringAfter("io.zer0.muse.ui.taskcard.TaskCard(")
-            .substringBefore(") else if (")
+        val messageBubbleCall = screen.substringAfter("taskCard = taskCard,")
+            .substringBefore("visionAssistProgress =")
         assertTrue(
             "任务卡必须拿到回传处理器，且复用 handleCardAction（不另造第二套）",
-            taskCardCall.contains("onCardAction = handleCardAction"),
+            messageBubbleCall.contains("onTaskCardCardAction = handleCardAction"),
         )
     }
 
     @Test
     fun `message bubble forwards its task card bridge down to the task card`() {
         val bubble = readUi("chat/MessageBubble.kt")
-        val taskCardCall = bubble.substringAfter("io.zer0.muse.ui.taskcard.TaskCard(")
-            .substringBefore(") else if (")
-        assertTrue("任务卡必须收到 messageId 维度的回传处理器", taskCardCall.contains("onCardAction = taskCardCardAction"))
+        val taskCardContent = bubble.substringAfter("val taskCardContent:")
+            .substringBefore("val toolPayloadVisible")
+        val taskCardCall = taskCardContent.substringAfter("io.zer0.muse.ui.taskcard.TaskCard(")
+        assertTrue("任务卡必须收到 messageId 维度的回传处理器", taskCardCall.contains("onCardAction = cardAction"))
+        assertTrue(taskCardContent.contains("val cardAction = remember(onTaskCardCardAction, onCardAction)"))
         assertTrue(
             "没传 messageId 维度的处理器时要回落到本条消息的处理器，不能静默无桥",
             bubble.contains("onTaskCardCardAction ?: onCardAction?.let"),
@@ -139,24 +141,28 @@ class CardInteractionWiringTest {
     @Test
     fun `chat screen keeps show card out of the task card dedupe set`() {
         val screen = readUi("ChatScreen.kt")
-        val dedupe = screen.substringAfter("val cardRenderedByTaskCard by remember(")
-            .substringBefore("val groupedRuns by remember(")
+        val dedupe = screen.substringAfter("val cardRenderedByTaskCard = remember(")
+            .substringBefore("val showReasoning")
         assertTrue(
             "交付物必须从「已由任务卡渲染」集合里摘出去，否则卡片会被隐藏，" +
                 "用户只能展开执行计划才看得到",
             dedupe.contains("inlineDeliverableMessageIds(visibleMessages)"),
         )
-        assertTrue(dedupe.contains("covered - "))
+        assertTrue(dedupe.contains("toolMessageIdsCoveredByTaskCards(visibleMessages, state.taskCards.keys) -"))
     }
 
     @Test
     fun `show card is never folded into a grouped tool run card`() {
         val screen = readUi("ChatScreen.kt")
-        val grouping = screen.substringAfter("ChatDisplayGrouper.group(visibleMessages)")
-            .substringBefore(".filterIsInstance")
+        val grouping = screen.substringAfter("val traceOwnerByHiddenReceipt =")
+            .substringBefore("val latestMessageId")
+        val predicate = readUi("chat/ChatReplyTrace.kt")
+            .substringAfter("internal fun isReplyTraceOnlyReceipt(")
+            .substringBefore("internal fun projectChatReplyTrace(")
+        assertTrue("只隐藏被归入回复过程的回执", grouping.contains("receipts.filter(::isReplyTraceOnlyReceipt)"))
         assertTrue(
             "组卡默认折叠，把交付物收进去等于又让卡片藏起来",
-            grouping.contains("!isInlineDeliverableTool(msg.toolCallInfo?.toolName)"),
+            predicate.contains("!isInlineDeliverableTool(info.toolName)"),
         )
     }
 
@@ -189,11 +195,16 @@ class CardInteractionWiringTest {
             "values-pt-rBR",
         )
         locales.forEach { locale ->
-            val path = Path.of("app/src/main/res/$locale/strings_features.xml")
-            val candidates = listOf(path, Path.of("src/main/res/$locale/strings_features.xml"))
-            val file = candidates.firstOrNull(Files::exists)
-                ?: error("missing resource file for $locale")
-            val text = Files.newBufferedReader(file).use { it.readText() }
+            val dir = listOf(
+                Path.of("app/src/main/res/$locale"),
+                Path.of("src/main/res/$locale"),
+            ).firstOrNull(Files::isDirectory)
+                ?: error("missing resource dir for $locale")
+            val text = dir.toFile().listFiles()
+                ?.filter { it.isFile && it.name.startsWith("strings") && it.name.endsWith(".xml") }
+                ?.sortedBy { it.name }
+                ?.joinToString("\n") { it.readText() }
+                ?: ""
             assertTrue(
                 "$locale 缺 task_card_card_generated（七语言必须同步）",
                 text.contains("name=\"task_card_card_generated\""),

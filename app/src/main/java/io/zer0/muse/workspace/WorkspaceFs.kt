@@ -5,22 +5,46 @@ import android.system.OsConstants
 import io.zer0.common.Logger
 import io.zer0.common.Result
 import io.zer0.common.resultOf
+import io.zer0.muse.tools.TextFilePage
+import io.zer0.muse.tools.ToolTextFilePager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.channels.Channels
 import java.nio.channels.FileChannel
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 
 /** 工作区文件系统的一处 IO 失败。消息面向用户，可原样展示。 */
-class WorkspaceIoException(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class WorkspaceIoException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+internal class WorkspacePreviewTooLarge(limit: Int) :
+    WorkspaceIoException("文件超过预览上限（${limit / (1024 * 1024)} MB）")
+
+internal fun readBoundedWorkspaceBytes(source: InputStream, maxBytes: Int, checkActive: () -> Unit): ByteArray {
+    val buffer = ByteArray(64 * 1024)
+    val out = ByteArrayOutputStream()
+    while (true) {
+        checkActive()
+        val count = source.read(buffer, 0, minOf(buffer.size, maxBytes - out.size() + 1))
+        if (count < 0) return out.toByteArray()
+        if (count > maxBytes - out.size()) throw WorkspacePreviewTooLarge(maxBytes)
+        out.write(buffer, 0, count)
+    }
+}
 
 /**
  * 跑一段可能抛异常的 IO 块，失败统一转成 [WorkspaceIoException]。
@@ -55,12 +79,7 @@ internal fun workspaceStorageFull(error: Throwable): Boolean = generateSequence(
             } == true
     }
 
-internal fun copyWorkspaceStream(
-    source: InputStream,
-    destination: OutputStream,
-    maxBytes: Long,
-    checkActive: () -> Unit,
-): Long {
+internal fun copyWorkspaceStream(source: InputStream, destination: OutputStream, maxBytes: Long, checkActive: () -> Unit): Long {
     val buffer = ByteArray(64 * 1024)
     var written = 0L
     while (true) {
@@ -92,7 +111,19 @@ data class FsEntry(
     val isDirectory: Boolean,
     val size: Long,
     val lastModified: Long,
+    val identity: WorkspaceEntryIdentity? = null,
 )
+
+sealed interface WorkspaceEntryIdentity {
+    data class Local(
+        val canonicalPath: String,
+        val fileKey: String?,
+        val createdAt: FileTime,
+        val unkeyedSize: Long?,
+        val unkeyedModifiedAt: FileTime?,
+    ) : WorkspaceEntryIdentity
+    data class Saf(val treeUri: String, val parentUri: String, val documentUri: String) : WorkspaceEntryIdentity
+}
 
 /**
  * 一个挂载背后的文件系统。
@@ -125,6 +156,8 @@ interface WorkspaceFs {
     /** 读原始字节。 */
     suspend fun readBytes(relative: String): ByteArray?
 
+    suspend fun readPreview(relative: String, maxBytes: Int, identity: WorkspaceEntryIdentity?): ByteArray
+
     /**
      * 只读文件头 [maxBytes] 字节，用于内容类型嗅探。
      *
@@ -142,7 +175,7 @@ interface WorkspaceFs {
     suspend fun contentUri(relative: String): android.net.Uri?
 
     /** 按字符区间读文本。 */
-    suspend fun readTextRange(relative: String, offsetChars: Int, lengthChars: Int): String
+    suspend fun readTextRange(relative: String, offsetChars: Int, lengthChars: Int): TextFilePage
 
     /** 写文本，[append] 为真时追加。父目录不存在时自动创建。 */
     suspend fun writeText(relative: String, content: String, append: Boolean)
@@ -156,7 +189,7 @@ interface WorkspaceFs {
     suspend fun writeStream(relative: String, source: InputStream, maxBytes: Long, replaceExisting: Boolean = true): Long
 
     /** 删除文件或目录。 */
-    suspend fun delete(relative: String)
+    suspend fun delete(relative: String, identity: WorkspaceEntryIdentity? = null)
 
     /** 创建目录（含多级）。 */
     suspend fun mkdirs(relative: String)
@@ -188,6 +221,8 @@ class LocalWorkspaceFs internal constructor(
 ) : WorkspaceFs {
     constructor(root: File) : this(root, null)
 
+    private val rootPath by lazy { root.canonicalFile.toPath() }
+
     /**
      * 把相对路径解析成真实文件，并做越界校验。
      *
@@ -195,19 +230,22 @@ class LocalWorkspaceFs internal constructor(
      * @param allowRoot 是否允许指向根目录本身
      * @return 解析后的文件；越界或解析失败返回 null
      */
-    private fun resolve(relative: String, allowRoot: Boolean): File? {
-        val segments = relative.split('/').filter { it.isNotEmpty() }
+    private fun resolve(relative: String, allowRoot: Boolean, allowLeafLink: Boolean = false): File? {
+        val segments = relative.split('/').filter { it.isNotEmpty() && it != "." }
         if (segments.any { it == ".." }) return null
-        if (segments.isEmpty()) return if (allowRoot) root else null
-        val candidate = File(root, segments.joinToString("/"))
-        val canonical = resultOf { candidate.canonicalFile }
-            .onError { message, _ -> Logger.w(TAG, "canonicalFile 解析失败: $message") }
-            .getOrNull() ?: return null
-        val rootCanonical = root.canonicalPath
-        val canonicalPath = canonical.canonicalPath
-        val inside = canonicalPath == rootCanonical ||
-            canonicalPath.startsWith(rootCanonical + File.separator)
-        return if (inside) canonical else null
+        if (segments.isEmpty() && !allowRoot) return null
+        return workspaceIo("验证路径") {
+            val candidate = rootPath.resolve(segments.joinToString("/")).normalize()
+            if (!candidate.startsWith(rootPath) || (!allowRoot && candidate == rootPath)) return@workspaceIo null
+            val checked = if (allowLeafLink && candidate != rootPath) candidate.parent else candidate
+            if (checked.toFile().canonicalFile.toPath() != checked) return@workspaceIo null
+            var cursor = rootPath
+            for (segment in rootPath.relativize(checked)) {
+                cursor = cursor.resolve(segment)
+                if (Files.isSymbolicLink(cursor)) return@workspaceIo null
+            }
+            candidate.toFile()
+        }
     }
 
     private fun require(relative: String, allowRoot: Boolean = false): File =
@@ -218,19 +256,24 @@ class LocalWorkspaceFs internal constructor(
         localStages?.recover(root.toPath()) { operation.ensureActive() }
         val dir = require(relative, allowRoot = true)
         if (!dir.isDirectory) throw WorkspaceIoException("不是文件夹: $relative")
-        val rootCanonical = root.canonicalPath
         val dirPath = dir.canonicalFile.toPath()
-        (dir.listFiles()?.toList() ?: emptyList()).filterNot { localStages?.isActive(dirPath.resolve(it.name)) == true }.map { file ->
-            FsEntry(
-                name = file.name,
-                relativePath = file.canonicalPath
-                    .removePrefix(rootCanonical + File.separator)
-                    .replace(File.separatorChar, '/'),
-                isDirectory = file.isDirectory,
-                size = if (file.isFile) file.length() else 0L,
-                lastModified = file.lastModified(),
-            )
-        }.sortedWith(compareByDescending<FsEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
+        workspaceIo("列目录") {
+            verifyLocalDirectory(dirPath)
+            Files.newDirectoryStream(dirPath).use { entries ->
+                entries.mapNotNull { file ->
+                    if (localStages?.isActive(file) == true) return@mapNotNull null
+                    val attrs = localAttributes(file)
+                    FsEntry(
+                        name = file.fileName.toString(),
+                        relativePath = relativeOf(file),
+                        isDirectory = attrs.isDirectory,
+                        size = if (attrs.isRegularFile) attrs.size() else 0L,
+                        lastModified = attrs.lastModifiedTime().toMillis(),
+                        identity = identityOf(file, attrs),
+                    )
+                }
+            }.sortedWith(compareByDescending<FsEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
+        }
     }
 
     override suspend fun exists(relative: String): Boolean = withContext(Dispatchers.IO) {
@@ -262,6 +305,21 @@ class LocalWorkspaceFs internal constructor(
         runCatching { file.readBytes() }.getOrNull()
     }
 
+    override suspend fun readPreview(relative: String, maxBytes: Int, identity: WorkspaceEntryIdentity?): ByteArray =
+        withContext(Dispatchers.IO) {
+            val path = require(relative).toPath()
+            val operation = currentCoroutineContext()
+            workspaceIo("读取") {
+                val attrs = localAttributes(path)
+                requireIdentity(path, attrs, identity)
+                if (!attrs.isRegularFile) throw WorkspaceIoException("目标不是文件")
+                if (attrs.size() > maxBytes) throw WorkspacePreviewTooLarge(maxBytes)
+                Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { input ->
+                    readBoundedWorkspaceBytes(input, maxBytes) { operation.ensureActive() }
+                }
+            }
+        }
+
     override suspend fun contentUri(relative: String): android.net.Uri? = withContext(Dispatchers.IO) {
         val file = resolve(relative, allowRoot = false) ?: return@withContext null
         if (!file.isFile) return@withContext null
@@ -285,18 +343,14 @@ class LocalWorkspaceFs internal constructor(
         }.getOrNull()
     }
 
-    override suspend fun readTextRange(relative: String, offsetChars: Int, lengthChars: Int): String = withContext(Dispatchers.IO) {
+    override suspend fun readTextRange(relative: String, offsetChars: Int, lengthChars: Int): TextFilePage = withContext(Dispatchers.IO) {
         val file = require(relative)
         if (!file.isFile) throw WorkspaceIoException("不是文件: $relative")
+        val operation = currentCoroutineContext()
         workspaceIo("读取") {
-            io.zer0.muse.tools.ToolTextFilePager.readPage(
-                file = file,
-                path = relative,
-                charset = Charsets.UTF_8,
-                requestedOffset = offsetChars,
-                requestedLength = lengthChars,
-                continuationTool = "workspace_read",
-            )
+            file.bufferedReader(Charsets.UTF_8).use { reader ->
+                ToolTextFilePager.readTextPage(reader, offsetChars, lengthChars, operation::ensureActive)
+            }
         }
     }
 
@@ -311,8 +365,40 @@ class LocalWorkspaceFs internal constructor(
     override suspend fun writeStream(relative: String, source: InputStream, maxBytes: Long, replaceExisting: Boolean): Long =
         withContext(Dispatchers.IO) {
             val operation = currentCoroutineContext()
-            writeStaged(require(relative), source, maxBytes, replaceExisting) { operation.ensureActive() }
+            writeStaged(require(relative), source, maxBytes, replaceExisting, operation::ensureActive)
         }
+
+    internal fun readConfirmedText(relative: String, limit: Int, checkActive: () -> Unit): WorkspaceTextRead? {
+        val path = require(relative).toPath()
+        val before = try {
+            localAttributes(path)
+        } catch (_: java.nio.file.NoSuchFileException) {
+            return null // 新文件也需要保存一份「不存在」的基线。
+        }
+        if (!before.isRegularFile) throw WorkspaceIoException("目标不是文件")
+        val bytes = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use {
+            readBoundedWorkspaceBytes(it, limit, checkActive)
+        }
+        val after = localAttributes(path)
+        val version = textVersion(before)
+        if (version != textVersion(after) || bytes.size.toLong() != after.size()) {
+            throw WorkspaceIoException("文件已变化")
+        }
+        return WorkspaceTextRead(version, bytes)
+    }
+
+    private fun textVersion(attrs: BasicFileAttributes): String =
+        listOf(attrs.fileKey(), attrs.creationTime(), attrs.lastModifiedTime(), attrs.size()).joinToString("\n")
+
+    internal fun writeConfirmedText(
+        relative: String,
+        bytes: ByteArray,
+        replaceExisting: Boolean,
+        checkActive: () -> Unit,
+        beforePublish: () -> Unit,
+    ): Long = bytes.inputStream().use {
+        writeStaged(require(relative), it, bytes.size.toLong(), replaceExisting, checkActive, beforePublish)
+    }
 
     private fun writeStaged(
         file: File,
@@ -320,44 +406,97 @@ class LocalWorkspaceFs internal constructor(
         maxBytes: Long,
         replaceExisting: Boolean,
         checkActive: () -> Unit,
-    ): Long = workspaceIo("写入") {
-        val parent = file.parentFile ?: throw WorkspaceIoException("目标缺少上级目录")
-        if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
-            throw WorkspaceIoException("无法创建目标目录")
+        beforePublish: (() -> Unit)? = null,
+    ): Long =
+        workspaceIo("写入") {
+            val parent = file.parentFile ?: throw WorkspaceIoException("目标缺少上级目录")
+            if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
+                throw WorkspaceIoException("无法创建目标目录")
+            }
+            localStages?.recover(root.toPath(), checkActive)
+            val registered = localStages?.begin(root.toPath(), parent.canonicalFile.toPath(), LocalWorkspaceStages.ContentType.FILE)
+            val stage = registered?.content ?: File.createTempFile(".muse-write-", ".tmp", parent).toPath()
+            val type = LocalWorkspaceStages.ContentType.FILE
+            val proof = if (registered == null) LocalWorkspaceStages.ContentProof.capture(stage, type)
+                else requireNotNull(registered.proof)
+            fun verifyStage() {
+                requireCopyParent(stage.parent)
+                if (localStages != null && registered != null) localStages.requireOwnedContent(registered)
+                else if (!proof.matches(stage, type)) throw WorkspaceIoException("暂存内容已变化，已停止写入")
+            }
+            try {
+                val bytes = FileChannel.open(stage, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { fileOutput ->
+                    verifyStage()
+                    val written = copyWorkspaceStream(source, Channels.newOutputStream(fileOutput), maxBytes, checkActive)
+                    fileOutput.force(true)
+                    written
+                }
+                checkActive()
+                beforePublish?.invoke()
+                verifyStage()
+                if (replaceExisting) {
+                    Files.move(stage, file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                } else {
+                    // 链接的创建由文件系统拒绝已占用的目标名，即便外部程序恰在核对后创建了同名文件。
+                    try {
+                        Files.createLink(file.toPath(), stage)
+                    } catch (error: java.nio.file.FileAlreadyExistsException) {
+                        throw WorkspaceSaveRefused("目标已存在，请换个名称")
+                    } catch (error: UnsupportedOperationException) {
+                        throw WorkspaceSaveRefused("此目录暂不支持安全新建")
+                    }
+                }
+                if (replaceExisting) {
+                    // 发布已经完成，清理失败时不能让上层误判为可以重试覆盖。
+                    runCatching { proof.removeWitness(stage, file.toPath()) }
+                        .onFailure { Logger.w(TAG, "暂存链接待核实：${it.javaClass.simpleName}") }
+                }
+                bytes
+            } finally {
+                if (localStages != null && registered != null) {
+                    localStages.complete(registered)
+                } else {
+                    runCatching {
+                        if (!Files.notExists(stage, LinkOption.NOFOLLOW_LINKS)) {
+                            verifyStage()
+                            proof.removeFile(stage)
+                        }
+                    }
+                        .onFailure { Logger.w(TAG, "无法清理未完成的工作区文件：${it.javaClass.simpleName}") }
+                }
+            }
         }
-        localStages?.recover(root.toPath(), checkActive)
-        val registered = localStages?.begin(root.toPath(), parent.canonicalFile.toPath(), LocalWorkspaceStages.ContentType.FILE)
-        val stage = registered?.content ?: File.createTempFile(".muse-write-", ".tmp", parent).toPath()
-        try {
-            if (registered != null) Files.createFile(stage)
-            val bytes = FileChannel.open(stage, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { fileOutput ->
-                val written = copyWorkspaceStream(source, Channels.newOutputStream(fileOutput), maxBytes, checkActive)
-                fileOutput.force(true)
-                written
-            }
-            checkActive()
-            if (replaceExisting) {
-                Files.move(stage, file.toPath(), StandardCopyOption.ATOMIC_MOVE)
-            } else {
-                Files.move(stage, file.toPath())
-            }
-            bytes
-        } finally {
-            if (localStages != null && registered != null) {
-                localStages.complete(registered)
-            } else {
-                runCatching { Files.deleteIfExists(stage) }
-                    .onFailure { Logger.w(TAG, "无法清理未完成的工作区文件：${it.javaClass.simpleName}") }
-            }
-        }
-    }
 
-    override suspend fun delete(relative: String): Unit = withContext(Dispatchers.IO) {
-        val file = require(relative, allowRoot = false)
-        if (!file.exists()) throw WorkspaceIoException("路径不存在: $relative")
+    override suspend fun delete(relative: String, identity: WorkspaceEntryIdentity?): Unit = withContext(Dispatchers.IO) {
+        val path = resolve(relative, allowRoot = false, allowLeafLink = true)?.toPath()
+            ?: throw WorkspaceIoException("非法路径或越界访问: $relative")
         workspaceIo("删除") {
-            val ok = if (file.isDirectory) file.deleteRecursively() else file.delete()
-            if (!ok) throw WorkspaceIoException("删除失败（可能存在子项或权限不足）")
+            requireIdentity(path, localAttributes(path), identity)
+            Files.walkFileTree(
+                path,
+                object : SimpleFileVisitor<Path>() {
+                    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        verifyLocalDirectory(dir)
+                        if (dir == path) requireIdentity(dir, localAttributes(dir), identity)
+                        return FileVisitResult.CONTINUE
+                    }
+
+                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        val current = localAttributes(file)
+                        if (file == path) requireIdentity(file, current, identity)
+                        Files.delete(file)
+                        return FileVisitResult.CONTINUE
+                    }
+
+                    override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                        if (exc != null) throw exc
+                        verifyLocalDirectory(dir)
+                        Files.delete(dir)
+                        return FileVisitResult.CONTINUE
+                    }
+                },
+            )
+            Unit
         }
     }
 
@@ -402,7 +541,7 @@ class LocalWorkspaceFs internal constructor(
                 copyLocalWorkspaceDirectory(src.toPath(), dst.toPath(), localStages, root.toPath()) { operation.ensureActive() }
             } else {
                 src.inputStream().use { input ->
-                    writeStaged(dst, input, Long.MAX_VALUE, replaceExisting = false) { operation.ensureActive() }
+                    writeStaged(dst, input, Long.MAX_VALUE, replaceExisting = false, checkActive = operation::ensureActive)
                 }
             }
             Unit
@@ -410,28 +549,63 @@ class LocalWorkspaceFs internal constructor(
     }
 
     override suspend fun walkFiles(relative: String, limit: Int): List<String> = withContext(Dispatchers.IO) {
-        val base = require(relative, allowRoot = true)
+        val base = require(relative, allowRoot = true).toPath()
+        if (limit <= 0 || !Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS)) return@withContext emptyList()
         val out = mutableListOf<String>()
-        val rootCanonical = root.canonicalPath
-        fun visit(dir: File) {
-            val children = dir.listFiles() ?: return
-            for (child in children) {
-                if (out.size >= limit) return
-                if (child.isDirectory) {
-                    if (!child.name.startsWith(".")) visit(child)
-                } else {
-                    out.add(
-                        child.canonicalPath
-                            .removePrefix(rootCanonical + File.separator)
-                            .replace(File.separatorChar, '/'),
-                    )
-                }
-            }
+        val operation = currentCoroutineContext()
+        workspaceIo("遍历") {
+            Files.walkFileTree(
+                base,
+                object : SimpleFileVisitor<Path>() {
+                    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        operation.ensureActive()
+                        verifyLocalDirectory(dir)
+                        if (dir != base && dir.fileName.toString().startsWith(".")) return FileVisitResult.SKIP_SUBTREE
+                        return FileVisitResult.CONTINUE
+                    }
+
+                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        operation.ensureActive()
+                        if (localAttributes(file).isRegularFile) out.add(relativeOf(file))
+                        return if (out.size >= limit) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
+                    }
+                },
+            )
         }
-        visit(base)
         out
     }
 
+    private fun relativeOf(path: Path): String = rootPath.relativize(path).joinToString("/") { it.toString() }
+
+    private fun verifyLocalDirectory(path: Path) {
+        if (!path.startsWith(rootPath) || path.toRealPath() != path) {
+            throw WorkspaceIoException("目录已变化或超出工作区")
+        }
+    }
+
+    private fun localAttributes(path: Path): BasicFileAttributes {
+        verifyLocalDirectory(path.parent)
+        val attrs = Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        if (!attrs.isSymbolicLink && path.toRealPath() != path) throw WorkspaceIoException("文件已变化或超出工作区")
+        return attrs
+    }
+
+    private fun identityOf(path: Path, attrs: BasicFileAttributes): WorkspaceEntryIdentity.Local {
+        val key = attrs.fileKey()?.toString()
+        return WorkspaceEntryIdentity.Local(
+            canonicalPath = path.toString(),
+            fileKey = key,
+            createdAt = attrs.creationTime(),
+            unkeyedSize = if (key == null) attrs.size() else null,
+            unkeyedModifiedAt = if (key == null) attrs.lastModifiedTime() else null,
+        )
+    }
+
+    private fun requireIdentity(path: Path, attrs: BasicFileAttributes, identity: WorkspaceEntryIdentity?) {
+        if (identity != null && identityOf(path, attrs) != identity) {
+            throw WorkspaceIoException("目标已变化，请刷新目录后重新选择")
+        }
+    }
     companion object {
         private const val TAG = "LocalWorkspaceFs"
     }

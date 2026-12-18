@@ -370,12 +370,12 @@ class ShizukuAuthorizer(
                 if (suiAvailable) "Sui 已安装,但 Shizuku 服务未运行" else "Shizuku 服务未运行",
             )
         }
-        if (!checkPermission()) return ShizukuStatus(ShizukuState.NOT_AUTHORIZED, "尚未授权 Muse")
+        if (!checkPermission()) return ShizukuStatus(ShizukuState.NOT_AUTHORIZED, "尚未授权沐聆")
         if (remotePathReady()) {
             return ShizukuStatus(ShizukuState.READY, "Shizuku Shell 已就绪(直连进程)")
         }
         if (!ensureServiceBound()) {
-            return ShizukuStatus(ShizukuState.USER_SERVICE_UNAVAILABLE, "Muse Shell 服务暂不可用")
+            return ShizukuStatus(ShizukuState.USER_SERVICE_UNAVAILABLE, "沐聆 Shell 服务暂不可用")
         }
         return ShizukuStatus(ShizukuState.READY, "Shizuku Shell 已就绪(UserService)")
     }

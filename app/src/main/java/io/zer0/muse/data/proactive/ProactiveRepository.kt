@@ -1,4 +1,7 @@
 package io.zer0.muse.data.proactive
+import androidx.room.withTransaction
+import io.zer0.muse.data.DailyBriefingRecord
+import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.ui.theme.MuseDateFormats
 
 /**
@@ -11,6 +14,7 @@ import io.zer0.muse.ui.theme.MuseDateFormats
 class ProactiveThoughtRepository(
     private val readDao: PendingThoughtDao,
     private val writeDao: PendingThoughtWriteDao,
+    private val database: MuseDb? = null,
 ) {
 
     companion object {
@@ -30,7 +34,9 @@ class ProactiveThoughtRepository(
      * @return true = 真的记下了；false = 已存在同源 OPEN 项，跳过
      */
     suspend fun note(thought: PendingThoughtEntity): Boolean {
+        if (io.zer0.muse.data.milestone.CompanionshipMilestones.isRetired(thought)) return false
         val ref = thought.sourceRef
+        if (FollowUpEvidence.isPresent(ref)) return readDao.insertIfAbsent(thought) != -1L
         if (!ref.isNullOrBlank() && readDao.countOpenBySourceRef(ref) > 0) return false
         readDao.upsert(thought)
         return true
@@ -56,16 +62,44 @@ class ProactiveThoughtRepository(
         writeDao.updateStatus(id, ThoughtStatus.DROPPED.name)
     }
 
-    suspend fun getOpen(assistantId: String): List<PendingThoughtEntity> = readDao.getOpen(assistantId)
+    suspend fun edit(id: String, seed: String, kind: ThoughtKind, triggerAt: Long?, now: Long): Boolean {
+        if (seed.isBlank()) return false
+        val db = database ?: return false
+        return db.withTransaction {
+            val current = readDao.getById(id) ?: return@withTransaction false
+            val expiresAt = current.expiresAt
+            if (current.statusEnum() != ThoughtStatus.OPEN || (
+                    expiresAt != null &&
+                        (expiresAt <= now || triggerAt?.let { it >= expiresAt } == true)
+                    )
+            ) {
+                return@withTransaction false
+            }
+            val replacement = current.copy(
+                id = DailyBriefingRecord.stableUuid("thought-edit:$id:$seed:${kind.name}:$triggerAt"),
+                seed = seed,
+                kind = kind.name,
+                triggerAt = triggerAt,
+            )
+            if (replacement.copy(id = id) == current) return@withTransaction true
+            if (readDao.insertIfAbsent(replacement) == -1L) return@withTransaction false
+            writeDao.updateStatus(id, ThoughtStatus.DROPPED.name)
+            true
+        }
+    }
 
-    suspend fun getAllOpen(): List<PendingThoughtEntity> = readDao.getAllOpen()
+    suspend fun getOpen(assistantId: String): List<PendingThoughtEntity> =
+        readDao.getOpen(assistantId).filterNot(io.zer0.muse.data.milestone.CompanionshipMilestones::isRetired)
+
+    suspend fun getAllOpen(): List<PendingThoughtEntity> =
+        readDao.getAllOpen().filterNot(io.zer0.muse.data.milestone.CompanionshipMilestones::isRetired)
 
     suspend fun getById(id: String): PendingThoughtEntity? = readDao.getById(id)
 
     suspend fun getRecent(limit: Int = 30): List<PendingThoughtEntity> = readDao.getRecent(limit)
 
     suspend fun getRecentByAssistant(assistantId: String, limit: Int = 60): List<PendingThoughtEntity> =
-        readDao.getRecentByAssistant(assistantId, limit)
+        readDao.getRecentByAssistant(assistantId, limit).filterNot(io.zer0.muse.data.milestone.CompanionshipMilestones::isRetired)
 
     suspend fun countOpen(assistantId: String): Int = readDao.countOpen(assistantId)
 
@@ -248,6 +282,7 @@ class ProactiveOutcomeRepository(
         notificationTitle: String = "",
         notificationPreview: String = "",
         notificationId: Int = io.zer0.muse.notification.MuseNotificationIdPolicy.notificationIdForOutcome(outcomeId),
+        notifications: Boolean = true,
     ): ProactiveOutcomeInsertResult {
         val inserted = dao.insertIfAbsent(
             ProactiveOutcomeEntity(
@@ -262,7 +297,7 @@ class ProactiveOutcomeRepository(
                 state = OutcomeState.PENDING.name,
                 // 存下来才能在下一轮反查出「上次说了什么」，用于防重复。
                 messageId = messageId,
-                notificationState = if (notificationTitle.isNotBlank() || notificationPreview.isNotBlank()) {
+                notificationState = if (notifications && (notificationTitle.isNotBlank() || notificationPreview.isNotBlank())) {
                     ProactiveNotificationState.PENDING
                 } else {
                     ProactiveNotificationState.NONE

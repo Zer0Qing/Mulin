@@ -1,5 +1,8 @@
 package io.zer0.muse.tools
 
+import io.zer0.muse.automation.core.SCREEN_AUTOMATION_OFF
+import io.zer0.muse.automation.core.isScreenAutomationTool
+
 /**
  * 工具执行前的通道预检。
  *
@@ -42,19 +45,6 @@ object ToolChannelPreflight {
         data class Blocked(val missing: Set<ToolRequirements.Channel>, val message: String) : Result
     }
 
-    /** 受「允许屏幕自动化」总闸管辖的工具（含全部屏幕操作、Shell 注入及历史兼容名）。 */
-    private val AUTOMATION_TOOLS: Set<String> = setOf(
-        "screen_read", "screen_current_app", "screen_back", "screen_home", "screen_tap",
-        "screen_tap_text", "screen_swipe", "screen_pinch", "screen_swipe_path", "screen_input",
-        "screen_open_notifications", "screen_wait",
-        // screen_permission_status / screen_open_settings 故意不在此列：它们是修复手段
-        "ui_agent", "automation_workflow",
-        "virtual_screen", "virtual_screen_input",
-        "device_shell", "input_inject", "am_start",
-        "ui_get_page_info", "ui_click", "ui_long_press", "ui_swipe", "ui_set_text",
-        "ui_screenshot", "ui_back", "ui_home", "ui_global_action", "ui_get_current_app",
-    )
-
     /**
      * 预检。
      *
@@ -88,12 +78,8 @@ object ToolChannelPreflight {
     ): Result {
         // 总闸优先：闸关时**连审批都不该弹** —— 用户点了「允许」，工具再拒绝执行，
         // 等于白打扰一次（原来预检在审批之后，正是这个毛病）。
-        if (!automationEnabled && toolName in AUTOMATION_TOOLS) {
-            return Result.Blocked(
-                emptySet(),
-                "自动化总闸已关闭（设置 → 自动化 → 允许屏幕自动化）。" +
-                    "在用户重新打开之前，screen_* / ui_agent / automation_workflow 都不会执行。",
-            )
+        if (!automationEnabled && isScreenAutomationTool(toolName)) {
+            return Result.Blocked(emptySet(), SCREEN_AUTOMATION_OFF)
         }
         val req = ToolRequirements.of(toolName)
         val missing = if (availableChannels == null || req.isUnconditional) {
@@ -149,7 +135,7 @@ object ToolChannelPreflight {
      */
     private fun buildMessage(toolName: String, missing: Set<ToolRequirements.Channel>): String {
         val labels = missing.joinToString("、") { it.openHint() }
-        val alternatives = missing.flatMap { it.alternatives() }.distinct()
+        val alternatives = if (toolName == "screen_pinch") emptyList() else missing.flatMap { it.alternatives() }.distinct()
         return buildString {
             append("[通道未就绪] 工具 $toolName 依赖的设备通道当前不可用：$labels。")
             append("本次未执行，重试不会让它变可用。")
@@ -162,9 +148,10 @@ object ToolChannelPreflight {
 
     /** 通道 → 面向用户的名称 + 开通路径。 */
     private fun ToolRequirements.Channel.openHint(): String = when (this) {
-        ToolRequirements.Channel.ACCESSIBILITY -> "无障碍服务（设置 → 辅助功能 → 已下载的服务 → Muse）"
+        ToolRequirements.Channel.ACCESSIBILITY -> "无障碍服务（设置 → 辅助功能 → 已下载的服务 → 沐聆）"
         ToolRequirements.Channel.SHELL -> "Shizuku / ADB 授权（设置 → 高级 → Shizuku）"
         ToolRequirements.Channel.ROOT -> "Root 权限"
+        ToolRequirements.Channel.TERMUX -> "Termux 外部命令权限"
         ToolRequirements.Channel.USAGE_STATS -> "使用情况访问（设置 → 应用 → 特殊权限）"
         ToolRequirements.Channel.NOTIFICATION_LISTENER -> "通知使用权（设置 → 通知 → 通知使用权）"
         ToolRequirements.Channel.CONTACTS -> "联系人权限"
@@ -173,7 +160,7 @@ object ToolChannelPreflight {
         ToolRequirements.Channel.CALENDAR -> "日历读取权限"
         ToolRequirements.Channel.CALENDAR_WRITE -> "日历写入权限"
         ToolRequirements.Channel.LOCATION -> "定位权限"
-        ToolRequirements.Channel.WRITE_SYSTEM_SETTINGS -> "修改系统设置（设置 → 应用 → 特殊应用权限 → Muse）"
+        ToolRequirements.Channel.WRITE_SYSTEM_SETTINGS -> "修改系统设置（设置 → 应用 → 特殊应用权限 → 沐聆）"
         ToolRequirements.Channel.RUNTIME -> "运行时权限"
     }
 

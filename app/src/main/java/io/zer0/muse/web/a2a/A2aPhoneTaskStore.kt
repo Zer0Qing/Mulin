@@ -49,7 +49,10 @@ internal class A2aPhoneTaskStore(
         submit(owner, signingScope, messageId, PhoneTaskAction.OpenApp(packageName))
 
     suspend fun submit(
-        owner: String, signingScope: String, messageId: String, action: PhoneTaskAction,
+        owner: String,
+        signingScope: String,
+        messageId: String,
+        action: PhoneTaskAction,
         workflowRuns: A2aWorkflowRunService? = null,
     ): A2aTask {
         val taskId = PHONE_TASK_ID_PREFIX + a2aIdentityDigest("$owner\u0000$messageId")
@@ -65,9 +68,9 @@ internal class A2aPhoneTaskStore(
         val inputHash = routine?.let { a2aIdentityDigest(it.input) }
         val updated = store.edit { preferences ->
             val connection = activeConnection(preferences, owner, signingScope)
-                ?: throw A2aRpcFailure(A2aErrors.UNSUPPORTED_OPERATION, "allow phone tasks for this connection in Muse")
+                ?: throw A2aRpcFailure(A2aErrors.UNSUPPORTED_OPERATION, "allow phone tasks for this connection in Mulin")
             val grant = connection.grantFor(access)
-                ?: throw A2aRpcFailure(A2aErrors.UNSUPPORTED_OPERATION, "allow this request type for the connection in Muse")
+                ?: throw A2aRpcFailure(A2aErrors.UNSUPPORTED_OPERATION, "allow this request type for the connection in Mulin")
             val existing = preferences[preferenceKey]?.let(::decode)
             if (existing != null) {
                 if (existing.packageName != packageName || existing.shareRequest != shareRequest ||
@@ -84,16 +87,22 @@ internal class A2aPhoneTaskStore(
                 throw A2aRpcFailure(A2aErrors.UNSUPPORTED_OPERATION, "phone task request limit reached for this connection")
             }
             val routineRequest = routine?.let {
-                val protectedInput = if (it.input.isEmpty()) "" else resultCipher.encrypt(it.input).also { encrypted ->
-                    check(encrypted.isNotBlank() && encrypted != it.input) { "Could not encrypt workflow input" }
+                val protectedInput = if (it.input.isEmpty()) {
+                    ""
+                } else {
+                    resultCipher.encrypt(it.input).also { encrypted ->
+                        check(encrypted.isNotBlank() && encrypted != it.input) { "Could not encrypt workflow input" }
+                    }
                 }
                 PhoneRoutineRequest(it.routineId, checkNotNull(inputHash), protectedInput)
             }
-            preferences[preferenceKey] = encode(A2aPhoneTask(
-                taskId, owner, grant, packageName, time, minOf(time + APPROVAL_TTL_MS, connection.expiresAt),
-                shareRequest = shareRequest,
-                routineRequest = routineRequest,
-            ))
+            preferences[preferenceKey] = encode(
+                A2aPhoneTask(
+                    taskId, owner, grant, packageName, time, minOf(time + APPROVAL_TTL_MS, connection.expiresAt),
+                    shareRequest = shareRequest,
+                    routineRequest = routineRequest,
+                ),
+            )
         }
         val task = checkNotNull(updated[preferenceKey]?.let(::decode))
         val connection = activeConnection(updated, owner, signingScope)
@@ -102,7 +111,10 @@ internal class A2aPhoneTaskStore(
     }
 
     suspend fun get(
-        owner: String, signingScope: String, taskId: String, includeSharedResult: Boolean = false,
+        owner: String,
+        signingScope: String,
+        taskId: String,
+        includeSharedResult: Boolean = false,
         workflowRuns: A2aWorkflowRunService? = null,
         includeWorkflowRunId: Boolean = false,
     ): A2aTask? {
@@ -121,7 +133,9 @@ internal class A2aPhoneTaskStore(
         val live = activeConnection(updated, owner, signingScope) ?: return null
         if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation ||
             live.grantFor(task.access) != task.grant || latest != record
-        ) return latest.toTask()
+        ) {
+            return latest.toTask()
+        }
         return if (shared != null) latest.toTask(shared) else latest.copy(protectedResult = "", resultFileId = "").toTask()
     }
 
@@ -140,8 +154,9 @@ internal class A2aPhoneTaskStore(
         }
         val cursor = query.cursor
         val window = matches.sortedWith(compareByDescending<A2aTaskPageEntry> { it.cursor.updatedAt }.thenByDescending { it.cursor.taskId })
-            .filter { cursor == null || it.cursor.updatedAt < cursor.updatedAt ||
-                (it.cursor.updatedAt == cursor.updatedAt && it.cursor.taskId < cursor.taskId)
+            .filter {
+                cursor == null || it.cursor.updatedAt < cursor.updatedAt ||
+                    (it.cursor.updatedAt == cursor.updatedAt && it.cursor.taskId < cursor.taskId)
             }
             .take(query.limit + 1)
         val page = window.take(query.limit)
@@ -150,7 +165,11 @@ internal class A2aPhoneTaskStore(
     }
 
     suspend fun settlePending(
-        owner: String, signingScope: String, taskId: String, state: PhoneTaskState, expected: A2aPhoneTask? = null,
+        owner: String,
+        signingScope: String,
+        taskId: String,
+        state: PhoneTaskState,
+        expected: A2aPhoneTask? = null,
     ): A2aPhoneTask? {
         require(state in setOf(PhoneTaskState.DENIED, PhoneTaskState.CANCELED, PhoneTaskState.LAUNCHING, PhoneTaskState.WORKFLOW_STARTING))
         var result: A2aPhoneTask? = null
@@ -189,9 +208,7 @@ internal class A2aPhoneTaskStore(
         }
     }
 
-    suspend fun cancel(
-        owner: String, signingScope: String, taskId: String, workflowRuns: A2aWorkflowRunService?,
-    ): A2aTask? {
+    suspend fun cancel(owner: String, signingScope: String, taskId: String, workflowRuns: A2aWorkflowRunService?): A2aTask? {
         val pending = settlePending(owner, signingScope, taskId, PhoneTaskState.CANCELED)
         if (pending != null) return pending.toTask()
         val preferences = store.data.first()
@@ -241,12 +258,7 @@ internal class A2aPhoneTaskStore(
         return current == task && visible(current, now(), connection).state == PhoneTaskState.PENDING
     }
 
-    suspend fun shareResult(
-        task: A2aPhoneTask,
-        signingScope: String,
-        result: SharedWorkflowResult,
-        canCommit: () -> Boolean,
-    ): Boolean {
+    suspend fun shareResult(task: A2aPhoneTask, signingScope: String, result: SharedWorkflowResult, canCommit: () -> Boolean): Boolean {
         val requested = task.shareRequest ?: return false
         if (requested.fileName != null && result.name != requested.fileName) return false
         if (result.file != null && requested.fileName == null) return false
@@ -270,7 +282,11 @@ internal class A2aPhoneTaskStore(
     }
 
     private suspend fun commitSharedResult(
-        task: A2aPhoneTask, signingScope: String, protected: String, fileId: String, canCommit: () -> Boolean,
+        task: A2aPhoneTask,
+        signingScope: String,
+        protected: String,
+        fileId: String,
+        canCommit: () -> Boolean,
     ): Boolean {
         var saved = false
         store.edit { preferences ->
@@ -280,9 +296,11 @@ internal class A2aPhoneTaskStore(
             val current = preferences[preferenceKey]?.let(::decode) ?: return@edit
             val time = now()
             if (current != task || visible(current, time, connection).state != PhoneTaskState.PENDING) return@edit
-            preferences[preferenceKey] = encode(current.copy(
-                state = PhoneTaskState.RESULT_SHARED, updatedAt = time, protectedResult = protected, resultFileId = fileId,
-            ))
+            preferences[preferenceKey] = encode(
+                current.copy(
+                    state = PhoneTaskState.RESULT_SHARED, updatedAt = time, protectedResult = protected, resultFileId = fileId,
+                ),
+            )
             saved = true
         }
         return saved

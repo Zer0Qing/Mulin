@@ -81,9 +81,18 @@ object ToolAutoReviewer {
         args: Map<String, Any?> = emptyMap(),
         risk: ToolRiskLevel? = null,
         workspaceRoot: String? = null,
-    ): ToolApprovalState = if (review(toolName, args, risk, workspaceRoot).allowed) {
-        ToolApprovalState.Auto
-    } else {
+    ): ToolApprovalState = resolveState {
+        review(toolName, args, risk, workspaceRoot)
+    }
+
+    /** 复核调用与结果映射分开，便于验证「复核异常/超时不给自动允许」这一契约。 */
+    internal fun resolveState(reviewCall: () -> Decision): ToolApprovalState = try {
+        if (reviewCall().allowed) ToolApprovalState.Auto else ToolApprovalState.Pending
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (@Suppress("TooGenericExceptionCaught") error: Exception) {
+        // 复核本身出错或超时一律不给自动允许：宁可变回人工审批。
+        Logger.w(TAG, "自动复核异常，交回用户审批", error)
         ToolApprovalState.Pending
     }
 

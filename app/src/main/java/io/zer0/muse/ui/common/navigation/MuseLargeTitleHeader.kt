@@ -97,7 +97,9 @@ fun MuseCompactTitleHeader(
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     horizontalPadding: Dp = MusePaddings.pageMargin,
+    titleMaxLines: Int = 1,
     actions: (@Composable RowScope.() -> Unit)? = null,
+    titleModifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier
@@ -118,9 +120,9 @@ fun MuseCompactTitleHeader(
             text = title,
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 1,
+            maxLines = titleMaxLines,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).then(titleModifier),
         )
         if (actions != null) {
             Spacer(Modifier.width(MuseSpacing.sm))

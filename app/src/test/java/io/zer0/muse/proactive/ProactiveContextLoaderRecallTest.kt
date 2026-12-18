@@ -83,11 +83,28 @@ class ProactiveContextLoaderRecallTest {
         )
         store.rebuildFtsIndex()
 
-        loader().deriveThoughts("default", now)
+        val loader = loader()
+        val scope = io.zer0.memory.runtime.MemoryScopeKey("default", "main", "default")
+        val ticket = checkNotNull(io.zer0.memory.runtime.ConversationMemoryAuthorization.capture("default", "test-session"))
+        val assistant = io.zer0.muse.data.assistant.AssistantEntity(id = "default", name = "Test", useGlobalMemory = true)
+        val selection = ProactiveContextLoader.MemorySelection(
+            assistant,
+            "test-session",
+            "default",
+            ticket,
+            mapOf(scope to store.scopedMutationVersion(scope.scope, scope.spaceId)),
+            authorizedSince = 0L,
+        )
+        loader.deriveThoughts("default", now, selection)
 
         val recorded = slot<PendingThoughtEntity>()
         coVerify(exactly = 1) { thoughts.note(capture(recorded)) }
-        assertEquals("只应为仍在召回中的记忆记账", "fact_$kept", recorded.captured.sourceRef)
-        assertTrue("推导内容不应包含已出场的记忆", !recorded.captured.seed.contains("头疼"))
+        assertTrue(recorded.captured.sourceRef.orEmpty().startsWith("fact2:"))
+        assertEquals("最近总是失眠", recorded.captured.seed)
+        assertTrue(loader.canUseThought(recorded.captured, selection))
+        assertTrue(store.correctFact(kept, scope, "最近总是失眠", "最近睡得很好"))
+        assertTrue(!loader.canUseThought(recorded.captured, selection))
+        val freshSelection = selection.copy(revisions = mapOf(scope to store.scopedMutationVersion(scope.scope, scope.spaceId)))
+        assertTrue(!loader.canUseThought(recorded.captured, freshSelection))
     }
 }

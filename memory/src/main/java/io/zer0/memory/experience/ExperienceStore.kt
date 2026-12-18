@@ -192,8 +192,7 @@ class ExperienceStore(
         return value
     }
 
-    private fun categoryFile(assistantId: String, category: String): File =
-        File(File(storageDir, assistantId), "$category.json")
+    private fun categoryFile(assistantId: String, category: String): File = File(File(storageDir, assistantId), "$category.json")
 
     private fun assistantFiles(assistantId: String): List<File> =
         File(storageDir, assistantId).listFiles().orEmpty().filter { it.isFile && it.extension == "json" }.toList()

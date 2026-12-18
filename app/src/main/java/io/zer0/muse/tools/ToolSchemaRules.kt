@@ -3,6 +3,7 @@ package io.zer0.muse.tools
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.skill.SkillEntity
+import io.zer0.muse.mcp.McpToolName
 import kotlinx.serialization.json.Json
 
 /**
@@ -15,6 +16,7 @@ import kotlinx.serialization.json.Json
  * 模型据此形成错误的能力认知。规则只在这里写一次，三处都调它。
  */
 object ToolSchemaRules {
+    internal const val UNRESOLVED_SKILL_PREFIX = "unresolved:"
 
     /** 筛选条件：来自当前助手的工具/技能/MCP 绑定与用户的工具审批策略。 */
     data class Criteria(
@@ -22,6 +24,15 @@ object ToolSchemaRules {
         val mcpServerIds: Set<String> = emptySet(),
         val configuredSkillIds: Set<String> = emptySet(),
         val deniedToolNames: Set<String> = emptySet(),
+        val allowsAppUiVisibility: Boolean = false,
+        val assistantId: String? = null,
+        val assistantCreatedAt: Long? = null,
+        /**
+         * 会话级技能收窄结果：null/空集 = 继承助手绑定；非空 = 与 [configuredSkillIds] 求交后的允许集合。
+         */
+        val sessionSkillIds: Set<String>? = null,
+        /** 会话覆盖损坏或交集为空时显式禁用全部技能（不依赖占位 id）。 */
+        val skillsDisabledBySession: Boolean = false,
     )
 
     /**
@@ -34,12 +45,15 @@ object ToolSchemaRules {
      * - 未绑定任何 MCP 服务时，`mcp_<server>__<tool>` 一律不下发。
      */
     fun localSelected(name: String, criteria: Criteria): Boolean {
-        if (name in criteria.deniedToolNames) return false
+        if (name == "list_stickers" || name == "send_sticker") return false
+        if (name == "assistant_manage_delete") return false
+        if (ToolConfigStore.UNREADABLE in criteria.deniedToolNames || name in criteria.deniedToolNames) return false
+        if (name == AppUiVisibilityTool.NAME) return criteria.allowsAppUiVisibility
         val selectedByTool =
             criteria.configuredToolIds.isEmpty() || name in criteria.configuredToolIds ||
                 name == FindToolsTool.TOOL_NAME
         val isMcpTool = name.startsWith("mcp_") && name.contains("__")
-        val selectedByMcp = !isMcpTool || criteria.mcpServerIds.any { name.startsWith("mcp_${it}__") }
+        val selectedByMcp = !isMcpTool || criteria.mcpServerIds.any { McpToolName.belongsTo(name, it) }
         return selectedByTool && selectedByMcp
     }
 
@@ -52,8 +66,44 @@ object ToolSchemaRules {
      * 否则可用技能版以任意 agent 身份向任意群聊发言，绕过身份绑定防护。
      */
     fun skillSelected(id: String, localToolNames: Set<String>, criteria: Criteria): Boolean {
-        if (id in localToolNames || id.startsWith("channel_")) return false
-        return criteria.configuredSkillIds.isEmpty() || id in criteria.configuredSkillIds
+        if (ToolConfigStore.UNREADABLE in criteria.deniedToolNames) return false
+        if (id.startsWith(UNRESOLVED_SKILL_PREFIX) || id in localToolNames || id.startsWith("channel_") || id in criteria.deniedToolNames) return false
+        if (id == "list_stickers" || id == "send_sticker") return false
+        return sessionSkillSelected(id, criteria) &&
+            (criteria.configuredSkillIds.isEmpty() || id in criteria.configuredSkillIds)
+    }
+
+    /** 会话级技能收窄：未登记/继承时不限制；显式禁用或不在交集内一律不可选。 */
+    fun sessionSkillSelected(id: String, criteria: Criteria): Boolean {
+        if (criteria.skillsDisabledBySession) return false
+        val session = criteria.sessionSkillIds
+        return session.isNullOrEmpty() || id in session
+    }
+
+    /**
+     * 应用会话级技能覆盖：只收窄、不扩大。
+     *
+     * - null/空白或合法 `[]`：继承助手筛选；
+     * - 非空数组：与助手已选技能取交集（助手未限制时直接使用会话集合）；
+     * - 损坏 JSON 或交集为空：显式禁用全部技能，不使用占位 id。
+     */
+    fun applySessionSkillOverride(criteria: Criteria, sessionSkillIdsJson: String?): Criteria {
+        if (sessionSkillIdsJson.isNullOrBlank()) return criteria
+        val parsed = runCatching { idListJson.decodeFromString<List<String>>(sessionSkillIdsJson) }.getOrNull()
+            ?: return criteria.copy(sessionSkillIds = emptySet(), skillsDisabledBySession = true)
+        val sessionSkills = parsed.toSet()
+        if (sessionSkills.isEmpty()) return criteria
+        val assistantSkills = criteria.configuredSkillIds
+        val narrowed = if (assistantSkills.isEmpty()) sessionSkills else assistantSkills intersect sessionSkills
+        return criteria.copy(sessionSkillIds = narrowed, skillsDisabledBySession = narrowed.isEmpty())
+    }
+
+    /** 把已登记的会话技能收窄（来自 [ToolRegistry.visibilityCriteria]）复用到另一份 criteria 上。 */
+    fun applySavedSessionSkills(criteria: Criteria, saved: Criteria?): Criteria {
+        if (saved == null) return criteria
+        if (saved.skillsDisabledBySession) return criteria.copy(sessionSkillIds = emptySet(), skillsDisabledBySession = true)
+        val session = saved.sessionSkillIds
+        return if (session.isNullOrEmpty()) criteria else criteria.copy(sessionSkillIds = session, skillsDisabledBySession = false)
     }
 
     /** 解析 JSON 字符串数组；异常或空串返回空列表。 */
@@ -68,6 +118,8 @@ object ToolSchemaRules {
         mcpServerIds = assistant?.let { parseIdList(it.mcpServerIdsJson).toSet() }.orEmpty(),
         configuredSkillIds = assistant?.let { parseIdList(it.skillIdsJson).toSet() }.orEmpty(),
         deniedToolNames = deniedToolNames,
+        assistantId = assistant?.id,
+        assistantCreatedAt = assistant?.createdAt,
     )
 
     private val idListJson = Json { ignoreUnknownKeys = true }

@@ -20,11 +20,15 @@ class ScheduledTaskWriteGateWiringTest {
 
         val executeBody = source.substringAfter("suspend fun executeTask")
             .substringBefore("private suspend fun evaluateCondition")
-        val pendingBody = source.substringAfter("private suspend fun deliverPendingMessage")
+        val pendingDeclaration = "internal suspend fun deliverPendingMessages"
+        assertTrue(source.contains(pendingDeclaration))
+        val pendingBody = source.substringAfter(pendingDeclaration)
             .substringBefore("private fun createNotificationChannel")
 
         assertTrue(executeBody.contains("ProcessWriteGate.restoring"))
         assertTrue(executeBody.contains("restoreBlocksScheduledWrites"))
-        assertTrue(pendingBody.contains("ProcessWriteGate.restoring"))
+        assertTrue(pendingBody.contains("readScheduleWorkEnabled()"))
+        assertTrue(pendingBody.contains("restoreBlocksScheduledWrites"))
+        assertTrue(pendingBody.contains("appendScheduledMessage(pending, generation"))
     }
 }

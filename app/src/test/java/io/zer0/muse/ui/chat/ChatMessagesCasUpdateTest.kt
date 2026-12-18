@@ -239,29 +239,36 @@ class ChatMessagesCasUpdateTest {
 
     @Test
     fun `interlude injections append through CAS instead of overwriting the snapshot`() {
-        val src = viewModel()
-        assertTrue(src.contains("updateMessages { it + interludes }"))
-        assertTrue(src.contains("updateMessages { it + unownedInterludes }"))
-        assertFalse(src.contains("_messages.value = _messages.value + interludes"))
-        assertFalse(src.contains("_messages.value = _messages.value + unownedInterludes"))
+        val receipt = viewModel().substringAfter("private suspend fun persistDeferredCompletion(")
+            .substringBefore("private fun currentSessionIdForApproval(")
+        assertTrue(receipt.contains("displayedSessionId() == sessionId"))
+        assertTrue(receipt.contains("updateMessages { messages ->"))
+        assertTrue(receipt.contains("messages.any { it.id == message.id }"))
+        assertTrue(receipt.contains("else messages + message"))
+        assertFalse(receipt.contains("_messages.value ="))
     }
 
     @Test
     fun `translation writes update the source message by id through CAS`() {
         val src = translationCoordinator()
-        val applyBody = src.substringAfter("fun applyTranslation(text: String) {").substringBefore("applyTranslation(\"\")")
-        assertTrue(applyBody.contains("updateMessages { list ->"))
-        assertTrue(applyBody.contains("m.translations + (targetLanguage to text)"))
-        assertFalse(applyBody.contains("_messages.value"))
+        val preview = src.substringAfter("private class TranslationPreview(").substringBefore("private fun visibleTranslationDelta")
+        assertTrue(preview.contains("message.id == target.id && message.storedKey == target.storedKey"))
+        assertTrue(preview.contains("host.updateMessages { messages ->"))
+        assertTrue(preview.contains("!matches(message) || (current != expected && current != previous)"))
+        assertTrue(preview.contains("message.translations + (language to text)"))
+        assertTrue(preview.contains("message.translations - language"))
+        assertTrue(preview.contains("fun restore(host: Host) = show(host, previous)"))
+        assertFalse(preview.contains("_messages.value"))
 
-        val partialBody = src.substringAfter("val partial = sb.toString().trim()").substringBefore("_state.update {")
-        assertTrue(partialBody.contains("updateMessages { list ->"))
-        assertTrue(partialBody.contains("m.translations - targetLanguage"))
+        val partialBody = src.substringAfter("val partial = visibleTranslationDelta").substringBefore("is ChatStreamEvent.Error")
+        assertTrue(partialBody.contains("if (partial.isNotEmpty()) preview.show(host, partial)"))
         assertFalse(partialBody.contains("_messages.value"))
 
-        val emptyBody = src.substringAfter("// 清掉空占位,改为错误提示").substringBefore("_state.update {")
-        assertTrue(emptyBody.contains("updateMessages { list ->"))
+        val emptyBody = src.substringAfter("if (translated.isEmpty()) {").substringBefore("host.state.update {")
+        assertTrue(emptyBody.contains("preview.restore(host)"))
         assertFalse(emptyBody.contains("_messages.value"))
+        assertTrue(src.contains("if (host.messages.value.none(preview::matches)) return"))
+        assertTrue(src.contains("preview.show(host, translated)"))
     }
 
     @Test
@@ -277,18 +284,20 @@ class ChatMessagesCasUpdateTest {
     @Test
     fun `context overflow rollback filters the incoming list`() {
         val src = generationController()
-        val body = src.substringAfter("if (state.contextOverflowBlocked) {")
+        val body = src.substringAfter("internal fun rollbackUnstartedReply(state: StreamRunState) {")
             .substringBefore("deps.messageController.rebuildConversationTree()")
         assertTrue(body.contains("accessor.updateMessages { list ->"))
-        assertTrue(body.contains("filterNot { msg -> msg.id == state.currentAssistantId && msg.content.isBlank() }"))
+        assertTrue(body.contains("filterNot { msg -> msg.id == state.currentAssistantId && msg.isEmptyChatReply() }"))
         assertFalse(body.contains("deps.stateStore.messages.value ="))
     }
 
     @Test
     fun `metadata writeback goes through CAS`() {
         val src = generationController()
-        val body = src.substringAfter("// A5: 生成元数据持久化").substringBefore("// 流式结束后刷新上下文")
+        val body = src.substringAfter("restoreBlocksChatWrites(\"finalizeWriteAssistantMeta\")", missingDelimiterValue = "")
+            .substringBefore("deps.refreshContextInfo()")
         assertTrue(body.contains("accessor.updateMessages { list ->"))
+        assertTrue(body.contains("it.id == state.currentAssistantId"))
         assertTrue(body.contains("durationMs = durationMs"))
         assertFalse(body.contains("deps.stateStore.messages.value ="))
     }

@@ -91,13 +91,16 @@ class AgentBotDriveLoopTest {
     @Test
     fun `foreground cleanup and draft callbacks are bound to captured identities`() {
         assertTrue(viewModel.contains("activeForegroundTurnIdentity == identity"))
-        assertTrue(
-            Regex("if\\s*\\(isCurrentScope\\(\\)\\)\\s*\\{\\s*ui\\.setTyping\\(false\\)\\s*ui\\.clearStreaming\\(\\)")
-                .containsMatchIn(viewModel),
-        )
+        val turn = viewModel.substringAfter("private suspend fun runStreamingForegroundTurn(", "")
+            .substringBefore("\n    }")
+        val cleanup = turn.substringAfterLast("\n        } finally {", "")
+            .substringAfter("\n            if (isCurrentScope()) {", "")
+            .substringBefore("\n            }")
+        assertTrue(cleanup.contains("ui.setTyping(false)"))
+        assertTrue(cleanup.contains("ui.clearStreaming()"))
         val importStart = viewModel.indexOf("internal fun addPendingImages(")
         val read = viewModel.indexOf("readImageContentBase64(", importStart)
-        val recheck = viewModel.indexOf("if (recipient != composerRecipient()) return@launch", read)
+        val recheck = viewModel.indexOf("if (recipient != composerRecipient()) return@importBatch", read)
         val commit = viewModel.indexOf("ui.addPendingImage(image)", read)
         assertTrue(importStart >= 0 && read > importStart && recheck > read && commit > recheck)
     }
@@ -106,6 +109,6 @@ class AgentBotDriveLoopTest {
     fun `accepted request revision prevents an older suspended submission from replacing a newer turn`() {
         assertTrue(viewModel.contains("acceptedRevisionByScope"))
         assertTrue(viewModel.contains("accepted.requestRevision < latest"))
-        assertTrue(viewModel.contains("if (!isCurrentScope || !isNewestAccepted) return@launch"))
+        assertTrue(viewModel.contains("if (!isCurrentScope || !isNewestAccepted) return@admission"))
     }
 }

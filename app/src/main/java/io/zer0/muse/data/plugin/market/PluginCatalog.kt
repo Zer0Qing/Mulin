@@ -12,18 +12,26 @@ import java.util.Base64
 /** A signed, immutable catalog entry; it describes a package but never grants runtime access. */
 @Serializable
 data class PluginCatalogEntry(
-    val id: String,
-    val version: String,
-    val name: String,
+    // 解码时补齐缺失字段；编码时保留原协议的字段顺序和显式默认值。
+    val id: String = "",
+    val version: String = "",
+    val name: String = "",
     val description: String = "",
-    val publisherId: String,
-    val publisherKeyFingerprint: String,
-    val artifactUrl: String,
-    val artifactBytes: Long,
-    val artifactSha256: String,
-    val manifestSha256: String,
+    val publisherId: String = "",
+    val publisherKeyFingerprint: String = "",
+    val artifactUrl: String = "",
+    val artifactBytes: Long = 0L,
+    val artifactSha256: String = "",
+    val manifestSha256: String = "",
     val capabilities: List<String> = emptyList(),
     val permissions: List<String> = emptyList(),
+)
+
+/** 一条无法安装的目录项及面向用户的原因；有效条目不会出现在这里。 */
+data class CatalogEntryIssue(
+    val id: String,
+    val version: String,
+    val reason: String,
 )
 
 /** Catalog payload signed by an app-bundled catalog root, not by the user trust store. */
@@ -38,6 +46,14 @@ data class PluginCatalog(
 ) {
     val installableEntries: List<PluginCatalogEntry>
         get() = entries.filter(PluginCatalogVerifier::entryValid).distinctBy(PluginCatalogEntry::id)
+
+    /** 与 [installableEntries] 互补的隔离清单；单个坏项只影响自己，不拖垮整包。 */
+    val entryIssues: List<CatalogEntryIssue>
+        get() = entries.mapNotNull { entry ->
+            PluginCatalogVerifier.entryIssue(entry)?.let { reason ->
+                CatalogEntryIssue(id = entry.id, version = entry.version, reason = reason)
+            }
+        }
 }
 
 @Serializable
@@ -95,17 +111,23 @@ object PluginCatalogVerifier {
         return if (signature) CatalogVerification(valid = true) else invalid("catalog signature mismatch")
     }
 
-    internal fun entryValid(entry: PluginCatalogEntry): Boolean = ID_REGEX.matches(entry.id) &&
-        VERSION_REGEX.matches(entry.version) &&
-        PluginSecurityGate.isValidPublisherId(entry.publisherId) &&
-        SHA256_REGEX.matches(entry.publisherKeyFingerprint.lowercase()) &&
-        entry.artifactUrl.startsWith("https://") &&
-        entry.artifactBytes in 1..MAX_ARTIFACT_BYTES &&
-        SHA256_REGEX.matches(entry.artifactSha256) &&
-        SHA256_REGEX.matches(entry.manifestSha256) &&
+    internal fun entryValid(entry: PluginCatalogEntry): Boolean = entryIssue(entry) == null
+
+    /** 返回第一条阻止安装的原因；null 表示条目结构与安全字段完整。 */
+    internal fun entryIssue(entry: PluginCatalogEntry): String? = when {
+        !ID_REGEX.matches(entry.id) -> "插件 ID 不符合目录规则"
+        !VERSION_REGEX.matches(entry.version) -> "版本号不符合目录规则"
+        !PluginSecurityGate.isValidPublisherId(entry.publisherId) -> "发行者 ID 不符合目录规则"
+        !SHA256_REGEX.matches(entry.publisherKeyFingerprint.lowercase()) -> "发行者指纹格式不正确"
+        !entry.artifactUrl.startsWith("https://") -> "下载地址必须使用 https://"
+        entry.artifactBytes !in 1..MAX_ARTIFACT_BYTES -> "插件包体积超出允许范围"
+        !SHA256_REGEX.matches(entry.artifactSha256) -> "插件包摘要格式不正确"
+        !SHA256_REGEX.matches(entry.manifestSha256) -> "清单摘要格式不正确"
         // v2.x（沙盒放开）：能力不再按固定名单限制，仅校验字符格式。
-        entry.capabilities.all { PluginSecurityGate.isValidCapabilityName(it) } &&
-        entry.permissions.all { PluginSecurityGate.isValidCapabilityName(it) }
+        !entry.capabilities.all { PluginSecurityGate.isValidCapabilityName(it) } -> "能力声明格式不正确"
+        !entry.permissions.all { PluginSecurityGate.isValidCapabilityName(it) } -> "权限声明格式不正确"
+        else -> null
+    }
 
     private fun parsePublicKey(encoded: String): PublicKey {
         val bytes = Base64.getDecoder().decode(encoded)

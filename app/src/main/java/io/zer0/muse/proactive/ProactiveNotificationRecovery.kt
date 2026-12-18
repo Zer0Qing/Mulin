@@ -1,43 +1,93 @@
 package io.zer0.muse.proactive
 
 import io.zer0.common.Logger
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
+import io.zer0.muse.data.milestone.CompanionshipMilestones
 import io.zer0.muse.data.proactive.ProactiveOutcomeRepository
+import io.zer0.muse.data.proactive.ProactiveThoughtRepository
 import io.zer0.muse.notification.MuseNotificationIdPolicy
-import io.zer0.muse.notification.MuseNotificationTarget
+import io.zer0.muse.data.assistant.AgentDirectiveStore
+import org.koin.core.context.GlobalContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 
 class ProactiveNotificationRecovery(
     private val outcomes: ProactiveOutcomeRepository,
     private val runtime: ProactiveRuntime,
+    private val thoughts: ProactiveThoughtRepository? = null,
 ) {
-    suspend fun nextAttemptAt(): Long? = outcomes.nextNotificationRecoveryAt()
+    suspend fun nextAttemptAt(): Long? {
+        val due = outcomes.nextNotificationRecoveryAt() ?: return null
+        val config = runtime.settings.proactiveMessageConfigFlow.first()
+        if (!config.enabled) return null
+        val target = maxOf(System.currentTimeMillis(), due)
+        return greetingWakeAt(config, target)
+    }
+
+    internal suspend fun retireMilestoneNotifications() {
+        for (outcome in outcomes.outcomeDao.getMilestoneNotifications()) {
+            if (CompanionshipMilestones.isRetired(outcome) { id -> thoughts?.getById(id) }) {
+                val id = outcome.notificationId.takeIf { it != 0 } ?: MuseNotificationIdPolicy.notificationIdForOutcome(outcome.id)
+                runtime.notifier.cancelProactiveNotification(id)
+                outcomes.outcomeDao.retireNotification(outcome.id)
+            }
+        }
+    }
 
     suspend fun recover(now: Long, limit: Int = 40): Int {
         var postedCount = 0
         outcomes.notificationRecoveryBatch(now, limit).forEach { outcome ->
-            val assistantName = outcome.notificationTitle.ifBlank {
-                runtime.assistants.getById(outcome.assistantId)?.name.orEmpty().ifBlank { "muse" }
+            if (CompanionshipMilestones.isRetired(outcome) { id -> thoughts?.getById(id) }) {
+                outcomes.outcomeDao.retireNotification(outcome.id)
+                return@forEach
             }
+            val messageId = outcome.messageId
+            if (messageId?.startsWith("proactive-inbox:") == true &&
+                runtime.sessions.getProactiveInboxContent(outcome.assistantId, outcome.sessionId, messageId) == null
+            ) {
+                outcomes.outcomeDao.retirePendingNotification(outcome.id, outcome.sessionId)
+                return@forEach
+            }
+            // 暂停期间保留发件箱，恢复时按原助手和原会话重新核对。
+            if (!runtime.canPublish(now)) return postedCount
+            val assistant = runtime.assistants.getById(outcome.assistantId)
+            if (assistant?.enabled != true) {
+                outcomes.outcomeDao.retirePendingNotification(outcome.id, outcome.sessionId)
+                return@forEach
+            }
+            val assistantName = outcome.notificationTitle.ifBlank { assistant.name.ifBlank { BUILT_IN_ASSISTANT_NAME } }
             val notificationId = outcome.notificationId.takeIf { it != 0 }
                 ?: MuseNotificationIdPolicy.notificationIdForOutcome(outcome.id)
-            val blocker = runCatching { runtime.notifier.proactiveNotificationBlocker() }
-                .getOrElse { it.message ?: it::class.java.simpleName }
-            val delivered = if (blocker == null) {
-                try {
-                    runtime.notifier.notifyProactiveMessage(
+            val blocker = try {
+                runtime.notifier.proactiveNotificationBlocker()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: RuntimeException) {
+                error.message ?: error.javaClass.simpleName
+            }
+            if (!runtime.canNotifyProactiveSession(outcomes.outcomeDao, outcome.sessionId, outcome.id, now)) return@forEach
+            val preferences = GlobalContext.getOrNull()?.getOrNull<AgentDirectiveStore>()
+            val delivered = try {
+                suspend fun post(): Boolean {
+                    if (blocker != null) return false
+                    return runtime.notifier.notifyProactiveMessage(
                         assistantName = assistantName,
                         preview = outcome.notificationPreview,
-                        target = MuseNotificationTarget.ProactiveOutcome(outcome.sessionId, outcome.id),
+                        target = proactiveDeliveryTarget(outcome.sessionId, outcome.id, outcome.messageId),
                         outcomeId = outcome.id,
                         notificationId = notificationId,
                     )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: RuntimeException) {
-                    Logger.w(TAG, "通知补发异常: ${e.message}")
-                    false
                 }
-            } else {
+                if (preferences == null) post() else preferences.withDelivery(outcome.assistantId) { defaults, _ ->
+                    if (!defaults.notifications) {
+                        outcomes.outcomeDao.retirePendingNotification(outcome.id, outcome.sessionId)
+                        null
+                    } else post()
+                } ?: return@forEach
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: RuntimeException) {
+                Logger.w(TAG, "通知补发异常: ${error.message}")
                 false
             }
             if (delivered) {

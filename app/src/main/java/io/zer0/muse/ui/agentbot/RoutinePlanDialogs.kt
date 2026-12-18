@@ -1,12 +1,10 @@
 package io.zer0.muse.ui.agentbot
 
-import io.zer0.muse.ui.common.settings.SettingsSwitchRow
-import androidx.compose.foundation.layout.PaddingValues
-import io.zer0.muse.ui.common.form.MuseTextAction
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -24,17 +22,26 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.BotRoutineEntity
 import io.zer0.muse.data.agentbot.BotTaskEntity
+import io.zer0.muse.data.agentbot.RoutineDispatchSource
+import io.zer0.muse.data.agentbot.RoutineEventMatch
+import io.zer0.muse.data.agentbot.RoutinePlanEdit
 import io.zer0.muse.data.agentbot.RoutineWorkflowPlan
 import io.zer0.muse.data.agentbot.RoutineWorkflowRun
+import io.zer0.muse.data.agentbot.isScopedSkillRoutine
 import io.zer0.muse.data.agentbot.isSkillBacked
+import io.zer0.muse.data.agentbot.parseRoutineTaskLink
+import io.zer0.muse.data.agentbot.routineDispatchSource
+import io.zer0.muse.data.agentbot.triggerSettings
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.form.MuseTextField
+import io.zer0.muse.ui.common.settings.SettingsSwitchRow
 import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseSpacing
-import java.util.Date
 import kotlinx.coroutines.launch
+import java.util.Date
 
 @Composable
 internal fun RoutineStepsField(value: String, onChange: (String) -> Unit, enabled: Boolean, stepByStep: Boolean) {
@@ -63,15 +70,12 @@ internal fun RoutineStepModeSwitch(value: Boolean, enabled: Boolean, onChange: (
 }
 
 @Composable
-internal fun RoutinePlanEditorDialog(
-    routine: BotRoutineEntity,
-    onDismiss: () -> Unit,
-    onSave: suspend (String, String, String, Boolean) -> Boolean,
-) {
+internal fun RoutinePlanEditorDialog(routine: BotRoutineEntity, onDismiss: () -> Unit, onSave: suspend (RoutinePlanEdit) -> Boolean) {
     var title by remember(routine.routineId) { mutableStateOf(routine.title) }
     var goal by remember(routine.routineId) { mutableStateOf(routine.goalPrompt) }
     var steps by remember(routine.routineId) { mutableStateOf(routine.stepsSummary) }
     var stepByStep by remember(routine.routineId) { mutableStateOf(routine.runStepByStep) }
+    var trigger by remember(routine.routineId) { mutableStateOf(routine.triggerSettings) }
     var saving by remember(routine.routineId) { mutableStateOf(false) }
     var failed by remember(routine.routineId) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -101,6 +105,7 @@ internal fun RoutinePlanEditorDialog(
                 )
                 if (!routine.isSkillBacked) RoutineStepModeSwitch(stepByStep, !saving) { stepByStep = it }
                 RoutineStepsField(value = steps, onChange = { steps = it }, enabled = !saving, stepByStep = stepByStep)
+                if (!routine.isScopedSkillRoutine) RoutineTriggerFields(trigger, { trigger = it }, enabled = !saving)
                 if (routine.runStepByStep && !routine.isSkillBacked) {
                     MuseTextAction(
                         text = stringResource(R.string.a2a_workflow_run_copy_id),
@@ -116,7 +121,7 @@ internal fun RoutinePlanEditorDialog(
             }
         },
         confirmText = stringResource(R.string.common_save),
-        confirmEnabled = !saving && title.isNotBlank() && goal.isNotBlank() &&
+        confirmEnabled = !saving && title.isNotBlank() && goal.isNotBlank() && trigger.isValid &&
             (!stepByStep || RoutineWorkflowPlan.isValid(RoutineWorkflowPlan.stepsFrom(steps))),
         onConfirm = {
             if (!saving) {
@@ -124,7 +129,7 @@ internal fun RoutinePlanEditorDialog(
                 failed = false
                 scope.launch {
                     try {
-                        if (onSave(title, goal, steps, stepByStep)) onDismiss() else failed = true
+                        if (onSave(RoutinePlanEdit(title, goal, steps, stepByStep, trigger))) onDismiss() else failed = true
                     } finally {
                         saving = false
                     }
@@ -141,7 +146,9 @@ internal fun RoutineRunHistoryDialog(
     onDismiss: () -> Unit,
     onOpen: (String) -> Unit,
 ) {
-    val tasks by remember(routine.routineId) { viewModel.observeRoutineRuns(routine) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val tasks by remember(
+        routine.routineId,
+    ) { viewModel.observeRoutineRuns(routine) }.collectAsStateWithLifecycle(initialValue = emptyList())
     val workflows by remember(routine.routineId) { viewModel.observeRoutineWorkflows(routine) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
     var selectedId by remember(routine.routineId) { mutableStateOf<String?>(null) }
@@ -157,11 +164,14 @@ internal fun RoutineRunHistoryDialog(
     }
     val query = runSearch.trim()
     val shown = remember(history, query) {
-        if (query.isEmpty()) history else history.filter {
-            it is RoutineHistoryItem.Workflow && it.run.runId.contains(query, ignoreCase = true)
+        if (query.isEmpty()) {
+            history
+        } else {
+            history.filter {
+                it is RoutineHistoryItem.Workflow && it.run.runId.contains(query, ignoreCase = true)
+            }
         }
     }
-    val dateFormat = MuseDateFormats.dateTimeShort()
     MuseDialog(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.agent_hub_routine_runs),
@@ -178,20 +188,32 @@ internal fun RoutineRunHistoryDialog(
                     )
                 }
                 if (shown.isEmpty()) {
-                    Text(stringResource(
-                        if (query.isEmpty()) R.string.agent_hub_routine_runs_empty else R.string.routine_workflow_lookup_no_match,
-                    ))
+                    Text(
+                        stringResource(
+                            if (query.isEmpty()) R.string.agent_hub_routine_runs_empty else R.string.routine_workflow_lookup_no_match,
+                        ),
+                    )
                 }
                 shown.forEach { entry ->
                     when (entry) {
                         is RoutineHistoryItem.Task -> MuseListItem(
                             headlineContent = { Text(agentStatusLabel(entry.task.status)) },
-                            supportingContent = { Text(dateFormat.format(Date(entry.createdAt))) },
+                            supportingContent = {
+                                val link = entry.task.requestMessageId
+                                RoutineRunSupportingText(parseRoutineTaskLink(link)?.second ?: entry.createdAt, routineDispatchSource(link))
+                            },
                             onClick = { onOpen(entry.task.taskId) },
                         )
                         is RoutineHistoryItem.Workflow -> MuseListItem(
                             headlineContent = { Text(routineWorkflowStatus(entry.run)) },
-                            supportingContent = { Text(dateFormat.format(Date(entry.createdAt))) },
+                            supportingContent = {
+                                val source = RoutineWorkflowPlan.decode(entry.run.planJson)?.source ?: when {
+                                    entry.run.scheduledAt != null -> RoutineDispatchSource.SCHEDULED
+                                    entry.run.remoteOwner.isNotBlank() -> null
+                                    else -> RoutineDispatchSource.MANUAL
+                                }
+                                RoutineRunSupportingText(entry.run.scheduledAt ?: entry.createdAt, source)
+                            },
                             onClick = { selectedId = entry.run.runId },
                         )
                     }
@@ -200,6 +222,37 @@ internal fun RoutineRunHistoryDialog(
         },
         dismissText = stringResource(R.string.common_close),
     )
+}
+
+@Composable
+private fun RoutineRunSupportingText(timestamp: Long, source: RoutineDispatchSource?) {
+    val date = MuseDateFormats.dateTimeShort().format(Date(timestamp))
+    val label = when (source) {
+        RoutineDispatchSource.MANUAL -> R.string.agent_routine_trigger_manual
+        RoutineDispatchSource.SCHEDULED -> R.string.routine_trigger_scheduled_run
+        RoutineDispatchSource.NOTIFICATION -> R.string.agent_hub_trigger_notification
+        RoutineDispatchSource.CHANNEL -> R.string.agent_hub_trigger_channel
+        null -> null
+    }
+    Text(label?.let { stringResource(R.string.routine_trigger_run_detail, stringResource(it), date) } ?: date)
+}
+
+@Composable
+internal fun RoutineEventReadout(event: RoutineEventMatch) {
+    val label = when (event.source) {
+        RoutineDispatchSource.NOTIFICATION -> R.string.agent_hub_trigger_notification
+        RoutineDispatchSource.CHANNEL -> R.string.agent_hub_trigger_channel
+        RoutineDispatchSource.MANUAL -> R.string.agent_routine_trigger_manual
+        RoutineDispatchSource.SCHEDULED -> R.string.agent_hub_trigger_cron
+    }
+    Text(
+        text = stringResource(R.string.routine_trigger_run_detail, stringResource(label), event.label),
+        style = MaterialTheme.typography.bodySmall,
+    )
+    event.keyword?.let { Text(stringResource(R.string.routine_trigger_matched, it), style = MaterialTheme.typography.bodySmall) }
+    if (event.source == RoutineDispatchSource.NOTIFICATION || event.source == RoutineDispatchSource.CHANNEL) {
+        Text(stringResource(R.string.routine_trigger_awaiting_confirmation), style = MaterialTheme.typography.bodySmall)
+    }
 }
 
 private sealed interface RoutineHistoryItem {

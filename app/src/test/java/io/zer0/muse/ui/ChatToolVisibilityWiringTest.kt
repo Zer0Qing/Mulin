@@ -1,5 +1,8 @@
 package io.zer0.muse.ui
 
+import io.zer0.muse.data.ChatPreferences
+import io.zer0.muse.ui.common.forReading
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
@@ -17,10 +20,30 @@ class ChatToolVisibilityWiringTest {
     @Test
     fun `tool detail preference is consumed by chat rendering`() {
         val source = readChatSource("ChatScreen.kt")
-        assertTrue(source.contains("state.chatPreferences.showToolCallDetails"))
-        assertTrue(source.contains("if (showToolCallDetails)"))
-        // ChatScreen 必须把开关透传给 MessageBubble,否则气泡内路径仍然不受控。
-        assertTrue(source.contains("showToolCallDetails = showToolCallDetails"))
+        assertTrue(source.contains("val preferences = state.chatPreferences"))
+        assertTrue(source.contains("val messagePreferences = remember(preferences) { preferences.forReading() }"))
+        assertTrue(source.contains("val showToolCallDetails = messagePreferences.showToolCallDetails"))
+        // 开关必须门控任务卡与过程回执，并透传给 MessageBubble，否则气泡内路径仍然不受控。
+        assertTrue(source.contains("val showToolDetailsForMessage = showToolCallDetails ||"))
+        assertTrue(source.contains("(!preferences.showProcess && msg.hasEssentialToolResult())"))
+        assertTrue(source.contains("state.taskCards[msg.id.toString()].takeIf { showToolDetailsForMessage }"))
+        assertTrue(source.contains("if (state.selectionMode || (!showToolCallDetails && !showReasoning)) emptyMap()"))
+        assertTrue(source.contains("toolReceiptParents(visibleMessages, includeOperations = showToolCallDetails)"))
+        assertTrue(
+            source.contains(
+                "isRenderableChatMessage(message, showToolCallDetails || (!preferences.showProcess && message.hasEssentialToolResult()))",
+            ),
+        )
+        assertTrue(source.contains("showToolCallDetails = showToolDetailsForMessage"))
+        assertTrue(source.contains("chatPrefs = messagePreferences,"))
+        assertFalse(source.contains("chatPrefs = state.chatPreferences,"))
+    }
+
+    @Test
+    fun `reading density preserves the explicit tool detail preference outside quiet preset`() {
+        assertFalse(ChatPreferences(showProcess = true, showToolCallDetails = false).forReading().showToolCallDetails)
+        assertTrue(ChatPreferences(showProcess = true, showToolCallDetails = true).forReading().showToolCallDetails)
+        assertFalse(ChatPreferences(showProcess = false, showToolCallDetails = true).forReading().showToolCallDetails)
     }
 
     @Test
@@ -44,7 +67,7 @@ class ChatToolVisibilityWiringTest {
     @Test
     fun `plan card is hidden when an execution task card already owns the same turn`() {
         val source = readChatSource("MessageBubble.kt")
-        val planBlock = source.substringAfter("if (agentPlan != null)")
+        val planBlock = source.substringAfter("agentPlan != null")
             .substringBefore("} // closes AI bubble Surface Column")
         assertTrue(planBlock.contains("taskCard == null"))
         assertTrue(planBlock.contains("msg.toolCallInfo == null"))

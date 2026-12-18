@@ -22,22 +22,13 @@ class AgentSquadIdentityStore(context: Context) {
         val specialtyTags: Set<String> = emptySet(),
         /** 默认算力目标；空串表示本机，非空指向 remote_compute_nodes.nodeId。 */
         val defaultComputeNodeId: String = "",
+        /** 下一项任务的位置；空串表示未选择，auto 表示明确自动，其余值保存明确设备。 */
+        val taskExecutionTarget: String = "",
     )
 
     private val prefs: SharedPreferences = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
     private val _bindings = MutableStateFlow(readAll())
     val bindings: StateFlow<Map<String, IdentityBinding>> = _bindings.asStateFlow()
-
-    fun toggleChannelForBot(botId: String, channelId: String) {
-        if (botId.isBlank() || channelId.isBlank()) return
-        val current = _bindings.value[botId] ?: IdentityBinding(botId)
-        val nextChannels = if (channelId in current.channelIds) {
-            current.channelIds - channelId
-        } else {
-            current.channelIds + channelId
-        }
-        saveBinding(current.copy(channelIds = nextChannels))
-    }
 
     fun setSpecialty(botId: String, specialty: String) {
         if (botId.isBlank()) return
@@ -58,6 +49,15 @@ class AgentSquadIdentityStore(context: Context) {
         saveBinding(current.copy(defaultComputeNodeId = nodeId.trim()))
     }
 
+    fun setTaskExecutionTarget(botId: String, target: String) {
+        if (botId.isBlank()) return
+        val current = _bindings.value[botId] ?: IdentityBinding(botId)
+        saveBinding(current.copy(taskExecutionTarget = target.trim()))
+    }
+
+    fun taskExecutionTargetOf(botId: String): String =
+        _bindings.value[botId]?.taskExecutionTarget.orEmpty()
+
     fun channelsOf(botId: String): Set<String> = _bindings.value[botId]?.channelIds.orEmpty()
 
     fun specialtyOf(botId: String): String = _bindings.value[botId]?.specialty.orEmpty()
@@ -66,10 +66,10 @@ class AgentSquadIdentityStore(context: Context) {
 
     private fun saveBinding(binding: IdentityBinding) {
         prefs.edit()
-            .putStringSet("$KEY_CHANNELS_PREFIX${binding.botId}", binding.channelIds)
             .putString("$KEY_SPECIALTY_PREFIX${binding.botId}", binding.specialty)
             .putStringSet("$KEY_SPECIALTY_TAGS_PREFIX${binding.botId}", binding.specialtyTags)
             .putString("$KEY_COMPUTE_NODE_PREFIX${binding.botId}", binding.defaultComputeNodeId)
+            .putString("$KEY_TASK_EXECUTION_TARGET_PREFIX${binding.botId}", binding.taskExecutionTarget)
             .apply()
         _bindings.value = readAll()
     }
@@ -81,6 +81,7 @@ class AgentSquadIdentityStore(context: Context) {
                 key.startsWith(KEY_CHANNELS_PREFIX) -> botIds += key.removePrefix(KEY_CHANNELS_PREFIX)
                 key.startsWith(KEY_SPECIALTY_TAGS_PREFIX) -> botIds += key.removePrefix(KEY_SPECIALTY_TAGS_PREFIX)
                 key.startsWith(KEY_COMPUTE_NODE_PREFIX) -> botIds += key.removePrefix(KEY_COMPUTE_NODE_PREFIX)
+                key.startsWith(KEY_TASK_EXECUTION_TARGET_PREFIX) -> botIds += key.removePrefix(KEY_TASK_EXECUTION_TARGET_PREFIX)
                 key.startsWith(KEY_SPECIALTY_PREFIX) -> botIds += key.removePrefix(KEY_SPECIALTY_PREFIX)
             }
         }
@@ -91,6 +92,7 @@ class AgentSquadIdentityStore(context: Context) {
                 specialty = prefs.getString("$KEY_SPECIALTY_PREFIX$botId", "").orEmpty(),
                 specialtyTags = prefs.getStringSet("$KEY_SPECIALTY_TAGS_PREFIX$botId", emptySet()).orEmpty().toSet(),
                 defaultComputeNodeId = prefs.getString("$KEY_COMPUTE_NODE_PREFIX$botId", "").orEmpty(),
+                taskExecutionTarget = prefs.getString("$KEY_TASK_EXECUTION_TARGET_PREFIX$botId", "").orEmpty(),
             )
         }
     }
@@ -101,6 +103,7 @@ class AgentSquadIdentityStore(context: Context) {
         private const val KEY_SPECIALTY_PREFIX = "specialty_"
         private const val KEY_SPECIALTY_TAGS_PREFIX = "specialty_tags_"
         private const val KEY_COMPUTE_NODE_PREFIX = "compute_node_"
+        private const val KEY_TASK_EXECUTION_TARGET_PREFIX = "task_execution_target_"
         private const val MAX_SPECIALTY_TAGS = 8
     }
 }

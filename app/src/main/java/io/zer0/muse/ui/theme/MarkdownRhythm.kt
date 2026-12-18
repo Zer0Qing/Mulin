@@ -50,3 +50,28 @@ object MuseMarkdownRhythm {
     /** 表格数据单元格内边距。 */
     val tableCellBody = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
 }
+
+/**
+ * 引用块统一视觉与排版令牌（覆盖 Markdown 引用、消息回复引用与知识库摘录）。
+ *
+ * 保持极克制单色竖线（2dp，不用饱和彩色粗条），正文轻微降权（80% 透明度）以区分主回复。
+ */
+object MuseQuoteTokens {
+    /** 左侧竖线宽度。 */
+    val barWidth = 2.dp
+
+    /** 竖线与引用正文水平间距。 */
+    val barGap = 12.dp
+
+    /** 引用容器上下内边距。 */
+    val paddingVertical = 6.dp
+
+    /** 引用容器右侧内边距。 */
+    val paddingEnd = 12.dp
+
+    /** 引用容器圆角（复用小圆角档位）。 */
+    val cornerRadius = MuseCornerRadius.SMALL.dp
+
+    /** 引用正文相对主正文的克制透明度。 */
+    const val contentAlpha = 0.80f
+}

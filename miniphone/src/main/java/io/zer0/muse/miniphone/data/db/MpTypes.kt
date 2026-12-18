@@ -27,6 +27,8 @@ enum class MpMessageType(
     IMAGE("image"),
     VOICE("voice"),
     SYSTEM("system"),
+    /** 在途同文只保留本地气泡，不进入对话上下文或再次请求回复。 */
+    LOCAL_TEXT("local_text"),
     ;
 
     companion object {

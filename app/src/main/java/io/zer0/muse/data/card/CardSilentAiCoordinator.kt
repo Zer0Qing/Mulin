@@ -6,7 +6,6 @@ import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
-import io.zer0.common.resultOf
 import io.zer0.muse.data.assistant.AssistantRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +58,7 @@ class CardSilentAiCoordinator(
     suspend fun handleAsk(cardId: String?, payloadJson: String): String {
         val payload = parseAskPayload(payloadJson)
             ?: return errorJson("invalid_payload", "请求体不是有效 JSON")
+        if ((payload.stateJson?.length ?: 0) > MAX_STATE_CHARS) return errorJson("invalid_payload", "卡片状态过长")
         if (payload.prompt.isEmpty()) return errorJson("empty_prompt", "缺少 prompt")
         return executeAsk(cardId, payload)
     }
@@ -72,7 +72,7 @@ class CardSilentAiCoordinator(
                 ?.trim()?.lowercase()?.ifBlank { FORMAT_JSON } ?: FORMAT_JSON,
             assistantId = parsed["assistantId"]?.jsonPrimitive?.contentOrNull?.trim()
                 ?.takeIf { it.isNotBlank() } ?: DEFAULT_ASSISTANT_ID,
-            stateJson = parsed["state"]?.toString()?.take(MAX_STATE_CHARS),
+            stateJson = parsed["state"]?.toString(),
         )
     }
 
@@ -112,6 +112,7 @@ class CardSilentAiCoordinator(
                     temperature = 0.5f,
                     maxTokens = 800,
                     mode = ChatRequestMode.UTILITY,
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.TOOL,
                 )?.text?.trim().orEmpty()
             }
             AskCompletion.Reply(text)
@@ -137,10 +138,10 @@ class CardSilentAiCoordinator(
     }
 
     private suspend fun buildAskReply(cardId: String?, payload: AskPayload, rawReply: String): String {
-        val extractedJson = payload.responseFormat.takeIf { it == FORMAT_JSON }?.let(::extractJsonObject)
+        val extractedJson = if (payload.responseFormat == FORMAT_JSON) extractJsonObject(rawReply) else null
         val returnedState = extractedJson?.get("state")?.toString()
         if (!returnedState.isNullOrBlank() && !cardId.isNullOrBlank()) {
-            saveCardState(cardId, returnedState)
+            if (!saveCardState(cardId, returnedState)) return errorJson("save_failed", "卡片状态未保存")
         }
         return buildJsonObject {
             put("ok", true)
@@ -153,26 +154,52 @@ class CardSilentAiCoordinator(
     /** 静默保存卡片状态到持久化存储，不发送对话消息。 */
     suspend fun saveCardState(cardId: String?, stateJson: String): Boolean {
         val safeId = cardId?.trim()?.takeIf { it.isNotBlank() } ?: return false
-        val safeJson = stateJson.trim().take(MAX_STATE_CHARS)
-        if (safeJson.isEmpty()) return false
+        val safeJson = stateJson.trim()
+        if (stateJson.length > MAX_STATE_CHARS || !validCardState(safeJson)) return false
         return stateSaveMutex.withLock {
             withContext(Dispatchers.IO) {
-                val existing = resultOf { cardEntityDao?.getById(safeId) }
-                    .onError { _, t -> Logger.w(TAG, "读取 Spaces 卡片状态失败 ($safeId)", t) }
-                    .getOrNull()
-                val existingJson = cardDataStore?.get(safeId) ?: existing?.dataJson
-                if (hasStaleGomokuRevision(safeJson, existingJson)) return@withContext false
-                var updated = false
-                cardDataStore?.let {
-                    it.put(safeId, safeJson)
-                    updated = true
+                try {
+                    cardDataStore?.awaitRestore()
+                    persistState(safeId, safeJson)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.w(TAG, "卡片状态写入失败", e)
+                    false
                 }
-                if (existing != null) {
-                    resultOf { cardEntityDao?.upsert(existing.copy(dataJson = safeJson, updatedAt = clock())) }
-                        .onSuccess { updated = true }
-                        .onError { _, t -> Logger.w(TAG, "更新 Spaces 卡片数据失败 ($safeId)", t) }
+            }
+        }
+    }
+
+    private suspend fun persistState(id: String, json: String): Boolean {
+        val store = cardDataStore
+        val row = cardEntityDao?.getById(id)
+        val previous = store?.snapshot(id)
+        val current = previous?.data ?: row?.dataJson
+        if (current == json && (row == null || row.dataJson == json)) return true
+        if (current != json && hasStaleGomokuRevision(json, current)) return false
+        val revision = if (store != null && previous != null) {
+            store.compareAndPut(id, previous.revision, json) ?: return false
+        } else {
+            null
+        }
+        if (row == null) return revision != null
+        var committed = false
+        try {
+            committed = cardEntityDao?.updateStateIfCurrent(
+                id, json, maxOf(clock(), row.updatedAt + 1L), row.updatedAt,
+            ) == 1
+            return committed
+        } finally {
+            // 只回滚本次写入，保留并发刷新产生的更新。
+            if (!committed && revision != null && store != null) {
+                val old = previous?.data
+                val restored = if (old == null) {
+                    store.compareAndRemove(id, revision)
+                } else {
+                    store.compareAndPut(id, revision, old) != null
                 }
-                updated
+                if (!restored) Logger.w(TAG, "卡片分片已变化或无法还原")
             }
         }
     }
@@ -252,7 +279,11 @@ class CardSilentAiCoordinator(
         private const val DEFAULT_LOCK_KEY = "_anonymous_card"
         private const val FORMAT_JSON = "json"
         private const val MAX_PROMPT_CHARS = 2_000
-        private const val MAX_STATE_CHARS = 16_000
+        internal const val MAX_STATE_CHARS = 16_000
+
+        internal fun validCardState(value: String): Boolean = value.isNotBlank() && value.length <= MAX_STATE_CHARS &&
+            runCatching { kotlinx.serialization.json.Json.parseToJsonElement(value) }.isSuccess
+
         private const val REQUEST_TIMEOUT_MS = 30_000L
         private const val RATE_WINDOW_MS = 60_000L
         private const val MAX_CALLS_PER_WINDOW = 20

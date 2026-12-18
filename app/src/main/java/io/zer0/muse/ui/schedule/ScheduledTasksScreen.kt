@@ -3,13 +3,14 @@
 
 package io.zer0.muse.ui.schedule
 
-import io.zer0.muse.ui.common.form.MuseTactileButton
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Resources
+import android.os.Build
+import android.icu.text.ListFormatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,10 +29,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -47,18 +51,30 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.material3.MuseDropdownMenu
+import io.zer0.material3.MuseDropdownOption
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.automation.core.AutomationExecutionState
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.schedule.AutomationConfig
@@ -67,20 +83,44 @@ import io.zer0.muse.data.schedule.AutomationConfig.toCondition
 import io.zer0.muse.data.schedule.AutomationConfig.toIdsJson
 import io.zer0.muse.data.schedule.AutomationConfig.toIdsList
 import io.zer0.muse.data.schedule.AutomationConfig.toJson
+import io.zer0.muse.data.schedule.SCHEDULE_COMPLETION_NOTICE
+import io.zer0.muse.data.schedule.ScheduleRunSource
+import io.zer0.muse.data.schedule.ScheduleRunStage
+import io.zer0.muse.data.schedule.completionNoticeEnabled
+import io.zer0.muse.data.schedule.hasScopedScheduleSource
+import io.zer0.muse.data.schedule.scheduleErrorDetail
+import io.zer0.muse.data.schedule.scheduleStage
+import io.zer0.muse.data.schedule.SCHEDULED_TASK_CLAIM_TIMEOUT_MS
 import io.zer0.muse.data.schedule.SCHEDULED_TASK_IN_PROGRESS
+import io.zer0.muse.data.schedule.SCHEDULED_TOOL_DISPATCHED
+import io.zer0.muse.data.schedule.ScheduleRetryBoundary
 import io.zer0.muse.data.schedule.ScheduledTaskDao
 import io.zer0.muse.data.schedule.ScheduledTaskEntity
 import io.zer0.muse.data.schedule.ScheduledTaskExecutionDao
 import io.zer0.muse.data.schedule.ScheduledTaskExecutionEntity
 import io.zer0.muse.data.schedule.ScheduledTaskNoticeStatus
 import io.zer0.muse.data.schedule.TaskIdName
-import io.zer0.muse.data.schedule.pausedCopy
+import io.zer0.muse.data.schedule.executionPresentation
+import io.zer0.muse.data.schedule.explicitScheduledAssistantId
+import io.zer0.muse.data.schedule.isStalePausedClaim
 import io.zer0.muse.data.schedule.parseScheduledToolParameters
+import io.zer0.muse.data.schedule.pausedCopy
+import io.zer0.muse.data.schedule.scheduledAssistantBinding
 import io.zer0.muse.data.schedule.scheduledNoticeStatus
 import io.zer0.muse.data.schedule.scheduledText
+import io.zer0.muse.data.schedule.scheduleRetryBoundary
 import io.zer0.muse.schedule.BackgroundWakeDiagnostics
 import io.zer0.muse.schedule.CronExpression
 import io.zer0.muse.schedule.DailyScheduleTimes
+import io.zer0.muse.schedule.ScheduleInput
+import io.zer0.muse.schedule.KeepAliveService
+import io.zer0.muse.schedule.KeepAliveStatus
+import io.zer0.muse.schedule.Ui107GroupScheduledTask
+import io.zer0.muse.schedule.Ui107ScheduleCreation
+import io.zer0.muse.schedule.Ui107ScheduleDraft
+import io.zer0.muse.schedule.Ui107ScheduleRequest
+import io.zer0.muse.schedule.deviceDisplayName
+import io.zer0.muse.ui.navigation.LocalUi107Navigation
 import io.zer0.muse.schedule.ScheduledTaskRunner
 import io.zer0.muse.schedule.WakeDiagnostics
 import io.zer0.muse.schedule.WakeState
@@ -94,17 +134,22 @@ import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseFloatingButton
+import io.zer0.muse.ui.common.form.MuseDropdown
 import io.zer0.muse.ui.common.form.MuseSwitch
+import io.zer0.muse.ui.common.form.MuseSwitchIndicator
+import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
+import io.zer0.muse.ui.common.form.MuseTwoPageTabs
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.navigation.MuseTopBar
 import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
-import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.common.surface.MuseListItem
+import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseIconSizes
@@ -112,34 +157,30 @@ import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.largeCard
 import io.zer0.muse.ui.theme.MuseStatusColors
-import io.zer0.muse.ui.theme.huge
 import io.zer0.muse.ui.theme.statusColors
-import io.zer0.muse.ui.theme.titleSmallStrong
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import org.koin.compose.koinInject
 import java.text.SimpleDateFormat
+import java.time.LocalDate
 import java.time.LocalTime
 import java.util.Calendar
 import java.util.Date
-import java.util.UUID
 import java.util.Locale
+import java.util.UUID
 
-/**
- * v1.104: 把 5 字段 Cron 表达式转为人类可读的中文描述。
- *
- * 覆盖常见模式:每天/每小时/每分钟/工作日/周末/指定星期/指定日期。
- * 不覆盖的复杂表达式返回 null(UI 不显示描述,回退到原始表达式)。
- * 字段顺序:minute hour day-of-month month day-of-week
- */
+/** Only describe patterns that can be rendered without losing any part of the rule. */
 private fun describeCron(expr: String, res: Resources): String? {
     val parts = expr.trim().split(Regex("\\s+"))
     if (parts.size != 5) return null
     val (minute, hour, dom, month, dow) = parts
+    val fixedMinute = minute.toIntOrNull()?.let { it in 0..59 } == true
+    val fixedTime = fixedMinute && hour.toIntOrNull()?.let { it in 0..23 } == true
 
     fun weekdayName(day: String): String? = when (day) {
         "0", "7" -> res.getString(R.string.schedule_cron_sun)
@@ -158,11 +199,11 @@ private fun describeCron(expr: String, res: Resources): String? {
     }
 
     // 每天 H:M
-    if (dom == "*" && month == "*" && dow == "*" && minute != "*" && hour != "*" && !minute.contains("-") && !hour.contains("-")) {
+    if (dom == "*" && month == "*" && dow == "*" && fixedTime) {
         return res.getString(R.string.schedule_cron_daily, fmtTime(hour, minute))
     }
     // 每小时 M 分
-    if (hour == "*" && dom == "*" && month == "*" && dow == "*" && minute != "*" && !minute.contains("-")) {
+    if (hour == "*" && dom == "*" && month == "*" && dow == "*" && fixedMinute) {
         return res.getString(R.string.schedule_cron_hourly, minute)
     }
     // 每分钟
@@ -170,22 +211,25 @@ private fun describeCron(expr: String, res: Resources): String? {
         return res.getString(R.string.schedule_cron_every_minute)
     }
     // 工作日 H:M(dow = 1-5)
-    if (dom == "*" && month == "*" && dow == "1-5" && minute != "*" && hour != "*" && !minute.contains("-") && !hour.contains("-")) {
+    if (dom == "*" && month == "*" && dow == "1-5" && fixedTime) {
         return res.getString(R.string.schedule_cron_workday, fmtTime(hour, minute))
     }
     // 周末 H:M(dow = 0,6 或 6,0)
-    if (dom == "*" && month == "*" && (dow == "0,6" || dow == "6,0") && minute != "*" && hour != "*" && !minute.contains("-") && !hour.contains("-")) {
+    if (dom == "*" && month == "*" && (dow == "0,6" || dow == "6,0") && fixedTime) {
         return res.getString(R.string.schedule_cron_weekend, fmtTime(hour, minute))
     }
     // 指定星期 H:M(dow 是单个数字或逗号列表)
-    if (dom == "*" && month == "*" && dow != "*" && minute != "*" && hour != "*" && !minute.contains("-") && !hour.contains("-")) {
-        val dayNames = dow.split(",").mapNotNull { weekdayName(it.trim()) }
-        if (dayNames.isNotEmpty()) {
-            return res.getString(R.string.schedule_cron_weekdays, dayNames.joinToString("、"), fmtTime(hour, minute))
+    if (dom == "*" && month == "*" && dow != "*" && fixedTime) {
+        val days = dow.split(",")
+        val dayNames = days.mapNotNull { weekdayName(it) }
+        if (dayNames.size == days.size) {
+            val formattedDays = ListFormatter.getInstance(res.configuration.locales[0]).format(dayNames)
+            return res.getString(R.string.schedule_cron_weekdays, formattedDays, fmtTime(hour, minute))
         }
     }
     // 每月指定日 H:M
-    if (dom != "*" && month == "*" && dow == "*" && minute != "*" && hour != "*" && !minute.contains("-") && !hour.contains("-") && !dom.contains("-")) {
+    val fixedDay = dom.toIntOrNull()?.let { it in 1..31 } == true
+    if (month == "*" && dow == "*" && fixedTime && fixedDay) {
         return res.getString(R.string.schedule_cron_monthly, dom, fmtTime(hour, minute))
     }
     return null
@@ -229,10 +273,26 @@ fun ScheduledTasksScreen(
     executionDao: ScheduledTaskExecutionDao = koinInject(),
     assistantRepository: AssistantRepository = koinInject(),
     runner: ScheduledTaskRunner = koinInject(),
+    onOpenModels: (() -> Unit)? = null,
+    onOpenReminderHistory: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val listState = rememberLazyListState()
+    val calendarListState = rememberLazyListState()
+    var calendarVisible by rememberSaveable { mutableStateOf(false) }
+    val now by produceState(System.currentTimeMillis()) {
+        while (true) {
+            value = System.currentTimeMillis()
+            delay(60_000L)
+        }
+    }
+    val today = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+    var calendarDay by rememberSaveable { mutableStateOf<Long?>(null) }
+    var runningTaskIds by remember { mutableStateOf(emptySet<String>()) }
+    var updatingTaskIds by remember { mutableStateOf(emptySet<String>()) }
+    var unconfirmedRuns by remember { mutableStateOf(emptyMap<String, ScheduleExtraRunRequest>()) }
+    var rescheduling by remember { mutableStateOf(false) }
     // v1.48: h13 initialValue 用 null,首次进入显示加载态而非闪空状态
     // ST-01: DAO Flow 加错误捕获 + 重试。loadError 独立于 produceState,
     // producer 仅在 retryKey 变化时重启,避免在 producer 内写 loadError 触发重组死循环。
@@ -241,44 +301,76 @@ fun ScheduledTasksScreen(
     val tasks by produceState<List<ScheduledTaskEntity>?>(null, tasksRetryKey) {
         value = null
         try {
-            dao.observeAll().collect { value = it }
+            dao.observeAll().collect { rows ->
+                value = rows.filter { it.actionType != Ui107GroupScheduledTask.ACTION_TYPE || it.id == initialTaskId }
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            tasksLoadError = e.message ?: context.getString(R.string.common_load_failed)
+            value = null
+            io.zer0.common.Logger.w("ScheduledTasks", "定时任务列表读取中断", e)
+            tasksLoadError = localizedResources.getString(R.string.common_load_failed)
         }
     }
     // 助手列表(用于新建/编辑任务时选择执行助手)
     val assistants by assistantRepository.observeAll.collectAsStateWithLifecycle(initialValue = emptyList())
-    var showCreate by remember { mutableStateOf(false) }
+    var showCreate by rememberSaveable { mutableStateOf(false) }
+    var showCreateForm by rememberSaveable { mutableStateOf(false) }
+    var requestText by rememberSaveable { mutableStateOf("") }
+    var requestParsedAt by rememberSaveable { mutableStateOf<Long?>(null) }
+    var draftTimeZone by rememberSaveable { mutableStateOf("") }
+    val naturalDraft = remember(requestText, requestParsedAt, draftTimeZone) {
+        requestParsedAt?.let {
+            Ui107ScheduleRequest.parse(requestText, java.time.Instant.ofEpochMilli(it), java.time.ZoneId.of(draftTimeZone))
+        }
+    }
     var taskToEdit by remember { mutableStateOf<ScheduledTaskEntity?>(null) }
     var taskCopy by remember { mutableStateOf<ScheduledTaskEntity?>(null) }
+    var extraRunTarget by remember { mutableStateOf<ScheduleExtraRunTarget?>(null) }
+    var wakeTaskId by rememberSaveable { mutableStateOf<String?>(null) }
     var showWakeDiagnostics by rememberSaveable { mutableStateOf(false) }
+    var selectedTaskId by rememberSaveable(initialTaskId) { mutableStateOf(initialTaskId) }
     var detailsTaskId by rememberSaveable(initialTaskId, initialExecutionId) { mutableStateOf(initialTaskId) }
     var detailsExecutionId by rememberSaveable(initialTaskId, initialExecutionId) { mutableStateOf(initialExecutionId) }
+
+    val selectedTask = tasks?.firstOrNull { it.id == selectedTaskId }
+    val back = {
+        if (selectedTaskId != null && initialTaskId == null) selectedTaskId = null else onBack()
+    }
+    BackHandler(enabled = selectedTaskId != null && initialTaskId == null, onBack = back)
 
     io.zer0.muse.ui.common.surface.MusePageScaffold(
         topBar = {
             MuseTopBar(
-                title = stringResource(R.string.schedule_title),
-                onBack = onBack,
-                largeTitle = true,
+                title = stringResource(
+                    if (selectedTaskId == null) R.string.schedule_title else R.string.ui106_schedule_task_details,
+                ),
+                onBack = back,
                 actions = {
-                    // 后台唤醒状态:后台调度不可见时,用户只能靠猜。只读面板,不改动任何调度。
+                    if (selectedTaskId == null && onOpenReminderHistory != null) {
+                        MuseTactileButton(
+                            icon = MuseIcons.bell,
+                            onClick = onOpenReminderHistory,
+                            contentDescription = stringResource(R.string.reminder_history_title),
+                        )
+                    }
                     MuseTactileButton(
                         icon = MuseIcons.gauge,
-                        onClick = { showWakeDiagnostics = true },
+                        onClick = {
+                            wakeTaskId = selectedTask?.id
+                            showWakeDiagnostics = true
+                        },
                         contentDescription = stringResource(R.string.wake_diagnostics_open),
                     )
+                    if (selectedTaskId == null && (tasks?.isNotEmpty() == true || calendarVisible)) {
+                        MuseTactileButton(
+                            icon = MuseIcons.plus,
+                            onClick = { showCreate = true },
+                            contentDescription = stringResource(R.string.schedule_new_task),
+                            enabled = tasks != null,
+                        )
+                    }
                 },
-            )
-        },
-        floatingActionButton = {
-            // L-SC5: 使用 MuseFloatingButton,与应用风格一致
-            MuseFloatingButton(
-                icon = MuseIcons.plus,
-                onClick = { showCreate = true },
-                contentDescription = stringResource(R.string.schedule_new_task),
             )
         },
         containerColor = MaterialTheme.colorScheme.background,
@@ -307,78 +399,199 @@ fun ScheduledTasksScreen(
             ) {
                 MuseSpinner()
             }
-        } else if (tasksList.isEmpty()) {
-            Column(
-                Modifier.fillMaxSize().padding(innerPadding),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                MuseEmptyState(
-                    icon = MuseIcons.clock,
-                    title = stringResource(R.string.schedule_empty_title),
-                    actionText = stringResource(R.string.schedule_new_task),
-                    onAction = { showCreate = true },
+        } else if (selectedTaskId == null) {
+            val assistantNames = remember(assistants) { assistants.associateBy { it.id } }
+            val assistantName: @Composable (ScheduledTaskEntity) -> String = { task ->
+                ui106ScheduleAssistant(task, assistantNames)
+            }
+            val openTask: (ScheduledTaskEntity) -> Unit = { selectedTaskId = it.id }
+            Column(Modifier.fillMaxSize().padding(innerPadding)) {
+                MuseTwoPageTabs(
+                    first = stringResource(R.string.ui106_schedule_list),
+                    second = stringResource(R.string.ui106_schedule_calendar),
+                    selectedIndex = if (calendarVisible) 1 else 0,
+                    onSelect = { calendarVisible = it == 1 },
+                    modifier = Modifier.padding(horizontal = MusePaddings.screen),
+                )
+                if (calendarVisible) {
+                    Ui106ScheduleCalendar(
+                        tasks = tasksList,
+                        date = calendarDay?.let(LocalDate::ofEpochDay) ?: today,
+                        today = today,
+                        listState = calendarListState,
+                        assistantName = assistantName,
+                        onDateChange = { calendarDay = if (it == today) null else it.toEpochDay() },
+                        onMonthStep = { step ->
+                            val currentDate = calendarDay?.let(LocalDate::ofEpochDay) ?: today
+                            calendarDay = currentDate.plusMonths(step).takeUnless { it == today }?.toEpochDay()
+                        },
+                        onOpen = openTask,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Ui106ScheduleAgenda(
+                        tasks = tasksList,
+                        runningTaskIds = runningTaskIds,
+                        now = now,
+                        listState = listState,
+                        assistantName = assistantName,
+                        rule = { ui106ScheduleRule(it) },
+                        onOpen = openTask,
+                        onCreate = { showCreate = true },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        } else if (selectedTask == null) {
+            Box(Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
+                Text(
+                    stringResource(R.string.ui106_schedule_task_missing),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(MusePaddings.screen),
                 )
             }
         } else {
-            LaunchedEffect(initialTaskId, tasksList) {
-                val targetIndex = initialTaskId?.let { id -> tasksList.indexOfFirst { it.id == id } } ?: -1
-                if (targetIndex >= 0) {
-                    listState.scrollToItem(targetIndex)
-                }
-            }
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(tasksList, key = { it.id }) { task ->
-                    TaskCard(
-                        task = task,
-                        executionDao = executionDao,
-                        runner = runner,
-                        initiallyExpanded = task.id == initialTaskId,
-                        onOpenExecution = { execution ->
-                            detailsTaskId = task.id
-                            detailsExecutionId = execution.id
-                        },
-                        onToggle = { enabled -> scope.launch { dao.setEnabled(task.id, enabled) } },
-                        onEdit = { taskToEdit = it },
-                        onDuplicate = {
-                            taskCopy = task.pausedCopy(
-                                id = "task-" + UUID.randomUUID(),
-                                name = context.getString(R.string.schedule_copy_name, task.name),
-                                now = System.currentTimeMillis(),
-                            )
-                        },
-                        onDelete = {
-                            scope.launch {
-                                executionDao.deleteByTaskId(task.id)
-                                dao.delete(task.id)
-                                MuseToast.show(context.getString(R.string.schedule_deleted))
+            val task = selectedTask
+            val assistantNames = remember(assistants) { assistants.associateBy { it.id } }
+            key(task.id) {
+                TaskCard(
+                    task = task,
+                    assistantName = ui106ScheduleAssistant(task, assistantNames),
+                    executionDao = executionDao,
+                    running = task.id in runningTaskIds,
+                    updating = task.id in updatingTaskIds,
+                    modifier = Modifier.fillMaxSize().padding(innerPadding),
+                    onOpenExecution = { execution ->
+                        detailsTaskId = task.id
+                        detailsExecutionId = execution.id
+                    },
+                    onWakeCheck = {
+                        wakeTaskId = task.id
+                        showWakeDiagnostics = true
+                    },
+                    onToggle = toggle@{ enabled ->
+                        if (task.id in updatingTaskIds || (enabled && task.id in runningTaskIds)) return@toggle
+                        val now = System.currentTimeMillis()
+                        if (enabled && task.interval == "once" &&
+                            (task.nextRunAt <= now || ScheduledTaskRunner.isPlaceholderNextRun(task.nextRunAt))
+                        ) {
+                            if (task.hasScopedScheduleSource) {
+                                MuseToast.show(localizedResources.getString(R.string.ui107_schedule_scope_expired))
+                                return@toggle
                             }
-                        },
-                    )
-                }
+                            rescheduling = true
+                            taskToEdit = task
+                            return@toggle
+                        }
+                        val nextRun = if (enabled && (task.nextRunAt <= now || ScheduledTaskRunner.isPlaceholderNextRun(task.nextRunAt))) {
+                            ScheduledTaskRunner.computeNextRun(task.interval, task.cronExpr, now)
+                        } else {
+                            task.nextRunAt
+                        }
+                        if (enabled && (!ScheduleInput.valid(task.interval, task.cronExpr) || nextRun <= 0 || nextRun == CronExpression.NO_MATCH)) {
+                            MuseToast.show(localizedResources.getString(R.string.schedule_enable_requires_time))
+                            return@toggle
+                        }
+                        updatingTaskIds = updatingTaskIds + task.id
+                        scope.launch {
+                            try {
+                                resultOf {
+                                    if (enabled) {
+                                        dao.saveConfiguration(task.copy(enabled = true, nextRunAt = nextRun, updatedAt = now), task)
+                                    } else {
+                                        dao.setEnabled(task.id, false, now) > 0
+                                    }
+                                }.onSuccess { saved ->
+                                    if (!saved) MuseToast.show(localizedResources.getString(R.string.schedule_task_changed))
+                                }.onError { _, error ->
+                                    Logger.w("ScheduledTasks", "Could not change task schedule", error)
+                                    MuseToast.show(localizedResources.getString(R.string.schedule_save_failed))
+                                }
+                            } finally {
+                                updatingTaskIds = updatingTaskIds - task.id
+                            }
+                        }
+                    },
+                    onRun = run@{
+                        if (task.id in runningTaskIds || task.id in updatingTaskIds) return@run
+                        extraRunTarget = ScheduleExtraRunTarget(task)
+                    },
+                    onEdit = {
+                        rescheduling = false
+                        taskToEdit = task
+                    },
+                    onDuplicate = {
+                        taskCopy = task.pausedCopy(
+                            id = "task-" + UUID.randomUUID(),
+                            name = localizedResources.getString(R.string.schedule_copy_name, task.name),
+                            now = System.currentTimeMillis(),
+                        )
+                    },
+                    onDelete = delete@{
+                        if (task.id in runningTaskIds || task.id in updatingTaskIds) return@delete
+                        updatingTaskIds = updatingTaskIds + task.id
+                        scope.launch {
+                            try {
+                                resultOf { dao.deleteWithHistory(task.id) }.onSuccess { deleted ->
+                                    if (deleted && selectedTaskId == task.id && initialTaskId == null) selectedTaskId = null
+                                    MuseToast.show(
+                                        localizedResources.getString(
+                                            if (deleted) R.string.schedule_deleted else R.string.schedule_task_changed,
+                                        ),
+                                    )
+                                }.onError { _, error ->
+                                    Logger.w("ScheduledTasks", "Could not delete task", error)
+                                    MuseToast.show(localizedResources.getString(R.string.schedule_delete_failed))
+                                }
+                            } finally {
+                                updatingTaskIds = updatingTaskIds - task.id
+                            }
+                        }
+                    },
+                )
             }
         }
     }
 
-    // 新建任务弹窗
-    if (showCreate) {
+    if (showCreate && !showCreateForm) {
+        Ui107ScheduleRequestDialog(
+            text = requestText,
+            onTextChange = { requestText = it },
+            onParse = parse@{
+                val at = java.time.Instant.now()
+                val zone = java.time.ZoneId.systemDefault()
+                if (Ui107ScheduleRequest.parse(requestText, at, zone) == null) return@parse false
+                requestParsedAt = at.toEpochMilli()
+                draftTimeZone = zone.id
+                showCreateForm = true
+                true
+            },
+            onManual = {
+                requestParsedAt = null
+                draftTimeZone = ""
+                showCreateForm = true
+            },
+            onDismiss = {
+                showCreate = false
+                requestText = ""
+                requestParsedAt = null
+                draftTimeZone = ""
+            },
+        )
+    } else if (showCreate && showCreateForm) {
         TaskDialog(
             existingTask = null,
             assistants = assistants,
-            onDismiss = { showCreate = false },
-            onSave = { task ->
-                scope.launch {
-                    resultOf { check(dao.saveConfiguration(task, expected = null)) }
-                        .onSuccess { showCreate = false }
-                        .onError { _, error ->
-                            Logger.w("ScheduledTasks", "Could not create task", error)
-                            MuseToast.show(context.getString(R.string.schedule_save_failed))
-                        }
-                }
+            naturalDraft = naturalDraft,
+            onDismiss = { showCreateForm = false },
+            onSave = { task -> Ui107ScheduleCreation.save(dao, task) },
+            onSaved = { taskId ->
+                selectedTaskId = taskId
+                showCreateForm = false
+                showCreate = false
+                requestText = ""
+                requestParsedAt = null
+                draftTimeZone = ""
             },
         )
     }
@@ -388,271 +601,552 @@ fun ScheduledTasksScreen(
         TaskDialog(
             existingTask = editing,
             copying = copying,
+            rescheduling = rescheduling,
             assistants = assistants,
             onDismiss = {
                 taskToEdit = null
                 taskCopy = null
+                rescheduling = false
             },
-            onSave = { task ->
+            onSave = { task -> dao.saveConfiguration(task, expected = editing.takeUnless { copying }) },
+            onSaved = {
+                if (copying) MuseToast.show(localizedResources.getString(R.string.schedule_copy_paused))
+                taskToEdit = null
+                taskCopy = null
+                rescheduling = false
+            },
+        )
+    }
+    if (showWakeDiagnostics) {
+        BackgroundWakeSheet(
+            taskId = wakeTaskId,
+            task = tasks?.firstOrNull { it.id == wakeTaskId },
+            onDismiss = { showWakeDiagnostics = false },
+        )
+    }
+    extraRunTarget?.let { target ->
+        val task = target.task
+        ScheduleExtraRunDialog(
+            task = task,
+            retryOf = target.retryOf,
+            dao = dao,
+            executionDao = executionDao,
+            unconfirmedRequest = unconfirmedRuns[task.id]?.takeIf { it.taskCreatedAt == task.createdAt },
+            onDismiss = { extraRunTarget = null },
+            onRun = run@{
+                if (extraRunTarget != target || task.id in runningTaskIds || task.id in updatingTaskIds) return@run
+                extraRunTarget = null
+                runningTaskIds = runningTaskIds + task.id
+                unconfirmedRuns = unconfirmedRuns - task.id
+                val request = ScheduleExtraRunRequest(task.createdAt, task.lastRunAt, System.currentTimeMillis(), receiptId = null)
+                val run = runner.runNow(task, retryOf = target.retryOf)
                 scope.launch {
-                    resultOf { dao.saveConfiguration(task, expected = editing.takeUnless { copying }) }.onSuccess { saved ->
-                        if (saved) {
-                            if (copying) MuseToast.show(context.getString(R.string.schedule_copy_paused))
-                            taskToEdit = null
-                            taskCopy = null
-                        } else {
-                            MuseToast.show(context.getString(R.string.schedule_save_conflict))
+                    try {
+                        val execution = run.await()
+                        when {
+                            execution == null -> {
+                                unconfirmedRuns = unconfirmedRuns + (task.id to request)
+                                MuseToast.show(localizedResources.getString(R.string.ux89_schedule_run_unconfirmed))
+                            }
+                            execution.executionPresentation().state == AutomationExecutionState.RESULT_UNKNOWN -> {
+                                unconfirmedRuns = unconfirmedRuns + (task.id to request.copy(receiptId = execution.id))
+                                if (extraRunTarget == null && detailsExecutionId == null && taskToEdit == null &&
+                                    taskCopy == null && !showCreate && !showWakeDiagnostics
+                                ) {
+                                    detailsTaskId = task.id
+                                    detailsExecutionId = execution.id
+                                } else {
+                                    MuseToast.show(localizedResources.getString(R.string.schedule_result_unconfirmed))
+                                }
+                            }
+                            else -> {
+                                if (target.retryOf != null && selectedTaskId == task.id && detailsExecutionId == null && extraRunTarget == null) {
+                                    detailsTaskId = task.id
+                                    detailsExecutionId = execution.id
+                                } else {
+                                    MuseToast.show(extraRunReceiptMessage(localizedResources, execution))
+                                }
+                            }
                         }
-                    }.onError { _, error ->
-                        Logger.w("ScheduledTasks", "Could not save task: " + error?.javaClass?.simpleName)
-                        MuseToast.show(context.getString(R.string.schedule_save_failed))
+                    } finally {
+                        runningTaskIds = runningTaskIds - task.id
                     }
                 }
             },
         )
     }
-    if (showWakeDiagnostics) {
-        BackgroundWakeSheet(onDismiss = { showWakeDiagnostics = false })
-    }
     val taskId = detailsTaskId
     val executionId = detailsExecutionId
-    if (taskId != null && executionId != null) key(taskId, executionId) {
-        ExecutionDetailsDialog(
-            taskId = taskId,
-            executionId = executionId,
-            taskName = tasks?.firstOrNull { it.id == taskId }?.name,
-            executionDao = executionDao,
-            onDismiss = { detailsExecutionId = null },
-        )
+    if (taskId != null && executionId != null) {
+        key(taskId, executionId) {
+            ExecutionDetailsDialog(
+                taskId = taskId,
+                executionId = executionId,
+                task = tasks?.firstOrNull { it.id == taskId },
+                executionDao = executionDao,
+                onDismiss = { detailsExecutionId = null },
+                onOpenModels = onOpenModels,
+                onOpenRetryReceipt = { detailsExecutionId = it },
+                onRetry = tasks?.firstOrNull {
+                    it.id == taskId && it.id !in runningTaskIds && it.id !in updatingTaskIds &&
+                        it.nextRunAt != SCHEDULED_TASK_IN_PROGRESS && it.actionType != Ui107GroupScheduledTask.ACTION_TYPE
+                }?.let { task ->
+                    {
+                        selectedTaskId = task.id
+                        detailsExecutionId = null
+                        extraRunTarget = ScheduleExtraRunTarget(task, executionId)
+                    }
+                },
+            )
+        }
     }
+}
+
+private fun extraRunReceiptMessage(resources: Resources, execution: ScheduledTaskExecutionEntity): String =
+    when (execution.executionPresentation().state) {
+        AutomationExecutionState.FAILED -> resources.getString(
+            R.string.schedule_run_failed_detail,
+            execution.scheduleErrorDetail.ifBlank { execution.replySummary }.take(60),
+        )
+        AutomationExecutionState.NOT_DISPATCHED, AutomationExecutionState.CANCELLED -> execution.replySummary.ifBlank {
+            resources.getString(R.string.schedule_occurrence_stopped)
+        }
+        AutomationExecutionState.SKIPPED -> execution.replySummary.ifBlank {
+            resources.getString(R.string.schedule_condition_not_met)
+        }
+        AutomationExecutionState.COMPLETED -> resources.getString(R.string.ux89_schedule_run_completed)
+        AutomationExecutionState.RESULT_UNKNOWN, AutomationExecutionState.RUNNING, AutomationExecutionState.NEEDS_REVIEW ->
+            resources.getString(R.string.schedule_execution_unknown)
+    }
+
+private data class ScheduleExtraRunTarget(val task: ScheduledTaskEntity, val retryOf: String? = null)
+
+@Composable
+private fun ScheduleExtraRunDialog(
+    task: ScheduledTaskEntity,
+    retryOf: String?,
+    dao: ScheduledTaskDao,
+    executionDao: ScheduledTaskExecutionDao,
+    unconfirmedRequest: ScheduleExtraRunRequest?,
+    onDismiss: () -> Unit,
+    onRun: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var check by remember(task) { mutableStateOf<ScheduleExtraRunCheck>(ScheduleExtraRunCheck.Checking) }
+    var review by remember(task, unconfirmedRequest) { mutableStateOf(ScheduleExtraRunReview()) }
+    suspend fun readCheck(): ScheduleExtraRunCheck = try {
+        val recent = executionDao.queryByTaskId(task.id, limit = 100)
+        val trackedReceipt = unconfirmedRequest?.receiptId?.let { executionDao.getExecution(task.id, it) }
+        val receipts = recent.filterNot { it.id == unconfirmedRequest?.receiptId } + listOfNotNull(trackedReceipt)
+        val current = dao.getById(task.id)
+        val original = retryOf?.let { executionDao.getExecution(task.id, it) }
+        val retried = retryOf?.let { executionDao.getExecution(task.id, ScheduleRunSource.retryId(task.id, it)) }
+        val retryBoundary = retryOf?.let {
+            original?.let { scheduleRetryBoundary(current, it, retried) } ?: ScheduleRetryBoundary.NotFailed
+        }
+        if (retryBoundary != null && retryBoundary !is ScheduleRetryBoundary.Allowed) {
+            ScheduleExtraRunCheck.RetryBlocked(retryBoundary)
+        } else {
+            checkScheduleExtraRun(task, current, receipts, review, System.currentTimeMillis(), unconfirmedRequest)
+        }
+    } catch (error: kotlinx.coroutines.CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        Logger.w("ScheduledTasks", "Could not check extra run", error)
+        ScheduleExtraRunCheck.ReadFailed
+    }
+
+    LaunchedEffect(task, dao, executionDao, unconfirmedRequest) { check = readCheck() }
+    val displayed = check
+    val action: (() -> Unit)? = when (displayed) {
+        is ScheduleExtraRunCheck.Ready -> {
+            {
+                if (check == displayed) {
+                    check = ScheduleExtraRunCheck.Checking
+                    scope.launch {
+                        val latest = readCheck()
+                        if (latest == displayed) onRun() else check = latest
+                    }
+                }
+            }
+        }
+        is ScheduleExtraRunCheck.Review, ScheduleExtraRunCheck.ReviewMissingReceipt -> {
+            {
+                if (check == displayed) {
+                    review = if (displayed is ScheduleExtraRunCheck.Review) {
+                        review.copy(reviewedIds = review.reviewedIds + displayed.execution.id)
+                    } else {
+                        review.copy(reviewedMissingReceipt = true)
+                    }
+                    check = ScheduleExtraRunCheck.Checking
+                    scope.launch { check = readCheck() }
+                }
+            }
+        }
+        ScheduleExtraRunCheck.Checking, ScheduleExtraRunCheck.ReadFailed, ScheduleExtraRunCheck.Changed,
+        ScheduleExtraRunCheck.Claimed, ScheduleExtraRunCheck.InvalidAction, is ScheduleExtraRunCheck.Due,
+        is ScheduleExtraRunCheck.RetryBlocked,
+        -> null
+    }
+    MuseDialog(
+        title = stringResource(if (retryOf == null) R.string.schedule_run_now else R.string.ui107_schedule_retry),
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                Text(task.name, style = MaterialTheme.typography.titleSmall)
+                when (displayed) {
+                    ScheduleExtraRunCheck.Checking -> MuseSpinner()
+                    ScheduleExtraRunCheck.ReadFailed -> Text(stringResource(R.string.ux89_schedule_check_failed))
+                    ScheduleExtraRunCheck.Changed -> Text(stringResource(R.string.schedule_task_changed))
+                    ScheduleExtraRunCheck.Claimed -> Text(stringResource(R.string.ux89_schedule_run_claimed))
+                    ScheduleExtraRunCheck.InvalidAction -> Text(stringResource(R.string.ux89_schedule_action_invalid))
+                    is ScheduleExtraRunCheck.Due -> Text(
+                        stringResource(
+                            if (retryOf != null && task.enabled && task.retryCount > 0) {
+                                R.string.ui107_schedule_auto_retry_pending
+                            } else {
+                                R.string.ux89_schedule_run_due
+                            },
+                            extraRunTime(displayed.at),
+                        ),
+                    )
+                    is ScheduleExtraRunCheck.Review -> {
+                        Text(stringResource(R.string.ux89_schedule_review_result))
+                        ExecutionRow(
+                            displayed.execution,
+                            receiptMotion = rememberScheduleReceiptMotion(listOf(displayed.execution)),
+                            initiallyExpanded = true,
+                        )
+                    }
+                    ScheduleExtraRunCheck.ReviewMissingReceipt -> Text(stringResource(R.string.ux89_schedule_run_unconfirmed))
+                    is ScheduleExtraRunCheck.RetryBlocked -> Text(
+                        scheduleRetryBoundaryText(displayed.boundary),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    is ScheduleExtraRunCheck.Ready -> {
+                        if (retryOf != null) Text(stringResource(R.string.ui107_schedule_retry_effect))
+                        Text(
+                            stringResource(R.string.audit08_schedule_dry_run_notice),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            when (displayed.plan) {
+                                ScheduleExtraRunPlan.Paused -> stringResource(R.string.ux89_schedule_stays_paused)
+                                is ScheduleExtraRunPlan.Planned -> stringResource(
+                                    R.string.ux89_schedule_next_kept,
+                                    extraRunTime(displayed.plan.at),
+                                )
+                                ScheduleExtraRunPlan.NoNext, ScheduleExtraRunPlan.Running -> extraRunPlanText(displayed.plan)
+                            },
+                        )
+                        Text(
+                            when (val effect = displayed.effect) {
+                                ScheduleExtraRunEffect.RequestModel -> stringResource(R.string.ux89_schedule_effect_model)
+                                ScheduleExtraRunEffect.CreateNote -> stringResource(R.string.ux89_schedule_effect_note)
+                                ScheduleExtraRunEffect.SendNotice -> stringResource(R.string.ux89_schedule_effect_notice)
+                                ScheduleExtraRunEffect.QueueRoutine -> stringResource(R.string.ux89_schedule_effect_routine)
+                                is ScheduleExtraRunEffect.CallTool -> stringResource(R.string.ux89_schedule_effect_tool, effect.id)
+                            },
+                        )
+                        if (displayed.hasFollowUpTasks) Text(stringResource(R.string.ux89_schedule_effect_follow_up))
+                        when (val danger = displayed.effect) {
+                            ScheduleExtraRunEffect.SendNotice -> Text(
+                                stringResource(R.string.audit08_schedule_reminder_no_model),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            is ScheduleExtraRunEffect.CallTool -> Text(
+                                stringResource(R.string.audit08_schedule_dry_run_tool_danger, danger.id),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            ScheduleExtraRunEffect.QueueRoutine -> Text(
+                                stringResource(R.string.audit08_schedule_dry_run_routine_danger),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+        },
+        confirmText = stringResource(
+            when (displayed) {
+                is ScheduleExtraRunCheck.Review, ScheduleExtraRunCheck.ReviewMissingReceipt -> R.string.ux89_schedule_result_checked
+                is ScheduleExtraRunCheck.RetryBlocked -> R.string.common_got_it
+                else -> if (retryOf == null) R.string.schedule_run_now else R.string.ui107_schedule_confirm_retry
+            },
+        ),
+        onConfirm = action,
+        dismissText = stringResource(if (action == null) R.string.common_close else R.string.common_cancel),
+        onDismiss = onDismiss,
+        onDismissRequest = onDismiss,
+    )
+}
+
+private fun extraRunTime(at: Long): String = MuseDateFormats.format(MuseDateFormats.DATE_TIME_FULL_TZ, at)
+
+@Composable
+private fun scheduleRetryBoundaryText(boundary: ScheduleRetryBoundary): String = when (boundary) {
+    ScheduleRetryBoundary.Allowed -> stringResource(R.string.audit08_schedule_retry_scope_safe)
+    ScheduleRetryBoundary.NotFailed -> stringResource(R.string.audit08_schedule_retry_not_failed)
+    ScheduleRetryBoundary.MissedWindow -> stringResource(R.string.audit08_schedule_retry_missed)
+    ScheduleRetryBoundary.PermissionExpired -> stringResource(R.string.audit08_schedule_retry_permission)
+    is ScheduleRetryBoundary.BackoffPending -> stringResource(R.string.audit08_schedule_retry_backoff, extraRunTime(boundary.nextRunAt))
+    ScheduleRetryBoundary.SaveStageCannotRetry -> stringResource(R.string.audit08_schedule_retry_save)
+    is ScheduleRetryBoundary.AlreadyRetried -> stringResource(R.string.audit08_schedule_retry_already)
+    ScheduleRetryBoundary.TaskBusy -> stringResource(R.string.audit08_schedule_retry_busy)
+    ScheduleRetryBoundary.TaskUnavailable -> stringResource(R.string.audit08_schedule_retry_unavailable)
+}
+
+@Composable
+private fun extraRunPlanText(plan: ScheduleExtraRunPlan): String = when (plan) {
+    ScheduleExtraRunPlan.Paused -> stringResource(R.string.schedule_status_paused)
+    ScheduleExtraRunPlan.NoNext -> stringResource(R.string.schedule_no_next_run)
+    ScheduleExtraRunPlan.Running -> stringResource(R.string.schedule_status_running)
+    is ScheduleExtraRunPlan.Planned -> stringResource(R.string.schedule_next_run, extraRunTime(plan.at))
+}
+
+@Composable
+private fun ui106ScheduleAssistant(task: ScheduledTaskEntity, assistants: Map<String, AssistantEntity>): String {
+    val id = scheduledAssistantBinding(task.assistantId)
+        ?: return stringResource(R.string.schedule_default_assistant)
+    val assistant = assistants[id] ?: return stringResource(R.string.schedule_bound_assistant_missing)
+    return if (assistant.enabled) assistant.name else stringResource(R.string.schedule_bound_assistant_disabled)
+}
+
+@Composable
+private fun ui106ScheduleRule(task: ScheduledTaskEntity): String {
+    val resources = LocalResources.current
+    return remember(task.cronExpr, resources) { describeCron(task.cronExpr, resources) } ?: intervalToLabel(task.interval)
 }
 
 @Composable
 private fun TaskCard(
     task: ScheduledTaskEntity,
+    assistantName: String,
     executionDao: ScheduledTaskExecutionDao,
-    runner: ScheduledTaskRunner,
-    initiallyExpanded: Boolean = false,
+    running: Boolean,
+    updating: Boolean,
+    modifier: Modifier,
     onOpenExecution: (ScheduledTaskExecutionEntity) -> Unit,
+    onWakeCheck: () -> Unit,
     onToggle: (Boolean) -> Unit,
-    onEdit: (ScheduledTaskEntity) -> Unit,
+    onRun: () -> Unit,
+    onEdit: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    // P1-7: 任务项可展开,展示最近 5 次执行历史
-    var expanded by rememberSaveable(task.id) { mutableStateOf(initiallyExpanded) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    // U-25: "查看全部历史"对话框状态
-    var showAllHistory by remember { mutableStateOf(false) }
-    // "立即执行"按钮的执行中状态(调试用,调用 ScheduledTaskRunner.executeTask)
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    var executing by remember { mutableStateOf(false) }
-
-    val executionsFlow = remember(executionDao, task.id, expanded) {
-        if (expanded) executionDao.observeByTaskId(task.id, limit = 20) else flowOf(emptyList())
-    }
-    val executions by executionsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-
-    val enabledTint = if (task.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-    Surface(
-        shape = MuseShapes.extraLarge,
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column {
-            // 头部:状态图标砖 + 名称/内容 + 启停开关(点击整行展开执行历史)
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(MuseShapes.small)
-                        .background(enabledTint.copy(alpha = 0.12f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = MuseIcons.clock,
-                        contentDescription = null,
-                        tint = enabledTint,
-                        modifier = Modifier.size(MuseIconSizes.iconSmall),
-                    )
-                }
-                Spacer(Modifier.size(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = task.name,
-                        style = MaterialTheme.typography.titleSmallStrong,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    // 不再预览 prompt 前 80 字：定时任务的识别靠名字，
-                    // 而 80 字截断的 prompt 既读不成句子，也占掉一整行。
-                    // 要确认任务内容就点开编辑。
-                }
-                MuseSwitch(checked = task.enabled, onCheckedChange = onToggle)
-            }
-
-            // 元信息只留两个：周期 + 下次执行。
-            // 「上次执行」在卡片展开后的执行历史里有完整记录，这里再挂一个时间戳
-            // 只是让每张卡多一个 chip —— 用户判断「这个任务还活着吗」看的是下次执行。
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 68.dp, end = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                TaskMetaChip(text = intervalToLabel(task.interval))
-                NextRunChip(task)
-            }
-
-            Spacer(Modifier.size(10.dp))
-
-            // 操作行:立即执行 / 编辑 / 删除 / 历史展开
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
-                    .padding(bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                if (executing) {
-                    Box(
-                        modifier = Modifier.size(MuseIconSizes.touchTarget),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        MuseSpinner(size = MuseIconSizes.iconSmallTiny)
-                    }
-                } else {
-                    MuseCapsuleButton(
-                        text = stringResource(R.string.schedule_run_now),
-                        onClick = {
-                            scope.launch {
-                                executing = true
-                                val latest = try {
-                                    resultOf { runner.executeTask(task) }.getOrNull()
-                                } finally {
-                                    executing = false
-                                }
-                                val msg = if (latest == null) {
-                                    context.getString(R.string.schedule_run_not_recorded)
-                                } else {
-                                    when (latest.status) {
-                                        "failed" -> context.getString(
-                                            R.string.schedule_run_failed_detail,
-                                            latest.errorMessage.ifBlank { latest.replySummary }.take(60),
-                                        )
-                                        "skipped" -> context.getString(R.string.schedule_condition_not_met)
-                                        else -> context.getString(
-                                            R.string.schedule_run_success_detail,
-                                            latest.replySummary.take(60),
-                                        )
-                                    }
-                                }
-                                MuseToast.show(msg)
-                            }
-                        },
-                        variant = IosCapsuleButtonVariant.Text,
-                        fillWidth = false,
-                    )
-                }
-                MuseCapsuleButton(
-                    text = stringResource(R.string.common_edit),
-                    onClick = { onEdit(task) },
-                    variant = IosCapsuleButtonVariant.Text,
-                    fillWidth = false,
-                )
-                MuseCapsuleButton(
-                    text = stringResource(R.string.common_delete),
-                    onClick = { showDeleteConfirm = true },
-                    variant = IosCapsuleButtonVariant.Text,
-                    fillWidth = false,
-                )
-                Spacer(Modifier.weight(1f))
-                Box(
-                    modifier = Modifier
-                        .size(MuseIconSizes.touchTarget)
-                        .clip(MuseShapes.small)
-                        .clickable { expanded = !expanded },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (expanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
-                        contentDescription = if (expanded) {
-                            stringResource(R.string.schedule_collapse_history)
-                        } else {
-                            stringResource(R.string.schedule_expand_history)
-                        },
-                        tint = MaterialTheme.colorScheme.outline,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-
-            // P1-7: 展开时显示最近执行历史(时间 + 状态图标 + 回复摘要),失败任务红色标记
-            if (expanded) {
-                MuseCapsuleButton(
-                    text = stringResource(R.string.schedule_copy_task),
-                    onClick = onDuplicate,
-                    modifier = Modifier.padding(horizontal = MusePaddings.screen),
-                    variant = IosCapsuleButtonVariant.Text,
-                    fillWidth = false,
-                )
-                ExecutionHistorySection(
-                    executions = executions,
-                    initiallyExpandLatest = initiallyExpanded,
-                    onOpenDetails = onOpenExecution,
-                    onViewAll = { showAllHistory = true },
-                )
-            }
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    var showAllHistory by rememberSaveable { mutableStateOf(false) }
+    var historyGroupExpanded by rememberSaveable { mutableStateOf(false) }
+    var showActions by remember { mutableStateOf(false) }
+    var historyRetry by remember { mutableStateOf(0) }
+    var historyError by remember { mutableStateOf(false) }
+    val claimed = task.nextRunAt == SCHEDULED_TASK_IN_PROGRESS
+    val legacyClaim = claimed && !task.enabled
+    val limit = if (showAllHistory) 100 else 20
+    val executions by produceState<List<ScheduledTaskExecutionEntity>?>(null, executionDao, task.id, limit, historyRetry) {
+        historyError = false
+        resultOf {
+            executionDao.observeByTaskId(task.id, limit).collect { value = it }
+        }.onError { _, error ->
+            Logger.w("ScheduledTasks", "Could not read task history", error)
+            historyError = true
         }
     }
-    // U-25: 全部执行历史对话框
-    if (showAllHistory) {
-        val historyFlow = remember(executionDao, task.id) { executionDao.observeByTaskId(task.id, limit = 100) }
-        val allHistory by historyFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-        MuseDialog(
-            onDismissRequest = { showAllHistory = false },
-            title = stringResource(R.string.schedule_view_all_history),
-            content = {
-                if (allHistory.isEmpty()) {
-                    Text(
-                        stringResource(R.string.schedule_no_executions),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline,
+    val receiptMotion = rememberScheduleReceiptMotion(executions)
+    val finalizedClaim = legacyClaim && executions.orEmpty().any {
+        it.executedAt >= task.lastRunAt &&
+            it.status in setOf("success", "failed", "skipped", ScheduledTaskRunner.STATUS_UNKNOWN, ScheduledTaskRunner.STATUS_STOPPED)
+    }
+    val staleClaim by produceState(false, legacyClaim, task.updatedAt, finalizedClaim) {
+        value = task.isStalePausedClaim(System.currentTimeMillis())
+        if (legacyClaim && !finalizedClaim && !value) {
+            delay((task.updatedAt - System.currentTimeMillis() + SCHEDULED_TASK_CLAIM_TIMEOUT_MS).coerceAtLeast(0L))
+            value = true
+        }
+    }
+    val executing = running || (claimed && !finalizedClaim && !staleClaim)
+    val canChange = !executing && !updating
+    val groupTask = task.actionType == Ui107GroupScheduledTask.ACTION_TYPE
+    val plan = when {
+        executing -> stringResource(R.string.schedule_status_running)
+        staleClaim && !finalizedClaim -> stringResource(R.string.schedule_run_not_recorded)
+        else -> extraRunPlanText(task.extraRunPlan())
+    }
+
+    LazyColumn(
+        modifier = modifier.testTag("ui106_schedule_task_details"),
+        contentPadding = PaddingValues(horizontal = MusePaddings.screen, vertical = MuseSpacing.lg),
+    ) {
+        item("overview") {
+            Surface(
+                shape = MuseShapes.largeCard,
+                color = MaterialTheme.colorScheme.surface,
+                border = androidx.compose.foundation.BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(MuseSpacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                ) {
+                    Text(plan, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(task.name, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { heading() })
+                    Text(assistantName, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (task.lastRunAt > 0 && !ScheduledTaskRunner.isPlaceholderNextRun(task.nextRunAt)) {
+                        Text(
+                            stringResource(R.string.schedule_last_attempt, ui106ScheduleDateTime(task.lastRunAt)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (task.enabled && task.retryCount > 0 && task.nextRunAt > 0 &&
+                        !ScheduledTaskRunner.isPlaceholderNextRun(task.nextRunAt)
+                    ) {
+                        Text(
+                            stringResource(R.string.ui107_schedule_auto_retry_pending, ui106ScheduleDateTime(task.nextRunAt)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (task.prompt.isNotBlank()) {
+                        Text(task.prompt, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = MuseSpacing.sm))
+                    }
+                }
+            }
+        }
+        item("controls") {
+            Ui106ScheduleSection(stringResource(R.string.ui106_schedule_rule))
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = MusePaddings.touchTarget),
+                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs)) {
+                    Text(ui106ScheduleRule(task), style = MaterialTheme.typography.bodyLarge)
+                    if (updating) MuseSpinner()
+                }
+                if (!groupTask) MuseSwitch(
+                    checked = task.enabled,
+                    onCheckedChange = onToggle.takeIf { !updating && (!executing || task.enabled) },
+                    contentDescription = stringResource(R.string.schedule_toggle_task, task.name),
+                )
+                if (!groupTask && (!task.hasScopedScheduleSource || canChange)) Box {
+                    MuseTactileButton(
+                        icon = MuseIcons.moreHorizontal,
+                        onClick = { showActions = true },
+                        contentDescription = stringResource(R.string.action_more),
                     )
-                } else {
-                    // v2.0.1 fix（真机崩溃）: MuseDialog 内容区自带 verticalScroll —
-                    // 此处不得再嵌套滚动容器(内层会拿到无限高度约束,实测必崩)。
-                    Column(Modifier.fillMaxWidth()) {
-                        allHistory.forEach { exec ->
-                            ExecutionRow(execution = exec, onOpenDetails = {
-                                showAllHistory = false
-                                onOpenExecution(exec)
-                            })
-                            Spacer(Modifier.size(6.dp))
+                    MuseAnchoredMenu(expanded = showActions, onDismissRequest = { showActions = false }) {
+                        if (!task.hasScopedScheduleSource) MuseListItem(
+                            headlineContent = { Text(stringResource(R.string.schedule_copy_task)) },
+                            onClick = {
+                                showActions = false
+                                onDuplicate()
+                            },
+                        )
+                        if (canChange) {
+                            MuseListItem(
+                                headlineContent = { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    showActions = false
+                                    showDeleteConfirm = true
+                                },
+                            )
                         }
                     }
                 }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                if (!groupTask) MuseCapsuleButton(
+                    text = stringResource(R.string.schedule_run_now),
+                    onClick = onRun,
+                    enabled = canChange && !claimed,
+                    variant = IosCapsuleButtonVariant.Secondary,
+                    fillWidth = false,
+                    labelMaxLines = Int.MAX_VALUE,
+                )
+                if (!task.hasScopedScheduleSource) MuseCapsuleButton(
+                    text = stringResource(R.string.common_edit),
+                    onClick = onEdit,
+                    enabled = canChange,
+                    variant = IosCapsuleButtonVariant.Text,
+                    fillWidth = false,
+                    labelMaxLines = Int.MAX_VALUE,
+                )
+                MuseCapsuleButton(
+                    text = stringResource(R.string.ui107_schedule_wake_check),
+                    onClick = onWakeCheck,
+                    variant = IosCapsuleButtonVariant.Text,
+                    fillWidth = false,
+                    labelMaxLines = Int.MAX_VALUE,
+                )
+            }
+        }
+        item("history") {
+            Ui106ScheduleSection(stringResource(R.string.schedule_execution_history))
+            when {
+                historyError -> MuseErrorStateBox(stringResource(R.string.common_load_failed), onRetry = { historyRetry++ })
+                executions == null -> MuseSpinner()
+                executions.orEmpty().isEmpty() -> Text(
+                    stringResource(R.string.schedule_no_executions),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        val history = executions.orEmpty()
+        val visible = if (showAllHistory) history else history.take(5)
+        val grouped = groupScheduleExecutions(visible, groupExpanded = historyGroupExpanded)
+        items(
+            grouped,
+            key = { entry ->
+                when (entry) {
+                    is ScheduleHistoryEntry.Single -> "execution:${entry.execution.id}"
+                    is ScheduleHistoryEntry.Group -> "execution-group:${entry.latest.id}"
+                }
             },
-            onConfirm = null,
-            dismissText = stringResource(R.string.common_close),
-            onDismiss = { showAllHistory = false },
-        )
+        ) { entry ->
+            when (entry) {
+                is ScheduleHistoryEntry.Single -> ExecutionRow(
+                    execution = entry.execution,
+                    onOpenDetails = { onOpenExecution(entry.execution) },
+                    receiptMotion = receiptMotion,
+                    timeline = true,
+                    timelineFirst = entry.execution.id == visible.firstOrNull()?.id,
+                    timelineLast = entry.execution.id == visible.lastOrNull()?.id,
+                )
+                is ScheduleHistoryEntry.Group -> {
+                    // 连续成功运行只占一行：显示最近一次、次数与可展开入口，失败运行不进入组。
+                    ExecutionRow(
+                        execution = entry.latest,
+                        onOpenDetails = { onOpenExecution(entry.latest) },
+                        receiptMotion = receiptMotion,
+                        timeline = true,
+                        groupCount = entry.count,
+                        groupExpanded = entry.expanded,
+                        onToggleGroup = { historyGroupExpanded = !historyGroupExpanded },
+                    )
+                }
+            }
+        }
+        if (!showAllHistory && history.size > visible.size) {
+            item("more-history") {
+                MuseCapsuleButton(
+                    text = stringResource(R.string.schedule_view_all_history),
+                    onClick = { showAllHistory = true },
+                    variant = IosCapsuleButtonVariant.Text,
+                    fillWidth = false,
+                    labelMaxLines = Int.MAX_VALUE,
+                )
+            }
+        }
     }
     if (showDeleteConfirm) {
         ConfirmDeleteDialog(
             title = stringResource(R.string.schedule_delete_task),
             itemName = task.name,
+            consequence = stringResource(R.string.schedule_delete_history_consequence),
             onConfirm = {
                 showDeleteConfirm = false
                 onDelete()
@@ -662,96 +1156,19 @@ private fun TaskCard(
     }
 }
 
-/**
- * 任务元信息小胶囊:周期 / 下次执行 / 上次执行的统一视觉。
- */
-@Composable
-private fun TaskMetaChip(text: String, highlighted: Boolean = false) {
-    Surface(
-        shape = MuseShapes.huge,
-        color = if (highlighted) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-        },
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        )
-    }
-}
-
-/**
- * P1-7: 执行历史区域。
- *
- * 在任务卡展开后渲染最近 5 次执行记录。每条记录包含:
- *  - 状态图标(成功 CheckCircle / 失败 Error)
- *  - 执行时间
- *  - 回复摘要(成功)或错误信息(失败),失败用红色标记
- */
-@Composable
-private fun ExecutionHistorySection(
-    executions: List<ScheduledTaskExecutionEntity>,
-    initiallyExpandLatest: Boolean = false,
-    onOpenDetails: ((ScheduledTaskExecutionEntity) -> Unit)? = null,
-    /** U-25: 非空时显示"查看全部历史"入口。 */
-    onViewAll: (() -> Unit)? = null,
-) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Text(
-            stringResource(R.string.schedule_execution_history),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.outline,
-        )
-        Spacer(Modifier.size(4.dp))
-        if (executions.isEmpty()) {
-            Text(
-                stringResource(R.string.schedule_no_executions),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline,
-            )
-        } else {
-            executions.forEachIndexed { index, exec ->
-                if (index > 0) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                }
-                ExecutionRow(
-                    execution = exec,
-                    initiallyExpanded = initiallyExpandLatest && index == 0,
-                    onOpenDetails = onOpenDetails?.let { open -> { open(exec) } },
-                )
-            }
-        }
-        // U-25: 查看全部历史入口
-        if (onViewAll != null && executions.isNotEmpty()) {
-            Spacer(Modifier.size(4.dp))
-            Text(
-                text = stringResource(R.string.schedule_view_all_history),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .clip(MuseShapes.small)
-                    .clickable(onClick = onViewAll)
-                    .padding(vertical = 4.dp),
-            )
-        }
-    }
-}
-
 @Composable
 private fun ExecutionDetailsDialog(
     taskId: String,
     executionId: String,
-    taskName: String?,
+    task: ScheduledTaskEntity?,
     executionDao: ScheduledTaskExecutionDao,
     onDismiss: () -> Unit,
+    onOpenModels: (() -> Unit)?,
+    onOpenRetryReceipt: (String) -> Unit,
+    onRetry: (() -> Unit)?,
 ) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     var retry by remember(taskId, executionId) { mutableStateOf(0) }
     val state by produceState<ExecutionDetailsState>(ExecutionDetailsState.Loading, taskId, executionId, retry) {
         value = ExecutionDetailsState.Loading
@@ -764,7 +1181,13 @@ private fun ExecutionDetailsDialog(
             value = ExecutionDetailsState.Failed
         }
     }
-    val hasExecution = state is ExecutionDetailsState.Found
+    val retryId = remember(taskId, executionId) { ScheduleRunSource.retryId(taskId, executionId) }
+    val retried by produceState<ScheduledTaskExecutionEntity?>(null, executionDao, taskId, retryId) {
+        resultOf { executionDao.observeExecution(taskId, retryId).collect { value = it } }
+            .onError { _, error -> Logger.w("ScheduledTasks", "Could not read the retry receipt", error) }
+    }
+    val navigation = LocalUi107Navigation.current
+    val groupId = task?.let(Ui107GroupScheduledTask::binding)?.groupId
     val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
     MuseDialog(
         title = stringResource(R.string.schedule_execution_details),
@@ -781,21 +1204,148 @@ private fun ExecutionDetailsDialog(
                     Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
                 ) {
-                    if (!taskName.isNullOrBlank()) Text(taskName, style = MaterialTheme.typography.titleSmall)
-                    ExecutionRow(current.execution, initiallyExpanded = true)
+                    if (task != null) {
+                        Text(task.name, style = MaterialTheme.typography.titleSmall)
+                        Text(extraRunPlanText(task.extraRunPlan()), style = MaterialTheme.typography.bodySmall)
+                    }
+                    key(current.execution.id) {
+                        val receipt = remember(current.execution) { listOf(current.execution) }
+                        ExecutionRow(
+                            current.execution,
+                            receiptMotion = rememberScheduleReceiptMotion(receipt),
+                            initiallyExpanded = true,
+                        )
+                    }
+                    val executionState = current.execution.executionPresentation().state
+                    val existingRetry = retried
+                    val retryBoundary = scheduleRetryBoundary(task, current.execution, existingRetry)
+                    val failureDetail = current.execution.scheduleErrorDetail.ifBlank {
+                        current.execution.replySummary
+                    }.trim()
+                    if (executionState == AutomationExecutionState.FAILED ||
+                        current.execution.status == ScheduledTaskRunner.STATUS_PERMISSION_EXPIRED
+                    ) {
+                        Text(
+                            stringResource(
+                                R.string.audit08_schedule_failure_reason,
+                                failureDetail.ifBlank { stringResource(R.string.agent_bot_status_failed) },
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    when (val plan = task?.extraRunPlan()) {
+                        null -> Text(
+                            stringResource(R.string.audit08_schedule_task_missing),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        ScheduleExtraRunPlan.Paused -> Text(
+                            stringResource(R.string.audit08_schedule_pause_reason_disabled),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        ScheduleExtraRunPlan.NoNext -> Text(
+                            stringResource(R.string.audit08_schedule_next_none),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        ScheduleExtraRunPlan.Running -> Text(
+                            stringResource(R.string.schedule_status_running),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        is ScheduleExtraRunPlan.Planned -> Text(
+                            stringResource(R.string.audit08_schedule_next_time, extraRunTime(plan.at)),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (executionState == AutomationExecutionState.FAILED ||
+                        current.execution.status == ScheduledTaskRunner.STATUS_PERMISSION_EXPIRED ||
+                        current.execution.status == ScheduledTaskRunner.STATUS_MISSED
+                    ) {
+                        Text(
+                            scheduleRetryBoundaryText(retryBoundary),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (retryBoundary == ScheduleRetryBoundary.Allowed) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    if (existingRetry != null && existingRetry.status != SCHEDULED_TOOL_DISPATCHED) {
+                        MuseCapsuleButton(
+                            text = stringResource(R.string.ui107_schedule_open_retry),
+                            onClick = { onOpenRetryReceipt(existingRetry.id) },
+                            variant = IosCapsuleButtonVariant.Secondary,
+                            fillWidth = false,
+                        )
+                    } else if (onRetry != null && retryBoundary == ScheduleRetryBoundary.Allowed) {
+                        MuseCapsuleButton(
+                            text = stringResource(R.string.ui107_schedule_retry),
+                            onClick = onRetry,
+                            variant = IosCapsuleButtonVariant.Secondary,
+                            fillWidth = false,
+                        )
+                    }
+                    if (onOpenModels != null && current.execution.scheduleStage == ScheduleRunStage.MODEL &&
+                        executionState in setOf(AutomationExecutionState.FAILED, AutomationExecutionState.RESULT_UNKNOWN)
+                    ) {
+                        MuseCapsuleButton(
+                            text = stringResource(R.string.ui107_schedule_model_settings),
+                            onClick = onOpenModels,
+                            variant = IosCapsuleButtonVariant.Text,
+                            fillWidth = false,
+                        )
+                    }
+                    if (groupId != null && navigation != null && executionState == AutomationExecutionState.COMPLETED) {
+                        MuseCapsuleButton(
+                            text = stringResource(R.string.ui107_schedule_open_group_result),
+                            onClick = { navigation.openGroupMessage(groupId, Ui107GroupScheduledTask.resultMessageId(executionId), null) },
+                            variant = IosCapsuleButtonVariant.Text,
+                            fillWidth = false,
+                        )
+                    }
+                    if (clipboard != null) {
+                        ExecutionReceiptMenu(
+                            modifier = Modifier.align(Alignment.End),
+                            onCopy = {
+                                clipboard.setPrimaryClip(
+                                    ClipData.newPlainText(localizedResources.getString(R.string.schedule_copy_execution_id), executionId),
+                                )
+                                MuseToast.show(localizedResources.getString(R.string.chat_copied_toast))
+                            },
+                        )
+                    }
                 }
             }
         },
-        confirmText = stringResource(R.string.schedule_copy_execution_id),
-        onConfirm = if (hasExecution && clipboard != null) {
-            {
-                clipboard.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.schedule_copy_execution_id), executionId))
-                MuseToast.show(context.getString(R.string.chat_copied_toast))
-            }
-        } else null,
         dismissText = stringResource(R.string.common_close),
         onDismiss = onDismiss,
     )
+}
+
+@Composable
+private fun ExecutionReceiptMenu(modifier: Modifier = Modifier, onCopy: () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier) {
+        MuseTactileButton(
+            icon = MuseIcons.moreHorizontal,
+            onClick = { expanded = true },
+            contentDescription = stringResource(R.string.action_more),
+        )
+        MuseAnchoredMenu(expanded = expanded, onDismissRequest = { expanded = false }, alignEnd = true) {
+            MuseListItem(
+                headlineContent = { Text(stringResource(R.string.schedule_copy_execution_id)) },
+                onClick = {
+                    expanded = false
+                    onCopy()
+                },
+            )
+        }
+    }
 }
 
 private sealed interface ExecutionDetailsState {
@@ -808,22 +1358,39 @@ private sealed interface ExecutionDetailsState {
 @Composable
 private fun ExecutionRow(
     execution: ScheduledTaskExecutionEntity,
+    receiptMotion: ScheduleReceiptMotion,
     initiallyExpanded: Boolean = false,
     onOpenDetails: (() -> Unit)? = null,
+    timeline: Boolean = false,
+    timelineFirst: Boolean = false,
+    timelineLast: Boolean = false,
+    groupCount: Int? = null,
+    groupExpanded: Boolean = false,
+    onToggleGroup: (() -> Unit)? = null,
 ) {
-    val failed = execution.status == "failed"
+    val presentation = execution.executionPresentation()
+    val state = presentation.state
+    val failed = state == AutomationExecutionState.FAILED
+    val unknown = state == AutomationExecutionState.RESULT_UNKNOWN
+    val complete = state == AutomationExecutionState.COMPLETED
     val missed = execution.status == ScheduledTaskRunner.STATUS_MISSED
-    val skipped = execution.status == "skipped"
-    val summary = if (failed) execution.errorMessage else execution.replySummary
-    val canExpand = summary.length > 120
+    val permissionExpired = execution.status == ScheduledTaskRunner.STATUS_PERMISSION_EXPIRED ||
+        (failed && execution.scheduleStage == ScheduleRunStage.SOURCE)
+    val summary = when {
+        (failed || unknown) && execution.scheduleErrorDetail.isNotBlank() -> execution.scheduleErrorDetail
+        execution.status == SCHEDULED_TOOL_DISPATCHED -> ""
+        else -> execution.replySummary
+    }
+    val canExpand = summary.isNotBlank() && !initiallyExpanded && onOpenDetails == null
     var expanded by rememberSaveable(execution.id) { mutableStateOf(initiallyExpanded) }
     // L-SC3 修复: 用 MuseDateFormats.DATE_TIME_FULL_SEC 令牌替代硬编码 "MM-dd HH:mm:ss"
     val fmt = remember { SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL_SEC, Locale.getDefault()) }
     val iconTint = when {
         failed -> MaterialTheme.colorScheme.error
-        missed || skipped -> MaterialTheme.colorScheme.outline
-        else -> MaterialTheme.colorScheme.primary
+        complete -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val rail = MaterialTheme.colorScheme.outlineVariant
 
     Row(
         modifier = Modifier
@@ -836,30 +1403,64 @@ private fun ExecutionRow(
                 role = Role.Button,
                 onClick = onOpenDetails ?: { expanded = !expanded },
             )
-            .padding(vertical = 6.dp),
+            .heightIn(min = MusePaddings.touchTarget)
+            .drawBehind {
+                if (timeline) {
+                    val center = (MuseSpacing.sm + MuseIconSizes.iconSmall / 2).toPx()
+                    val node = (MuseSpacing.md + MuseIconSizes.iconSmall / 2).toPx()
+                    val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) center else size.width - center
+                    drawLine(
+                        color = rail,
+                        start = Offset(x, if (timelineFirst) node else 0f),
+                        end = Offset(x, if (timelineLast) node else size.height),
+                        strokeWidth = MuseBorderWidth.hairline.toPx(),
+                    )
+                }
+            }
+            .padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.md),
         verticalAlignment = Alignment.Top,
     ) {
         Icon(
-            imageVector = if (failed || missed || skipped) MuseIcons.alertCircle else MuseIcons.circleCheck,
-            contentDescription = when {
-                failed -> stringResource(R.string.schedule_execution_failed)
-                missed -> stringResource(R.string.schedule_execution_missed)
-                skipped -> stringResource(R.string.schedule_execution_skipped)
-                else -> stringResource(R.string.schedule_execution_success)
-            },
+            imageVector = if (complete) MuseIcons.circleCheck else MuseIcons.alertCircle,
+            contentDescription = null,
             tint = iconTint,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(MuseIconSizes.iconSmall).then(
+                if (timeline) Modifier.background(MaterialTheme.colorScheme.background, MuseShapes.small) else Modifier,
+            ).drawBehind {
+                val pulse = receiptMotion.pulseFor(execution.id)
+                if (pulse > 0f) drawCircle(iconTint.copy(alpha = pulse * MuseAlpha.statusTint))
+            },
         )
-        Spacer(Modifier.size(8.dp))
-        Column(Modifier.weight(1f)) {
-            // 时间 + 失败时整行用红色强调
-            val timeColor = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline
+        Spacer(Modifier.size(MuseSpacing.md))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs)) {
+            Text(
+                text = stringResource(
+                    when {
+                        missed -> R.string.schedule_execution_missed
+                        permissionExpired -> R.string.audit08_schedule_permission_expired
+                        else -> state.label
+                    },
+                ),
+                style = MaterialTheme.typography.titleSmall,
+                color = iconTint,
+            )
             Text(
                 text = fmt.format(Date(execution.executedAt)),
-                style = MaterialTheme.typography.labelSmall,
-                color = timeColor,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (summary.isNotEmpty()) {
+            Text(
+                text = stringResource(scheduleRunSourceLabel(ScheduleRunSource.fromExecutionId(execution.id))),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (onOpenDetails == null) execution.scheduleStage?.let { stage ->
+                Text(
+                    text = stringResource(R.string.ui107_schedule_failed_stage, stringResource(scheduleRunStageLabel(stage))),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (summary.isNotEmpty() && (onOpenDetails == null || failed || unknown)) {
                 Text(
                     text = summary,
                     style = MaterialTheme.typography.bodySmall,
@@ -868,18 +1469,26 @@ private fun ExecutionRow(
                     overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
                 )
             }
-            if (!failed && execution.errorMessage.isNotBlank()) {
+            if (onOpenDetails == null && !failed && !unknown && execution.scheduleErrorDetail.isNotBlank()) {
                 Text(
-                    text = execution.errorMessage,
+                    text = execution.scheduleErrorDetail,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
             }
+            if (groupCount != null) {
+                Text(
+                    text = stringResource(R.string.schedule_history_group_count, groupCount),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             val noticeLabel = when (execution.scheduledNoticeStatus) {
                 ScheduledTaskNoticeStatus.SENT -> R.string.schedule_notice_sent
-                ScheduledTaskNoticeStatus.RETRY -> R.string.schedule_notice_retry
-                ScheduledTaskNoticeStatus.PENDING -> R.string.schedule_notice_pending
-                null -> null
+                ScheduledTaskNoticeStatus.CANCELLED -> R.string.ui107_schedule_notice_cancelled
+                ScheduledTaskNoticeStatus.RETRY -> R.string.schedule_notice_retry.takeIf { presentation.noticePending }
+                ScheduledTaskNoticeStatus.PENDING -> R.string.schedule_notice_pending.takeIf { presentation.noticePending }
+                null -> R.string.ui107_schedule_app_result.takeIf { complete && onOpenDetails == null }
             }
             if (noticeLabel != null) {
                 Text(
@@ -889,7 +1498,16 @@ private fun ExecutionRow(
                 )
             }
         }
-        if (onOpenDetails != null || canExpand) {
+        if (onToggleGroup != null) {
+            Icon(
+                imageVector = if (groupExpanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
+                contentDescription = stringResource(
+                    if (groupExpanded) R.string.schedule_collapse_history else R.string.schedule_expand_history,
+                ),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(MuseIconSizes.iconMedium).clickable(onClick = onToggleGroup),
+            )
+        } else if (onOpenDetails != null || canExpand) {
             Icon(
                 imageVector = when {
                     onOpenDetails != null -> MuseIcons.chevronRight
@@ -903,8 +1521,8 @@ private fun ExecutionRow(
                         else -> R.string.schedule_expand_history
                     },
                 ),
-                tint = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(MuseIconSizes.iconMedium),
             )
         }
     }
@@ -919,23 +1537,50 @@ private fun TaskDialog(
     assistants: List<AssistantEntity>,
     dao: ScheduledTaskDao = koinInject(),
     onDismiss: () -> Unit,
-    onSave: (ScheduledTaskEntity) -> Unit,
+    onSave: suspend (ScheduledTaskEntity) -> Boolean,
+    onSaved: (String) -> Unit,
     copying: Boolean = false,
+    rescheduling: Boolean = false,
+    naturalDraft: Ui107ScheduleDraft? = null,
 ) {
-    val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val taskId = rememberSaveable { existingTask?.id ?: "task-${UUID.randomUUID()}" }
 
     // 基础字段
-    var name by rememberSaveable { mutableStateOf(existingTask?.name ?: "") }
-    var prompt by rememberSaveable { mutableStateOf(existingTask?.prompt ?: "") }
-    var assistantId by rememberSaveable { mutableStateOf(existingTask?.assistantId ?: "default") }
-    var interval by rememberSaveable { mutableStateOf(existingTask?.interval ?: "daily") }
-    var cronExpr by rememberSaveable { mutableStateOf(existingTask?.takeUnless { it.interval == "daily" }?.cronExpr.orEmpty()) }
-    var dailyExpression by rememberSaveable { mutableStateOf(existingTask?.takeIf { it.interval == "daily" }?.cronExpr.orEmpty()) }
-    val scheduleExpression = if (interval == "daily") dailyExpression else cronExpr
+    var name by rememberSaveable { mutableStateOf(existingTask?.name ?: naturalDraft?.title.orEmpty()) }
+    var prompt by rememberSaveable { mutableStateOf(existingTask?.prompt ?: naturalDraft?.prompt.orEmpty()) }
+    val draftAssistantId = if (naturalDraft != null) {
+        val enabled = assistants.filter { it.enabled }
+        (enabled.firstOrNull { it.id == "default" } ?: enabled.firstOrNull())?.id?.let(::explicitScheduledAssistantId)
+    } else {
+        null
+    }
+    var assistantId by rememberSaveable { mutableStateOf(existingTask?.assistantId ?: draftAssistantId ?: "default") }
+    LaunchedEffect(draftAssistantId) {
+        if (naturalDraft != null && assistantId == "default" && draftAssistantId != null) assistantId = draftAssistantId
+    }
+    var interval by rememberSaveable { mutableStateOf(existingTask?.interval ?: naturalDraft?.interval ?: "daily") }
+    var cronExpr by rememberSaveable {
+        mutableStateOf(existingTask?.takeIf { it.interval == "cron" }?.cronExpr ?: naturalDraft?.takeIf { it.interval == "cron" }?.expression.orEmpty())
+    }
+    var dailyExpression by rememberSaveable {
+        mutableStateOf(existingTask?.takeIf { it.interval == "daily" }?.cronExpr ?: naturalDraft?.takeIf { it.interval == "daily" }?.expression.orEmpty())
+    }
+    var weeklyExpression by rememberSaveable {
+        mutableStateOf(existingTask?.takeIf { it.interval == "weekly" }?.cronExpr ?: naturalDraft?.takeIf { it.interval == "weekly" }?.expression.orEmpty())
+    }
+    val scheduleExpression = when (interval) {
+        "daily" -> dailyExpression
+        "weekly" -> weeklyExpression
+        "cron" -> cronExpr
+        else -> ""
+    }
     // 一次性任务的「何时执行」就是它的 nextRunAt；原来没有入口，建完就只能等下一轮轮询
     val initialOnceAt = existingTask?.takeIf { it.interval == "once" }
-        ?.nextRunAt?.takeUnless { it == SCHEDULED_TASK_IN_PROGRESS } ?: 0L
+        ?.nextRunAt?.takeUnless { it == SCHEDULED_TASK_IN_PROGRESS } ?: naturalDraft?.onceAt ?: 0L
     var onceAt by rememberSaveable { mutableStateOf(initialOnceAt) }
 
     // 自动化字段
@@ -953,34 +1598,68 @@ private fun TaskDialog(
     val initialAction = remember(existingTask?.actionConfigJson) {
         existingTask?.actionConfigJson?.toAction() ?: AutomationConfig.Action()
     }
-    var actionType by rememberSaveable { mutableStateOf(existingTask?.actionType ?: AutomationConfig.Action.AI_PROMPT) }
+    val initialActionType = existingTask?.actionType ?: naturalDraft?.actionType ?: AutomationConfig.Action.AI_PROMPT
+    val reminderDraft = naturalDraft?.takeIf {
+        existingTask == null && it.actionType == AutomationConfig.Action.NOTIFY
+    }
+    val initialCompletionNotice = existingTask?.completionNoticeEnabled() ?: naturalDraft?.notify ?: true
+    var completionNotice by rememberSaveable { mutableStateOf(initialCompletionNotice) }
+    val legacyActionText = existingTask?.takeIf { it.actionConfigJson.isBlank() }?.prompt.orEmpty()
+    val initialNoteContent = initialAction.scheduledText("content") ?: legacyActionText.takeIf {
+        initialActionType == AutomationConfig.Action.CREATE_QUICK_NOTE
+    }.orEmpty()
+    val initialNotifyTitle = initialAction.scheduledText("title") ?: reminderDraft?.title.orEmpty()
+    val initialNotifyMessage = initialAction.scheduledText("message") ?: legacyActionText.takeIf {
+        initialActionType == AutomationConfig.Action.NOTIFY
+    } ?: reminderDraft?.prompt.orEmpty()
+    val initialToolParams = when (val params = initialAction.config["params"]) {
+        null -> "{}"
+        is kotlinx.serialization.json.JsonPrimitive -> params.content
+        else -> params.toString()
+    }
+    var actionType by rememberSaveable { mutableStateOf(initialActionType) }
     var noteTitle by rememberSaveable { mutableStateOf(initialAction.scheduledText("title").orEmpty()) }
-    var noteContent by rememberSaveable { mutableStateOf(initialAction.scheduledText("content").orEmpty()) }
+    var noteContent by rememberSaveable { mutableStateOf(initialNoteContent) }
     var noteTags by rememberSaveable { mutableStateOf(initialAction.scheduledText("tags").orEmpty()) }
     var toolId by rememberSaveable { mutableStateOf(initialAction.scheduledText("toolId").orEmpty()) }
-    var toolParams by rememberSaveable {
-        mutableStateOf(
-            when (val p = initialAction.config["params"]) {
-                null -> "{}"
-                is kotlinx.serialization.json.JsonPrimitive -> p.content
-                else -> p.toString()
-            },
-        )
-    }
-    var notifyTitle by rememberSaveable { mutableStateOf(initialAction.scheduledText("title").orEmpty()) }
-    var notifyMessage by rememberSaveable { mutableStateOf(initialAction.scheduledText("message").orEmpty()) }
+    var toolParams by rememberSaveable { mutableStateOf(initialToolParams) }
+    var notifyTitle by rememberSaveable { mutableStateOf(initialNotifyTitle) }
+    var notifyMessage by rememberSaveable { mutableStateOf(initialNotifyMessage) }
 
     var nextTaskIds by rememberSaveable { mutableStateOf(existingTask?.nextTaskIdsJson?.toIdsList() ?: emptyList()) }
     var chainCandidates by remember { mutableStateOf<List<io.zer0.muse.data.schedule.TaskIdName>>(emptyList()) }
     // v1.0.17: 全量任务映射,用于链式任务循环检测(DFS 遍历 nextTaskIdsJson)
     var allTasksMap by remember { mutableStateOf<Map<String, ScheduledTaskEntity>>(emptyMap()) }
-    LaunchedEffect(existingTask?.id) {
-        chainCandidates = dao.listChainCandidates(existingTask?.id ?: "")
-        allTasksMap = dao.getAll().associateBy { it.id }
+    var chainRetry by remember { mutableStateOf(0) }
+    var chainFailed by remember { mutableStateOf(false) }
+    var chainLoaded by remember { mutableStateOf(false) }
+    LaunchedEffect(existingTask?.id, chainRetry) {
+        chainFailed = false
+        resultOf {
+            val candidates = dao.listChainCandidates(existingTask?.id.orEmpty())
+            val allTasks = dao.getAll().associateBy { it.id }
+            chainCandidates = candidates.filterNot { allTasks[it.id]?.hasScopedScheduleSource == true }
+            allTasksMap = allTasks
+            chainLoaded = true
+        }.onError { _, error ->
+            Logger.w("ScheduledTasks", "Could not read linked tasks", error)
+            chainFailed = true
+        }
     }
 
-    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    var showAdvanced by rememberSaveable {
+        mutableStateOf(
+            initialActionType != AutomationConfig.Action.AI_PROMPT ||
+                initialCondition.type != AutomationConfig.Condition.ALWAYS || nextTaskIds.isNotEmpty(),
+        )
+    }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var reviewing by rememberSaveable { mutableStateOf(false) }
+    var reviewedFirstAt by rememberSaveable { mutableStateOf<Long?>(null) }
+    val requiresReview = existingTask == null || copying
+    val reviewScroll = remember { BringIntoViewRequester() }
+    val reviewStart = remember { BringIntoViewRequester() }
 
     val errNameRequired = stringResource(R.string.schedule_err_name_required)
     val errContentRequired = stringResource(R.string.schedule_err_content_required)
@@ -988,8 +1667,19 @@ private fun TaskDialog(
     val errOnceTimeRequired = stringResource(R.string.schedule_err_once_time_required)
 
     val isEdit = existingTask != null
-    val selectedAssistantName = assistants.firstOrNull { it.id == assistantId }?.name
-        ?: if (assistantId == "default" || assistantId.isBlank()) stringResource(R.string.schedule_default_assistant) else assistantId
+    val selectedAssistantId = scheduledAssistantBinding(assistantId)
+    val selectedAssistantName = if (selectedAssistantId == null) {
+        stringResource(R.string.schedule_default_assistant)
+    } else {
+        assistants.firstOrNull { it.id == selectedAssistantId }?.name
+            ?: stringResource(R.string.schedule_bound_assistant_missing)
+    }
+    val scheduleDescription = remember(scheduleExpression, localizedResources) {
+        describeCron(scheduleExpression, localizedResources)
+    }
+    val rule = scheduleDescription
+        ?: scheduleExpression.trim().takeIf { interval == "cron" && it.isNotEmpty() }
+        ?: intervalToLabel(interval)
 
     val upcomingRuns by produceState(emptyList<Long>(), interval, scheduleExpression, onceAt) {
         value = emptyList()
@@ -997,6 +1687,13 @@ private fun TaskDialog(
             ScheduledTaskRunner.previewUpcomingRuns(interval, scheduleExpression, onceAt, System.currentTimeMillis())
         }
     }
+    val unknownDevice = stringResource(R.string.audit08_schedule_device_unknown)
+    val deviceLabel = remember(unknownDevice) {
+        deviceDisplayName(Build.MANUFACTURER, Build.MODEL, unknownDevice)
+    }
+    val permissionLabel = stringResource(schedulePermissionLabelRes(actionType))
+    val nextRunAt = upcomingRuns.firstOrNull()
+    val nextRunLabel = if (nextRunAt != null) ui106ScheduleDateTime(nextRunAt) else null
 
     // 未保存修改检测
     var showDiscardConfirm by rememberSaveable { mutableStateOf(false) }
@@ -1005,12 +1702,11 @@ private fun TaskDialog(
     val initialAssistantId = remember(existingTask?.assistantId) { existingTask?.assistantId ?: "default" }
     val initialInterval = remember(existingTask?.interval) { existingTask?.interval ?: "daily" }
     val initialCronExpr = remember(existingTask?.cronExpr) { existingTask?.cronExpr ?: "" }
-    val initialActionType = remember(existingTask?.actionType) { existingTask?.actionType ?: AutomationConfig.Action.AI_PROMPT }
     val initialNextTaskIds = remember(existingTask?.nextTaskIdsJson) { existingTask?.nextTaskIdsJson?.toIdsList() ?: emptyList<String>() }
     val hasUnsavedChanges = remember(
         name, prompt, assistantId, interval, scheduleExpression, onceAt, actionType, conditionType,
         conditionKeyword, conditionTag, conditionStartHour, conditionEndHour, batteryChange,
-        noteTitle, noteContent, noteTags, toolId, toolParams, notifyTitle, notifyMessage, nextTaskIds,
+        noteTitle, noteContent, noteTags, toolId, toolParams, notifyTitle, notifyMessage, nextTaskIds, completionNotice,
         initialName, initialPrompt, initialAssistantId, initialInterval, initialCronExpr, initialActionType, initialNextTaskIds,
     ) {
         val conditionChanged = conditionType != initialCondition.type ||
@@ -1019,243 +1715,292 @@ private fun TaskDialog(
             conditionStartHour != (initialCondition.config["startHour"]?.toString()?.trim('"') ?: "0") ||
             conditionEndHour != (initialCondition.config["endHour"]?.toString()?.trim('"') ?: "23") ||
             batteryChange != initialBatteryChange
+        val actionChanged = actionType != initialActionType || when (actionType) {
+            AutomationConfig.Action.CREATE_QUICK_NOTE -> noteTitle != initialAction.scheduledText("title").orEmpty() ||
+                noteContent != initialNoteContent || noteTags != initialAction.scheduledText("tags").orEmpty()
+            AutomationConfig.Action.CALL_TOOL -> toolId != initialAction.scheduledText("toolId").orEmpty() || toolParams != initialToolParams
+            AutomationConfig.Action.NOTIFY -> notifyTitle != initialNotifyTitle || notifyMessage != initialNotifyMessage
+            else -> false
+        }
         name != initialName || prompt != initialPrompt || assistantId != initialAssistantId ||
             interval != initialInterval || scheduleExpression != initialCronExpr || onceAt != initialOnceAt ||
-            actionType != initialActionType ||
-            conditionChanged || nextTaskIds != initialNextTaskIds
+            actionChanged || conditionChanged || nextTaskIds != initialNextTaskIds || completionNotice != initialCompletionNotice
     }
-    val dismissWithCheck = { if (hasUnsavedChanges) showDiscardConfirm = true else onDismiss() }
+    val dismissWithCheck = {
+        if (!saving) {
+            when {
+                reviewing -> {
+                    reviewing = false
+                    errorMessage = null
+                }
+                hasUnsavedChanges -> showDiscardConfirm = true
+                else -> onDismiss()
+            }
+        }
+    }
     BackHandler { dismissWithCheck() }
 
     MuseDialog(
         onDismissRequest = { dismissWithCheck() },
         title = stringResource(
             when {
+                reviewing -> R.string.ui106_schedule_review
                 copying -> R.string.schedule_copy_task
-                isEdit -> R.string.schedule_edit_title
+                rescheduling -> R.string.schedule_reschedule_task
+                isEdit || naturalDraft != null -> R.string.schedule_edit_title
                 else -> R.string.schedule_new_task
             },
         ),
         content = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                MuseTextField(value = name, onValueChange = {
-                    name = it
-                    // 红字挂在已经填好的字段下面，比不报错更让人不敢提交
-                    errorMessage = null
-                }, label = { Text(stringResource(R.string.schedule_task_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                MuseTextField(value = prompt, onValueChange = {
-                    prompt = it
-                }, label = {
-                    Text(stringResource(R.string.schedule_task_content))
-                }, placeholder = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MuseSpacing.md)) {
+                errorMessage?.let { message ->
                     Text(
-                        stringResource(R.string.schedule_content_placeholder),
+                        text = message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.bringIntoViewRequester(reviewScroll).semantics { liveRegion = LiveRegionMode.Polite },
                     )
-                }, modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp))
-                AssistantSelector(
-                    selectedName = selectedAssistantName,
-                    assistants = assistants,
-                    onSelect = { assistantId = it },
-                )
-                // v1.0.28: 改用 FlowRow 自动换行,避免 5 个选项在横向 Row 中空间不足
-                // 导致"自定义 Cron"等长文本竖排崩坏。
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    listOf(
-                        "once" to stringResource(R.string.schedule_interval_once),
-                        "hourly" to stringResource(R.string.schedule_interval_hourly),
-                        "daily" to stringResource(R.string.schedule_interval_daily),
-                        "weekly" to stringResource(R.string.schedule_interval_weekly),
-                        "cron" to stringResource(R.string.schedule_interval_cron),
-                    ).forEach { (value, label) ->
-                        Surface(
-                            shape = MuseShapes.small,
-                            color = if (interval == value) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.clickable(
-                                role = Role.Button,
-                            ) {
-                                interval = value
-                            },
-                        ) {
-                            Text(
-                                label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (interval == value) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
+                    LaunchedEffect(message) { reviewScroll.bringIntoView() }
                 }
-                val dailyTimes = remember(dailyExpression) { DailyScheduleTimes.editableTimes(dailyExpression) }
-                if (interval == "daily" && dailyTimes != null) {
-                    DailyScheduleTimeRows(
-                        times = dailyTimes,
-                        onTimesChanged = { dailyExpression = DailyScheduleTimes.encode(it) },
-                    )
-                } else if (interval == "daily" || interval == "weekly" || interval == "once") {
-                    ScheduleTimeRow(
-                        interval = interval,
-                        cronExpr = scheduleExpression,
-                        onceAt = onceAt,
-                        onDailyTime = { hour, minute ->
-                            dailyExpression = DailyScheduleTimes.encode(listOf(LocalTime.of(hour, minute)))
+                if (reviewing) {
+                    Ui106ScheduleReview(
+                        name = name,
+                        content = when (actionType) {
+                            AutomationConfig.Action.CREATE_QUICK_NOTE -> noteContent
+                            AutomationConfig.Action.CALL_TOOL -> toolId
+                            AutomationConfig.Action.NOTIFY -> notifyMessage.ifBlank { prompt }
+                            else -> prompt
                         },
-                        onWeeklyTime = { hour, minute, weekday -> cronExpr = "$minute $hour * * $weekday" },
-                        onOnceAt = { millis -> onceAt = millis },
+                        assistant = selectedAssistantName,
+                        action = stringResource(ui106ScheduleActionLabel(actionType)),
+                        rule = rule,
+                        upcomingRuns = upcomingRuns,
+                        modifier = Modifier.bringIntoViewRequester(reviewStart),
+                        copying = copying,
+                        completionNotice = completionNotice.takeIf { actionType == AutomationConfig.Action.AI_PROMPT },
+                        deviceLabel = deviceLabel,
+                        nextRunLabel = nextRunLabel,
+                        permissionLabel = permissionLabel,
                     )
-                }
-                if (interval == "cron") {
-                    MuseTextField(value = cronExpr, onValueChange = {
-                        cronExpr = it
-                    }, label = {
-                        Text(stringResource(R.string.schedule_cron_label))
-                    }, placeholder = {
-                        Text(
-                            stringResource(R.string.schedule_cron_placeholder),
-                        )
-                    }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    FlowRow(
+                    LaunchedEffect(Unit) { reviewStart.bringIntoView() }
+                } else {
+                    MuseTextField(
+                        value = name,
+                        onValueChange = {
+                            name = it
+                            errorMessage = null
+                        },
+                        label = { Text(stringResource(R.string.schedule_task_name)) },
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        listOf(
-                            stringResource(R.string.schedule_preset_workday_9) to "0 9 * * 1-5",
-                            stringResource(R.string.schedule_preset_daily_8) to "0 8 * * *",
-                            stringResource(R.string.schedule_interval_hourly) to "0 * * * *",
-                            stringResource(R.string.schedule_preset_midnight) to "0 0 * * *",
-                        ).forEach { (label, expr) ->
-                            Surface(
-                                shape = MuseShapes.small,
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.clickable(
-                                    role = Role.Button,
-                                ) {
-                                    cronExpr = expr
-                                },
-                            ) {
-                                Text(
-                                    label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                    MuseTextField(
+                        value = prompt,
+                        onValueChange = { prompt = it },
+                        label = { Text(stringResource(R.string.schedule_task_content)) },
+                        minLines = 2,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    AssistantSelector(
+                        selectedName = selectedAssistantName,
+                        selectedId = selectedAssistantId,
+                        assistants = assistants,
+                        onSelect = { assistantId = if (naturalDraft != null && it == "default") draftAssistantId ?: it else it },
+                    )
+                    if (actionType == AutomationConfig.Action.AI_PROMPT) {
+                        Ui107CompletionNoticeToggle(completionNotice) { completionNotice = it }
+                    }
+                    Ui106ScheduleSection(stringResource(R.string.ui106_schedule_rule))
+                    if (interval == "cron" && scheduleDescription != null) {
+                        Text(scheduleDescription, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    MuseDropdown(
+                        label = stringResource(R.string.ui106_schedule_repeat),
+                        value = interval,
+                        options = listOf(
+                            "once" to stringResource(R.string.schedule_interval_once),
+                            "hourly" to stringResource(R.string.schedule_interval_hourly),
+                            "daily" to stringResource(R.string.schedule_interval_daily),
+                            "weekly" to stringResource(R.string.schedule_interval_weekly),
+                            "cron" to stringResource(R.string.schedule_interval_cron),
+                        ),
+                        onValueChange = { interval = it },
+                    )
+                    val dailyTimes = remember(dailyExpression) { DailyScheduleTimes.editableTimes(dailyExpression) }
+                    if (interval == "daily" && dailyTimes != null) {
+                        DailyScheduleTimeRows(
+                            times = dailyTimes,
+                            onTimesChanged = { dailyExpression = DailyScheduleTimes.encode(it) },
+                        )
+                    } else if (interval == "daily" || interval == "weekly" || interval == "once") {
+                        ScheduleTimeRow(
+                            interval = interval,
+                            cronExpr = scheduleExpression,
+                            onceAt = onceAt,
+                            onDailyTime = { hour, minute ->
+                                dailyExpression = DailyScheduleTimes.encode(listOf(LocalTime.of(hour, minute)))
+                            },
+                            weeklyAnchor = existingTask?.takeIf { it.interval == "weekly" }?.nextRunAt,
+                            onWeeklyTime = { hour, minute, weekday -> weeklyExpression = "$minute $hour * * $weekday" },
+                            onOnceAt = { millis -> onceAt = millis },
+                        )
+                    }
+                    if (interval == "cron") {
+                        MuseTextField(value = cronExpr, onValueChange = {
+                            cronExpr = it
+                        }, label = {
+                            Text(stringResource(R.string.schedule_cron_label))
+                        }, placeholder = {
+                            Text(
+                                stringResource(R.string.schedule_cron_placeholder),
+                            )
+                        }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                        ) {
+                            listOf(
+                                stringResource(R.string.schedule_preset_workday_9) to "0 9 * * 1-5",
+                                stringResource(R.string.schedule_preset_daily_8) to "0 8 * * *",
+                                stringResource(R.string.schedule_interval_hourly) to "0 * * * *",
+                                stringResource(R.string.schedule_preset_midnight) to "0 0 * * *",
+                            ).forEach { (label, expr) ->
+                                MuseCapsuleButton(
+                                    text = label,
+                                    onClick = { cronExpr = expr },
+                                    variant = IosCapsuleButtonVariant.Secondary,
+                                    fillWidth = false,
+                                    size = MuseButtonSize.Compact,
                                 )
                             }
                         }
                     }
-                    if (cronExpr.isNotBlank()) {
-                        val desc = remember(cronExpr) { describeCron(cronExpr.trim(), context.resources) } // 前端修复 (i18n-5)
-                        if (desc != null) {
-                            Text(
-                                text = desc,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    if (interval == "cron" && cronExpr.isNotBlank() && !ScheduleInput.valid(interval, cronExpr.trim())) {
+                        Text(errCronInvalid, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (upcomingRuns.isNotEmpty() && (!requiresReview || interval == "cron")) {
+                        Text(
+                            stringResource(R.string.schedule_upcoming_runs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        upcomingRuns.forEach { timestamp ->
+                            Text(ui106ScheduleDateTime(timestamp), style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    if (copying) {
+                        Text(
+                            stringResource(R.string.schedule_copy_paused),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    // v1.137: 高级自动化配置
+                    MuseCapsuleButton(
+                        text = stringResource(if (showAdvanced) R.string.schedule_hide_advanced else R.string.schedule_show_advanced),
+                        onClick = { showAdvanced = !showAdvanced },
+                        variant = IosCapsuleButtonVariant.Text,
+                        fillWidth = false,
+                    )
+                    if (showAdvanced) {
+                        AutomationConditionSection(
+                            conditionType = conditionType,
+                            onConditionTypeChange = { conditionType = it },
+                            keyword = conditionKeyword,
+                            onKeywordChange = { conditionKeyword = it },
+                            tag = conditionTag,
+                            onTagChange = { conditionTag = it },
+                            startHour = conditionStartHour,
+                            onStartHourChange = { conditionStartHour = it },
+                            endHour = conditionEndHour,
+                            onEndHourChange = { conditionEndHour = it },
+                            batteryChange = batteryChange,
+                            onBatteryChange = { batteryChange = it },
+                        )
+                        AutomationActionSection(
+                            actionType = actionType,
+                            onActionTypeChange = { actionType = it },
+                            noteTitle = noteTitle,
+                            onNoteTitleChange = { noteTitle = it },
+                            noteContent = noteContent,
+                            onNoteContentChange = { noteContent = it },
+                            noteTags = noteTags,
+                            onNoteTagsChange = { noteTags = it },
+                            toolId = toolId,
+                            onToolIdChange = { toolId = it },
+                            toolParams = toolParams,
+                            onToolParamsChange = { toolParams = it },
+                            notifyTitle = notifyTitle,
+                            onNotifyTitleChange = { notifyTitle = it },
+                            notifyMessage = notifyMessage,
+                            onNotifyMessageChange = { notifyMessage = it },
+                        )
+                        when {
+                            chainFailed -> MuseErrorStateBox(
+                                message = stringResource(R.string.common_load_failed),
+                                onRetry = { chainRetry++ },
+                            )
+                            !chainLoaded -> MuseSpinner()
+                            else -> AutomationChainSection(
+                                candidates = chainCandidates,
+                                selectedIds = nextTaskIds,
+                                onSelectionChange = { newIds ->
+                                    // v1.0.17: 链式任务循环检测 — 勾选新任务时检查是否会形成环
+                                    val currentTaskId = existingTask?.id ?: ""
+                                    val addedId = newIds.firstOrNull { it !in nextTaskIds }
+                                    if (addedId != null && currentTaskId.isNotBlank() &&
+                                        hasChainCycle(addedId, currentTaskId, allTasksMap)
+                                    ) {
+                                        MuseToast.show(localizedResources.getString(R.string.schedule_chain_cycle_error)) // 前端修复 (i18n-5)
+                                    } else {
+                                        nextTaskIds = newIds
+                                    }
+                                },
                             )
                         }
                     }
                 }
-                if (upcomingRuns.isNotEmpty()) {
-                    Text(
-                        stringResource(R.string.schedule_upcoming_runs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    val previewFmt = MuseDateFormats.dateTimeShort()
-                    upcomingRuns.forEach { timestamp ->
-                        Text(previewFmt.format(Date(timestamp)), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                if (copying) {
-                    Text(
-                        stringResource(R.string.schedule_copy_paused),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                // v1.137: 高级自动化配置
-                MuseCapsuleButton(
-                    text = stringResource(if (showAdvanced) R.string.schedule_hide_advanced else R.string.schedule_show_advanced),
-                    onClick = { showAdvanced = !showAdvanced },
-                    variant = IosCapsuleButtonVariant.Text,
-                    fillWidth = false,
-                )
-                if (showAdvanced) {
-                    AutomationConditionSection(
-                        conditionType = conditionType,
-                        onConditionTypeChange = { conditionType = it },
-                        keyword = conditionKeyword,
-                        onKeywordChange = { conditionKeyword = it },
-                        tag = conditionTag,
-                        onTagChange = { conditionTag = it },
-                        startHour = conditionStartHour,
-                        onStartHourChange = { conditionStartHour = it },
-                        endHour = conditionEndHour,
-                        onEndHourChange = { conditionEndHour = it },
-                        batteryChange = batteryChange,
-                        onBatteryChange = { batteryChange = it },
-                    )
-                    AutomationActionSection(
-                        actionType = actionType,
-                        onActionTypeChange = { actionType = it },
-                        noteTitle = noteTitle,
-                        onNoteTitleChange = { noteTitle = it },
-                        noteContent = noteContent,
-                        onNoteContentChange = { noteContent = it },
-                        noteTags = noteTags,
-                        onNoteTagsChange = { noteTags = it },
-                        toolId = toolId,
-                        onToolIdChange = { toolId = it },
-                        toolParams = toolParams,
-                        onToolParamsChange = { toolParams = it },
-                        notifyTitle = notifyTitle,
-                        onNotifyTitleChange = { notifyTitle = it },
-                        notifyMessage = notifyMessage,
-                        onNotifyMessageChange = { notifyMessage = it },
-                    )
-                    AutomationChainSection(
-                        candidates = chainCandidates,
-                        selectedIds = nextTaskIds,
-                        onSelectionChange = { newIds ->
-                            // v1.0.17: 链式任务循环检测 — 勾选新任务时检查是否会形成环
-                            val currentTaskId = existingTask?.id ?: ""
-                            val addedId = newIds.firstOrNull { it !in nextTaskIds }
-                            if (addedId != null && currentTaskId.isNotBlank() &&
-                                hasChainCycle(addedId, currentTaskId, allTasksMap)
-                            ) {
-                                MuseToast.show(context.getString(R.string.schedule_chain_cycle_error)) // 前端修复 (i18n-5)
-                            } else {
-                                nextTaskIds = newIds
-                            }
-                        },
-                    )
-                }
-
-                errorMessage?.let { msg ->
-                    Text(text = msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                }
             }
         },
-        confirmText = if (isEdit) stringResource(R.string.common_save) else stringResource(R.string.schedule_create_btn),
+        confirmText = stringResource(
+            when {
+                saving -> R.string.ui106_schedule_saving
+                requiresReview && !reviewing -> R.string.ui107_schedule_preview_task
+                rescheduling -> R.string.schedule_save_and_enable
+                isEdit && !copying -> R.string.common_save
+                else -> R.string.schedule_create_btn
+            },
+        ),
+        confirmEnabled = !saving,
         onConfirm = {
+            if (saving) return@MuseDialog
             if (name.isBlank()) {
                 errorMessage = errNameRequired
                 return@MuseDialog
             }
-            if (prompt.isBlank()) {
+            if (naturalDraft != null && (selectedAssistantId == null ||
+                    assistants.none { it.id == selectedAssistantId && it.enabled })
+            ) {
+                errorMessage = localizedResources.getString(R.string.schedule_err_no_assistant)
+                return@MuseDialog
+            }
+            if (prompt.isBlank() && (actionType == AutomationConfig.Action.AI_PROMPT || conditionType == AutomationConfig.Condition.CONTAINS)) {
                 errorMessage = errContentRequired
+                return@MuseDialog
+            }
+            if (actionType == AutomationConfig.Action.NOTIFY && notifyMessage.isBlank() && prompt.isBlank()) {
+                errorMessage = localizedResources.getString(R.string.schedule_err_notification_required)
                 return@MuseDialog
             }
             val batteryChangePoints = if (conditionType == AutomationConfig.Condition.BATTERY_CHANGE) {
                 if (interval == "once") {
-                    errorMessage = context.getString(R.string.schedule_condition_battery_recurring)
+                    errorMessage = localizedResources.getString(R.string.schedule_condition_battery_recurring)
                     return@MuseDialog
                 }
                 batteryChange.toIntOrNull()?.takeIf { it in 1..100 } ?: run {
-                    errorMessage = context.getString(R.string.schedule_condition_battery_invalid)
+                    errorMessage = localizedResources.getString(R.string.schedule_condition_battery_invalid)
                     return@MuseDialog
                 }
             } else {
@@ -1264,40 +2009,56 @@ private fun TaskDialog(
             // U-13: CALL_TOOL 动作前置校验 — 工具 ID 非空 + 参数必须是合法 JSON
             val parsedToolParams = if (actionType == AutomationConfig.Action.CALL_TOOL) {
                 if (toolId.isBlank()) {
-                    errorMessage = context.getString(R.string.schedule_err_tool_id_required)
+                    errorMessage = localizedResources.getString(R.string.schedule_err_tool_id_required)
                     return@MuseDialog
                 }
                 resultOf { parseScheduledToolParameters(toolParams) }.getOrNull() ?: run {
-                    errorMessage = context.getString(R.string.schedule_err_tool_params_object)
+                    errorMessage = localizedResources.getString(R.string.schedule_err_tool_params_object)
                     return@MuseDialog
                 }
-            } else JsonObject(emptyMap())
+            } else {
+                JsonObject(emptyMap())
+            }
             val now = System.currentTimeMillis()
-            if (interval == "once" && onceAt <= 0L) {
-                errorMessage = errOnceTimeRequired
+            val changingOnce = rescheduling || copying || !isEdit || existingTask?.interval != "once" || onceAt != initialOnceAt
+            if (interval == "once" && (onceAt <= 0L || (changingOnce && onceAt <= now))) {
+                errorMessage = if (onceAt <= 0L) errOnceTimeRequired else localizedResources.getString(R.string.schedule_err_once_future)
                 return@MuseDialog
             }
             val cronValue = scheduleExpression.trim()
-            if (cronValue.isNotEmpty()) {
-                // cron 表达式非法时仍要拦在保存前;ScheduledTaskRunner 对非法值只降级成
-                // 「无下次执行」,静默保存会把用户语法错误变成一个跑一次就消失的任务。
-                val parsed = runCatching { CronExpression.parse(cronValue) }.getOrNull()
-                if (parsed == null) {
-                    errorMessage = errCronInvalid
-                    return@MuseDialog
-                }
+            if (!ScheduleInput.valid(interval, cronValue)) {
+                errorMessage = errCronInvalid
+                return@MuseDialog
             }
             val nextRun = if (interval == "once") {
                 onceAt
             } else {
                 ScheduledTaskRunner.initialNextRunAt(interval, cronValue, now)
             }
+            if (nextRun <= 0 || ScheduledTaskRunner.isPlaceholderNextRun(nextRun)) {
+                errorMessage = localizedResources.getString(R.string.schedule_enable_requires_time)
+                return@MuseDialog
+            }
 
+            val start = ScheduleInput.hour(conditionStartHour)
+            val end = ScheduleInput.hour(conditionEndHour)
+            if (conditionType == AutomationConfig.Condition.TIME_RANGE && (start == null || end == null)) {
+                errorMessage = localizedResources.getString(R.string.schedule_input_hour_range)
+                return@MuseDialog
+            }
+            if (conditionType == AutomationConfig.Condition.CONTAINS && conditionKeyword.isBlank()) {
+                errorMessage = localizedResources.getString(R.string.schedule_input_keyword)
+                return@MuseDialog
+            }
+            if (conditionType == AutomationConfig.Condition.QUICK_NOTE_EXISTS && conditionKeyword.isBlank() && conditionTag.isBlank()) {
+                errorMessage = localizedResources.getString(R.string.schedule_input_note)
+                return@MuseDialog
+            }
             val conditionConfig = when (conditionType) {
                 AutomationConfig.Condition.TIME_RANGE -> JsonObject(
                     mapOf(
-                        "startHour" to kotlinx.serialization.json.JsonPrimitive(conditionStartHour.toIntOrNull() ?: 0),
-                        "endHour" to kotlinx.serialization.json.JsonPrimitive(conditionEndHour.toIntOrNull() ?: 23),
+                        "startHour" to kotlinx.serialization.json.JsonPrimitive(requireNotNull(start)),
+                        "endHour" to kotlinx.serialization.json.JsonPrimitive(requireNotNull(end)),
                     ),
                 )
                 AutomationConfig.Condition.QUICK_NOTE_EXISTS -> JsonObject(
@@ -1336,38 +2097,62 @@ private fun TaskDialog(
                         "message" to kotlinx.serialization.json.JsonPrimitive(notifyMessage.ifBlank { prompt.trim() }),
                     ),
                 )
-                else -> JsonObject(emptyMap())
+                else -> JsonObject(initialAction.config + (
+                    SCHEDULE_COMPLETION_NOTICE to kotlinx.serialization.json.JsonPrimitive(completionNotice)
+                    ))
             }
             val action = AutomationConfig.Action(type = actionType, config = actionConfig)
 
-            errorMessage = null
-            val id = existingTask?.id ?: "task-$now"
-            onSave(
-                ScheduledTaskEntity(
-                    id = id,
-                    name = name.trim(),
-                    prompt = prompt.trim(),
-                    assistantId = assistantId,
-                    interval = interval,
-                    cronExpr = cronValue,
-                    enabled = existingTask?.enabled ?: true,
-                    nextRunAt = nextRun,
-                    lastRunAt = existingTask?.lastRunAt ?: 0,
-                    createdAt = existingTask?.createdAt ?: now,
-                    updatedAt = now,
-                    dedicatedSessionId = existingTask?.dedicatedSessionId ?: "",
-                    conditionJson = condition.toJson(),
-                    actionType = action.type,
-                    actionConfigJson = action.toJson(),
-                    nextTaskIdsJson = nextTaskIds.toIdsJson(),
-                    parentTaskId = existingTask?.parentTaskId ?: "",
-                    createdBy = existingTask?.createdBy ?: "user",
-                    retryCount = existingTask?.retryCount ?: 0,
-                    maxRetries = existingTask?.maxRetries ?: 3,
-                ),
+            val task = ScheduledTaskEntity(
+                id = taskId,
+                name = name.trim(),
+                prompt = prompt.trim(),
+                assistantId = assistantId,
+                interval = interval,
+                cronExpr = cronValue,
+                enabled = rescheduling || existingTask?.enabled != false,
+                nextRunAt = nextRun,
+                lastRunAt = existingTask?.lastRunAt ?: 0,
+                createdAt = existingTask?.createdAt ?: now,
+                updatedAt = now,
+                dedicatedSessionId = existingTask?.dedicatedSessionId ?: "",
+                conditionJson = condition.toJson(),
+                actionType = action.type,
+                actionConfigJson = action.toJson(),
+                nextTaskIdsJson = nextTaskIds.toIdsJson(),
+                parentTaskId = existingTask?.parentTaskId ?: "",
+                createdBy = existingTask?.createdBy ?: "user",
+                retryCount = existingTask?.retryCount ?: 0,
+                maxRetries = existingTask?.maxRetries ?: 3,
             )
+            errorMessage = null
+            if (requiresReview && !reviewing) {
+                focusManager.clearFocus()
+                keyboard?.hide()
+                reviewedFirstAt = nextRun
+                reviewing = true
+                return@MuseDialog
+            }
+            if (naturalDraft != null && (interval == "once" || cronValue.isNotBlank()) && reviewedFirstAt != nextRun) {
+                reviewedFirstAt = nextRun
+                errorMessage = localizedResources.getString(R.string.ui107_schedule_plan_shifted)
+                return@MuseDialog
+            }
+            saving = true
+            scope.launch {
+                try {
+                    resultOf { onSave(task) }.onSuccess { saved ->
+                        if (saved) onSaved(task.id) else errorMessage = localizedResources.getString(R.string.schedule_save_conflict)
+                    }.onError { _, error ->
+                        Logger.w("ScheduledTasks", "Could not save task", error)
+                        errorMessage = localizedResources.getString(R.string.schedule_save_failed)
+                    }
+                } finally {
+                    saving = false
+                }
+            }
         },
-        dismissText = stringResource(R.string.common_cancel),
+        dismissText = stringResource(if (reviewing) R.string.common_edit else R.string.common_cancel),
         onDismiss = { dismissWithCheck() },
     )
     if (showDiscardConfirm) {
@@ -1391,7 +2176,12 @@ private fun TaskDialog(
  * 助手选择器:展示当前选中助手名称,点击展开下拉菜单选择,绑定 assistantId。
  */
 @Composable
-private fun AssistantSelector(selectedName: String, assistants: List<AssistantEntity>, onSelect: (String) -> Unit) {
+private fun AssistantSelector(
+    selectedName: String,
+    selectedId: String?,
+    assistants: List<AssistantEntity>,
+    onSelect: (String) -> Unit,
+) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         Surface(
@@ -1400,48 +2190,50 @@ private fun AssistantSelector(selectedName: String, assistants: List<AssistantEn
             modifier = Modifier.fillMaxWidth().clickable { expanded = true },
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = MusePaddings.touchTarget)
+                    .padding(horizontal = MuseSpacing.md, vertical = MuseSpacing.mdTight),
+                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    stringResource(R.string.schedule_assistant),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.size(8.dp))
-                Text(
-                    selectedName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.schedule_assistant), style = MaterialTheme.typography.labelMedium)
+                    Text(selectedName, style = MaterialTheme.typography.bodyMedium)
+                }
                 Icon(
                     MuseIcons.chevronDown,
                     stringResource(R.string.schedule_select_assistant),
-                    tint = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(MuseIconSizes.iconMedium),
                 )
             }
         }
-        MuseAnchoredMenu(
+        MuseDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
+            MuseDropdownOption(
+                selected = selectedId == null,
+                onClick = {
+                    onSelect("default")
+                    expanded = false
+                },
+                text = { Text(stringResource(R.string.schedule_default_assistant)) },
+            )
             if (assistants.isEmpty()) {
-                MuseListItem(
+                MuseDropdownOption(
+                    enabled = false,
                     onClick = { expanded = false },
-                    headlineContent = { Text(stringResource(R.string.schedule_no_assistants)) },
+                    text = { Text(stringResource(R.string.schedule_no_assistants)) },
                 )
             } else {
                 assistants.forEach { a ->
-                    MuseListItem(
+                    MuseDropdownOption(
+                        selected = a.id == selectedId,
                         onClick = {
-                            onSelect(a.id)
+                            onSelect(explicitScheduledAssistantId(a.id))
                             expanded = false
                         },
-                        headlineContent = {
+                        text = {
                             Column {
                                 Text(a.name.ifBlank { a.id })
                                 // v1.0.17: 能力标签 — 模型名 + 绑定工具数
@@ -1452,7 +2244,7 @@ private fun AssistantSelector(selectedName: String, assistants: List<AssistantEn
                                 Text(
                                     stringResource(R.string.schedule_assistant_tools, modelLabel, toolCount), // 前端修复 (i18n-5)
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.outline,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         },
@@ -1488,52 +2280,33 @@ private fun AutomationConditionSection(
     batteryChange: String,
     onBatteryChange: (String) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            stringResource(R.string.schedule_condition_title),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            listOf(
+    Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+        MuseDropdown(
+            label = stringResource(R.string.schedule_condition_title),
+            value = conditionType,
+            options = listOf(
                 AutomationConfig.Condition.ALWAYS to stringResource(R.string.schedule_condition_type_always),
                 AutomationConfig.Condition.NETWORK_AVAILABLE to stringResource(R.string.schedule_condition_type_network_available),
                 AutomationConfig.Condition.TIME_RANGE to stringResource(R.string.schedule_condition_type_time_range),
                 AutomationConfig.Condition.CONTAINS to stringResource(R.string.schedule_condition_type_contains),
                 AutomationConfig.Condition.QUICK_NOTE_EXISTS to stringResource(R.string.schedule_condition_type_quick_note_exists),
                 AutomationConfig.Condition.BATTERY_CHANGE to stringResource(R.string.schedule_condition_type_battery_change),
-            ).forEach { (value, label) ->
-                Surface(
-                    shape = MuseShapes.small,
-                    color = if (conditionType == value) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.clickable(role = Role.Button) { onConditionTypeChange(value) },
-                ) {
-                    Text(
-                        label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (conditionType == value) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                }
-            }
-        }
+            ),
+            onValueChange = onConditionTypeChange,
+        )
         when (conditionType) {
             AutomationConfig.Condition.TIME_RANGE -> {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm), modifier = Modifier.fillMaxWidth()) {
                     MuseTextField(
                         value = startHour,
-                        onValueChange = { onStartHourChange(it.filter { c -> c.isDigit() }.take(2)) },
+                        onValueChange = { onStartHourChange(it) },
                         label = { Text(stringResource(R.string.schedule_condition_start_hour)) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
                     MuseTextField(
                         value = endHour,
-                        onValueChange = { onEndHourChange(it.filter { c -> c.isDigit() }.take(2)) },
+                        onValueChange = { onEndHourChange(it) },
                         label = { Text(stringResource(R.string.schedule_condition_end_hour)) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
@@ -1608,37 +2381,18 @@ private fun AutomationActionSection(
     notifyMessage: String,
     onNotifyMessageChange: (String) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            stringResource(R.string.schedule_action_title),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
+    Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+        MuseDropdown(
+            label = stringResource(R.string.schedule_action_title),
+            value = actionType,
+            options = listOf(
+                AutomationConfig.Action.AI_PROMPT,
+                AutomationConfig.Action.CREATE_QUICK_NOTE,
+                AutomationConfig.Action.CALL_TOOL,
+                AutomationConfig.Action.NOTIFY,
+            ).map { it to stringResource(ui106ScheduleActionLabel(it)) },
+            onValueChange = onActionTypeChange,
         )
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            listOf(
-                AutomationConfig.Action.AI_PROMPT to stringResource(R.string.schedule_action_type_ai_prompt),
-                AutomationConfig.Action.CREATE_QUICK_NOTE to stringResource(R.string.schedule_action_type_create_quick_note),
-                AutomationConfig.Action.CALL_TOOL to stringResource(R.string.schedule_action_type_call_tool),
-                AutomationConfig.Action.NOTIFY to stringResource(R.string.schedule_action_type_notify),
-            ).forEach { (value, label) ->
-                Surface(
-                    shape = MuseShapes.small,
-                    color = if (actionType == value) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.clickable(role = Role.Button) { onActionTypeChange(value) },
-                ) {
-                    Text(
-                        label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (actionType == value) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                }
-            }
-        }
         when (actionType) {
             AutomationConfig.Action.CREATE_QUICK_NOTE -> {
                 MuseTextField(
@@ -1652,7 +2406,7 @@ private fun AutomationActionSection(
                     value = noteContent,
                     onValueChange = onNoteContentChange,
                     label = { Text(stringResource(R.string.schedule_action_note_content)) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = MusePaddings.touchTarget + MuseSpacing.md),
                 )
                 MuseTextField(
                     value = noteTags,
@@ -1677,7 +2431,7 @@ private fun AutomationActionSection(
                     onValueChange = onToolParamsChange,
                     label = { Text(stringResource(R.string.schedule_action_tool_params)) },
                     placeholder = { Text(stringResource(R.string.schedule_action_tool_params_placeholder)) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = MusePaddings.touchTarget + MuseSpacing.md),
                 )
                 // U-13: 常见工具速填模板(选中自动填入工具 ID 与示例参数)
                 var showToolTemplates by remember { mutableStateOf(false) }
@@ -1691,21 +2445,21 @@ private fun AutomationActionSection(
                             text = stringResource(R.string.schedule_tool_templates_title),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = MuseSpacing.md, vertical = MuseSpacing.sm),
                         )
                     }
-                    MuseAnchoredMenu(
+                    MuseDropdownMenu(
                         expanded = showToolTemplates,
                         onDismissRequest = { showToolTemplates = false },
                     ) {
                         TOOL_TEMPLATES.forEach { t ->
-                            MuseListItem(
+                            MuseDropdownOption(
                                 onClick = {
                                     onToolIdChange(t.id)
                                     onToolParamsChange(t.paramsJson)
                                     showToolTemplates = false
                                 },
-                                headlineContent = { Text(stringResource(t.labelRes)) },
+                                text = { Text(stringResource(t.labelRes)) },
                             )
                         }
                     }
@@ -1714,7 +2468,7 @@ private fun AutomationActionSection(
                 Text(
                     text = stringResource(R.string.schedule_tool_advanced_hint),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             AutomationConfig.Action.NOTIFY -> {
@@ -1729,7 +2483,7 @@ private fun AutomationActionSection(
                     value = notifyMessage,
                     onValueChange = onNotifyMessageChange,
                     label = { Text(stringResource(R.string.schedule_action_notify_message)) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = MusePaddings.touchTarget + MuseSpacing.md),
                 )
             }
         }
@@ -1765,7 +2519,7 @@ private fun hasChainCycle(
  */
 @Composable
 private fun AutomationChainSection(candidates: List<TaskIdName>, selectedIds: List<String>, onSelectionChange: (List<String>) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
         Text(
             stringResource(R.string.schedule_chain_title),
             style = MaterialTheme.typography.labelMedium,
@@ -1775,7 +2529,7 @@ private fun AutomationChainSection(candidates: List<TaskIdName>, selectedIds: Li
             Text(
                 stringResource(R.string.schedule_chain_empty),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
             candidates.forEach { candidate ->
@@ -1783,12 +2537,15 @@ private fun AutomationChainSection(candidates: List<TaskIdName>, selectedIds: Li
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onSelectionChange(if (selected) selectedIds - candidate.id else selectedIds + candidate.id) }
-                        .padding(vertical = 6.dp),
+                        .toggleable(value = selected, role = Role.Switch) { checked ->
+                            onSelectionChange(if (checked) selectedIds + candidate.id else selectedIds - candidate.id)
+                        }
+                        .heightIn(min = MusePaddings.touchTarget)
+                        .padding(vertical = MuseSpacing.smTight),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    MuseSwitch(checked = selected, onCheckedChange = null)
-                    Spacer(Modifier.size(12.dp))
+                    MuseSwitchIndicator(checked = selected)
+                    Spacer(Modifier.size(MuseSpacing.md))
                     Text(candidate.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 }
             }
@@ -1810,63 +2567,87 @@ private fun AutomationChainSection(candidates: List<TaskIdName>, selectedIds: Li
  * 应用自己的执行历史里不会留下任何痕迹,只有这里能回答「系统到底有没有排这次唤醒」。
  */
 @Composable
-private fun BackgroundWakeSheet(onDismiss: () -> Unit) {
+private fun BackgroundWakeSheet(taskId: String?, task: ScheduledTaskEntity?, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var reloadKey by remember { mutableStateOf(0) }
-    val diagnostics by produceState<WakeDiagnostics?>(initialValue = null, reloadKey) {
+    val keepAlive by KeepAliveService.status.collectAsStateWithLifecycle()
+    val diagnostics by produceState<WakeDiagnostics?>(initialValue = null, reloadKey, taskId) {
         value = BackgroundWakeDiagnostics.collectWithSettings(context)
     }
     MuseBottomSheet(onDismissRequest = onDismiss) {
         Text(
-            text = stringResource(R.string.wake_diagnostics_title),
+            text = stringResource(if (taskId == null) R.string.wake_diagnostics_title else R.string.ui107_schedule_wake_check),
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurface,
         )
-        Spacer(Modifier.size(4.dp))
-        Text(
-            text = stringResource(R.string.wake_diagnostics_subtitle),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.size(12.dp))
+        Spacer(Modifier.size(MuseSpacing.xs))
+        if (taskId == null) {
+            Text(
+                text = stringResource(R.string.wake_diagnostics_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else if (task == null) {
+            Text(stringResource(R.string.ui106_schedule_task_missing), style = MaterialTheme.typography.bodyMedium)
+        } else {
+            Text(task.name, style = MaterialTheme.typography.titleMedium)
+            Text(extraRunPlanText(task.extraRunPlan()), style = MaterialTheme.typography.bodyMedium)
+            Text(ui106ScheduleRule(task), style = MaterialTheme.typography.bodySmall)
+        }
+        Spacer(Modifier.size(MuseSpacing.md))
         val report = diagnostics
         if (report == null) {
-            Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().padding(vertical = MuseSpacing.xxl), contentAlignment = Alignment.Center) {
                 MuseSpinner()
             }
         } else {
             WakeDiagnosticsHeader(report)
-            Spacer(Modifier.size(8.dp))
-            if (report.entries.isEmpty()) {
+            Spacer(Modifier.size(MuseSpacing.sm))
+            val entries = if (taskId == null) report.entries else report.entries.filter { it.kind == WakeWorkKind.SCHEDULED_TASK }
+            if (taskId != null) {
+                Text(
+                    stringResource(
+                        when (keepAlive) {
+                            KeepAliveStatus.Stopped -> R.string.perf_keep_alive_stopped
+                            KeepAliveStatus.Starting -> R.string.perf_keep_alive_starting
+                            KeepAliveStatus.Running -> R.string.ui106_permissions_background_running
+                            KeepAliveStatus.StartFailed -> R.string.perf_keep_alive_failed
+                            KeepAliveStatus.StopFailed -> R.string.perf_keep_alive_stop_failed
+                        },
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (entries.isEmpty()) {
                 Text(
                     text = stringResource(R.string.wake_diagnostics_empty),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                report.entries.forEachIndexed { index, entry ->
-                    if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                entries.forEachIndexed { index, entry ->
+                    if (index > 0) MuseDivider(startIndent = Dp.Hairline, color = MaterialTheme.colorScheme.outlineVariant)
                     WakeEntryRow(entry)
                 }
             }
-            Spacer(Modifier.size(12.dp))
+            Spacer(Modifier.size(MuseSpacing.md))
             MuseCapsuleButton(
                 text = stringResource(R.string.wake_diagnostics_copy),
-                onClick = { copyWakeSnapshot(context, report) },
+                onClick = { copyWakeSnapshot(context, report.copy(entries = entries)) },
                 leadingIcon = MuseIcons.copy,
             )
-            Spacer(Modifier.size(8.dp))
+            Spacer(Modifier.size(MuseSpacing.sm))
             MuseCapsuleButton(
                 text = stringResource(R.string.wake_diagnostics_refresh),
                 onClick = { reloadKey++ },
                 variant = IosCapsuleButtonVariant.Secondary,
                 leadingIcon = MuseIcons.refresh,
             )
-            Spacer(Modifier.size(10.dp))
+            Spacer(Modifier.size(MuseSpacing.mdTight))
             Text(
                 text = stringResource(R.string.wake_diagnostics_hint),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -1876,7 +2657,7 @@ private fun BackgroundWakeSheet(onDismiss: () -> Unit) {
 @Composable
 private fun WakeDiagnosticsHeader(report: WakeDiagnostics) {
     val statusColors = MaterialTheme.statusColors
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.removeDotPadding)) {
         val masterState = when (report.backgroundWorkEnabled) {
             true -> stringResource(R.string.wake_diagnostics_total_control_on)
             false -> stringResource(R.string.wake_diagnostics_total_control_off)
@@ -1895,10 +2676,10 @@ private fun WakeDiagnosticsHeader(report: WakeDiagnostics) {
             text = stringResource(
                 R.string.wake_diagnostics_battery,
                 stringResource(
-                    if (report.batteryOptimizationExempt) {
-                        R.string.wake_diagnostics_granted
-                    } else {
-                        R.string.wake_diagnostics_denied
+                    when (report.batteryOptimizationExempt) {
+                        true -> R.string.wake_diagnostics_granted
+                        false -> R.string.wake_diagnostics_denied
+                        null -> R.string.wake_diagnostics_total_control_unknown
                     },
                 ),
             ),
@@ -1920,8 +2701,8 @@ private fun WakeDiagnosticsHeader(report: WakeDiagnostics) {
 private fun WakeEntryRow(entry: WakeWorkEntry) {
     val statusColors = MaterialTheme.statusColors
     Column(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = MuseSpacing.sm),
+        verticalArrangement = Arrangement.spacedBy(MusePaddings.removeDotPadding),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -1929,6 +2710,8 @@ private fun WakeEntryRow(entry: WakeWorkEntry) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = wakeStateLabel(entry.state),
@@ -1960,7 +2743,7 @@ private fun WakeEntryRow(entry: WakeWorkEntry) {
         Text(
             text = extras.joinToString(" · "),
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (entry.stopReason != WakeStopReason.NOT_STOPPED) {
             Text(
@@ -2067,37 +2850,15 @@ private fun wakeNextRunLabel(entry: WakeWorkEntry): String {
 private fun copyWakeSnapshot(context: Context, report: WakeDiagnostics) {
     val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
     clipboard.setPrimaryClip(
-        ClipData.newPlainText("Muse Wake Snapshot", BackgroundWakeDiagnostics.formatSnapshot(report)),
+        ClipData.newPlainText("Mulin Wake Snapshot", BackgroundWakeDiagnostics.formatSnapshot(report)),
     )
     MuseToast.show(context.getString(R.string.wake_diagnostics_copied))
-}
-
-/**
- * 下次执行胶囊：领取哨兵与 cron 无匹配都不是"下次时刻"，
- * 直接拿去格式化会显示 08-17 07:12 这种假日期（实机走查 三-S3）。
- */
-@Composable
-private fun NextRunChip(task: io.zer0.muse.data.schedule.ScheduledTaskEntity) {
-    when {
-        ScheduledTaskRunner.isPlaceholderNextRun(task.nextRunAt) ->
-            TaskMetaChip(text = stringResource(R.string.schedule_status_running), highlighted = false)
-
-        !task.enabled && task.interval == "once" && task.lastRunAt > 0 ->
-            TaskMetaChip(text = stringResource(R.string.common_done), highlighted = false)
-
-        task.nextRunAt > 0 -> {
-            val nextFmt = remember { MuseDateFormats.dateTimeShort() }
-            TaskMetaChip(
-                text = stringResource(R.string.schedule_next_run, nextFmt.format(Date(task.nextRunAt))),
-                highlighted = task.enabled,
-            )
-        }
-    }
 }
 
 @Composable
 private fun DailyScheduleTimeRows(times: List<LocalTime>, onTimesChanged: (List<LocalTime>) -> Unit) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val editTime = { existing: LocalTime? ->
         context.findActivity()?.let { activity ->
             val initial = existing ?: LocalTime.now()
@@ -2106,14 +2867,14 @@ private fun DailyScheduleTimeRows(times: List<LocalTime>, onTimesChanged: (List<
                 { _, hour, minute ->
                     val selected = LocalTime.of(hour, minute)
                     if (selected != existing && selected in times) {
-                        MuseToast.show(context.getString(R.string.schedule_time_duplicate))
+                        MuseToast.show(localizedResources.getString(R.string.schedule_time_duplicate))
                     } else {
                         onTimesChanged(times.filterNot { it == existing } + selected)
                     }
                 },
                 initial.hour,
                 initial.minute,
-                true,
+                android.text.format.DateFormat.is24HourFormat(activity),
             ).show()
         }
     }
@@ -2155,7 +2916,8 @@ private fun ScheduleTimeRow(
     cronExpr: String,
     onceAt: Long,
     onDailyTime: (Int, Int) -> Unit,
-    onWeeklyTime: (Int, Int, Int) -> Unit,
+    weeklyAnchor: Long?,
+    onWeeklyTime: (Int, Int, String) -> Unit,
     onOnceAt: (Long) -> Unit,
 ) {
     val context = LocalContext.current
@@ -2169,6 +2931,7 @@ private fun ScheduleTimeRow(
     val unset = stringResource(R.string.schedule_time_unset)
     val value = when {
         interval == "once" -> if (onceAt > 0L) fullFmt.format(Date(onceAt)) else unset
+        interval == "weekly" -> describeCron(cronExpr, context.resources) ?: cronTimeText(cronExpr, timeFmt) ?: unset
         else -> cronTimeText(cronExpr, timeFmt) ?: unset
     }
     Surface(
@@ -2176,10 +2939,15 @@ private fun ScheduleTimeRow(
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = MusePaddings.touchTarget)
             .clickable(role = Role.Button) {
                 // 原生日期/时间对话框必须有 Activity 的窗口 token（见笔记提醒同类崩溃）
                 val activity = context.findActivity() ?: return@clickable
                 val now = Calendar.getInstance()
+                val initial = if (interval == "once") onceAt.takeIf { it > 0 && !ScheduledTaskRunner.isPlaceholderNextRun(it) }
+                    else weeklyAnchor?.takeIf { it > 0 && !ScheduledTaskRunner.isPlaceholderNextRun(it) }
+                val pickerTime = Calendar.getInstance().apply { if (initial != null) timeInMillis = initial }
+                val is24Hour = android.text.format.DateFormat.is24HourFormat(activity)
                 if (interval == "once") {
                     DatePickerDialog(
                         activity,
@@ -2193,52 +2961,51 @@ private fun ScheduleTimeRow(
                                     }
                                     onOnceAt(cal.timeInMillis)
                                 },
-                                now.get(Calendar.HOUR_OF_DAY),
-                                now.get(Calendar.MINUTE),
-                                true,
+                                pickerTime.get(Calendar.HOUR_OF_DAY),
+                                pickerTime.get(Calendar.MINUTE),
+                                is24Hour,
                             ).show()
                         },
-                        now.get(Calendar.YEAR),
-                        now.get(Calendar.MONTH),
-                        now.get(Calendar.DAY_OF_MONTH),
+                        pickerTime.get(Calendar.YEAR),
+                        pickerTime.get(Calendar.MONTH),
+                        pickerTime.get(Calendar.DAY_OF_MONTH),
                     ).show()
                 } else {
                     TimePickerDialog(
                         activity,
                         { _, hour, minute ->
                             if (interval == "weekly") {
-                                // 星期几取"今天这一天"，用户选的是"每周的这个时刻"
-                                onWeeklyTime(hour, minute, now.get(Calendar.DAY_OF_WEEK) - 1)
+                                val anchor = weeklyAnchor?.takeIf { it > 0 && !ScheduledTaskRunner.isPlaceholderNextRun(it) }
+                                val weekday = Calendar.getInstance().apply {
+                                    timeInMillis = anchor ?: now.timeInMillis
+                                }.get(Calendar.DAY_OF_WEEK) - 1
+                                onWeeklyTime(hour, minute, ScheduleInput.weeklyDay(cronExpr, weekday))
                             } else {
                                 onDailyTime(hour, minute)
                             }
                         },
-                        now.get(Calendar.HOUR_OF_DAY),
-                        now.get(Calendar.MINUTE),
-                        true,
+                        pickerTime.get(Calendar.HOUR_OF_DAY),
+                        pickerTime.get(Calendar.MINUTE),
+                        is24Hour,
                     ).show()
                 }
             },
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = MuseSpacing.md, vertical = MuseSpacing.mdTight),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
             )
             Text(
                 text = value,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
             )
         }
     }

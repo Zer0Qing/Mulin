@@ -12,6 +12,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * v1.0.53: 子 agent 会话历史 JSONL 持久化。
@@ -45,27 +47,24 @@ class SubagentSessionStore(
      * 追加一批消息到 thread 的会话文件(增量写)。
      * 文件不存在时自动创建。
      */
-    suspend fun append(
-        threadId: String,
-        messages: List<UIMessage>,
-        sync: Boolean = false,
-    ): io.zer0.common.Result<Unit> = withContext(Dispatchers.IO) {
-        resultOf {
-            if (messages.isEmpty()) return@resultOf
-            val file = pathOf(threadId)
-            file.parentFile?.mkdirs()
-            val encoded = buildString {
-                messages.forEach { msg ->
-                    val plain = AppJson.encodeToString(UIMessage.serializer(), msg)
-                    append(persistenceCipher.encrypt(plain)).append('\n')
+    suspend fun append(threadId: String, messages: List<UIMessage>, sync: Boolean = false): io.zer0.common.Result<Unit> =
+        withContext(Dispatchers.IO) {
+            resultOf {
+                if (messages.isEmpty()) return@resultOf
+                val file = pathOf(threadId)
+                file.parentFile?.mkdirs()
+                val encoded = buildString {
+                    messages.forEach { msg ->
+                        val plain = AppJson.encodeToString(UIMessage.serializer(), msg)
+                        append(persistenceCipher.encrypt(plain)).append('\n')
+                    }
+                }
+                FileOutputStream(file, true).use { output ->
+                    output.write(encoded.toByteArray(Charsets.UTF_8))
+                    if (sync) output.fd.sync()
                 }
             }
-            FileOutputStream(file, true).use { output ->
-                output.write(encoded.toByteArray(Charsets.UTF_8))
-                if (sync) output.fd.sync()
-            }
         }
-    }
 
     /**
      * 加载 thread 的会话历史,按 token 预算裁剪首部。
@@ -73,9 +72,16 @@ class SubagentSessionStore(
      * @param maxContextTokens 裁剪上限(默认 6000,约为子助手上下文窗口的 50%)
      * @return 裁剪后的消息列表(SYSTEM 消息保留 + 最近 N 条非 SYSTEM 消息)
      */
-    suspend fun load(threadId: String, maxContextTokens: Int = 6000): List<UIMessage> = withContext(Dispatchers.IO) {
+    suspend fun load(threadId: String, maxContextTokens: Int = 6000): List<UIMessage> = loadHistory(threadId, maxContextTokens).messages
+
+    internal data class History(val messages: List<UIMessage>, val incomplete: Boolean)
+
+    internal suspend fun readHistory(threadId: String, maxContextTokens: Int): History = loadHistory(threadId, maxContextTokens)
+
+    internal suspend fun loadHistory(threadId: String, maxContextTokens: Int): History = withContext(Dispatchers.IO) {
         val file = pathOf(threadId)
-        if (!file.exists()) return@withContext emptyList()
+        if (Files.notExists(file.toPath())) return@withContext History(emptyList(), false)
+        var incomplete = false
 
         val all = mutableListOf<UIMessage>()
         file.useLines { lines ->
@@ -89,12 +95,13 @@ class SubagentSessionStore(
                 if (parsed != null) {
                     all.add(parsed)
                 } else {
-                    Logger.w(TAG, "跳过损坏的 JSONL 行: ${line.take(80)}")
+                    incomplete = true
+                    Logger.w(TAG, "跳过无法读取的子任务记录")
                 }
             }
         }
 
-        if (all.isEmpty()) return@withContext emptyList()
+        if (all.isEmpty()) return@withContext History(emptyList(), incomplete)
 
         // 分离 SYSTEM 和非 SYSTEM 消息
         val systemMsgs = all.filter { it.role == MessageRole.SYSTEM }
@@ -111,14 +118,38 @@ class SubagentSessionStore(
         }
 
         // SYSTEM 在前 + 裁剪后的非 SYSTEM
-        return@withContext systemMsgs + kept
+        return@withContext History(systemMsgs + kept, incomplete)
+    }
+
+    // 重写失败要让删除事务回滚，临时文件也只写密文。
+    internal suspend fun replaceWhispers(threadId: String, messages: List<UIMessage>) = withContext(Dispatchers.IO) {
+        require(threadId.startsWith("whisper:"))
+        val target = pathOf(threadId)
+        if (messages.isEmpty()) {
+            Files.deleteIfExists(target.toPath())
+            return@withContext
+        }
+        val temp = File.createTempFile("whisper-", ".tmp", sessionsDir)
+        try {
+            FileOutputStream(temp).use { output ->
+                for (message in messages) {
+                    val encrypted = persistenceCipher.encrypt(AppJson.encodeToString(UIMessage.serializer(), message))
+                    output.write((encrypted + "\n").toByteArray(Charsets.UTF_8))
+                }
+                output.fd.sync()
+            }
+            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(temp.toPath())
+        }
+        Unit
     }
 
     /** 删除 thread 的会话文件(close 时可选调用)。 */
     suspend fun delete(threadId: String): io.zer0.common.Result<Unit> = withContext(Dispatchers.IO) {
         resultOf {
-            val file = pathOf(threadId)
-            if (file.exists()) file.delete()
+            Files.deleteIfExists(pathOf(threadId).toPath())
+            Unit
         }
     }
 

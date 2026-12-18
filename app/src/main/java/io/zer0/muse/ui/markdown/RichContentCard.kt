@@ -68,8 +68,6 @@ import io.zer0.muse.ui.markdown.card.parseCardSize
 import io.zer0.muse.ui.screen.HtmlPreviewScreen
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseShapes
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -77,6 +75,7 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encodeToString
 import org.koin.compose.koinInject
 import java.io.ByteArrayInputStream
+import java.util.Locale
 
 /**
  * v0.48: 富媒体内容卡片 — 渲染 SVG / HTML / 图表。
@@ -103,6 +102,10 @@ import java.io.ByteArrayInputStream
  *         弹窗内)可置为 false,避免出现无效按钮。
  */
 internal val LocalRichPreviewHandler = compositionLocalOf<((language: String, content: String, title: String?) -> Unit)?> { null }
+
+/** 活跃会话可允许卡内读写和静默请求，无需授予聊天发送权限。 */
+internal val LocalSilentCardActions = compositionLocalOf { false }
+internal val LocalCardSourceSession = compositionLocalOf<String?> { null }
 
 internal val NO_OP_HTML_PREVIEW: (String) -> Unit = {}
 
@@ -160,6 +163,7 @@ internal fun RichContentCard(
     onRefineInChat: (() -> Unit)? = null,
     expandStructuredCard: Boolean = false,
     checklistOriginMessageId: String? = null,
+    sourceMessageId: String? = cardId,
 ) {
     val context = LocalContext.current
     // 渐进渲染节流 —— 流式期间源码持续增长，每交一次新内容给 WebView 就是一次整页重载
@@ -191,13 +195,10 @@ internal fun RichContentCard(
     val cardTemplate = remember(content, normalizedLanguage) {
         if (normalizedLanguage == "html") CardTemplate.fromMarker(content) else null
     }
-    val templateDataStore = if (cardTemplate != null) remember(appKoin) { appKoin?.getOrNull<CardDataStore>() } else null
-    val cardEntityDao = remember(appKoin, stableCardId) {
-        if (stableCardId == null) {
-            null
-        } else {
-            appKoin?.getOrNull<io.zer0.muse.data.session.MuseDb>()?.cardEntityDao()
-        }
+    val templateDataStore = if (stableCardId != null && normalizedLanguage in PINNABLE_LANGUAGES) {
+        remember(appKoin) { appKoin?.getOrNull<CardDataStore>() }
+    } else {
+        null
     }
     val spaceEngine = remember(appKoin, stableCardId, normalizedLanguage) {
         if (stableCardId == null || normalizedLanguage !in PINNABLE_LANGUAGES) {
@@ -206,9 +207,13 @@ internal fun RichContentCard(
             appKoin?.getOrNull<AgentSpaceEngine>()
         }
     }
-    var alreadyPinned by remember(stableCardId) { mutableStateOf(false) }
-    LaunchedEffect(stableCardId) {
-        alreadyPinned = stableCardId?.let { id -> cardEntityDao?.getById(id)?.spacePinned } == true
+    val alreadyPinned = if (spaceEngine != null && stableCardId != null) {
+        val pinned by remember(spaceEngine, stableCardId, sourceMessageId, normalizedLanguage, content) {
+            spaceEngine.observePin(stableCardId, sourceMessageId, normalizedLanguage == "svg", content)
+        }.collectAsStateWithLifecycle(initialValue = false)
+        pinned
+    } else {
+        false
     }
     val coroutineScope = rememberCoroutineScope()
     val builtInPinAction: (() -> Unit)? = if (
@@ -218,6 +223,7 @@ internal fun RichContentCard(
         spaceEngine != null &&
         normalizedLanguage in PINNABLE_LANGUAGES
     ) {
+        val pinFailed by rememberUpdatedState(stringResource(R.string.common_save_failed))
         val targetCardId = stableCardId
         val engine = spaceEngine
         {
@@ -228,16 +234,19 @@ internal fun RichContentCard(
                         StructuredCard.supportedData(template, templateDataStore?.get(targetCardId), initial?.title) ?: initial
                     }
                     engine.pinMessageCard(
-                        messageId = targetCardId,
+                        messageId = sourceMessageId ?: targetCardId,
+                        sourceCardId = targetCardId,
                         title = structured?.title ?: AgentSpaceEngine.deriveSpaceTitle(content, normalizedLanguage == "svg"),
                         code = content,
                         isSvg = normalizedLanguage == "svg",
-                        dataJson = structured?.data?.toString() ?: inlineCardData,
+                        dataJson = structured?.data?.toString() ?: templateDataStore?.get(targetCardId) ?: inlineCardData,
                     )
                 }.onSuccess { card ->
-                    if (card != null) alreadyPinned = true
+                    if (card == null) MuseToast.show(pinFailed)
                 }.onFailure {
-                    Logger.w("RichContentCard", "pin to spaces failed: " + it.message, it)
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    Logger.w("RichContentCard", "pin to spaces failed", it)
+                    MuseToast.show(pinFailed)
                 }
             }
         }
@@ -276,7 +285,7 @@ internal fun RichContentCard(
                 Text(
                     text = typeLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                     // LAYOUT-01: 语言标签（非正文）限 1 行 —— 右侧两个 48dp 图标按钮在放大字号下
                     // 会把标签列挤成竖排（线上事故形态）；用户正文在下方单独渲染，不受影响。
@@ -288,7 +297,7 @@ internal fun RichContentCard(
                     icon = MuseIcons.copy,
                     onClick = { copyRichContentSource(context, content) },
                     contentDescription = stringResource(R.string.html_preview_copy_source_cd),
-                    tint = MaterialTheme.colorScheme.outline,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     size = MuseIconSizes.touchTarget,
                     iconSize = MuseIconSizes.iconSmall,
                 )
@@ -297,7 +306,7 @@ internal fun RichContentCard(
                         icon = MuseIcons.pin,
                         onClick = pinToSpaces,
                         contentDescription = stringResource(R.string.agent_space_pin_card_cd),
-                        tint = MaterialTheme.colorScheme.outline,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         size = MuseIconSizes.touchTarget,
                         iconSize = MuseIconSizes.iconSmall,
                     )
@@ -307,7 +316,7 @@ internal fun RichContentCard(
                         icon = MuseIcons.edit,
                         onClick = onRefineInChat,
                         contentDescription = stringResource(R.string.agent_space_refine_card_cd),
-                        tint = MaterialTheme.colorScheme.outline,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         size = MuseIconSizes.touchTarget,
                         iconSize = MuseIconSizes.iconSmall,
                     )
@@ -317,19 +326,16 @@ internal fun RichContentCard(
                         icon = MuseIcons.moreVertical,
                         onClick = { menuExpanded = true },
                         contentDescription = moreCd,
-                        tint = MaterialTheme.colorScheme.outline,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         size = MuseIconSizes.touchTarget,
                         iconSize = MuseIconSizes.iconSmall,
                     )
                 }
             }
             Spacer(Modifier.height(4.dp))
-            // 有 cardId 的卡片始终装配数据桥：Spaces 常驻卡不带交互回调，但仍要能读
-            // CardDataStore 里的绑定数据并接收后台刷新推送。无回调时用无操作接收器。
-            val dataBridgeAction = onCardAction ?: if (cardId != null) NoopCardAction else null
             when (language.lowercase().trim()) {
-                "svg" -> SvgCard(effectiveContent, dataBridgeAction, inlineCardData, cardId, heightSpec)
-                "html" -> HtmlCard(effectiveContent, dataBridgeAction, inlineCardData, cardId, heightSpec)
+                "svg" -> SvgCard(effectiveContent, onCardAction, inlineCardData, cardId, heightSpec)
+                "html" -> HtmlCard(effectiveContent, onCardAction, inlineCardData, cardId, heightSpec)
                 "chart" -> ChartCard(effectiveContent)
                 "mermaid" -> MermaidBlock(effectiveContent)
                 else -> Text(effectiveContent, style = MaterialTheme.typography.bodySmall)
@@ -346,19 +352,17 @@ internal fun RichContentCard(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     if (onCardAction != null) {
-                        // v2.6.13: 收藏排在最前 —— 卡片是“值得留着的东西”，
-                        // 保存为文件是导出手段，放到第二位。
                         MuseActionSheetRow(
                             icon = MuseIcons.star,
                             text = stringResource(R.string.card_favorite),
                             onClick = {
                                 menuExpanded = false
-                                onCardAction.invoke(CardAction.Favorite(language, content, typeLabel, cardId))
+                                onCardAction.invoke(CardAction.Favorite(language, content, typeLabel, sourceMessageId ?: cardId))
                             },
                         )
                         MuseActionSheetRow(
                             icon = MuseIcons.bookmark,
-                            text = stringResource(R.string.card_save_cd),
+                            text = stringResource(R.string.interactive_card_save_library),
                             onClick = {
                                 menuExpanded = false
                                 onCardAction.invoke(CardAction.Save(language, content))
@@ -431,9 +435,6 @@ private val RICH_PREVIEW_LANGUAGES = setOf("html", "svg", "chart", "mermaid")
 /** 可钉入 Spaces 的语言：只有真正的 HTML/SVG 卡片源码能作为常驻小应用渲染。 */
 private val PINNABLE_LANGUAGES = setOf("html", "svg")
 
-/** 只读宿主的数据桥接收器：卡片可读绑定数据，但没有回传动作。 */
-private val NoopCardAction: (CardAction) -> Unit = {}
-
 /**
  * 依赖本地 assets 脚本渲染、需在卡片内全屏 WebView 预览的语言。
  * HtmlPreviewScreen 以 about:blank 为 baseUrl,相对路径的 vendor 脚本无法加载。
@@ -489,9 +490,16 @@ internal fun prepareRichPreview(
 
 /** 复制富内容源码到剪贴板,并 Toast 反馈。 */
 private fun copyRichContentSource(context: Context, source: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(ClipData.newPlainText("muse_rich_content", source))
-    MuseToast.show(context.getString(R.string.markdown_source_copied))
+    copyCardSource(context, source, R.string.markdown_source_copied)
+}
+
+internal fun copyCardSource(context: Context, source: String, @androidx.annotation.StringRes success: Int) {
+    val copied = runCatching {
+        val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return@runCatching false
+        clipboard.setPrimaryClip(ClipData.newPlainText("muse_rich_content", source))
+        true
+    }.onFailure { Logger.w("RichContentCard", "复制卡片失败", it) }.getOrDefault(false)
+    MuseToast.show(context.getString(if (copied) success else R.string.chat_copy_failed))
 }
 
 /**
@@ -707,7 +715,6 @@ private fun SvgCard(
 ) {
     val cardDataStore: io.zer0.muse.data.card.CardDataStore? = koinInject()
     val silentAi: io.zer0.muse.data.card.CardSilentAiCoordinator? = koinInject()
-    val appScope: CoroutineScope = koinInject()
     val store = cardDataStore
     // 读数据回调只依赖存储与内联数据，按这两个缓存：每帧新建会让卡片桥
     // （以它为 key 的 remember）重建，进而重拼整段卡片 HTML。
@@ -715,20 +722,20 @@ private fun SvgCard(
     // 它一变，卡片桥跟着重建，整段 HTML 重拼、WebView 重载，卡片内存状态全部丢失。
     val inlineDataState = rememberUpdatedState(inlineCardData)
     val readData = remember(store) { { id: String -> store?.get(id) ?: inlineDataState.value } }
-    val onSilentAsk = remember(silentAi, cardId) {
-        silentAi?.let { coord ->
+    val writable = onCardAction != null || LocalSilentCardActions.current
+    val onSilentAsk = remember(silentAi, cardId, writable) {
+        silentAi?.takeIf { writable }?.let { coord ->
             val handler: suspend (String?, String) -> String = { id, payload ->
                 coord.handleAsk(id ?: cardId, payload)
             }
             handler
         }
     }
-    val onSaveState = remember(silentAi, appScope) {
-        silentAi?.let { coord ->
-            val handler: (String, String) -> Unit = { id, stateJson ->
-                appScope.launch(start = CoroutineStart.UNDISPATCHED) { coord.saveCardState(id, stateJson) }
+    val onSaveState = remember(silentAi, writable) {
+        silentAi?.takeIf { writable }?.let { coord ->
+            { id: String, stateJson: String ->
+                kotlinx.coroutines.runBlocking { coord.saveCardState(id, stateJson) }
             }
-            handler
         }
     }
     CardRuntime(
@@ -740,11 +747,13 @@ private fun SvgCard(
         ),
         host = CardHost(
             onAction = onCardAction,
+            sourceSessionId = LocalCardSourceSession.current,
             readData = readData,
             cardId = cardId,
             pushToken = rememberCardPushToken(store, cardId),
             onSilentAsk = onSilentAsk,
             onSaveState = onSaveState,
+            readCardRevision = { cardId?.let { id -> store?.snapshot(id)?.revision } },
         ),
     )
 }
@@ -760,27 +769,26 @@ private fun HtmlCard(
 ) {
     val cardDataStore: io.zer0.muse.data.card.CardDataStore? = koinInject()
     val silentAi: io.zer0.muse.data.card.CardSilentAiCoordinator? = koinInject()
-    val appScope: CoroutineScope = koinInject()
     val store = cardDataStore
     // 同 SvgCard：读数据回调必须跨重组稳定，否则卡片桥跟着重建。
     // 内联数据会随 saveState / 数据推送更新，但读数据回调必须保持引用稳定：
     // 它一变，卡片桥跟着重建，整段 HTML 重拼、WebView 重载，卡片内存状态全部丢失。
     val inlineDataState = rememberUpdatedState(inlineCardData)
     val readData = remember(store) { { id: String -> store?.get(id) ?: inlineDataState.value } }
-    val onSilentAsk = remember(silentAi, cardId) {
-        silentAi?.let { coord ->
+    val writable = onCardAction != null || LocalSilentCardActions.current
+    val onSilentAsk = remember(silentAi, cardId, writable) {
+        silentAi?.takeIf { writable }?.let { coord ->
             val handler: suspend (String?, String) -> String = { id, payload ->
                 coord.handleAsk(id ?: cardId, payload)
             }
             handler
         }
     }
-    val onSaveState = remember(silentAi, appScope) {
-        silentAi?.let { coord ->
-            val handler: (String, String) -> Unit = { id, stateJson ->
-                appScope.launch(start = CoroutineStart.UNDISPATCHED) { coord.saveCardState(id, stateJson) }
+    val onSaveState = remember(silentAi, writable) {
+        silentAi?.takeIf { writable }?.let { coord ->
+            { id: String, stateJson: String ->
+                kotlinx.coroutines.runBlocking { coord.saveCardState(id, stateJson) }
             }
-            handler
         }
     }
     CardRuntime(
@@ -792,11 +800,13 @@ private fun HtmlCard(
         ),
         host = CardHost(
             onAction = onCardAction,
+            sourceSessionId = LocalCardSourceSession.current,
             readData = readData,
             cardId = cardId,
             pushToken = rememberCardPushToken(store, cardId),
             onSilentAsk = onSilentAsk,
             onSaveState = onSaveState,
+            readCardRevision = { cardId?.let { id -> store?.snapshot(id)?.revision } },
         ),
     )
 }
@@ -824,7 +834,7 @@ private fun ChartCard(json: String) {
         javaScriptEnabled = true,
         webViewClient = remember { RichContentWebViewClient() },
         onWebViewCreated = { webView ->
-            webView.addJavascriptInterface(heightSink, CardHeightSink.NAME)
+            heightSink.attachTo(webView)
         },
         scrollable = false,
         modifier = Modifier
@@ -840,15 +850,15 @@ private fun ChartCard(json: String) {
     )
 }
 
-private fun Color.toHtmlHex(): String = String.format("#%06X", 0xFFFFFF and toArgb())
+private fun Color.toHtmlHex(): String = String.format(Locale.ROOT, "#%06X", 0xFFFFFF and toArgb())
 
 /**
  * 构建 Chart.js 渲染页面(卡片与全屏预览共用)，按当前 Compose 主题注入文字与网格色。
  */
 private fun buildChartHtml(json: String, errorPrefix: String, rawDataPrefix: String, colorScheme: ColorScheme): String {
-    val encoded = io.zer0.common.AppJson.encodeToString(String.serializer(), json)
-    val encodedPrefix = io.zer0.common.AppJson.encodeToString(String.serializer(), errorPrefix)
-    val encodedRawPrefix = io.zer0.common.AppJson.encodeToString(String.serializer(), rawDataPrefix)
+    val encoded = encodeInlineScriptString(json)
+    val encodedPrefix = encodeInlineScriptString(errorPrefix)
+    val encodedRawPrefix = encodeInlineScriptString(rawDataPrefix)
     val textColor = colorScheme.onSurface.toHtmlHex()
     val gridColor = colorScheme.outlineVariant.toHtmlHex()
     val errorColor = colorScheme.error.toHtmlHex()
@@ -890,8 +900,8 @@ private fun buildChartHtml(json: String, errorPrefix: String, rawDataPrefix: Str
  * 构建 Mermaid 渲染页面（全屏预览用，跟随深浅色主题）。
  */
 private fun buildMermaidHtml(mermaid: String, errorPrefix: String, colorScheme: ColorScheme): String {
-    val encoded = io.zer0.common.AppJson.encodeToString(String.serializer(), mermaid)
-    val encodedPrefix = io.zer0.common.AppJson.encodeToString(String.serializer(), errorPrefix)
+    val encoded = encodeInlineScriptString(mermaid)
+    val encodedPrefix = encodeInlineScriptString(errorPrefix)
     val isDark = colorScheme.background.luminance() < 0.5f
     val mermaidTheme = if (isDark) "dark" else "neutral"
     val errorColor = colorScheme.error.toHtmlHex()
@@ -921,3 +931,9 @@ private fun buildMermaidHtml(mermaid: String, errorPrefix: String, colorScheme: 
         </body></html>
     """.trimIndent()
 }
+
+internal fun encodeInlineScriptString(value: String): String = io.zer0.common.AppJson.encodeToString(String.serializer(), value)
+    // Keep markup in the string literal when the HTML parser processes the script element.
+    .replace("<", "\\u003c")
+    .replace("\u2028", "\\u2028")
+    .replace("\u2029", "\\u2029")

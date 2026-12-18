@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
 import io.zer0.common.Logger
+import io.zer0.muse.data.card.CardSilentAiCoordinator
 import org.json.JSONObject
 
 /**
@@ -40,6 +41,8 @@ sealed interface CardAction {
         val text: String,
         val cardId: String? = null,
         val data: String? = null,
+        /** 点击时冻结的来源（身份、版本、来源会话、一次性事件号）；宿主未冻结时为 null。 */
+        val origin: CardAnswerOrigin? = null,
     ) : CardAction
 
     /** 用户请求把卡片保存为工件。 */
@@ -86,10 +89,21 @@ internal class MuseCardBridge(
     /** 卡内静默 AI 请求回调；不走聊天记录。 */
     private val onSilentAsk: ((requestId: String, payloadJson: String) -> Unit)? = null,
     /** 卡内状态静默落盘回调；不发聊天消息。 */
-    private val onSaveState: ((cardId: String, stateJson: String) -> Unit)? = null,
+    private val onSaveState: ((cardId: String, stateJson: String) -> Boolean)? = null,
+    private val onStateFailure: ((tooLong: Boolean) -> Unit)? = null,
+    /** 卡片所属会话；点击冻结来源时写入回答，切会话后据此回原会话。 */
+    private val sourceSessionId: String? = null,
+    /** 点击时读取卡片数据版本；null 表示该宿主不冻结身份版本与事件号。 */
+    private val readCardRevision: (() -> Long?)? = null,
+    /** 卡片页面是否仍是活跃来源；页面已关闭或切换时挂起的回传直接丢弃。 */
+    private val isOriginActive: (() -> Boolean)? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val answerGate = CardAnswerGate()
+    private var lastFingerprint: String? = null
+    private var lastFingerprintAt = 0L
 
     /**
      * v2.6.7: 卡片回传。
@@ -100,10 +114,9 @@ internal class MuseCardBridge(
      */
     @JavascriptInterface
     fun send(text: String) {
-        val actionHandler = onAction ?: return
         val trimmed = text.trim().take(MAX_ACTION_TEXT_LENGTH)
         if (trimmed.isEmpty()) return
-        mainHandler.post { actionHandler(CardAction.Send(trimmed, cardId, null)) }
+        emitSend(trimmed, null)
     }
 
     /**
@@ -114,12 +127,70 @@ internal class MuseCardBridge(
      */
     @JavascriptInterface
     fun sendWithData(text: String, data: String?) {
-        val actionHandler = onAction ?: return
+        if (onAction == null) return
         val trimmed = text.trim().take(MAX_ACTION_TEXT_LENGTH)
-        val payload = data?.trim()?.take(MAX_ACTION_DATA_LENGTH)?.takeIf { it.isNotEmpty() }
+        val payload = data?.trim()?.takeIf { it.isNotEmpty() }
+        if (data != null && (
+                data.length > CardSilentAiCoordinator.MAX_STATE_CHARS ||
+                    (payload != null && !CardSilentAiCoordinator.validCardState(payload))
+                )
+        ) {
+            reportStateFailure(data)
+            return
+        }
         if (trimmed.isEmpty() && payload == null) return
         // 纯状态、无摘要时留空串，由 ViewModel 侧补本地化文案。
-        mainHandler.post { actionHandler(CardAction.Send(trimmed, cardId, payload)) }
+        emitSend(trimmed, payload)
+    }
+
+    /**
+     * 点击瞬间冻结卡片身份、版本、来源会话与一次性事件号，再交给主线程派发。
+     *
+     * 同一份请求在极短窗口内重复到达（双击/脚本重入）只放行一次；
+     * 页面被关闭或切走（[isOriginActive] 为 false）后，已挂起的事件不再送出，
+     * 避免旧卡的回答落到同名的新卡或新会话上。
+     */
+    private fun emitSend(trimmed: String, payload: String?) {
+        val actionHandler = onAction ?: return
+        val now = clock()
+        val fingerprint = cardId.orEmpty() + "\u0000" + trimmed + "\u0000" + payload.orEmpty()
+        if (fingerprint == lastFingerprint && now - lastFingerprintAt in 0..DUPLICATE_CLICK_WINDOW_MS) {
+            Logger.w(TAG, "卡片重复提交了同一个请求 cardId=${cardId ?: "无"}")
+            return
+        }
+        lastFingerprint = fingerprint
+        lastFingerprintAt = now
+        val origin = freezeOrigin()
+        mainHandler.post {
+            if (isOriginActive?.invoke() == false) {
+                Logger.w(TAG, "卡片来源已变化，本次操作已取消 cardId=${cardId ?: "无"}")
+                return@post
+            }
+            if (origin != null) {
+                // 派发前再核一次：卡片身份/版本/事件号与点击时冻结的不一致就不放行。
+                val liveRevision = readCardRevision?.invoke() ?: origin.cardRevision
+                val verdict = answerGate.admit(
+                    origin,
+                    CardAnswerTarget(cardId = cardId, cardRevision = liveRevision, sessionId = sourceSessionId),
+                )
+                if (verdict != CardAnswerVerdict.Deliver) {
+                    Logger.w(TAG, "卡片回答被拦截: $verdict cardId=${cardId ?: "无"}")
+                    return@post
+                }
+            }
+            actionHandler(CardAction.Send(trimmed, cardId, payload, origin))
+        }
+    }
+
+    private fun freezeOrigin(): CardAnswerOrigin? {
+        val id = cardId?.takeIf { it.isNotBlank() } ?: return null
+        val revisionReader = readCardRevision ?: return null
+        return CardAnswerOrigin(
+            cardId = id,
+            cardRevision = revisionReader() ?: 0L,
+            sourceSessionId = sourceSessionId?.takeIf { it.isNotBlank() },
+            eventId = eventSeq.incrementAndGet(),
+        )
     }
 
     /** 卡内静默请求助手推理（不发聊天消息，完成后经 evaluateJavascript 回填 Promise）。 */
@@ -139,10 +210,19 @@ internal class MuseCardBridge(
     fun saveState(stateJson: String): Boolean {
         val saveHandler = onSaveState ?: return false
         val targetId = cardId?.takeIf { it.isNotBlank() } ?: return false
-        val payload = stateJson.trim().take(MAX_ACTION_DATA_LENGTH)
-        if (payload.isEmpty()) return false
-        mainHandler.post { saveHandler(targetId, payload) }
-        return true
+        val payload = stateJson.trim()
+        // WebView 在独立桥接线程调用，需要给脚本返回实际落盘结果。
+        val saved = stateJson.length <= CardSilentAiCoordinator.MAX_STATE_CHARS &&
+            CardSilentAiCoordinator.validCardState(payload) && saveHandler(targetId, payload)
+        if (!saved) reportStateFailure(stateJson)
+        return saved
+    }
+
+    private fun reportStateFailure(payload: String) {
+        onStateFailure?.let { report ->
+            val tooLong = payload.length > CardSilentAiCoordinator.MAX_STATE_CHARS
+            mainHandler.post { report(tooLong) }
+        }
     }
 
     /**
@@ -237,16 +317,20 @@ internal class MuseCardBridge(
         /** addJavascriptInterface 使用的全局对象名。 */
         const val BRIDGE_NAME = "MuseCardBridge"
 
+        // 不同卡片和重建后的桥共用序号，避免各自的首次点击相互覆盖。
+        private val eventSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
         /** 单次回传文本上限(字符),防止脚本滥用注入超长消息。 */
         private const val TAG = "MuseCardBridge"
         private const val MAX_ACTION_TEXT_LENGTH = 4000
+
+        /** 同一请求的重复到达窗口（双击/脚本重入）。 */
+        private const val DUPLICATE_CLICK_WINDOW_MS = 400L
 
         // 上报文本的上限：桥的方法可以被卡片脚本任意次调用，
         // 不限长度就等于让一张写坏的卡把日志刷满。
         private const val MAX_REPORT_LENGTH = 500
 
-        /** 单次回传状态上限(字符)。状态是结构化数据，比摘要允许更长，但仍需设上限。 */
-        private const val MAX_ACTION_DATA_LENGTH = 16_000
         private const val MAX_REQUEST_ID_LENGTH = 64
         private const val MAX_ASK_PAYLOAD_LENGTH = 20_000
 
@@ -505,6 +589,10 @@ internal class CardHeightSink {
     internal var onHeightChanged: ((Int) -> Unit)? = null
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    fun attachTo(view: android.webkit.WebView, name: String = NAME) {
+        view.addJavascriptInterface(this, name)
+    }
 
     @android.webkit.JavascriptInterface
     fun reportHeight(px: Int) {

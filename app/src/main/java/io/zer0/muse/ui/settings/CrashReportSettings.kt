@@ -2,6 +2,7 @@ package io.zer0.muse.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -19,11 +20,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
 import io.zer0.muse.R
+import io.zer0.muse.crash.ArchivedCrashReport
 import io.zer0.muse.crash.CrashReporterFactory
+import io.zer0.muse.crash.CrashShareSummary
+import io.zer0.muse.crash.crashReportTime
 import io.zer0.muse.crash.MuseCrashHandler
 import io.zer0.muse.crash.SubmitOutcome
 import io.zer0.muse.data.SettingsRepository
@@ -34,11 +39,17 @@ import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.common.surface.switchItem
+import io.zer0.muse.ui.common.surface.navigationItem
+import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.titleSmallStrong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 import okhttp3.OkHttpClient
 import org.koin.compose.koinInject
 import org.koin.core.qualifier.named
@@ -56,6 +67,7 @@ import org.koin.core.qualifier.named
 @Composable
 fun CrashReportSettingsPage(onBack: () -> Unit) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val settings: SettingsRepository = koinInject()
     // 复用 named("chat") OkHttpClient（上报内部会覆盖超时）
     val chatClient: OkHttpClient = koinInject<OkHttpClient>(qualifier = named("chat"))
@@ -63,13 +75,57 @@ fun CrashReportSettingsPage(onBack: () -> Unit) {
 
     val anrDetection by settings.anrDetectionFlow.collectAsStateWithLifecycle(initialValue = true)
 
-    var pendingCount by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) {
-        pendingCount = MuseCrashHandler.getPendingCrashReports(context).size
+    var reports by remember { mutableStateOf<List<String>>(emptyList()) }
+    var archive by remember { mutableStateOf<List<ArchivedCrashReport>>(emptyList()) }
+    var selected by remember { mutableStateOf<LocalCrashSelection?>(null) }
+    var cleanup by remember { mutableStateOf<Set<String>?>(null) }
+    var reportingSnapshot by remember { mutableStateOf<List<String>?>(null) }
+    var reporting by remember { mutableStateOf(false) }
+    var reading by remember { mutableStateOf(true) }
+    var readFailed by remember { mutableStateOf(false) }
+    var changing by remember { mutableStateOf(false) }
+    var refresh by remember { mutableStateOf(0) }
+    val pendingCount = reports.size
+
+    suspend fun reload() {
+        val stored = withContext(Dispatchers.IO) {
+            MuseCrashHandler.getPendingCrashReports(context) to MuseCrashHandler.getArchivedCrashReports(context)
+        }
+        reports = stored.first
+        archive = stored.second
+    }
+    fun change(operation: suspend () -> Boolean) {
+        changing = true
+        scope.launch {
+            try {
+                val saved = withContext(Dispatchers.IO) { operation() }
+                reload()
+                if (!saved) MuseToast.show(localizedResources.getString(R.string.ui107_system_crash_save_failed))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Logger.w("CrashReportSettings", "Could not update local crash reports")
+                MuseToast.show(localizedResources.getString(R.string.ui107_system_crash_save_failed))
+            } finally {
+                changing = false
+            }
+        }
     }
 
-    var showConfirm by remember { mutableStateOf(false) }
-    var reporting by remember { mutableStateOf(false) }
+    LaunchedEffect(refresh) {
+        reading = true
+        readFailed = false
+        try {
+            reload()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            Logger.w("CrashReportSettings", "Could not read local crash reports")
+            readFailed = true
+        } finally {
+            reading = false
+        }
+    }
 
     SettingsSubPageScaffold(title = stringResource(R.string.settings_crash_page_title), onBack = onBack) {
         item(key = "crash_pending") {
@@ -99,10 +155,11 @@ fun CrashReportSettingsPage(onBack: () -> Unit) {
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = if (pendingCount > 0) {
-                                    stringResource(R.string.settings_crash_pending_hint_active)
-                                } else {
-                                    stringResource(R.string.settings_crash_pending_hint_idle)
+                                text = when {
+                                    reading -> stringResource(R.string.debug_loading)
+                                    readFailed -> stringResource(R.string.ui107_system_crash_read_failed)
+                                    pendingCount > 0 -> stringResource(R.string.settings_crash_pending_hint_active)
+                                    else -> stringResource(R.string.settings_crash_pending_hint_idle)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -113,12 +170,23 @@ fun CrashReportSettingsPage(onBack: () -> Unit) {
                         }
                     }
                 }
+                if (readFailed) {
+                    actionItem(key = "crash_retry", title = stringResource(R.string.common_retry), onClick = { refresh++ })
+                }
+                reports.asReversed().forEachIndexed { index, report ->
+                    navigationItem(
+                        key = "crash_pending_$index",
+                        title = crashReportTime(report)?.let { localCrashTime(it) }
+                            ?: stringResource(R.string.ui107_system_crash_report_number, index + 1),
+                        onClick = { selected = LocalCrashSelection.Pending(report) },
+                    )
+                }
                 actionItem(
                     key = "crash_report_now",
                     title = stringResource(R.string.settings_crash_report_now_button),
                     loading = reporting,
-                    enabled = pendingCount > 0 && !reporting,
-                    onClick = { showConfirm = true },
+                    enabled = pendingCount > 0 && !reporting && !changing && !reading && !readFailed,
+                    onClick = { reportingSnapshot = reports },
                 )
                 content(key = "crash_target_hint") {
                     Text(
@@ -126,6 +194,29 @@ fun CrashReportSettingsPage(onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(MusePaddings.cardInner),
+                    )
+                }
+            }
+        }
+
+        item(key = "crash_archive") {
+            CardGroup(title = { Text(stringResource(R.string.ui107_system_crash_archive)) }) {
+                if (archive.isEmpty() && !reading && !readFailed) {
+                    item(headlineContent = { Text(stringResource(R.string.ui107_system_crash_archive_empty)) })
+                }
+                archive.forEach { report ->
+                    navigationItem(
+                        key = report.id,
+                        title = localCrashTime(report.archivedAt),
+                        onClick = { selected = LocalCrashSelection.Archived(report) },
+                    )
+                }
+                if (archive.isNotEmpty()) {
+                    actionItem(
+                        key = "clear_crash_archive",
+                        title = stringResource(R.string.ui107_system_crash_clear),
+                        enabled = !changing,
+                        onClick = { cleanup = archive.map { it.id }.toSet() },
                     )
                 }
             }
@@ -177,50 +268,105 @@ fun CrashReportSettingsPage(onBack: () -> Unit) {
         }
     }
 
-    // 上报确认（保留这一步：把内容送出去之前，用户有权知道自己送的是什么）
-    if (showConfirm) {
+    selected?.let { report ->
+        val pending = report as? LocalCrashSelection.Pending
         MuseDialog(
-            onDismissRequest = { showConfirm = false },
+            title = stringResource(R.string.ui107_system_crash_detail),
+            onDismissRequest = { selected = null },
+            confirmText = stringResource(
+                if (pending == null) R.string.common_confirm else R.string.ui107_system_crash_archive_action,
+            ),
+            onConfirm = {
+                selected = null
+                if (pending != null && !changing && !reporting) {
+                    change { MuseCrashHandler.archiveCrashReport(context, pending.trace) }
+                }
+            },
+            confirmEnabled = pending == null || (!changing && !reporting),
+            dismissText = stringResource(R.string.common_cancel),
+            onDismiss = { selected = null },
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                    Text(stringResource(R.string.ui107_system_crash_redacted))
+                    SelectionContainer { Text(report.summary, style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+        )
+    }
+    cleanup?.let { confirmedIds ->
+        MuseDialog(
+            title = stringResource(R.string.ui107_system_crash_clear),
+            onDismissRequest = { cleanup = null },
+            confirmText = stringResource(R.string.ui107_system_crash_clear),
+            onConfirm = {
+                cleanup = null
+                if (!changing) change { MuseCrashHandler.clearArchivedCrashReports(context, confirmedIds) }
+            },
+            destructive = true,
+            content = { Text(stringResource(R.string.ui107_system_crash_clear_confirm, confirmedIds.size)) },
+        )
+    }
+    reportingSnapshot?.let { confirmed ->
+        MuseDialog(
+            onDismissRequest = { reportingSnapshot = null },
             title = stringResource(R.string.settings_crash_confirm_dialog_title),
             content = {
                 Text(
-                    text = stringResource(R.string.settings_crash_confirm_dialog_content, pendingCount),
+                    text = stringResource(R.string.settings_crash_confirm_dialog_content, confirmed.size),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
             confirmText = stringResource(R.string.settings_crash_confirm_button),
             onConfirm = {
-                showConfirm = false
+                reportingSnapshot = null
                 reporting = true
                 scope.launch {
-                    val outcome = CrashReporterFactory.submit(
-                        context = context,
-                        client = chatClient,
-                        crashLogs = MuseCrashHandler.getPendingCrashReports(context),
-                    )
-                    // 服务端收下了才清队列；退回邮件时用户在邮件应用里是否真发了无从得知，
-                    // 所以保留记录，避免「点了没发出去、下次却再也看不到」。
-                    if (outcome is SubmitOutcome.Uploaded) {
-                        MuseCrashHandler.clearCrashQueue(context)
+                    try {
+                        val outcome = CrashReporterFactory.submit(context = context, client = chatClient, crashLogs = confirmed)
+                        val queueSaved = outcome !is SubmitOutcome.Uploaded || withContext(Dispatchers.IO) {
+                            MuseCrashHandler.removeUploadedCrashReports(context, confirmed)
+                        }
+                        reload()
+                        MuseToast.show(
+                            when {
+                                !queueSaved -> localizedResources.getString(R.string.ui107_system_crash_save_failed)
+                                outcome is SubmitOutcome.Uploaded ->
+                                    localizedResources.getString(R.string.settings_crash_done_uploaded, outcome.count)
+                                outcome is SubmitOutcome.MailFallback -> localizedResources.getString(R.string.settings_crash_done_mail)
+                                else -> localizedResources.getString(R.string.settings_crash_done_failed)
+                            },
+                        )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        Logger.w("CrashReportSettings", "Could not finish crash report submission")
+                        MuseToast.show(localizedResources.getString(R.string.settings_crash_done_failed))
+                    } finally {
+                        reporting = false
                     }
-                    reporting = false
-                    pendingCount = MuseCrashHandler.getPendingCrashReports(context).size
-                    MuseToast.show(
-                        when (outcome) {
-                            is SubmitOutcome.Uploaded ->
-                                context.getString(R.string.settings_crash_done_uploaded, outcome.count)
-                            is SubmitOutcome.MailFallback ->
-                                context.getString(R.string.settings_crash_done_mail)
-                            SubmitOutcome.NothingToSend, SubmitOutcome.Failed ->
-                                context.getString(R.string.settings_crash_done_failed)
-                        },
-                    )
-                    Logger.i("CrashReportSettings", "上报结果: $outcome, 剩余 $pendingCount 条")
                 }
             },
             dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { showConfirm = false },
+            onDismiss = { reportingSnapshot = null },
         )
     }
+}
+
+private sealed interface LocalCrashSelection {
+    val summary: String
+
+    data class Pending(val trace: String) : LocalCrashSelection {
+        override val summary: String get() = CrashShareSummary.fromTrace(trace)
+    }
+
+    data class Archived(val report: ArchivedCrashReport) : LocalCrashSelection {
+        override val summary: String get() = report.summary
+    }
+}
+
+@Composable
+private fun localCrashTime(time: Long): String {
+    val locale = LocalResources.current.configuration.locales[0] ?: Locale.getDefault()
+    return MuseDateFormats.format(MuseDateFormats.DATE_TIME_FULL_SEC, time, locale)
 }

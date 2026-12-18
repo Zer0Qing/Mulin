@@ -5,9 +5,11 @@ import base64
 import json
 import sys
 import tempfile
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from zipfile import ZipFile
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / "script"
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -25,12 +27,59 @@ from validate_release_apks import (
     EXPECTED_SIGNING_CERT_SHA256,
     expand_apks,
     verify_apk,
+    verify_apk_layout,
 )
 import build_release_candidate as candidate
 import publish_release
 
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_apk_layout_requires_runtime_only_for_supported_abis_and_reports_size():
+    assets = [
+        "assets/vd/vd-server.jar",
+        "assets/a11y/accessibility-provider.apk",
+        "assets/devdocs/user_guide.md",
+        "assets/devdocs/user_guide_en.md",
+    ]
+    proot = ["libmuse_proot.so", "libmuse_proot_loader.so", "libtalloc.so", "libandroid-shmem.so"]
+    arm64 = [f"lib/arm64-v8a/{library}" for library in proot] + ["lib/arm64-v8a/libonnxruntime.so"]
+    x64 = [f"lib/x86_64/{library}" for library in proot]
+    legacy = ["lib/armeabi-v7a/libapp.so"]
+    cases = [
+        ("arm64-v8a", assets + arm64, None),
+        ("armeabi-v7a", assets + legacy, None),
+        ("x86_64", assets + x64, None),
+        ("universal", assets + arm64 + x64 + legacy + ["lib/x86/libdependency.so"], None),
+        ("universal", assets + arm64 + legacy, "缺少 ABI x86_64"),
+        ("armeabi-v7a", assets + ["empty:" + legacy[0]], "缺少 ABI armeabi-v7a"),
+        ("arm64-v8a", assets + legacy, "不符合 arm64-v8a 的 ABI armeabi-v7a"),
+        ("arm64-v8a", assets + arm64[1:], "缺少非空条目 lib/arm64-v8a/libmuse_proot.so"),
+        ("arm64-v8a", assets[1:] + ["assets/vd-server.jar"] + arm64, "缺少非空条目 assets/vd/vd-server.jar"),
+        ("arm64-v8a", assets + arm64 + [assets[0]], "重复条目 assets/vd/vd-server.jar"),
+        ("arm64-v8a", assets + arm64 + ["lib/arm64-v8a/libpython3.14.so"], "包内运行时库"),
+        ("arm64-v8a", assets + arm64 + ["lib/arm64-v8a/libmuse_node.so"], "包内运行时库"),
+        ("arm64-v8a", assets + arm64 + ["lib/arm64-v8a/libicuuc.so"], "包内运行时库"),
+        ("arm64-v8a", assets[1:] + arm64 + ["empty:" + assets[0]], "缺少非空条目 assets/vd/vd-server.jar"),
+    ]
+    with tempfile.TemporaryDirectory() as directory:
+        apk = Path(directory) / "synthetic.apk"
+        for abi, names, failure in cases:
+            with warnings.catch_warnings(), ZipFile(apk, "w") as archive:
+                warnings.filterwarnings("ignore", message="Duplicate name:")
+                for raw in names:
+                    empty, separator, name = raw.partition(":")
+                    archive.writestr(name if separator else empty, b"" if separator else b"fixture")
+            try:
+                sizes = verify_apk_layout(apk, abi)
+            except RuntimeError as error:
+                assert failure and failure in str(error), (abi, failure, error)
+            else:
+                assert failure is None, (abi, failure)
+                assert sizes["apk"] == apk.stat().st_size
+                assert sizes["assets"] == 4 * len(b"fixture")
+                assert all(sizes["native"].values())
 
 
 def test_candidate_refuses_dirty_checkout():
@@ -41,6 +90,29 @@ def test_candidate_refuses_dirty_checkout():
             assert "干净" in str(error)
         else:
             raise AssertionError("candidate accepted a dirty checkout")
+
+
+def test_candidate_verify_rechecks_layout_only_for_new_receipts():
+    commit = "a" * 40
+    tree = "b" * 40
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        manifest = root / "manifest.json"
+        manifest.write_text('{"versionCode":123,"apkArtifacts":[{}]}', encoding="utf-8")
+        receipt = {
+            "source": {"commit": commit, "tree": tree},
+            "manifestSha256": candidate.sha256_of(manifest),
+            "versionCode": 123,
+        }
+        for checks in ([], ["apk-layout"]):
+            if checks:
+                receipt["checks"] = checks
+            (root / "build-receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+            with patch.object(candidate, "git", side_effect=[commit, tree, commit, ""]):
+                with patch.object(candidate, "validate_manifest", return_value=[]):
+                    with patch.object(candidate, "report_apk_layout") as layouts:
+                        candidate.verify("v1.0.0", root)
+            assert [call.args[1] for call in layouts.call_args_list] == (list(candidate.ABIS) if checks else [])
 
 
 def test_candidate_rejects_tag_on_another_commit(tmp_path):
@@ -430,7 +502,9 @@ def test_release_workflow_publishes_only_distribution_apks():
 
 
 if __name__ == "__main__":
+    test_apk_layout_requires_runtime_only_for_supported_abis_and_reports_size()
     test_candidate_refuses_dirty_checkout()
+    test_candidate_verify_rechecks_layout_only_for_new_receipts()
     test_release_requires_matching_remote_tag()
     with tempfile.TemporaryDirectory() as candidate_dir:
         test_candidate_rejects_tag_on_another_commit(Path(candidate_dir))

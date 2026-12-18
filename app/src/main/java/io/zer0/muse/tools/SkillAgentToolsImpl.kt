@@ -4,6 +4,7 @@ import android.content.Context
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.data.agentbot.BotTaskPlanAccess
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.groupchat.GroupChatRepository
 import io.zer0.muse.schedule.GroupChatScheduler
@@ -72,15 +73,9 @@ class SkillAgentToolsImpl(
     }
 
     /**
-     * v2.6.4: 收尾指定会话下未结束的计划 —— 把 PENDING / IN_PROGRESS 步骤落成 CANCELLED。
-     *
-     * 背景:计划的推进完全靠模型主动调 update_plan_step。一旦工具循环因轮次耗尽、
-     * 连续失败、用户停止等原因退出,不再有人更新步骤状态,计划卡就会永远停在“转圈”态。
-     * 这个方法是终态落账的兜底 —— 运行结束时由编排器调用,保证卡片能收尾。
-     *
-     * @return 被自动收尾的计划（供调用方同步到 UI）。
+     * 结束本会话未收尾的步骤，并保留模型记录过的终态。
      */
-    fun settleUnfinishedPlans(sessionId: String = "default"): Map<String, AgentPlan> {
+    fun settleUnfinishedPlans(sessionId: String = "default", budgetEndReason: String? = null): Map<String, AgentPlan> {
         synchronized(activePlans) {
             val now = System.currentTimeMillis()
             val settled = linkedMapOf<String, AgentPlan>()
@@ -91,7 +86,8 @@ class SkillAgentToolsImpl(
                     when (step.status) {
                         AgentPlanStepStatus.PENDING, AgentPlanStepStatus.IN_PROGRESS ->
                             step.copy(
-                                status = AgentPlanStepStatus.CANCELLED,
+                                status = if (budgetEndReason == null) AgentPlanStepStatus.CANCELLED else AgentPlanStepStatus.SKIPPED,
+                                result = budgetEndReason ?: step.result,
                                 finishedAt = if (step.finishedAt == 0L) now else step.finishedAt,
                             )
                         else -> step
@@ -105,13 +101,17 @@ class SkillAgentToolsImpl(
         }
     }
 
-    suspend fun execTaskPlan(args: Map<String, String>, sessionId: String = "default"): String {
+    suspend fun execTaskPlan(
+        args: Map<String, String>,
+        sessionId: String = "default",
+        botTaskPlans: BotTaskPlanAccess? = null,
+    ): String {
         val title = args["title"]?.trim()
-            ?: return context.getString(R.string.skill_missing_param_title)
-        if (title.isBlank()) return context.getString(R.string.skill_title_blank)
+            ?: return botTaskPlans.planError(context.getString(R.string.skill_missing_param_title))
+        if (title.isBlank()) return botTaskPlans.planError(context.getString(R.string.skill_title_blank))
 
         val stepsJson = args["steps"]?.trim()
-            ?: return context.getString(R.string.skill_missing_param_steps)
+            ?: return botTaskPlans.planError(context.getString(R.string.skill_missing_param_steps))
 
         val steps = resultOf {
             val jsonArray = io.zer0.common.AppJson.decodeFromString(
@@ -131,11 +131,15 @@ class SkillAgentToolsImpl(
         }.onError { msg, _ ->
             Logger.w("SkillAgentTools", "task_plan steps 解析失败: $msg")
         }.getOrNull()
-            ?: return context.getString(R.string.skill_steps_invalid)
+            ?: return botTaskPlans.planError(context.getString(R.string.skill_steps_invalid))
 
-        if (steps.isEmpty()) return context.getString(R.string.skill_steps_empty)
+        if (steps.isEmpty()) return botTaskPlans.planError(context.getString(R.string.skill_steps_empty))
 
-        val planId = "plan-${System.currentTimeMillis()}"
+        val planId = if (botTaskPlans == null) {
+            "plan-${System.currentTimeMillis()}"
+        } else {
+            "plan-${java.util.UUID.randomUUID()}"
+        }
         val plan = AgentPlan(
             id = planId,
             title = title,
@@ -143,7 +147,11 @@ class SkillAgentToolsImpl(
             sessionId = sessionId,
         )
 
-        activePlans[planId] = plan
+        if (botTaskPlans == null) {
+            activePlans[planId] = plan
+        } else if (!botTaskPlans.save(plan, null)) {
+            return botTaskPlans.planError(context.getString(R.string.common_save_failed))
+        }
 
         val planSummary = buildString {
             appendLine("计划已创建。planId: $planId")
@@ -158,21 +166,26 @@ class SkillAgentToolsImpl(
         return planSummary
     }
 
-    suspend fun execUpdatePlanStep(args: Map<String, String>, sessionId: String = "default"): String {
+    suspend fun execUpdatePlanStep(
+        args: Map<String, String>,
+        sessionId: String = "default",
+        botTaskPlans: BotTaskPlanAccess? = null,
+    ): String {
         val planId = args["planId"]?.trim()
-            ?: return context.getString(R.string.skill_missing_param_plan_id)
+            ?: return botTaskPlans.planError(context.getString(R.string.skill_missing_param_plan_id))
         val stepIndex = args["stepIndex"]?.toIntOrNull()
-            ?: return context.getString(R.string.skill_missing_param_step_index)
+            ?: return botTaskPlans.planError(context.getString(R.string.skill_missing_param_step_index))
         val statusStr = args["status"]?.trim()?.lowercase()
-            ?: return context.getString(R.string.skill_missing_param_status)
+            ?: return botTaskPlans.planError(context.getString(R.string.skill_missing_param_status))
         val result = args["result"]?.trim() ?: ""
 
-        val plan = activePlans[planId]
+        val storedPlan = if (botTaskPlans == null) activePlans[planId] else botTaskPlans.read(planId)
+        val plan = storedPlan
             ?.takeIf { it.sessionId == sessionId }
-            ?: return context.getString(R.string.skill_plan_not_found, planId)
+            ?: return botTaskPlans.planError(context.getString(R.string.skill_plan_not_found, planId))
 
         if (stepIndex < 0 || stepIndex >= plan.steps.size) {
-            return context.getString(R.string.skill_step_index_out_of_range, stepIndex, plan.steps.size)
+            return botTaskPlans.planError(context.getString(R.string.skill_step_index_out_of_range, stepIndex, plan.steps.size))
         }
 
         val status = when (statusStr) {
@@ -180,7 +193,7 @@ class SkillAgentToolsImpl(
             "failed", "error" -> AgentPlanStepStatus.FAILED
             "in_progress", "running" -> AgentPlanStepStatus.IN_PROGRESS
             "skipped", "skip" -> AgentPlanStepStatus.SKIPPED
-            else -> return context.getString(R.string.skill_unknown_status, statusStr)
+            else -> return botTaskPlans.planError(context.getString(R.string.skill_unknown_status, statusStr))
         }
 
         val updatedSteps = plan.steps.mapIndexed { idx, step ->
@@ -195,12 +208,20 @@ class SkillAgentToolsImpl(
                 step
             }
         }
-        activePlans[planId] = plan.copy(steps = updatedSteps)
+        val updatedPlan = plan.copy(steps = updatedSteps)
+        if (botTaskPlans == null) {
+            activePlans[planId] = updatedPlan
+        } else if (!botTaskPlans.save(updatedPlan, plan)) {
+            return botTaskPlans.planError(context.getString(R.string.common_save_failed))
+        }
 
         val step = updatedSteps[stepIndex]
         val completedCount = updatedSteps.count { it.status == AgentPlanStepStatus.DONE }
         return "步骤 $stepIndex「${step.title}」已更新为: ${context.getString(status.labelRes)}。进度: $completedCount/${updatedSteps.size}"
     }
+
+    private fun BotTaskPlanAccess?.planError(message: String): String =
+        if (this == null) message else "Error: $message"
 
     suspend fun execChannelReply(args: Map<String, String>): String {
         val repo = groupChatRepository
@@ -244,7 +265,7 @@ class SkillAgentToolsImpl(
             ?: return context.getString(R.string.skill_missing_param_chat_id)
         val limit = args["limit"]?.toIntOrNull()?.coerceIn(1, 100) ?: 20
 
-        val messages = repo.getRecentMessages(chatId, limit)
+        val messages = repo.getRecentPublicMessages(chatId, limit)
         if (messages.isEmpty()) return context.getString(R.string.skill_chat_no_messages, chatId)
 
         val sb = StringBuilder(context.getString(R.string.skill_chat_messages_header))
@@ -286,11 +307,12 @@ class SkillAgentToolsImpl(
             .getOrNull()
         if (target == null) return context.getString(R.string.skill_agent_phone_target_not_found)
 
-        scheduler.launchWhisper(
+        val issue = scheduler.sendWhisper(
             chatId = chatId,
             targetAssistantId = targetAssistantId,
             text = message,
         )
+        if (issue != null) return context.getString(issue.messageRes)
         return context.getString(R.string.skill_whisper_sent, target.name)
     }
 }

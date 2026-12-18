@@ -155,6 +155,7 @@ object ToolPermissionResolver {
         if (paramState is ToolApprovalState.Denied) {
             return paramState
         }
+        if (perToolPolicy == ToolApprovalPolicy.ASK_EVERY_TIME) return ToolApprovalState.Pending
 
         // v1.x: TRUSTED = 用户明确选择所有工具免逐次确认。
         // 保留上方显式禁用与参数硬拒绝；执行器自己的沙箱和权限检查不受影响。
@@ -348,6 +349,7 @@ object ToolPermissionResolver {
      *  - write_file / pin_memory 等本地副作用工具归 NORMAL 或 HIGH
      */
     private val EXPLICIT_RISK_OVERRIDES: Map<String, ToolRiskLevel> = mapOf(
+        "session_delete" to ToolRiskLevel.HIGH,
         // SAFE 族显式(纯查询/读取)
         "web_search" to ToolRiskLevel.SAFE,
         "web_fetch" to ToolRiskLevel.SAFE,

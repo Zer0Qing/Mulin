@@ -59,7 +59,7 @@ import java.time.format.DateTimeFormatter
  * 历史缺陷正是守卫写死旧值(13)导致 v14 真库被误判为"未知高版本"反复归档清空。
  */
 // v2.6.23(S4): public —— 诊断卡(DiagnosticsSnapshot.AppSection)要展示当前 schema 版本。
-const val FACT_DB_VERSION = 21
+const val FACT_DB_VERSION = 22
 
 @Database(
     entities = [
@@ -509,85 +509,64 @@ abstract class FactDb : RoomDatabase() {
             }
         }
 
-        /**
-         * R-DB-03: 归档早期 v1/v2 或损坏的 facts 数据库。
-         * 归档为 <name>.bak 后由 Room 重建空库,避免打开时崩溃。
-         */
-        private fun archiveLegacyOrCorruptDatabase(context: Context, name: String) {
-            val file = context.getDatabasePath(name)
-            if (!file.exists()) return
-
-            val legacyOrCorrupt =
-                try {
-                    val db = SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
-                    val version = db.version
-                    db.close()
-                    version < 3
-                } catch (_: Exception) {
-                    true
-                }
-            if (!legacyOrCorrupt) return
-
-            archiveDatabaseFiles(context, file, nextBackupFile(file, "$name.bak"), name)
+        val MIGRATION_21_22 = object : Migration(21, 22) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE facts ADD COLUMN resolved_by_id INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE facts ADD COLUMN projection_id TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE fact_projections ADD COLUMN pending_facts TEXT DEFAULT NULL")
+                // The previous direction is identifiable only when the last decision names both matching texts.
+                db.execSQL(
+                    """
+                    UPDATE facts SET resolved_by_id = supersedes_id, supersedes_id = NULL
+                    WHERE supersedes_id IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM facts AS kept JOIN fact_revisions AS decision ON decision.fact_id = facts.id
+                        WHERE kept.id = facts.supersedes_id AND kept.id <> facts.id
+                          AND kept.scope = facts.scope AND kept.space_id = facts.space_id
+                          AND decision.id = (SELECT MAX(id) FROM fact_revisions WHERE fact_id = facts.id AND reason = 'conflict_resolved')
+                          AND decision.old_content = facts.fact AND decision.new_content = kept.fact
+                    )
+                    """.trimIndent(),
+                )
+            }
         }
 
         /**
-         * 审计修复 (0.2): 未知/更高版本数据库在 destructive fallback 前归档。
-         * 原实现的 destructive fallback 会静默清空用户事实记忆且无备份;
-         * 这里在 Room 打开前检查版本: 高于迁移链覆盖(高版本降级)或版本异常时,
-         * 先重命名 .bak 保留数据,Room 再重建空库,数据可恢复。
+         * 版本读取失败可能来自暂时锁定或磁盘故障，不能据此重建空库。
+         * 在交给框架前保留异常库，防止默认损坏处理器删除文件。
          */
-        private fun archiveUnknownVersionDatabase(context: Context, name: String) {
+        private fun openForInspection(file: File, flags: Int): SQLiteDatabase =
+            SQLiteDatabase.openDatabase(file.absolutePath, null, flags) {
+                Logger.w("FactDb", "Database integrity error, retaining original files")
+            }
+
+        private fun archiveUnsupportedDatabase(context: Context, name: String) {
             val file = context.getDatabasePath(name)
             if (!file.exists()) return
-            val version =
-                try {
-                    SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { it.version }
-                } catch (_: Exception) {
-                    return // 损坏库交给 archiveLegacyOrCorruptDatabase 处理
-                }
-            // 迁移链覆盖范围内(3..FACT_DB_VERSION)一律不归档。
-            // 历史缺陷: 此处曾写死 13,数据库升到 14 后把当前版本真库误判为
-            // "未知高版本",每次启动归档重建 → 事实记忆不保留(83 个空 .bak 即其痕迹)。
-            if (version <= FACT_DB_VERSION) return
-            archiveDatabaseFiles(context, file, nextBackupFile(file, "$name.pre-destructive.bak"), name)
-        }
-
-        /**
-         * 归档数据库文件(main + wal + shm)。
-         *
-         * 归档前尽力 `wal_checkpoint(TRUNCATE)` 把 WAL 内数据并入主库;checkpoint 失败或
-         * 打不开时,将 -wal/-shm 一并改名随备份保留,避免历史"只保主文件、WAL 数据被删"
-         * 的静默数据丢失。归档后标记 [MemoryLegacyReset] 供 UI 提示。
-         */
-        private fun archiveDatabaseFiles(context: Context, file: File, bak: File, name: String) {
-            val checkpointed =
-                try {
-                    SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
-                        db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
-                    }
-                    true
-                } catch (_: Exception) {
-                    false
-                }
-            val renamed = runCatching { file.renameTo(bak) }.getOrDefault(false)
-            check(renamed) {
-                "无法安全归档记忆库，已保留原文件: ${file.absolutePath}"
-            }
-            val parent = file.parentFile
-            listOf("wal", "shm").forEach { suffix ->
-                runCatching {
-                    val aux = File(parent, "${file.name}-$suffix")
-                    if (!aux.exists()) return@runCatching
-                    if (checkpointed) {
-                        aux.delete()
-                    } else {
-                        aux.renameTo(File(parent, "${bak.name}-$suffix"))
-                    }
-                }
-            }
+            val version = readVersion(file)
+            if (version in 3..FACT_DB_VERSION) return
+            val destination = if (version < 3) "$name.bak" else "$name.pre-destructive.bak"
+            moveDatabase(file, nextBackupFile(file, destination))
             MemoryLegacyReset.mark(context, name)
         }
+
+        private fun moveDatabase(source: File, target: File) {
+            // WAL 中可能还有已提交数据。检查点繁忙或失败时保留整组文件，等待下次重试。
+            check(!target.exists() && sidecars(target).none { it.exists() })
+            if (sidecars(source).any { it.exists() }) {
+                openForInspection(source, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                    db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { cursor ->
+                        check(cursor.moveToFirst() && cursor.getInt(0) == 0 && cursor.getLong(1) == cursor.getLong(2)) {
+                            "Fact database checkpoint incomplete"
+                        }
+                    }
+                }
+                check(sidecars(source).filterNot { it.name.endsWith("-shm") }.all { !it.exists() || it.isFile && it.length() == 0L })
+                sidecars(source).forEach { file -> check(!file.exists() || file.isFile && file.delete()) }
+            }
+            check(source.renameTo(target)) { "Could not move fact database" }
+        }
+
+        private fun sidecars(file: File) = listOf("-wal", "-shm", "-journal").map { File(file.path + it) }
 
         /**
          * v2.2.1 数据救援: 从历史误归档的备份中恢复事实记忆。
@@ -613,13 +592,22 @@ abstract class FactDb : RoomDatabase() {
             }
 
             val parent = main.parentFile ?: return null
-            val candidates = parent.listFiles { f -> f.name.startsWith("$name.pre-destructive.bak") }.orEmpty()
+            val candidates = checkNotNull(
+                parent.listFiles { f ->
+                    f.isFile && f.name.startsWith("$name.pre-destructive.bak") &&
+                        !f.name.endsWith("-wal") && !f.name.endsWith("-shm") && !f.name.endsWith("-journal")
+                },
+            )
             var best: File? = null
             var bestCount = 0
             for (candidate in candidates) {
-                val version = readVersion(candidate) ?: continue
-                if (version > FACT_DB_VERSION) continue
-                val count = countFacts(candidate)
+                val count = try {
+                    if (readVersion(candidate) !in 3..FACT_DB_VERSION) continue
+                    countFacts(candidate)
+                } catch (error: android.database.sqlite.SQLiteException) {
+                    Logger.w("FactDb", "Archive unreadable, keeping it for a later attempt", error)
+                    return null
+                }
                 if (count > bestCount) {
                     best = candidate
                     bestCount = count
@@ -631,18 +619,13 @@ abstract class FactDb : RoomDatabase() {
                 return null
             }
 
-            // 当前空库另存后再迁回备份(不覆盖、可回退)
-            if (main.exists()) {
-                runCatching { main.renameTo(File(parent, "$name.replaced-by-recovery.bak")) }
-                listOf("-wal", "-shm").forEach { suffix ->
-                    runCatching { File(parent, "$name$suffix").takeIf { it.exists() }?.delete() }
-                }
-            }
-            val restored = runCatching { source.renameTo(main) }.getOrDefault(false)
-            if (!restored) {
-                Logger.w("FactDb", "从归档恢复失败(rename 被拒),保留备份: ${source.absolutePath}")
-                MemoryLegacyReset.markRecoveryAttempted(context, name)
-                return null
+            val original = nextBackupFile(main, "$name.replaced-by-recovery.bak")
+            if (main.exists()) moveDatabase(main, original)
+            try {
+                moveDatabase(source, main)
+            } catch (error: Exception) {
+                if (original.exists() && !main.exists()) moveDatabase(original, main)
+                throw error
             }
             MemoryLegacyReset.markRecoveryAttempted(context, name)
             MemoryLegacyReset.noteRecovered(context, bestCount)
@@ -650,44 +633,35 @@ abstract class FactDb : RoomDatabase() {
             return bestCount
         }
 
-        /** 读取数据库文件中 facts 表行数;不可读时返回 0。 */
-        private fun countFacts(file: File): Int = try {
-            SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-                db.rawQuery("SELECT COUNT(*) FROM facts", null).use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getInt(0) else 0
-                }
+        private fun countFacts(file: File): Int = openForInspection(file, SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery("SELECT COUNT(*) FROM facts", null).use { cursor ->
+                check(cursor.moveToFirst())
+                cursor.getInt(0)
             }
-        } catch (_: Exception) {
-            0
         }
 
-        /** 读取数据库 user_version;不可读时返回 null。 */
-        private fun readVersion(file: File): Int? = try {
-            SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { it.version }
-        } catch (_: Exception) {
-            null
-        }
+        private fun readVersion(file: File): Int = openForInspection(file, SQLiteDatabase.OPEN_READONLY).use { it.version }
 
         /** 为归档选择不覆盖已有备份的目标路径。 */
         private fun nextBackupFile(file: File, preferredName: String): File {
             val parent = file.parentFile ?: error("数据库文件缺少父目录: ${file.absolutePath}")
             val preferred = File(parent, preferredName)
-            if (!preferred.exists()) return preferred
+            if (!preferred.exists() && sidecars(preferred).none { it.exists() }) return preferred
             var index = 1
             while (true) {
                 val candidate = File(parent, "$preferredName.$index")
-                if (!candidate.exists()) return candidate
+                if (!candidate.exists() && sidecars(candidate).none { it.exists() }) return candidate
                 index += 1
             }
         }
 
         /** 单例数据库实例。全局唯一,内存数据库失败时回退。 */
         fun create(context: Context, name: String = "facts.db"): FactDb {
-            archiveLegacyOrCorruptDatabase(context, name)
-            archiveUnknownVersionDatabase(context, name)
+            archiveUnsupportedDatabase(context, name)
             // v2.2.1: 版本守卫缺陷修复后,顺带把被误归档的历史真库迁回(仅一次)
             recoverFromMisarchivedBackup(context, name)
             return Room.databaseBuilder(context, FactDb::class.java, name)
+                .openHelperFactory(io.zer0.memory.db.SnapshotOpenHelperFactory)
                 .addMigrations(
                     MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
                     MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
@@ -698,6 +672,7 @@ abstract class FactDb : RoomDatabase() {
                     MIGRATION_18_19,
                     MIGRATION_19_20,
                     MIGRATION_20_21,
+                    MIGRATION_21_22,
                 )
                 .addCallback(
                     object : Callback() {

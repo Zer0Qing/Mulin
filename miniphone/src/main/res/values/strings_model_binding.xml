@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_role_model_unavailable">角色的模型不可用。请在角色设置中重新选择。</string>
+</resources>

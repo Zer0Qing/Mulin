@@ -6,20 +6,25 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -55,6 +60,8 @@ internal fun ChatMessageMenu(
     val density = LocalDensity.current
     val gapPx = with(density) { MenuGap.roundToPx() }
     val marginPx = with(density) { dimens.pageMargin.roundToPx() }
+    val menuHeight = (LocalConfiguration.current.screenHeightDp.dp - dimens.pageMargin * 2)
+        .coerceAtLeast(dimens.pageHeaderHeight)
     val positionProvider = remember(message.isMine, gapPx, marginPx) {
         ChatMenuPositionProvider(alignEnd = message.isMine, gapPx = gapPx, marginPx = marginPx)
     }
@@ -68,9 +75,11 @@ internal fun ChatMessageMenu(
             modifier = modifier
                 .testTag(MiniPhoneChatTags.MENU)
                 .width(MenuWidth)
+                .heightIn(max = menuHeight)
                 .clip(shape)
                 .background(colors.surface)
-                .border(dimens.hairline, colors.divider, shape),
+                .border(dimens.hairline, colors.divider, shape)
+                .verticalScroll(rememberScrollState()),
         ) {
             actions.forEachIndexed { index, action ->
                 if (index > 0) {
@@ -99,6 +108,7 @@ internal fun ChatMessageMenu(
 }
 
 /** 删除一条消息前的确认。只确认一次,确认后本机就删掉。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ChatDeleteConfirmDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
     val colors = MiniPhoneTheme.colors
@@ -113,6 +123,7 @@ internal fun ChatDeleteConfirmDialog(onDismiss: () -> Unit, onConfirm: () -> Uni
                 .clip(shape)
                 .background(colors.surface)
                 .border(dimens.hairline, colors.divider, shape)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 18.dp),
         ) {
             Text(
@@ -125,9 +136,11 @@ internal fun ChatDeleteConfirmDialog(onDismiss: () -> Unit, onConfirm: () -> Uni
                 style = typography.caption.copy(color = colors.textSecondary),
             )
             Spacer(Modifier.height(18.dp))
-            Row(
+            val gap = dimens.pageMargin / 2
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.spacedBy(gap, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(gap),
             ) {
                 DialogAction(
                     label = stringResource(R.string.mp_cancel),
@@ -135,7 +148,6 @@ internal fun ChatDeleteConfirmDialog(onDismiss: () -> Unit, onConfirm: () -> Uni
                     tag = MiniPhoneChatTags.DELETE_CANCEL,
                     onClick = onDismiss,
                 )
-                Spacer(Modifier.width(8.dp))
                 DialogAction(
                     label = stringResource(R.string.mp_delete),
                     color = colors.unreadDot,

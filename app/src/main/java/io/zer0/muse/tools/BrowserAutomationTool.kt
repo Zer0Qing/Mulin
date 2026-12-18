@@ -41,6 +41,32 @@ object BrowserAutomationTool {
 
     private const val TAG = "BrowserAutomationTool"
 
+    /** 需要逐次真人审批、并固定当前页面域名的浏览器工具（click 与 type 各自独立授权）。 */
+    val PER_CALL_APPROVAL_TOOLS: Set<String> get() = setOf(TOOL_CLICK, TOOL_TYPE)
+
+    fun requiresPerCallApproval(toolName: String): Boolean = toolName in PER_CALL_APPROVAL_TOOLS
+
+    /**
+     * H72：浏览器自动化的站点动作授权运行时（按 BrowserManager 隔离）。
+     * 只有用户真实审批（本次调用）才执行点击/输入；不缓存跨次授权。
+     */
+    private class SiteActionRuntime {
+        val grants = SiteActionGrantStore()
+        var lastAutomationAllowed: Boolean? = null
+        var lastSiteDataClearedAt: Long = 0L
+    }
+
+    /** 当前页面域名只从真实浏览器状态读取，绝不接受模型参数。 */
+    fun currentPageOrigin(browserManager: BrowserManager): String? =
+        runCatching { extractCanonicalOrigin(browserManager.currentUrl.value) }.getOrNull()
+
+
+    private val siteRuntimes: MutableMap<BrowserManager, SiteActionRuntime> =
+        java.util.Collections.synchronizedMap(java.util.WeakHashMap<BrowserManager, SiteActionRuntime>())
+
+    private fun runtimeFor(browserManager: BrowserManager): SiteActionRuntime =
+        synchronized(siteRuntimes) { siteRuntimes.getOrPut(browserManager) { SiteActionRuntime() } }
+
     /** 工具名常量(注册到 ToolRegistry 的 id)。 */
     const val TOOL_NAVIGATE = "browser_navigate"
     const val TOOL_CLICK = "browser_click"
@@ -169,12 +195,127 @@ object BrowserAutomationTool {
      * @param browserManager 浏览器管理器单例
      * @return JSON 字符串,包含 success 字段(true/false)与 data/error 字段
      */
-    fun executeFromArgs(toolName: String, args: Map<String, String>, browserManager: BrowserManager): String = runBlocking {
-        try {
+    fun executeFromArgs(
+        toolName: String,
+        args: Map<String, String>,
+        browserManager: BrowserManager,
+        /** 本次调用是否由用户真实审批通过（[ToolApprovalState.Approved]）；自动放行不算。 */
+        userApproved: Boolean = false,
+        /** 审批前由宿主从同一浏览器实例读取并固定的页面域名；只用于比对，不接受模型参数。 */
+        approvedOrigin: String? = null,
+    ): String = runBlocking {
+        val runtime = runtimeFor(browserManager)
+        browserManager.browserSettings.withAutomationAccess(
+            onDenied = { buildResult(success = false, error = it) },
+            action = {
+                // H72：在原有自动化开关拦截之上，再核对「当前页面域名 + 动作 + 本次真实审批」。
+                syncSiteActionConsent(runtime, browserManager)
+                val siteBlocked = siteActionBlock(toolName, args, browserManager, runtime, userApproved, approvedOrigin)
+                if (siteBlocked != null) siteBlocked else executeAuthorized(toolName, args, browserManager)
+            },
+        )
+    }
+
+    /** 自动化开关被切掉/重新授权，或站点数据被清除时，旧放行全部作废。 */
+    private fun syncSiteActionConsent(runtime: SiteActionRuntime, browserManager: BrowserManager) {
+        val settings = browserManager.browserSettings
+        val allowed = runCatching { settings.automationAllowed.value }.getOrNull() ?: return
+        val clearedAt = runCatching { settings.clearedAt.value }.getOrNull() ?: 0L
+        val consentChanged = runtime.lastAutomationAllowed != null && runtime.lastAutomationAllowed != allowed
+        val siteDataCleared = clearedAt != runtime.lastSiteDataClearedAt
+        if (consentChanged || siteDataCleared) {
+            runtime.grants.reconnect()
+        }
+        runtime.lastAutomationAllowed = allowed
+        runtime.lastSiteDataClearedAt = clearedAt
+    }
+
+    private fun siteActionBlock(
+        toolName: String,
+        args: Map<String, String>,
+        browserManager: BrowserManager,
+        runtime: SiteActionRuntime,
+        userApproved: Boolean,
+        approvedOrigin: String?,
+    ): String? {
+        val action = when (toolName) {
+            TOOL_NAVIGATE -> SiteAction.OPEN_EXTERNAL_LINK
+            TOOL_CLICK -> SiteAction.CLICK_PAGE_ELEMENT
+            TOOL_TYPE -> SiteAction.TYPE_PAGE_TEXT
+            else -> return null
+        }
+        val rawTarget = if (action == SiteAction.OPEN_EXTERNAL_LINK) {
+            args["url"]?.trim().orEmpty()
+        } else {
+            runCatching { browserManager.currentUrl.value }.getOrNull().orEmpty()
+        }
+        if (rawTarget.isBlank()) {
+            return if (action == SiteAction.OPEN_EXTERNAL_LINK) {
+                null
+            } else {
+                buildResult(success = false, error = "已拦截：当前页面域名未知，无法确认在哪个站点操作")
+            }
+        }
+        val resolved = if (action == SiteAction.OPEN_EXTERNAL_LINK) {
+            val engine = runCatching { browserManager.browserSettings.engine.value }.getOrDefault(BrowserSearchEngine.BING)
+            resolveBrowserTarget(rawTarget, engine)
+        } else {
+            rawTarget
+        }
+        val origin = extractCanonicalOrigin(resolved)
+            ?: return buildResult(
+                success = false,
+                error = "已拦截：浏览器自动化只对 http/https 网页生效，不能借此打开本机文件或其他协议",
+            )
+        if (action == SiteAction.OPEN_EXTERNAL_LINK) {
+            // navigate 只是打开页面：不授予点击/输入权限。
+            return null
+        }
+        // 点击/输入只认本次真人审批 + 审批时固定的页面域名；不缓存跨次授权。
+        if (!userApproved) {
+            return buildResult(
+                success = false,
+                error = "已拦截：尚未获得你本次对站点（$origin）的操作审批，不能自行点击或输入",
+            )
+        }
+        if (approvedOrigin.isNullOrBlank() || approvedOrigin != origin) {
+            return buildResult(
+                success = false,
+                error = "已拦截：审批后页面已换站或跳转（当前 $origin），本次操作未执行",
+            )
+        }
+        return when (val decision = runtime.grants.check(resolved, action)) {
+            is SiteActionDecision.Allowed -> null
+            is SiteActionDecision.NeedsConfirmation -> when (decision.reason) {
+                SiteActionRecheckReason.NEVER_GRANTED, SiteActionRecheckReason.RECONNECTED -> {
+                    // 已被用户本次审批过的当前域名+动作：记入动作级授权账本。
+                    runtime.grants.grant(resolved, action)
+                    null
+                }
+                SiteActionRecheckReason.REVOKED ->
+                    buildResult(success = false, error = "已拦截：该站点此动作的授权已被撤回，需重新审批")
+                else -> buildResult(
+                    success = false,
+                    error = "已拦截：当前页面域名与已审批站点不一致（${decision.origin}），请重新确认后再操作",
+                )
+            }
+            is SiteActionDecision.BlockedUntrusted ->
+                buildResult(success = false, error = "已拦截：当前页面地址不在受信任范围内")
+            is SiteActionDecision.BlockedMissingUploadPreview ->
+                buildResult(success = false, error = "已拦截：上传前必须先给出具体文件预览")
+        }
+    }
+
+    /** 给宿主（ToolOrchestrator）统一生成拦截结果，保持 JSON 形状一致。 */
+    fun blockedResult(error: String): String = buildResult(success = false, error = error)
+
+
+    private suspend fun executeAuthorized(toolName: String, args: Map<String, String>, browserManager: BrowserManager): String {
+        return try {
             when (toolName) {
                 TOOL_NAVIGATE -> {
                     val url = args["url"]?.takeIf { it.isNotBlank() }
-                        ?: return@runBlocking buildResult(success = false, error = "参数 url 缺失或为空")
+                        ?: return buildResult(success = false, error = "参数 url 缺失或为空")
                     browserManager.navigate(url).fold(
                         onSuccess = { buildResult(success = true, data = "已导航到: $url") },
                         onFailure = { e -> buildResult(success = false, error = e.message ?: "导航失败") },
@@ -224,7 +365,7 @@ object BrowserAutomationTool {
                 TOOL_TYPE -> {
                     val numberId = args["numberId"]?.trim()?.toIntOrNull()
                     val selector = args["selector"]?.takeIf { it.isNotBlank() }
-                    val text = args["text"] ?: return@runBlocking buildResult(success = false, error = "参数 text 缺失")
+                    val text = args["text"] ?: return buildResult(success = false, error = "参数 text 缺失")
                     when {
                         numberId != null -> browserManager.evaluateJs(buildNumberedTypeJs(numberId, text)).fold(
                             onSuccess = { raw ->
@@ -268,7 +409,7 @@ object BrowserAutomationTool {
                 }
                 TOOL_EXTRACT -> {
                     val selector = args["selector"]?.takeIf { it.isNotBlank() }
-                        ?: return@runBlocking buildResult(success = false, error = "参数 selector 缺失或为空")
+                        ?: return buildResult(success = false, error = "参数 selector 缺失或为空")
                     browserManager.extractText(selector).fold(
                         onSuccess = { text ->
                             buildResult(
@@ -300,16 +441,19 @@ object BrowserAutomationTool {
                     )
                 }
                 TOOL_GET_HTML -> {
-                    val html = browserManager.currentHtml.value
-                    // 快照头：正文是某一刻抓的，不标时间模型会把它当"当前页面"
-                    buildResult(
-                        success = true,
-                        data = io.zer0.muse.web.WebSnapshotContract.render(
-                            url = browserManager.currentUrl.value,
-                            fetchedAtMillis = System.currentTimeMillis(),
-                            body = html,
-                        ),
-                        verified = true,
+                    browserManager.readCurrentPage().fold(
+                        onSuccess = { page ->
+                            buildResult(
+                                success = true,
+                                data = io.zer0.muse.web.WebSnapshotContract.render(
+                                    url = page.url,
+                                    fetchedAtMillis = System.currentTimeMillis(),
+                                    body = page.html,
+                                ),
+                                verified = true,
+                            )
+                        },
+                        onFailure = { buildResult(success = false, error = it.message ?: "页面尚未就绪") },
                     )
                 }
                 TOOL_SCREENSHOT -> {
@@ -333,6 +477,8 @@ object BrowserAutomationTool {
                 }
                 else -> buildResult(success = false, error = "未知工具: $toolName")
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Logger.e(TAG, "executeFromArgs 异常: toolName=$toolName, msg=${e.message}", e)
             buildResult(success = false, error = e.message ?: "执行异常")

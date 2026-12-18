@@ -3,6 +3,7 @@ package io.zer0.muse.tools
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -40,6 +41,7 @@ class WorkflowJournal(
 ) {
     private val writeLocks = Array(32) { Any() }
     private val runLocks = Array(32) { Mutex() }
+    private val decisionLock = Mutex()
 
     companion object {
         private const val TAG = "WorkflowJournal"
@@ -59,6 +61,13 @@ class WorkflowJournal(
 
         /** 输出可能含密钥、用户数据或本机脚本结果；必须由 Keystore 加密后才能落盘。 */
         const val NODE_KIND_SENSITIVE_TOOL = "sensitive_tool"
+
+        internal const val NODE_KIND_PROTECTED_DEVICE_RESULT = "protected_device_result"
+        internal const val DEVICE_RESULT_UNAVAILABLE = "device_result_unavailable"
+        internal const val DEVICE_RESULT_REJECTED = "result_rejected"
+        internal const val DEVICE_RETRY_APPROVED = "retry_approved"
+        private const val NODE_KIND_DEVICE_RETRY = "protected_device_retry"
+        private val RETRYABLE_DEVICE_STATUSES = setOf("running", "failed", "failed_known")
 
         /** 默认日志保留时长:7 天。 */
         const val DEFAULT_MAX_AGE_MS = 7L * 24 * 3600 * 1000
@@ -82,6 +91,16 @@ class WorkflowJournal(
         }
     }
 
+    // 工作流锁可以跨执行甚至等待审批持有，终态回执只需要串行化短暂的读写。
+    internal suspend fun <T> withDecisionLock(block: suspend () -> T): T {
+        decisionLock.lock()
+        try {
+            return block()
+        } finally {
+            decisionLock.unlock()
+        }
+    }
+
     /**
      * 单条日志记录。
      *
@@ -101,6 +120,28 @@ class WorkflowJournal(
         val nodeKind: String,
         val ts: Long,
         val checkpointId: String? = null,
+        /** 失败委派的显式重放证据（如 REQUEST_REJECTED）；旧记录缺省为 null。 */
+        val evidence: String? = null,
+    )
+
+    // Bind ciphertext to the exact completion record so another entry cannot supply its result.
+    @Serializable
+    private data class ProtectedDeviceResult(
+        val runId: String,
+        val nodeSeq: Int,
+        val key: String,
+        val checkpointId: String,
+        val payload: String,
+    )
+
+    @Serializable
+    private data class ProtectedDeviceRetry(
+        val runId: String,
+        val owner: String,
+        val nodeSeq: Int,
+        val key: String,
+        val pendingCheckpointId: String,
+        val permitId: String,
     )
 
     /**
@@ -124,9 +165,17 @@ class WorkflowJournal(
      * @param status done|failed
      * @param nodeKind 节点类型([NODE_KIND_*] 常量)
      */
-    suspend fun record(runId: String, nodeSeq: Int, key: String, result: String, status: String, nodeKind: String) {
+    suspend fun record(
+        runId: String,
+        nodeSeq: Int,
+        key: String,
+        result: String,
+        status: String,
+        nodeKind: String,
+        evidence: String? = null,
+    ) {
         try {
-            recordRequired(runId, nodeSeq, key, result, status, nodeKind)
+            recordRequired(runId, nodeSeq, key, result, status, nodeKind, evidence)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -135,15 +184,25 @@ class WorkflowJournal(
     }
 
     /** Durably append a checkpoint; callers that promise resumability must not swallow write failures. */
-    suspend fun recordRequired(runId: String, nodeSeq: Int, key: String, result: String, status: String, nodeKind: String) =
-        withContext(Dispatchers.IO) {
-            val file = pathOf(runId)
-            val parent = file.parentFile ?: error("workflow journal has no parent directory")
-            check(parent.exists() || parent.mkdirs()) { "无法创建工作流日志目录" }
-            val storedResult = if (nodeKind == NODE_KIND_SENSITIVE_TOOL && result.isNotEmpty()) {
-                requireNotNull(resultCipher) { "sensitive workflow result requires an encryption provider" }.encrypt(result)
-            } else {
-                result
+    suspend fun recordRequired(
+        runId: String,
+        nodeSeq: Int,
+        key: String,
+        result: String,
+        status: String,
+        nodeKind: String,
+        evidence: String? = null,
+    ) = withContext(Dispatchers.IO) {
+            val checkpointId = UUID.randomUUID().toString()
+            val storedResult = when {
+                nodeKind == NODE_KIND_PROTECTED_DEVICE_RESULT -> {
+                    require(status == "done" && result.isNotEmpty())
+                    val envelope = ProtectedDeviceResult(runId, nodeSeq, key, checkpointId, result)
+                    protectDevicePlan(AppJson.encodeToString(ProtectedDeviceResult.serializer(), envelope))
+                }
+                nodeKind == NODE_KIND_SENSITIVE_TOOL && result.isNotEmpty() ->
+                    requireNotNull(resultCipher) { "sensitive workflow result requires an encryption provider" }.encrypt(result)
+                else -> result
             }
             val entry = Entry(
                 nodeSeq = nodeSeq,
@@ -152,17 +211,39 @@ class WorkflowJournal(
                 status = status,
                 nodeKind = nodeKind,
                 ts = System.currentTimeMillis(),
-                checkpointId = UUID.randomUUID().toString(),
+                checkpointId = checkpointId,
+                evidence = evidence,
             )
-            val bytes = (AppJson.encodeToString(Entry.serializer(), entry) + "\n").toByteArray(Charsets.UTF_8)
-            synchronized(writeLocks[(runId.hashCode() and Int.MAX_VALUE) % writeLocks.size]) {
-                FileOutputStream(file, true).use { output ->
-                    output.write(bytes)
-                    output.flush()
-                    output.fd.sync()
-                }
+            appendEntry(runId, entry)
+        }
+
+    /** The caller holds the run lock and has checked the current recovery decision against the plan. */
+    internal suspend fun approveDeviceRetry(runId: String, owner: String, pending: Entry) = withContext(Dispatchers.IO) {
+        require(owner.isNotBlank() && pending.status in RETRYABLE_DEVICE_STATUSES)
+        val permitId = UUID.randomUUID().toString()
+        val approval = ProtectedDeviceRetry(
+            runId, owner, pending.nodeSeq, pending.key, requireNotNull(pending.checkpointId), permitId,
+        )
+        val ciphertext = protectDevicePlan(AppJson.encodeToString(ProtectedDeviceRetry.serializer(), approval))
+        appendEntry(runId, Entry(
+            pending.nodeSeq, pending.key, ciphertext, DEVICE_RETRY_APPROVED, NODE_KIND_DEVICE_RETRY,
+            System.currentTimeMillis(), permitId,
+        ))
+    }
+
+    private fun appendEntry(runId: String, entry: Entry) {
+        val file = pathOf(runId)
+        val parent = file.parentFile ?: error("workflow journal has no parent directory")
+        check(parent.exists() || parent.mkdirs()) { "无法创建工作流日志目录" }
+        val bytes = (AppJson.encodeToString(Entry.serializer(), entry) + "\n").toByteArray(Charsets.UTF_8)
+        synchronized(writeLocks[(runId.hashCode() and Int.MAX_VALUE) % writeLocks.size]) {
+            FileOutputStream(file, true).use { output ->
+                output.write(bytes)
+                output.flush()
+                output.fd.sync()
             }
         }
+    }
 
     /**
      * 加载全部条目,返回 Map<nodeSeq, Entry>。
@@ -171,13 +252,21 @@ class WorkflowJournal(
      */
     suspend fun load(runId: String): Map<Int, Entry> = read(runId, strict = false)
 
-    internal suspend fun loadForDeviceResume(runId: String): Map<Int, Entry> = read(runId, strict = true)
+    internal suspend fun loadForDeviceResume(runId: String, owner: String? = null): Map<Int, Entry> =
+        read(runId, strict = true, owner = owner)
 
-    private suspend fun read(runId: String, strict: Boolean): Map<Int, Entry> = withContext(Dispatchers.IO) {
+    /** 团队恢复使用的严格读取：损坏记录不得静默当作未执行。 */
+    internal suspend fun loadStrict(runId: String): Map<Int, Entry> =
+        read(runId, strict = true)
+
+    private suspend fun read(runId: String, strict: Boolean, owner: String? = null): Map<Int, Entry> = withContext(Dispatchers.IO) {
         val file = pathOf(runId)
         if (!file.exists()) return@withContext emptyMap()
 
         val map = mutableMapOf<Int, Entry>()
+        val protectedCheckpoints = mutableSetOf<String>()
+        val retryCheckpoints = mutableSetOf<String>()
+        val permitNodes = mutableSetOf<Int>()
         file.bufferedReader().use { reader ->
             while (true) {
                 val line = reader.readLine() ?: break
@@ -190,22 +279,94 @@ class WorkflowJournal(
                     Logger.w(TAG, "跳过损坏的工作流断点记录")
                     continue
                 }
-                val restored = if (parsed.nodeKind == NODE_KIND_SENSITIVE_TOOL && parsed.result.isNotEmpty()) {
-                    val plaintext = resultCipher?.decryptOrNull(parsed.result)
-                    if (plaintext == null) {
-                        Logger.w(TAG, "敏感工作流结果无法解密，阻止自动恢复 seq=${parsed.nodeSeq}")
-                        parsed.copy(result = "", status = "failed")
-                    } else {
-                        parsed.copy(result = plaintext)
+                if (strict && (parsed.status == DEVICE_RETRY_APPROVED || parsed.nodeKind == NODE_KIND_DEVICE_RETRY)) {
+                    permitNodes += parsed.nodeSeq
+                    val permit = parsed.checkpointId
+                    if (permit != null && retryCheckpoints.add(permit) &&
+                        matchesDeviceRetry(runId, owner, parsed, map[parsed.nodeSeq])
+                    ) {
+                        map[parsed.nodeSeq] = parsed.copy(result = "")
                     }
-                } else {
-                    parsed
+                    continue
+                }
+                val restored = when {
+                    parsed.nodeKind == NODE_KIND_PROTECTED_DEVICE_RESULT -> {
+                        val checkpoint = parsed.checkpointId
+                        val payload = if (checkpoint != null && protectedCheckpoints.add(checkpoint)) {
+                            readProtectedDeviceResult(runId, parsed, checkpoint)
+                        } else {
+                            null
+                        }
+                        if (payload == null) parsed.copy(result = "", status = DEVICE_RESULT_UNAVAILABLE)
+                        else parsed.copy(result = payload)
+                    }
+                    strict && parsed.nodeKind == NODE_KIND_SENSITIVE_TOOL && parsed.status == "done" && parsed.result.isEmpty() ->
+                        parsed.copy(status = DEVICE_RESULT_UNAVAILABLE)
+                    parsed.nodeKind == NODE_KIND_SENSITIVE_TOOL && parsed.result.isNotEmpty() -> {
+                        val plaintext = resultCipher?.decryptOrNull(parsed.result)
+                        if (plaintext == null) {
+                            Logger.w(TAG, "敏感工作流结果无法解密，阻止自动恢复 seq=${parsed.nodeSeq}")
+                            val status = if (strict && parsed.status == "done") DEVICE_RESULT_UNAVAILABLE else "failed"
+                            parsed.copy(result = "", status = status)
+                        } else {
+                            parsed.copy(result = plaintext)
+                        }
+                    }
+                    else -> parsed
                 }
                 // 同一 nodeSeq 后写覆盖先写(支持失败后重试覆盖 failed 记录)
-                map[restored.nodeSeq] = restored
+                val previous = map[restored.nodeSeq]
+                val cannotReplay = previous?.status in setOf("done", DEVICE_RESULT_UNAVAILABLE)
+                map[restored.nodeSeq] = when {
+                    !strict -> restored
+                    previous?.status == DEVICE_RESULT_REJECTED &&
+                        (restored.status != "done" || restored.nodeKind != NODE_KIND_PROTECTED_DEVICE_RESULT) -> previous
+                    cannotReplay && restored.status != "done" ->
+                        restored.copy(result = "", status = DEVICE_RESULT_UNAVAILABLE)
+                    else -> restored
+                }
             }
         }
+        // A detached decision cannot make a missing action look like a fresh node.
+        check(!strict || permitNodes.all(map::containsKey)) { "工作流重试许可缺少原断点" }
         map
+    }
+
+    private suspend fun matchesDeviceRetry(runId: String, owner: String?, entry: Entry, pending: Entry?): Boolean {
+        if (owner == null || entry.status != DEVICE_RETRY_APPROVED || entry.nodeKind != NODE_KIND_DEVICE_RETRY ||
+            pending == null || pending.key != entry.key || pending.status !in RETRYABLE_DEVICE_STATUSES
+        ) return false
+        val expected = ProtectedDeviceRetry(
+            runId, owner, entry.nodeSeq, entry.key, pending.checkpointId ?: return false,
+            entry.checkpointId ?: return false,
+        )
+        return try {
+            val plain = readDevicePlan(entry.result) ?: return false
+            AppJson.decodeFromString(ProtectedDeviceRetry.serializer(), plain) == expected
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.w(TAG, "Unable to verify device retry: ${error.javaClass.simpleName}")
+            false
+        }
+    }
+
+    private suspend fun readProtectedDeviceResult(runId: String, entry: Entry, checkpointId: String): String? {
+        if (entry.status != "done") return null
+        try {
+            val plain = readDevicePlan(entry.result) ?: return null
+            val envelope = AppJson.decodeFromString(ProtectedDeviceResult.serializer(), plain)
+            return envelope.payload.takeIf {
+                envelope.runId == runId && envelope.nodeSeq == entry.nodeSeq &&
+                    envelope.key == entry.key && envelope.checkpointId == checkpointId
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // Cipher and JSON failures may carry fragments of the original result.
+            Logger.w(TAG, "Unable to verify protected device result: ${error.javaClass.simpleName}")
+            return null
+        }
     }
 
     /**

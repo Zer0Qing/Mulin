@@ -6,16 +6,27 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.common.Result
 import io.zer0.common.resultOf
+import io.zer0.muse.data.AtomicFileStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
+import java.io.InputStream
 import java.util.UUID
+
+private val imageExtensions = setOf("jpg", "jpeg", "png", "webp")
+
+internal fun isCoverImageName(name: String): Boolean = name.isNotBlank() && name.none { it == '/' || it == '\\' || it.isISOControl() } &&
+    name.substringAfterLast('.', "").lowercase() in imageExtensions
 
 /**
  * 封面条目数据模型。
@@ -35,6 +46,7 @@ data class CoverItem(
     val width: Int = 0,
     val height: Int = 0,
     val addedAt: Long,
+    val favorite: Boolean = false,
 )
 
 /**
@@ -62,6 +74,8 @@ class CoverLibraryRepository(private val appContext: Context) {
 
     /** 清单读写互斥锁(保证并发导入/删除/生成的原子性)。 */
     private val manifestMutex = Mutex()
+    private val changes = MutableStateFlow(0L)
+    internal val changeVersion = changes.asStateFlow()
 
     companion object {
         private const val TAG = "CoverLibraryRepository"
@@ -78,7 +92,7 @@ class CoverLibraryRepository(private val appContext: Context) {
 
     /** 列出全部封面,按时间倒序。 */
     suspend fun listCovers(): List<CoverItem> = withContext(Dispatchers.IO) {
-        manifestMutex.withLock { readManifest() }.sortedByDescending { it.addedAt }
+        manifestMutex.withLock { readManifest().filter { getCoverFile(it) != null } }.sortedByDescending { it.addedAt }
     }
 
     /**
@@ -89,99 +103,83 @@ class CoverLibraryRepository(private val appContext: Context) {
      */
     suspend fun importFromUri(uri: Uri): Result<CoverItem> = withContext(Dispatchers.IO) {
         resultOf {
-            val bitmap = decodeSampledBitmap(uri)
-                ?: error("无法解码所选图片")
-            val (w, h) = bitmap.width to bitmap.height
-            val fileName = "cover_${UUID.randomUUID().toString().take(8)}.jpg"
-            val targetFile = File(rootDir, fileName)
-            targetFile.outputStream().use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
-            }
-            if (!bitmap.isRecycled) bitmap.recycle()
-
-            val item = CoverItem(
-                id = UUID.randomUUID().toString(),
-                fileName = fileName,
-                source = "local",
-                width = w,
-                height = h,
-                addedAt = System.currentTimeMillis(),
-            )
-            manifestMutex.withLock {
-                val current = readManifest().toMutableList()
-                current.add(item)
-                writeManifest(current)
-            }
-            item
-        }.onError { msg, t ->
-            Logger.w(TAG, "导入封面失败: $msg", t)
-        }
+            val bitmap = decodeSampledBitmap { appContext.contentResolver.openInputStream(uri) }
+                ?: error("Could not decode the selected image")
+            saveCover(bitmap, "local")
+        }.onError { _, error -> Logger.w(TAG, "Could not import a cover image", error) }
     }
 
-    /**
-     * 把生图结果(本地文件路径)登记为封面。
-     *
-     * 生图产物通常已是合格尺寸,这里仍做一次压缩兜底(防超长边),并复制进 covers 目录。
-     *
-     * @param file 生图产物的本地文件
-     * @param width 原始像素宽(生图返回的元数据)
-     * @param height 原始像素高
-     * @return 登记后的 [CoverItem];失败时返回 Error
-     */
-    suspend fun registerGenerated(file: File, width: Int, height: Int): Result<CoverItem> = withContext(Dispatchers.IO) {
+    internal suspend fun registerGenerated(file: File): Result<CoverItem> = withContext(Dispatchers.IO) {
         resultOf {
-            val fileName = "cover_${UUID.randomUUID().toString().take(8)}.jpg"
-            val targetFile = File(rootDir, fileName)
-            // 复制(若超长边则压缩;否则直接复制字节)
-            if (maxOf(width, height) <= MAX_DIMENSION) {
-                file.inputStream().use { input -> targetFile.outputStream().use { output -> input.copyTo(output) } }
-            } else {
-                val bitmap = BitmapFactory.decodeFile(file.absolutePath)
-                    ?: error("无法解码生图结果")
-                targetFile.outputStream().use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
-                }
-                if (!bitmap.isRecycled) bitmap.recycle()
-            }
+            val bitmap = decodeSampledBitmap { file.inputStream() } ?: error("Could not decode the generated image")
+            saveCover(bitmap, "generated")
+        }.onError { _, error -> Logger.w(TAG, "Could not save a generated cover image", error) }
+    }
 
-            val item = CoverItem(
-                id = UUID.randomUUID().toString(),
-                fileName = fileName,
-                source = "generated",
-                width = width,
-                height = height,
-                addedAt = System.currentTimeMillis(),
-            )
-            manifestMutex.withLock {
-                val current = readManifest().toMutableList()
-                current.add(item)
-                writeManifest(current)
+    private suspend fun saveCover(bitmap: Bitmap, source: String): CoverItem {
+        val id = UUID.randomUUID().toString()
+        val item = CoverItem(id, "cover_$id.jpg", source, bitmap.width, bitmap.height, System.currentTimeMillis())
+        val target = File(rootDir, item.fileName)
+        var published = false
+        try {
+            target.outputStream().use { output ->
+                check(bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)) { "Could not encode the cover image" }
             }
-            item
-        }.onError { msg, t ->
-            Logger.w(TAG, "登记生成封面失败: $msg", t)
+            manifestMutex.withLock {
+                writeManifest(readManifest() + item)
+                published = true
+                changes.update { it + 1 }
+            }
+            return item
+        } finally {
+            bitmap.recycle()
+            if (!published && target.exists() && !target.delete()) {
+                Logger.w(TAG, "Could not remove an unpublished cover image")
+            }
         }
     }
 
-    /** 删除封面(物理文件 + 从清单移除)。 */
-    suspend fun deleteCover(id: String): Boolean = withContext(Dispatchers.IO) {
+    internal suspend fun setFavorite(id: String, favorite: Boolean, restoreGeneration: Long): Boolean = withContext(Dispatchers.IO) {
         manifestMutex.withLock {
-            val current = readManifest().toMutableList()
-            val target = current.firstOrNull { it.id == id } ?: return@withLock false
-            resultOf {
-                val file = File(rootDir, target.fileName)
-                if (file.exists()) file.delete()
-            }.onError { msg, t -> Logger.w(TAG, "删除封面文件失败: $msg", t) }
-            current.remove(target)
-            writeManifest(current)
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != restoreGeneration) return@withLock false
+            val items = readManifest()
+            val target = items.firstOrNull { it.id == id && getCoverFile(it) != null } ?: return@withLock false
+            if (target.favorite != favorite) {
+                writeManifest(items.map { if (it.id == id) it.copy(favorite = favorite) else it })
+                changes.update { it + 1 }
+            }
             true
         }
     }
 
-    /** 取封面文件(不存在返回 null)。 */
-    fun getCoverFile(item: CoverItem): File = File(rootDir, item.fileName)
+    suspend fun deleteCover(id: String): Boolean = withContext(Dispatchers.IO) {
+        manifestMutex.withLock {
+            val current = readManifest()
+            val target = current.firstOrNull { it.id == id } ?: return@withLock false
+            val file = getCoverFile(target)
+            writeManifest(current.filterNot { it.id == id })
+            if (file != null && !file.delete() && file.exists()) {
+                writeManifest(current)
+                Logger.w(TAG, "Could not remove a cover image")
+                false
+            } else {
+                changes.update { it + 1 }
+                true
+            }
+        }
+    }
 
-    /** 按 id 查条目(不存在返回 null)。 */
+    fun getCoverFile(item: CoverItem): File? = getCoverFile(item.fileName)
+
+    internal fun getCoverFile(fileName: String): File? {
+        if (!isCoverImageName(fileName)) return null
+        return resultOf {
+            val root = rootDir.canonicalFile
+            val file = File(root, fileName).canonicalFile
+            file.takeIf { it.parentFile == root && it.isFile }
+        }.onError { _, error -> Logger.w(TAG, "Could not resolve a local cover image", error) }.getOrNull()
+    }
+
     suspend fun getById(id: String): CoverItem? = withContext(Dispatchers.IO) {
         manifestMutex.withLock { readManifest() }.firstOrNull { it.id == id }
     }
@@ -191,12 +189,13 @@ class CoverLibraryRepository(private val appContext: Context) {
     /**
      * 解码并压缩图片:先 inSampleSize 粗降(>4096 时),再精确缩放到最长边 1600。
      */
-    private fun decodeSampledBitmap(uri: Uri): Bitmap? {
+    private fun decodeSampledBitmap(open: () -> InputStream?): Bitmap? {
         // 第一次解码:只读尺寸
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        appContext.contentResolver.openInputStream(uri)?.use { input ->
+        val source = open() ?: return null
+        source.use { input ->
             BitmapFactory.decodeStream(input, null, bounds)
-        } ?: return null
+        }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
         // 计算采样率:最长边 > SAMPLE_THRESHOLD 时按比例粗降
@@ -207,7 +206,7 @@ class CoverLibraryRepository(private val appContext: Context) {
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
         }
-        val full = appContext.contentResolver.openInputStream(uri)?.use { input ->
+        val full = open()?.use { input ->
             BitmapFactory.decodeStream(input, null, opts)
         } ?: return null
 
@@ -230,25 +229,11 @@ class CoverLibraryRepository(private val appContext: Context) {
     /** 读取清单文件(调用方需持锁)。清单不存在或解析失败返回空列表。 */
     private fun readManifest(): List<CoverItem> {
         if (!manifestFile.exists()) return emptyList()
-        return resultOf {
-            AppJson.decodeFromString(ListSerializer(CoverItem.serializer()), manifestFile.readText())
-        }.onError { msg, t ->
-            Logger.w(TAG, "封面清单解析失败,回退空列表: $msg", t)
-        }.getOrNull() ?: emptyList()
+        return AppJson.decodeFromString(ListSerializer(CoverItem.serializer()), manifestFile.readText())
     }
 
-    /** 写入清单文件(调用方需持锁)。原子写(temp+rename)。 */
     private fun writeManifest(items: List<CoverItem>) {
-        if (!rootDir.exists()) rootDir.mkdirs()
         val json = AppJson.encodeToString(ListSerializer(CoverItem.serializer()), items)
-        val tmpFile = File(rootDir, "manifest.json.tmp")
-        try {
-            tmpFile.writeText(json)
-            if (!tmpFile.renameTo(manifestFile)) {
-                manifestFile.writeText(json)
-            }
-        } finally {
-            if (tmpFile.exists()) tmpFile.delete()
-        }
+        AtomicFileStore.writeText(manifestFile, json)
     }
 }

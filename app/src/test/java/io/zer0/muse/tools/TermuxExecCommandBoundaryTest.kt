@@ -74,8 +74,33 @@ class TermuxExecCommandBoundaryTest {
 
     @Test
     fun `termux_exec keeps the missing argument message ahead of the boundary`() {
-        assertTrue("空命令仍按缺参数处理:${run("")}", run("").contains("command is required"))
+        assertTrue("空命令仍按缺参数处理:${run("")}", run("").contains("缺少 command"))
         coVerify(exactly = 0) { channel.exec(any(), any(), anyNullable()) }
+    }
+
+    @Test
+    fun `empty list output with zero exit is successful`() = runBlocking {
+        coEvery { channel.exec(any(), any(), anyNullable()) } returns TermuxChannel.ExecResult(0, "", "", null)
+        val outcome = TermuxExecTool.executeOutcome(mapOf("command" to "pkg list-installed"), context)
+        assertFalse(outcome.isError)
+        assertEquals(0, outcome.details["exitCode"])
+        assertTrue(outcome.content.contains("无输出"))
+    }
+
+    @Test
+    fun `nonzero exit and missing receipt are different failures`() = runBlocking {
+        coEvery { channel.exec(any(), any(), anyNullable()) } returns TermuxChannel.ExecResult(1, "", "failed", null)
+        val failed = TermuxExecTool.executeOutcome(mapOf("command" to "echo ok"), context)
+        assertTrue(failed.isError)
+        assertFalse(failed.resultUnconfirmed)
+        assertEquals(1, failed.details["exitCode"])
+
+        coEvery { channel.exec(any(), any(), anyNullable()) } returns TermuxChannel.ExecResult(
+            -1, "", "", "等待结果超时", resultUnconfirmed = true,
+        )
+        val unconfirmed = TermuxExecTool.executeOutcome(mapOf("command" to "echo ok"), context)
+        assertTrue(unconfirmed.isError)
+        assertTrue(unconfirmed.resultUnconfirmed)
     }
 
     @Test

@@ -37,9 +37,19 @@ class PluginBridgeRouter(
      * 会话身份只认 [PluginSessionContext]：插件参数里的 `session_id` 一律不读 ——
      * 否则一个插件就能跨会话捞别人的聊天记录。
      */
-    suspend fun handle(value: String, pluginId: String, manifest: PluginManifest): SkillBridge.HandleResult {
+    suspend fun handle(value: String, pluginId: String, manifest: PluginManifest): SkillBridge.HandleResult =
+        handleRequest(value, pluginId, manifest, null)
+
+    internal suspend fun handleRequest(
+        value: String,
+        pluginId: String,
+        manifest: PluginManifest,
+        claimed: Set<String>?,
+        audit: Boolean = true,
+    ): SkillBridge.HandleResult {
         val ledger = PluginCapabilityLedgers.shared(appContext)
-        val allowedBridgeActions = ledger.allowedActions(pluginId, manifest.capabilities)
+        val granted = claimed ?: ledger.grantedCapabilities(pluginId, manifest.capabilities)
+        val allowedBridgeActions = ledger.actionsOf(granted)
         // 宿主侧状态写入（config_set / tool_invoke / chat_read / model_call）先过这一层；
         // 不属于它的动作原样回落 SkillBridge。授权集合是同一份，不存在"走哪条通道更宽松"。
         val viaHostApi = PluginHostApi(
@@ -63,25 +73,40 @@ class PluginBridgeRouter(
                 allowedActions = allowedBridgeActions,
                 host = host,
                 // 私网访问是**额外**授权：network 只管能不能联网，network.local 才管能不能连内网
-                allowLocalNetwork = ledger.isApproved(pluginId, PluginCapabilityGateway.NETWORK_LOCAL),
+                allowLocalNetwork = if (claimed != null) {
+                    PluginCapabilityGateway.NETWORK_LOCAL in claimed
+                } else {
+                    ledger.isApproved(pluginId, PluginCapabilityGateway.NETWORK_LOCAL)
+                },
                 // 共享空间：能碰哪些名字空间，由**这个插件自己的清单**决定
-                sharedStorageNamespaces = PluginSharedStorage.declaredNamespaces(manifest.capabilities),
+                sharedStorageNamespaces = PluginSharedStorage.declaredNamespaces(granted.toList()),
             )
         }
         // 调试台：记下最近发生了什么（只保留最近 N 条）
+        if (!audit) return result
+        if (result !is SkillBridge.HandleResult.NotBridge) {
+            PluginBridgeCallLog.actionOf(value)?.let { action ->
+                val authorized = if (action in PluginCapabilityGateway.SHARED_STORAGE_ACTIONS) {
+                    result is SkillBridge.HandleResult.Output
+                } else {
+                    action in allowedBridgeActions
+                }
+                ledger.recordBridge(pluginId, action, manifest.capabilities, authorized)
+            }
+        }
         recordCall(pluginId, value, result)
         return result
     }
 
     /** 把这次调用的结果写进调试日志；`NotBridge` 不算桥接调用，不记。 */
     private fun recordCall(pluginId: String, requestJson: String, result: SkillBridge.HandleResult) {
-        val action = PluginBridgeCallLog.actionOf(requestJson)
+        val action = PluginBridgeCallLog.actionOf(requestJson)?.let { PluginCapabilityGateway.safeAuditAction(it) }
         val now = System.currentTimeMillis()
         when (result) {
             is SkillBridge.HandleResult.Output ->
                 PluginBridgeCallLog.record(pluginId, action, allowed = true, detail = null, atMillis = now)
             is SkillBridge.HandleResult.Failure ->
-                PluginBridgeCallLog.record(pluginId, action, allowed = false, detail = result.message, atMillis = now)
+                PluginBridgeCallLog.record(pluginId, action, allowed = false, detail = null, atMillis = now)
             SkillBridge.HandleResult.NotBridge -> Unit
         }
     }

@@ -2,6 +2,11 @@ package io.zer0.muse.transformer
 
 import io.zer0.muse.data.session.MessageMarkers
 import io.zer0.muse.perf.BoundedLruCache
+import org.intellij.markdown.MarkdownElementTypes
+import org.intellij.markdown.ast.ASTNode
+import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
+import org.intellij.markdown.parser.CancellationToken
+import org.intellij.markdown.parser.MarkdownParser
 
 /**
  * 用户不可见的内部标记清洗器。
@@ -45,16 +50,11 @@ object InternalMarkupSanitizer {
     /** v2.6.7 性能: 空白收敛正则提取为文件级常量，避免每次调用都 new 一个 Regex。 */
     private val whitespaceRun = Regex("\\n{3,}")
 
-    private val closedInternalBlock = Regex(
-        "(?is)(?:<(?:(?:mood|mod|think|thinking|reflection|moodfx|proactive_thought))(?:\\s[^>]*)?>|" +
-            "\\[(?:(?:mood|mod|think|thinking|reflection|moodfx|proactive_thought))(?:\\s[^\\]]*)?\\])" +
-            "[\\s\\S]*?" +
-            "(?:</(?:(?:mood|mod|think|thinking|reflection|moodfx|proactive_thought))>|" +
-            "\\[/(?:(?:mood|mod|think|thinking|reflection|moodfx|proactive_thought))\\])",
-    )
-    private val unclosedInternalStart = Regex(
-        "(?is)(?:<(?:(?:mood|mod|think|thinking|reflection|moodfx|proactive_thought))(?:\\s[^>]*)?>|" +
-            "\\[(?:(?:mood|mod|think|thinking|reflection|moodfx|proactive_thought))(?:\\s[^\\]]*)?\\]).*$",
+    private const val INTERNAL_TAG_NAMES =
+        "mood|mod|think|thinking|reflection|moodfx|proactive_thought|analysis|reasoning|draft|scratchpad"
+    private val internalBlockToken = Regex(
+        """(?is)<!--.*?(?:-->|\z)|([<\[])(/?)\s*($INTERNAL_TAG_NAMES)(?=[\s/>\]]|\z)""" +
+            """(?:\s+[^<>\[\]\r\n]*?)?[ \t]*(/)?([>\]]|(?=\r|\n|\z))""",
     )
     private val moodBlock = Regex(
         "(?is)(?:<(?:mood|mod)>|\\[(?:mood|mod)\\])([\\s\\S]*?)(?:</(?:mood|mod)>|\\[/(?:mood|mod)\\])",
@@ -69,7 +69,7 @@ object InternalMarkupSanitizer {
     )
 
     val TAG_MARKER_REGEX =
-        Regex("(?i)[<\\[]/?\\s*(?:mood|mod|think|thinking|reflection|moodfx|proactive_thought)")
+        Regex("""(?i)<!--|[<\[]/?\s*(?:$INTERNAL_TAG_NAMES)(?=[\s/>\]]|\z)""")
 
     /** 只移除内部标签外壳，保留其中的思考内容，供 reasoning 面板使用。 */
     fun stripContainerTags(text: String): String = text
@@ -138,7 +138,7 @@ object InternalMarkupSanitizer {
      */
     fun exportContent(text: String): String = MessageMarkers.stripTruncated(
         MessageMarkers.stripInterrupted(MoodSkinParser.stripInlineEffects(displayContent(text))),
-    ).trim()
+    ).trim().removeSuffix(MessageMarkers.NO_VISIBLE_REPLY).trimEnd()
 
     /**
      * v2.6.8 出口三：搜索索引 / 检索比对用的正文。
@@ -168,13 +168,34 @@ object InternalMarkupSanitizer {
 
     /** 慢路径：跑完整标记清洗。仅在文本含 '<' 或 '[' 时调用。 */
     private fun stripMarkupBlocks(text: String): String {
-        var result = closedInternalBlock.replace(text, "")
-        // 未闭合的内部块从标签处截断，避免把思考内容当正文展示。
-        result = unclosedInternalStart.replace(result, "")
-        // v1.0.90: 上面两条只处理带开标签的情况。只吐半个标签（`<mood`）或孤立的闭标签
-        // （`</mood>`、`</think>`）时会原样漏到正文，这里最后再扫一遍标签外壳。
-        result = stripContainerTags(result)
-        return result
+        val open = ArrayDeque<Pair<String, String>>()
+        val literals = markdownReplyLiterals(text).iterator()
+        var literal = if (literals.hasNext()) literals.next() else null
+        return buildString {
+            var cursor = 0
+            for (token in internalBlockToken.findAll(text)) {
+                while (literal?.let { it.endOffset <= token.range.first } == true) {
+                    literal = if (literals.hasNext()) literals.next() else null
+                }
+                if (literal?.let { token.range.first >= it.startOffset } == true ||
+                    text.isEscapedReplyMarker(token.range.first)
+                ) {
+                    continue
+                }
+                if (open.isEmpty()) append(text, cursor, token.range.first)
+                if (!token.value.startsWith("<!--")) {
+                    val tag = token.groupValues[1] to token.groupValues[3].lowercase()
+                    val complete = token.groupValues[5] == if (tag.first == "<") ">" else "]"
+                    if (token.groupValues[2].isNotEmpty()) {
+                        if (complete && open.lastOrNull() == tag) open.removeLast()
+                    } else if (!complete || token.groupValues[4].isEmpty()) {
+                        open.addLast(tag)
+                    }
+                }
+                cursor = token.range.last + 1
+            }
+            if (open.isEmpty()) append(text, cursor, text.length)
+        }
     }
 
     /** 仅提取 mood/mod 内容，兼容历史消息和不同模型的标签习惯。 */
@@ -282,6 +303,33 @@ object InternalMarkupSanitizer {
             )
         }.toList()
     }
+}
+
+private val possibleMarkdownReplyLiteral = Regex("""(?m)[`~\[]|^(?: {4}|\t)""")
+
+internal fun markdownReplyLiterals(text: String): List<ASTNode> {
+    if (!possibleMarkdownReplyLiteral.containsMatchIn(text)) return emptyList()
+    val document: CharSequence = text
+    val root = MarkdownParser(GFMFlavourDescriptor(), cancellationToken = CancellationToken {})
+        .buildMarkdownTreeFromString(document)
+    val pending = ArrayDeque<ASTNode>().apply { addLast(root) }
+    return buildList {
+        while (pending.isNotEmpty()) {
+            val node = pending.removeLast()
+            when (node.type) {
+                MarkdownElementTypes.CODE_SPAN, MarkdownElementTypes.CODE_BLOCK, MarkdownElementTypes.CODE_FENCE,
+                MarkdownElementTypes.INLINE_LINK, MarkdownElementTypes.IMAGE,
+                -> add(node)
+                else -> node.children.asReversed().forEach(pending::addLast)
+            }
+        }
+    }
+}
+
+internal fun String.isEscapedReplyMarker(offset: Int): Boolean {
+    var start = offset
+    while (start > 0 && this[start - 1] == '\\') start--
+    return (offset - start) % 2 != 0
 }
 
 /** [DisplayContentCache] 的条数上限：约等于「两屏消息 + 前后各留一段」。 */

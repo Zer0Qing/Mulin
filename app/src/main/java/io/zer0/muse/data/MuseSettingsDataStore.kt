@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
@@ -68,20 +69,43 @@ internal object SettingsStoreContextHolder {
 
 private val settingsStoreLock = Any()
 
+internal data class SettingsStoreVersion(val storeId: UUID, val revisions: List<Long>)
+
 internal class CoordinatedSettingsStore(private val delegate: DataStore<Preferences>) : DataStore<Preferences> {
     private val writeMutex = Mutex()
     override val data: Flow<Preferences> get() = delegate.data
+    private val versionId = UUID.randomUUID()
+    private val watchedVersions = mutableMapOf<Preferences.Key<*>, Long>()
 
-    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
-        return if (currentCoroutineContext()[WriteOwner]?.store === this) {
-            delegate.updateData(transform)
-        } else {
-            writeMutex.withLock { delegate.updateData(transform) }
+    // 调用方持有写锁，版本和预览值才能来自同一次读取。
+    suspend fun versionsOf(keys: List<Preferences.Key<*>>): SettingsStoreVersion {
+        check(currentCoroutineContext()[WriteOwner]?.store === this)
+        return synchronized(watchedVersions) {
+            SettingsStoreVersion(versionId, keys.map { watchedVersions.getOrPut(it) { 0L } })
         }
     }
 
-    suspend fun <T> withExclusiveWrites(block: suspend () -> T): T = writeMutex.withLock {
-        withContext(WriteOwner(this)) { block() }
+    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+        val versionedTransform: suspend (Preferences) -> Preferences = { current ->
+            val next = transform(current)
+            synchronized(watchedVersions) {
+                watchedVersions.replaceAll { key, revision ->
+                    if (current[key] == next[key]) revision else revision + 1
+                }
+            }
+            next
+        }
+        return if (currentCoroutineContext()[WriteOwner]?.store === this) {
+            delegate.updateData(versionedTransform)
+        } else {
+            writeMutex.withLock { delegate.updateData(versionedTransform) }
+        }
+    }
+
+    suspend fun <T> withExclusiveWrites(block: suspend () -> T): T {
+        // 同一存储上的嵌套操作沿用外层互斥区，避免等待自己持有的锁。
+        if (currentCoroutineContext()[WriteOwner]?.store === this) return block()
+        return writeMutex.withLock { withContext(WriteOwner(this)) { block() } }
     }
 
     private class WriteOwner(val store: CoordinatedSettingsStore) : AbstractCoroutineContextElement(Key) {
@@ -162,6 +186,7 @@ internal val Context.museSettingsDataStore: CoordinatedSettingsStore
             val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + GlobalCoroutineExceptionHandler)
             val delegate = PreferenceDataStoreFactory.create(
                 scope = scope,
+                migrations = listOf(HideReasoningReceiptMigration),
                 corruptionHandler = ReplaceFileCorruptionHandler { ex ->
                     Logger.w("MuseSettingsDataStore", "muse_settings 数据损坏，尝试备份并重建: ${ex.message}", ex)
                     SettingsStoreContextHolder.applicationContext?.let { ctx ->

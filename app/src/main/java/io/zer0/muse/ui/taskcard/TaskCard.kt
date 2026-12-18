@@ -3,67 +3,36 @@ package io.zer0.muse.ui.taskcard
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.tools.DelegationChainTracker
+import io.zer0.muse.ui.chat.ToolCallVisuals
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.formatToolDuration
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.common.surface.museDividerStartIndent
+import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.pill
-import io.zer0.muse.ui.theme.statusColors
+import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.uuid.Uuid
 
-/**
- * Phase 10.1: 任务卡完整调度。
- *
- * 在 Phase 8.8 基础上增强:
- *  - 独立计划阶段(PLANNING / EXECUTING / DONE)
- *  - 时间线(每步 startedAt / finishedAt,展示执行耗时)
- *  - 展开 / 折叠交互(点击标题切换)
- *  - 重试失败步骤(onRetry 回调)
- *  - 视觉风格(primary 月桂绿渐变标题栏,适配"深夜台灯"调性)
- *
- * @param id 任务卡 id(绑定到 assistant 消息 id)
- * @param title 任务标题
- * @param steps 步骤列表
- * @param phase 当前阶段
- * @param isExpanded 是否展开(默认 true)
- * @param createdAt 任务卡创建时间戳
- */
 data class TaskCardData(
     val id: String,
     val title: String,
@@ -71,6 +40,7 @@ data class TaskCardData(
     val phase: TaskCardPhase = TaskCardPhase.PLANNING,
     val isExpanded: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
+    val retryOrigin: io.zer0.muse.tools.ToolRetryOrigin? = null,
 ) {
     /** 整体进度(0..1),只算 SUCCESS。 */
     val progress: Float
@@ -80,9 +50,12 @@ data class TaskCardData(
             steps.count { it.status == TaskStepStatus.SUCCESS }.toFloat() / steps.size
         }
 
-    /** 是否全部到达终态(SUCCESS / FAILED / CANCELLED / TIMED_OUT)。 */
+    /** 是否全部到达终态。 */
     val isAllDone: Boolean
         get() = steps.isNotEmpty() && steps.all { it.status.isTerminal }
+
+    val allSucceeded: Boolean
+        get() = steps.isNotEmpty() && steps.all { it.status == TaskStepStatus.SUCCESS }
 
     /** 是否有可重试的终态步骤(FAILED / TIMED_OUT)。 */
     val hasFailedSteps: Boolean
@@ -106,11 +79,29 @@ data class TaskCardData(
     val cancelledSteps: Int
         get() = steps.count { it.status == TaskStepStatus.CANCELLED }
 
-    /** 总耗时(毫秒),所有已完成步骤的 finishedAt - startedAt 之和。 */
+    /** 从首个实际开始到最后一个实际结束，重叠执行只计一次。 */
     val totalDurationMs: Long
-        get() = steps.mapNotNull { s ->
-            if (s.startedAt != null && s.finishedAt != null) s.finishedAt - s.startedAt else null
-        }.sum()
+        get() {
+            if (!isAllDone) return 0L
+            val timedSteps = steps.filter {
+                it.status != TaskStepStatus.BUDGET_BLOCKED &&
+                    (it.status != TaskStepStatus.CANCELLED || it.startedAt != null)
+            }
+            val firstStart = timedSteps.minOfOrNull { it.startedAt ?: return 0L } ?: return 0L
+            val lastEnd = timedSteps.maxOf { step ->
+                val finish = step.finishedAt ?: return 0L
+                if (finish < (step.startedAt ?: return 0L)) return 0L
+                finish
+            }
+            return lastEnd - firstStart
+        }
+
+    internal fun currentStepIndex(): Int {
+        val running = steps.indexOfFirst { it.status == TaskStepStatus.RUNNING }
+        if (running >= 0) return running
+        val next = steps.indexOfFirst { it.status == TaskStepStatus.PENDING && !it.pauseRequested }
+        return if (next >= 0) next else steps.indexOfFirst { it.status == TaskStepStatus.PENDING }
+    }
 
     companion object {
         /**
@@ -145,7 +136,7 @@ data class TaskCardData(
             }
             return TaskCardData(
                 id = assistantId.toString(),
-                title = context.getString(R.string.task_card_plan_title, steps.size),
+                title = context.getString(R.string.ux91_planui_operation_record),
                 steps = steps,
                 phase = TaskCardPhase.PLANNING,
             )
@@ -231,6 +222,11 @@ data class TaskStep(
      * 仅 PENDING 步骤可被切换;正在执行的工具不做强杀,避免未知副作用。
      */
     val pauseRequested: Boolean = false,
+    val traceCallId: String = "",
+    val traceAttempts: Int = 1,
+    val traceDispatchedAt: Long? = null,
+    val traceFinishedAt: Long? = null,
+    val traceGenerationId: String = "",
 ) {
     /** 单步耗时(毫秒),null 表示未完成。 */
     val durationMs: Long? get() = if (startedAt != null && finishedAt != null) finishedAt - startedAt else null
@@ -249,11 +245,14 @@ enum class TaskStepStatus {
     /** 工具执行超时,被强制终止。 */
     TIMED_OUT,
 
+    /** 工具达到预算上限，未执行。 */
+    BUDGET_BLOCKED,
+
     ;
 
     /** 终态:状态不会再变化。 */
     val isTerminal: Boolean
-        get() = this == SUCCESS || this == FAILED || this == CANCELLED || this == TIMED_OUT
+        get() = this == SUCCESS || this == FAILED || this == CANCELLED || this == TIMED_OUT || this == BUDGET_BLOCKED
 
     /** 可重试:失败或超时(取消是用户主动停止,不主动提示重试)。 */
     val isRetryable: Boolean
@@ -267,22 +266,22 @@ enum class TaskCardPhase(val labelRes: Int) {
     DONE(R.string.common_done),
 }
 
-/**
- * Phase 10.1: 任务卡 Composable(完整调度版)。
- *
- * 视觉:primary 月桂绿渐变标题栏 + 卡片底 + 时间线步骤行。
- * 交互:点击标题切换展开/折叠;失败步骤显示"重试"按钮。
- *
- * @param data 任务卡数据
- * @param onToggleExpand 切换展开/折叠回调
- * @param onRetryStep 重试失败步骤回调(参数:stepId)
- * @param delegationChain v1.201: 委派链路根节点列表(可选)。
- *        非空时在步骤列表下方嵌入 [DelegationChainCard],可视化主助手 → 子助手链路。
- *        传 null 或空列表则不渲染。
- * @param onCardAction v2.6.8: 卡片回传处理器 (messageId, action)。
- *        与单条内联卡/分组卡共用同一个处理器(ChatScreen 的 handleCardAction)。
- *        旧实现这里根本没有这个参数，于是步骤里的产物卡天生无桥：能看不能点。
- */
+internal val STEP_ICON_COLUMN_WIDTH = MuseIconSizes.iconMedium + MuseSpacing.sm
+
+internal fun TaskStep.displayState(): ProgressStepState = when (status) {
+    TaskStepStatus.PENDING -> if (pauseRequested) ProgressStepState.PAUSED else ProgressStepState.PENDING
+    TaskStepStatus.RUNNING -> ProgressStepState.RUNNING
+    TaskStepStatus.SUCCESS -> ProgressStepState.DONE
+    TaskStepStatus.FAILED -> ProgressStepState.FAILED
+    TaskStepStatus.CANCELLED -> ProgressStepState.CANCELLED
+    TaskStepStatus.TIMED_OUT -> ProgressStepState.TIMED_OUT
+    TaskStepStatus.BUDGET_BLOCKED -> ProgressStepState.BUDGET_BLOCKED
+}
+
+@Composable
+internal fun TaskStep.displayTitle(): String =
+    if (title == toolName && toolName.isNotBlank()) ToolCallVisuals.labelFor(toolName, LocalResources.current) else title
+
 @Composable
 fun TaskCard(
     data: TaskCardData,
@@ -291,416 +290,100 @@ fun TaskCard(
     onCancel: (() -> Unit)? = null,
     onTogglePause: () -> Unit = {},
     onToggleStepPause: (String) -> Unit = {},
-    // M-TC2 修复: 增加 modifier 参数,允许调用方自定义布局修饰
     modifier: Modifier = Modifier,
-    // v1.201: 委派链路(可选,非空时在步骤列表下方渲染)
     delegationChain: List<DelegationChainTracker.ChainNode>? = null,
-    // v2.6.8: 产物卡的卡片回传处理器 —— 参数为 (messageId, action)
     onCardAction: ((String, io.zer0.muse.ui.markdown.CardAction) -> Unit)? = null,
 ) {
-    val accent = when (data.phase) {
-        TaskCardPhase.DONE -> if (data.isAllDone) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-        TaskCardPhase.EXECUTING -> MaterialTheme.colorScheme.primary
-        TaskCardPhase.PLANNING -> MaterialTheme.colorScheme.tertiary
-    }
-
+    val currentIndex = data.currentStepIndex()
+    val current = data.steps.getOrNull(currentIndex)
+    val summary = ProgressCardSummary(
+        states = data.steps.map { it.displayState() },
+        settled = data.isAllDone,
+        currentIndex = currentIndex,
+        currentTitle = current?.displayTitle(),
+    )
     Surface(
-        modifier = modifier
-            .padding(vertical = 4.dp),
-        shape = MuseShapes.medium,
-        // CHAT-09: 消息内卡片统一规范 — 底色 + 1dp 描边 + 统一圆角(此前透明无边)
+        modifier = modifier.fillMaxWidth().padding(vertical = MuseSpacing.xs),
+        shape = MuseShapes.extraLarge,
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Column(modifier = Modifier.padding(0.dp)) {
-            // ── 标题栏(可点击切换展开/折叠)── 统一为 outline 风格,不再用渐变填充。
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleExpand)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                // 图标徽章:阶段图标 + 浅色圆底
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when (data.phase) {
-                                TaskCardPhase.DONE -> if (data.isAllDone) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                                } else {
-                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
-                                }
-                                TaskCardPhase.EXECUTING ->
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                                TaskCardPhase.PLANNING ->
-                                    MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f)
-                            },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    when (data.phase) {
-                        TaskCardPhase.PLANNING -> Icon(
-                            MuseIcons.edit,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        TaskCardPhase.EXECUTING -> MuseSpinner(
-                            size = 16.dp,
-                            color = accent,
-                        )
-                        TaskCardPhase.DONE -> Icon(
-                            if (data.isAllDone) MuseIcons.circleCheck else MuseIcons.alertTriangle,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-                // 阶段标签 + 标题
-                Column(modifier = Modifier.weight(1f)) {
-                    // v2.0.1: 终态含失败时补充失败信息 — 避免"已完成"与"0/N"进度同时出现的矛盾观感
-                    val failedCount = data.steps.count {
-                        it.status == TaskStepStatus.FAILED || it.status == TaskStepStatus.TIMED_OUT
-                    }
-                    val phaseLabel = if (data.phase == TaskCardPhase.DONE && failedCount > 0) {
-                        stringResource(data.phase.labelRes) + " · " +
-                            stringResource(R.string.task_card_summary_failed, failedCount)
-                    } else {
-                        stringResource(data.phase.labelRes)
-                    }
-                    Text(
-                        text = phaseLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = accent,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = data.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                // 进度数字
-                val successCount = data.steps.count { it.status == TaskStepStatus.SUCCESS }
-                Text(
-                    text = "$successCount/${data.steps.size}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.Medium,
-                )
-                if (data.hasPausableSteps) {
-                    MuseTactileButton(
-                        icon = if (data.allPausableStepsPaused) MuseIcons.play else MuseIcons.pause,
-                        onClick = onTogglePause,
-                        contentDescription = stringResource(
-                            if (data.allPausableStepsPaused) R.string.task_card_resume else R.string.task_card_pause,
-                        ),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        size = 32.dp,
-                        iconSize = 16.dp,
-                    )
-                }
-                Icon(
-                    imageVector = if (data.isExpanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
+        Column {
+            ProgressCardHeader(
+                title = data.title,
+                summary = summary,
+                actionLabel = stringResource(if (data.isExpanded) R.string.action_collapse else R.string.common_expand),
+                indicator = if (data.isExpanded) ProgressHeaderIndicator.EXPANDED else ProgressHeaderIndicator.COLLAPSED,
+                onClick = onToggleExpand,
+            )
+            if (data.hasPausableSteps) {
+                MuseTactileButton(
+                    icon = if (data.allPausableStepsPaused) MuseIcons.play else MuseIcons.pause,
+                    onClick = onTogglePause,
                     contentDescription = stringResource(
-                        if (data.isExpanded) R.string.action_collapse else R.string.common_expand,
+                        if (data.allPausableStepsPaused) R.string.task_card_resume else R.string.task_card_pause,
                     ),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
+                    iconSize = MuseIconSizes.iconSmallTiny,
+                    modifier = Modifier.padding(horizontal = MuseSpacing.xs),
                 )
             }
-
-            // ── 折叠态紧凑步骤行(v1.0.52) ──
-            // 步骤数 ≥ 2 时显示单行步骤条,用户无需展开即可知晓进度。
-            // 全部完成 → "已完成 N 步";进行中 → 步骤名+状态图标水平排列。
-            AnimatedVisibility(
-                visible = !data.isExpanded && data.steps.size >= 2,
-                enter = MuseMotion.expandFadeEnter(),
-                exit = MuseMotion.expandFadeExit(),
-            ) {
-                CompactStepRow(
-                    data = data,
-                    modifier = Modifier
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                )
-            }
-
-            // ── 卡片内容(展开时显示)──
             AnimatedVisibility(
                 visible = data.isExpanded,
                 enter = MuseMotion.expandFadeEnter(),
                 exit = MuseMotion.expandFadeExit(),
             ) {
                 Column(
-                    modifier = Modifier
-                        .padding(horizontal = 12.dp)
-                        .padding(bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = MuseSpacing.md).padding(bottom = MuseSpacing.mdTight),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.smTight),
                 ) {
-                    // v1.200: 泳道说明(多个 source 时显示)
-                    val sources = remember(data.steps) {
-                        data.steps.map { it.source }.filter { it.isNotBlank() }.distinct()
-                    }
-                    if (sources.size > 1) {
-                        Text(
-                            text = stringResource(
-                                R.string.task_card_group_by_agent,
-                                sources.joinToString(", "),
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    // 标题不再重复一次：上面折叠行已经写了同样的文字，展开后再写一遍
-                    // 会变成「Execution plan (2 steps)」上下各一条，看着像两张卡。
-                    // 进度条(执行中显示)
-                    if (data.phase == TaskCardPhase.EXECUTING || (data.phase == TaskCardPhase.DONE && !data.isAllDone)) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(MuseShapes.pill)
-                                .background(MaterialTheme.colorScheme.outlineVariant),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(data.progress)
-                                    .fillMaxHeight()
-                                    .background(MaterialTheme.colorScheme.primary, MuseShapes.pill),
-                            )
-                        }
-                    }
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 2.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
-                    // 步骤列表
-                    // R-UI-09: 执行中提供取消按钮,由调用方接入停止生成。
+                    MuseDivider(startIndent = museDividerStartIndent(hasLeading = false))
                     if (data.phase == TaskCardPhase.EXECUTING && onCancel != null) {
                         MuseTactileButton(
                             icon = MuseIcons.x,
                             onClick = onCancel,
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.chat_stop_generation_cd),
                             tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(top = 2.dp),
                         )
                     }
-                    // L-TC6 修复: forEach 加 key,步骤状态变化时 Compose 能精准重组对应行
-                    data.steps.forEach { step ->
+                    val titleCounts = remember(data.steps) { data.steps.groupingBy { it.title }.eachCount() }
+                    data.steps.forEachIndexed { index, step ->
                         key(step.id) {
+                            val retryTitle = step.displayTitle()
                             TaskStepRow(
                                 step = step,
-                                onRetry = { onRetryStep(step.id) },
-                                onTogglePause = { onToggleStepPause(step.id) },
-                                // v2.6.8: 产物卡的卡片身份 = 消息 id(data.id 就是挂这张任务卡的助手消息 id),
-                                // 与单条内联卡完全一致;用 toolCallId 会得到另一个 id 空间,
-                                // 卡片读不到自己的数据、回传也带不回正确的 cardId。
+                                retryTitle = if (retryTitle.isBlank() || titleCounts.getValue(step.title) > 1) {
+                                    "${index + 1}. $retryTitle".trimEnd()
+                                } else {
+                                    retryTitle
+                                },
+                                onRetry = onRetryStep,
+                                onTogglePause = onToggleStepPause,
                                 cardId = data.id,
                                 onCardAction = onCardAction,
                             )
                         }
                     }
-                    // v1.201: 委派链路图(可选,非空时在步骤列表下方渲染)
                     if (!delegationChain.isNullOrEmpty()) {
                         DelegationChainCard(roots = delegationChain)
                     }
-                    // 总耗时(DONE 阶段显示)
-                    if (data.phase == TaskCardPhase.DONE && data.totalDurationMs > 0) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 2.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                        )
+                    val duration = data.totalDurationMs
+                    if (data.phase == TaskCardPhase.DONE && duration > 0) {
+                        MuseDivider(startIndent = museDividerStartIndent(hasLeading = false))
                         Text(
-                            text = stringResource(
-                                R.string.task_card_total_duration,
-                                formatToolDuration(data.totalDurationMs),
-                            ),
+                            text = stringResource(R.string.ux91_planui_operation_span, formatToolDuration(duration)),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    // 重试全部失败步骤按钮
                     if (data.hasFailedSteps && data.phase == TaskCardPhase.DONE) {
                         MuseTactileButton(
                             icon = MuseIcons.refresh,
                             onClick = { onRetryStep("ALL_FAILED") },
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.access_retry_all),
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(top = 4.dp),
                         )
                     }
                 }
-            }
-        }
-    }
-}
-
-/** 阶段徽章(标题栏左侧)。 */
-@Composable
-private fun PhaseBadge(phase: TaskCardPhase, progress: Float) {
-    val onPrimary = MaterialTheme.colorScheme.onPrimary
-    // M-TC5 修复: DONE 分支原先两个分支返回值相同(progress>=1f 和 <1f 都是 0.3f)。
-    // 改为根据 progress 区分:全部成功(1.0)用较低 alpha 的"完成"色,
-    // 部分成功(<1.0,有失败步骤)用较高 alpha 的"警示"色。
-    val (text, bg) = when (phase) {
-        TaskCardPhase.PLANNING -> stringResource(phase.labelRes) to onPrimary.copy(alpha = 0.25f)
-        TaskCardPhase.EXECUTING -> stringResource(phase.labelRes) to onPrimary.copy(alpha = 0.35f)
-        TaskCardPhase.DONE -> if (progress >= 1f) {
-            // 全部成功:柔和完成色
-            stringResource(phase.labelRes) to onPrimary.copy(alpha = 0.3f)
-        } else {
-            // 部分成功/有失败:稍深背景强调"需关注"
-            stringResource(phase.labelRes) to onPrimary.copy(alpha = 0.5f)
-        }
-    }
-    Surface(
-        color = bg,
-        shape = MuseShapes.medium,
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = onPrimary,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-        )
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════
-// CompactStepRow — 折叠态步骤条(v1.0.52)
-// 步骤数 ≥2 时替代纯标题,水平排列各步骤状态图标 + 缩写名称。
-// ═══════════════════════════════════════════════════════════════════════
-
-/** 单步最大显示字符数(超长截断加省略号)。 */
-private const val STEP_NAME_MAX_CHARS = 8
-
-/**
- * 步骤行左侧状态图标列占用的横向空间(图标 20dp + 行间距 8dp)。
- *
- * 产物卡要横向突破这段缩进、对齐外层任务卡左边缘,否则一张满宽卡片会被挤窄约 28dp,
- * 和内层留白叠在一起显得"卡片被压缩"。
- */
-internal val STEP_ICON_COLUMN_WIDTH = 28.dp
-
-/**
- * 紧凑步骤行 — 折叠态显示,水平排列各步骤的"图标 名称"。
- *
- * - 全部完成 → "已完成 N 步"
- * - 进行中 → 每步 "✓/⏳/✗ 名称" 水平排列(箭头分隔)
- * - 有失败步骤 → 失败步骤红色标记
- */
-@Composable
-private fun CompactStepRow(data: TaskCardData, modifier: Modifier = Modifier) {
-    val colorScheme = MaterialTheme.colorScheme
-    if (data.steps.size < 2) return
-
-    // 全部到达终态:显示摘要
-    if (data.isAllDone) {
-        val failedCount = data.steps.count { it.status == TaskStepStatus.FAILED }
-        val timedOutCount = data.timedOutSteps
-        val cancelledCount = data.cancelledSteps
-        val hasIssues = failedCount + timedOutCount + cancelledCount > 0
-        Row(
-            modifier = modifier,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = if (hasIssues) MuseIcons.alertTriangle else MuseIcons.circleCheck,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = if (hasIssues) {
-                    MaterialTheme.statusColors.error
-                } else {
-                    MaterialTheme.statusColors.success
-                },
-            )
-            Spacer(Modifier.size(6.dp))
-            val summaryText = if (!hasIssues) {
-                stringResource(R.string.task_card_all_completed, data.steps.size)
-            } else {
-                val parts = mutableListOf<String>()
-                if (failedCount > 0) {
-                    parts += stringResource(R.string.task_card_summary_failed, failedCount)
-                }
-                if (timedOutCount > 0) {
-                    parts += stringResource(R.string.task_card_summary_timed_out, timedOutCount)
-                }
-                if (cancelledCount > 0) {
-                    parts += stringResource(R.string.task_card_summary_cancelled, cancelledCount)
-                }
-                stringResource(
-                    R.string.task_card_steps_summary,
-                    data.steps.size,
-                    parts.joinToString(" · "),
-                )
-            }
-            Text(
-                text = summaryText,
-                style = MaterialTheme.typography.labelSmall,
-                color = colorScheme.onSurfaceVariant,
-            )
-        }
-        return
-    }
-
-    // 进行中:步骤条
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        data.steps.forEachIndexed { index, step ->
-            // 步骤图标(成功/进行中/待定/失败/超时/取消)
-            val (icon, tint) = when (step.status) {
-                TaskStepStatus.SUCCESS -> MuseIcons.circleCheck to MaterialTheme.statusColors.success
-                TaskStepStatus.RUNNING -> MuseIcons.circle to colorScheme.primary
-                TaskStepStatus.FAILED -> MuseIcons.x to MaterialTheme.statusColors.error
-                TaskStepStatus.TIMED_OUT -> MuseIcons.timer to MaterialTheme.statusColors.error
-                TaskStepStatus.CANCELLED -> MuseIcons.x to colorScheme.outline
-                TaskStepStatus.PENDING -> MuseIcons.circle to colorScheme.outline
-            }
-            Icon(
-                imageVector = icon,
-                contentDescription = step.title,
-                modifier = Modifier.size(12.dp),
-                tint = tint,
-            )
-            Spacer(Modifier.size(2.dp))
-            // 缩写名称
-            Text(
-                text = if (step.title.length > STEP_NAME_MAX_CHARS) {
-                    step.title.take(STEP_NAME_MAX_CHARS) + "…"
-                } else {
-                    step.title
-                },
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (step.status == TaskStepStatus.RUNNING) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (step.status == TaskStepStatus.RUNNING) {
-                    colorScheme.onSurface
-                } else {
-                    colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            // 步骤间箭头分隔(最后一步不加)
-            if (index < data.steps.size - 1) {
-                Icon(
-                    imageVector = MuseIcons.arrowRight,
-                    contentDescription = null,
-                    modifier = Modifier.size(10.dp),
-                    tint = colorScheme.outline,
-                )
             }
         }
     }

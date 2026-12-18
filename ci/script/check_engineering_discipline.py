@@ -20,10 +20,14 @@ check_engineering_discipline.py — 工程纪律 CI 检查。
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_left, bisect_right
+from difflib import SequenceMatcher
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+from pr_check import capture_worktree, worktree_git
 
 # Windows 中文控制台默认 GBK,而本脚本会打印 ⚠/✓/✗(不在 GBK 字符集内),
 # 直接输出会抛 UnicodeEncodeError。统一切到 UTF-8。
@@ -102,113 +106,92 @@ TODO_PATTERN = re.compile(r"\b(?:TODO|FIXME)\b")
 SCAN_EXTENSIONS = {".kt", ".java"}
 
 
-def get_diff_files(base: str = "main", head: str = "HEAD") -> list[Path]:
-    """获取 diff 中变更的文件列表"""
-    try:
-        result = subprocess.run(
-            ["git", "diff", "--name-only", f"{base}...{head}"],
-            cwd=PROJECT_ROOT,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if result.returncode != 0:
-            # 回退: 用 git diff --cached 或 git status
-            result = subprocess.run(
-                ["git", "diff", "--name-only", "HEAD"],
-                cwd=PROJECT_ROOT,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-        files = []
-        for line in result.stdout.strip().split("\n"):
-            if line:
-                f = PROJECT_ROOT / line
-                if f.exists() and f.suffix in SCAN_EXTENSIONS:
-                    files.append(f)
-        return files
-    except Exception:
-        return []
+def git_output(*args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=PROJECT_ROOT, capture_output=True, check=True,
+        encoding="utf-8", errors="replace", timeout=30,
+    ).stdout
 
 
-def get_diff_lines(file_path: Path, base: str = "main") -> list[str]:
-    """获取文件 diff 中新增的行"""
-    try:
-        rel = file_path.relative_to(PROJECT_ROOT).as_posix()
-        result = subprocess.run(
-            ["git", "diff", f"{base}...HEAD", "--unified=0", rel],
-            cwd=PROJECT_ROOT,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if result.returncode != 0:
-            result = subprocess.run(
-                ["git", "diff", "HEAD", "--unified=0", rel],
-                cwd=PROJECT_ROOT,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-        added_lines = []
-        for line in result.stdout.split("\n"):
-            if line.startswith("+") and not line.startswith("+++"):
-                added_lines.append(line[1:])
-        return added_lines
-    except Exception:
-        return []
+def diff_line_numbers(diff: str) -> set[int]:
+    numbers: set[int] = set()
+    for match in re.finditer(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", diff, re.M):
+        start = int(match[1])
+        count = int(match[2]) if match[2] is not None else 1
+        numbers.update(range(start, start + count))
+    return numbers
 
 
-def _raw_string_mask(lines: list[str]) -> list[bool]:
-    """标出每一行是否落在 Kotlin 三引号原始字符串内部（含起止行）。"""
-    mask: list[bool] = []
-    inside = False
-    for line in lines:
-        starts_inside = inside
-        # 同一行里可能成对出现（"""..."""），逐次翻转计数
-        count = line.count('"""')
-        # 去掉注释里的干扰：`//` 之后不再参与判断（近似处理）
-        if count % 2 == 1:
-            inside = not inside
-        mask.append(starts_inside or inside or count > 0)
-    return mask
+TOKEN = re.compile(r'//[^\n]*|/\*|"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'')
+BLOCK_DELIMITER = re.compile(r"/\*|\*/")
+ANNOTATED_RULES = {"non_null_assertion", "null_fallback", "when_else_null"}
 
 
-def scan_file(file_path: Path, added_lines: list[str] | None = None) -> list[dict]:
-    """扫描单个文件中的违规模式"""
-    violations = []
-    content = file_path.read_text(encoding="utf-8", errors="ignore")
+def mask_non_code(content: str) -> tuple[str, set[int]]:
+    """Mask literals and comments while preserving offsets and line breaks."""
+    masked = list(content)
+    annotations = set()
+    end = 0
+    while match := TOKEN.search(content, end):
+        start, end = match.span()
+        token = match[0]
+        if token == "/*":
+            depth = 1
+            for delimiter in BLOCK_DELIMITER.finditer(content, end):
+                depth += 1 if delimiter[0] == "/*" else -1
+                if depth == 0:
+                    end = delimiter.end()
+                    break
+            else:
+                end = len(content)
+        elif token == '"""':
+            closing = content.find('"""', end)
+            end = len(content) if closing < 0 else closing + 3
+        elif token.startswith("//"):
+            annotations.add(start)
+        elif token in {'"unknown"', '"default"'}:
+            continue
+
+        for i in range(start, end):
+            if content[i] != "\n":
+                masked[i] = " "
+        if token.startswith(('"', "'")):
+            masked[start] = "\0"
+
+    return "".join(masked), annotations
+
+
+def scan_file(
+    file_path: Path, added_lines: set[int] | None = None, *, content: str | None = None,
+) -> list[dict]:
+    """Scan complete source and use changed line numbers to filter matches."""
+    if content is None:
+        content = file_path.read_text(encoding="utf-8", errors="ignore")
     lines = content.split("\n")
-
-    # 如果有 diff 行，只检查新增行；否则检查全文
-    if added_lines is not None:
-        check_lines = added_lines
-    else:
-        check_lines = lines
-
-    # 跳过**原始字符串（Kotlin 三引号块）内部的行**。
-    #
-    # 卡片链路把一整段注入 WebView 的 JS 直接写在 """…""" 里，
-    # 那里面的 `try { ... } catch (e) { }` 是 JS 的空 catch，本来就是刻意的
-    # （桥调用失败不该让卡片挂掉）。按 Kotlin 规则扫它全是误报。
-    raw_string_mask = _raw_string_mask(lines)
-
+    newlines = [match.start() for match in re.finditer("\n", content)]
+    masked, annotations = mask_non_code(content)
+    comment_offsets = sorted(annotations)
+    violations = []
 
     for rule_name, rule in RULES.items():
-        for line_num, line in enumerate(check_lines, 1):
-            if added_lines is None and line_num - 1 < len(raw_string_mask) and raw_string_mask[line_num - 1]:
+        for match in rule["pattern"].finditer(masked):
+            line_num = bisect_left(newlines, match.start()) + 1
+            last_line = bisect_left(newlines, match.end() - 1) + 1
+            if added_lines is not None and added_lines.isdisjoint(range(line_num, last_line + 1)):
                 continue
-            for match in rule["pattern"].finditer(line):
-                violations.append({
-                    "file": str(file_path.relative_to(PROJECT_ROOT)),
-                    "line": line_num,
-                    "rule": rule_name,
-                    "severity": rule["severity"],
-                    "message": rule["message"],
-                    "match": match.group(0),
-                    "code": line.strip(),
-                })
+            if rule_name in ANNOTATED_RULES:
+                after_match = bisect_left(comment_offsets, match.end())
+                if after_match < len(comment_offsets) and bisect_right(newlines, comment_offsets[after_match]) + 1 == last_line:
+                    continue
+            violations.append({
+                "file": str(file_path.relative_to(PROJECT_ROOT)),
+                "line": line_num,
+                "rule": rule_name,
+                "severity": rule["severity"],
+                "message": rule["message"],
+                "match": content[match.start():match.end()],
+                "code": lines[line_num - 1].strip(),
+            })
 
     # TODO/FIXME 计数(全文)
     todo_count = len(TODO_PATTERN.findall(content))
@@ -226,36 +209,97 @@ def scan_file(file_path: Path, added_lines: list[str] | None = None) -> list[dic
     return violations
 
 
+def scan_worktree(base: str, expected: str | None) -> list[dict]:
+    snapshot = capture_worktree(PROJECT_ROOT, base, read_sources=True)
+    snapshot.require_fingerprint(expected)
+    violations = []
+    scanned = 0
+    for change in snapshot.changes:
+        path = PROJECT_ROOT / change.path
+        if change.status == "D" or path.suffix not in SCAN_EXTENSIONS:
+            continue
+        if change.source is None:
+            raise ValueError(f"无法读取代码文件: {change.path}")
+        content = change.source.decode("utf-8").replace("\r\n", "\n")
+        added_lines = None
+        if change.status == "M":
+            previous = worktree_git(PROJECT_ROOT, "show", f"{snapshot.base}:{change.path}")
+            old_lines = previous.decode("utf-8").replace("\r\n", "\n").split("\n")
+            new_lines = content.split("\n")
+            matcher = SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+            added_lines = {
+                line
+                for operation, _, _, start, end in matcher.get_opcodes()
+                if operation in {"insert", "replace"}
+                for line in range(start + 1, end + 1)
+            }
+        violations.extend(scan_file(path, added_lines, content=content))
+        scanned += 1
+
+    capture_worktree(PROJECT_ROOT, base).require_fingerprint(snapshot.fingerprint)
+    print(f"Scanning {scanned} changed files (worktree mode, base {snapshot.base})")
+    return violations
+
+
 def main():
     parser = argparse.ArgumentParser(description="Muse 工程纪律 CI 检查")
-    parser.add_argument("--diff", action="store_true", help="只检查 diff 中的新增行")
-    parser.add_argument("--base", default="main", help="diff 基准分支(默认: main)")
-    parser.add_argument("--head", default="HEAD", help="diff 目标(默认: HEAD)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--diff", action="store_true", help="只检查 diff 中的新增行")
+    mode.add_argument("--worktree", action="store_true", help="检查工作树中的新增及修改行")
+    parser.add_argument("--base", help="diff 基准(提交模式默认 main，工作树模式默认 HEAD)")
+    parser.add_argument("--head", help="提交 diff 目标(默认: HEAD)")
     parser.add_argument("--path", default=None, help="只扫描指定路径")
+    parser.add_argument("--expect-fingerprint", help="核对与作用域路由使用相同的工作树输入")
     args = parser.parse_args()
+    if args.worktree and (args.head is not None or args.path is not None):
+        parser.error("--worktree 不能与 --head 或 --path 一起使用")
+    if args.expect_fingerprint is not None and not args.worktree:
+        parser.error("--expect-fingerprint 需要 --worktree")
 
     print("=" * 60)
     print("Engineering Discipline Check")
     print("=" * 60)
 
     # 收集要扫描的文件
-    if args.diff:
-        files = get_diff_files(args.base, args.head)
+    all_violations = []
+    if args.worktree:
+        try:
+            all_violations = scan_worktree(args.base or "HEAD", args.expect_fingerprint)
+        except (subprocess.SubprocessError, OSError, ValueError) as error:
+            print(f"Worktree scan failed: {error}", file=sys.stderr)
+            return 2
+        files = []
+    elif args.diff:
+        head = args.head or "HEAD"
+        comparison = f"{args.base or 'main'}...{head}"
+        try:
+            names = git_output("diff", "--name-only", "--diff-filter=ACMRT", "-z", comparison).split("\0")
+        except (subprocess.SubprocessError, OSError) as error:
+            print(f"Diff scan failed: {error}", file=sys.stderr)
+            return 2
+        files = [PROJECT_ROOT / name for name in names if Path(name).suffix in SCAN_EXTENSIONS]
         print(f"Scanning {len(files)} changed files (diff mode)")
     else:
-        scan_path = Path(args.path) if args.path else PROJECT_ROOT
+        scan_path = Path(args.path).resolve() if args.path else PROJECT_ROOT
         files = []
         for ext in SCAN_EXTENSIONS:
             files.extend(scan_path.rglob(f"*{ext}"))
+        if scan_path.is_file() and scan_path.suffix in SCAN_EXTENSIONS:
+            files = [scan_path]
         # 过滤 build 目录
         files = [f for f in files if "build" not in f.parts]
         print(f"Scanning {len(files)} files (full mode)")
 
-    all_violations = []
     for file_path in files:
         if args.diff:
-            added = get_diff_lines(file_path, args.base)
-            violations = scan_file(file_path, added)
+            relative = file_path.relative_to(PROJECT_ROOT).as_posix()
+            try:
+                diff = git_output("diff", "--no-ext-diff", "--unified=0", comparison, "--", relative)
+                content = git_output("show", f"{head}:{relative}")
+            except (subprocess.SubprocessError, OSError) as error:
+                print(f"Diff scan failed: {error}", file=sys.stderr)
+                return 2
+            violations = scan_file(file_path, diff_line_numbers(diff), content=content)
         else:
             violations = scan_file(file_path)
         all_violations.extend(violations)
@@ -270,7 +314,7 @@ def main():
             icon = "✗" if v["severity"] == "error" else "⚠"
             print(f"  {icon} [{v['severity'].upper()}] {v['file']}:{v['line']}")
             print(f"    Rule: {v['rule']} — {v['message']}")
-            if v["code"]:
+            if v["code"] and not args.worktree:
                 print(f"    Code: {v['code']}")
             print()
     else:

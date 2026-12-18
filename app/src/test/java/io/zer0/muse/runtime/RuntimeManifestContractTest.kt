@@ -49,6 +49,25 @@ class RuntimeManifestContractTest {
     }
 
     @Test
+    fun `official direct artifacts must match the declared revision and architecture`() {
+        val versioned = document().withRevision("r2")
+        val base = "https://museai.ltd/api/runtime"
+        val matching = versioned.withArchive { copy(urls = listOf("$base/rootfs-arm64-v8a-r2.tar.gz")) }
+        assertEquals(ManifestValidation.Valid, matching.validateFor("arm64-v8a", resolveHosts = false))
+
+        val mismatched = listOf(
+            "$base/rootfs-arm64-v8a-r1.tar.gz",
+            "$base/rootfs-x86_64-r2.tar.gz",
+            "$base/rootfs-arm64-v8a-r2.tar.gz?other=1",
+            "https://museai.ltd.example.invalid/api/runtime/rootfs-arm64-v8a-r2.tar.gz",
+        )
+        mismatched.forEach { url ->
+            val candidate = versioned.withArchive { copy(urls = listOf(url)) }
+            assertTrue(candidate.validateFor("arm64-v8a", resolveHosts = false) is ManifestValidation.Invalid)
+        }
+    }
+
+    @Test
     fun `version list supports explicit metadata and per version validation`() {
         val version = document().versions.single().copy(
             label = "Node 24.22.1",
@@ -59,6 +78,21 @@ class RuntimeManifestContractTest {
         assertEquals(2, listed.versionsOrLegacy().size)
         assertTrue(listed.validateFor("arm64-v8a") is ManifestValidation.Valid)
         assertFalse(listed.validateFor("x86_64") is ManifestValidation.Valid)
+    }
+
+    @Test
+    fun offlineSelectionBindsRevisionAndDigestAfterHostRecreation() {
+        val bundled = document()
+        assertTrue(bundled.validateFor("arm64-v8a", resolveHosts = false) is ManifestValidation.Valid)
+        val manifest = requireNotNull(bundled.matchingArchive("r1", SHA))
+        assertEquals(10L, manifest.archive.sizeBytes)
+        assertTrue(bundled.matchingArchive("r2", SHA) == null)
+        assertTrue(bundled.withArchive { copy(sha256 = "1".repeat(64)) }.matchingArchive("r1", SHA) == null)
+        assertTrue(bundled.validateFor("x86_64", resolveHosts = false) is ManifestValidation.Invalid)
+        val malformed = bundled.withArchive { copy(sha256 = "bad") }
+        assertTrue(malformed.validateFor("arm64-v8a", resolveHosts = false) is ManifestValidation.Invalid)
+        val unsafe = bundled.withArchive { copy(urls = listOf("http://localhost/bad")) }
+        assertTrue(unsafe.validateFor("arm64-v8a", resolveHosts = false) is ManifestValidation.Invalid)
     }
 
     private fun document(): RuntimeManifestDocument = RuntimeManifestDocument(

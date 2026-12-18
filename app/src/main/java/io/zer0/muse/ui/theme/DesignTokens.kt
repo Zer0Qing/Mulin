@@ -37,8 +37,8 @@ internal object CardDataColors {
  *
  * 设计说明:
  *  - 触觉交互:按压时 200ms easeOutCubic 颜色渐变
- *  - Material 3 Expressive: 弹性动效 expressive motion scheme
- *  - Apple HIG: 触觉反馈分级 (light / medium / heavy)
+ *  - 弹性曲线用于元素移动与界面转场。
+ *  - 触觉反馈按动作的确认强度分档。
  */
 object MuseAnimation {
 
@@ -157,7 +157,7 @@ object MuseAnimation {
     val EaseOutBack: Easing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1.0f)
 
     /**
-     * Material 3 标准缓动: 通用过渡曲线,用于页面切换 / 元素移动。
+     * 通用过渡曲线用于页面切换和元素移动。
      * 等同于 [FastOutSlowInEasing],此处命名统一令牌接口。
      */
     val Standard: Easing = FastOutSlowInEasing
@@ -168,8 +168,7 @@ object MuseAnimation {
     val EaseInCubic: Easing = CubicBezierEasing(0.32f, 0.0f, 0.67f, 0.0f)
 
     /**
-     * v2.x: Material 3 Expressive 强调曲线 — 大位移/强调过渡场景
-     * (motion-scheme 的 emphasized 规格,供面板/大容器转场引用)。
+     * 强调曲线用于面板和大容器的长距离转场。
      */
     val Emphasized: Easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
 

@@ -13,7 +13,9 @@ interface MpRingtoneDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(ringtone: MpRingtoneEntity)
 
-    @Query("SELECT * FROM mp_ringtone WHERE (characterId = :characterId OR characterId = '') AND kind = :kind ORDER BY createdAt DESC")
+    @Query(
+        "SELECT * FROM mp_ringtone WHERE (characterId = :characterId OR characterId = '') AND kind = :kind ORDER BY (characterId = :characterId) DESC, createdAt DESC, id DESC",
+    )
     fun observeFor(characterId: String, kind: String): Flow<List<MpRingtoneEntity>>
 
     @Query("SELECT * FROM mp_ringtone ORDER BY createdAt DESC")

@@ -12,8 +12,22 @@ interface FactRevisionDao {
     suspend fun insert(entity: FactRevisionEntity): Long
 
     /** 按事实 id 查询修订历史(新→旧)。 */
-    @Query("SELECT * FROM fact_revisions WHERE fact_id = :factId ORDER BY changed_at DESC, id DESC LIMIT :limit")
+    @Query("SELECT * FROM fact_revisions WHERE fact_id = :factId ORDER BY id DESC LIMIT :limit")
     suspend fun getByFactId(factId: Long, limit: Int = 20): List<FactRevisionEntity>
+
+    @Query(
+        """
+        SELECT r.* FROM fact_revisions r
+        JOIN facts f ON r.fact_id = f.id
+        WHERE f.scope = :scope AND f.space_id = :spaceId
+          AND r.reason IN ('correction', 'revert', 'pinned', 'unpinned')
+        ORDER BY r.changed_at DESC, r.id DESC LIMIT :limit
+        """,
+    )
+    suspend fun recentScopedRevisions(scope: String, spaceId: String, limit: Int): List<FactRevisionEntity>
+
+    @Query("SELECT * FROM fact_revisions WHERE fact_id = :factId AND id = :revisionId")
+    suspend fun getRevision(factId: Long, revisionId: Long): FactRevisionEntity?
 
     /** 清理指定事实的全部修订(事实删除时)。 */
     @Query("DELETE FROM fact_revisions WHERE fact_id = :factId")

@@ -10,9 +10,13 @@ import io.zer0.memory.compile.MemoryCompiler
 import io.zer0.memory.deep.DeepMemoryProcessor
 import io.zer0.memory.summary.DailyStateDao
 import io.zer0.memory.summary.DailyStateEntity
+import io.zer0.memory.summary.RollingSummarySource
+import io.zer0.memory.summary.RollingSummarySourceCheck
 import io.zer0.memory.summary.SessionSummaryManager
+import io.zer0.memory.summary.rollingSourceFingerprint
 import io.zer0.memory.time.TimeContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,7 +67,7 @@ internal fun shouldCompileToday(turnCount: Int): Boolean = turnCount > 0 && turn
  *  - 用 Kotlin 协程替代 setInterval,Job 跟踪替代 activeJobs Set
  *
  * 线程安全:
- *  - [summaryInProgress] / [activeJobs] 用 [Mutex] 保护
+ *  - [summaryInProgress] 按会话登记摘要任务，[activeJobs] 用 [Mutex] 保护
  *  - [health] 用 synchronized 保护(纯内存读写,极短临界区)
  *  - daily pipeline 用 [dailyRunning] (AtomicBoolean.compareAndSet) 防重入
  */
@@ -122,6 +126,9 @@ class MemoryTicker(
      * 与旧的 `ProcessWriteGate.restoring` 检查等价。
      */
     private val writeGate: io.zer0.memory.runtime.MemoryWriteGate? = null,
+    /** 记忆暂停闸：暂停区间内产生的消息不进入摘要/回填（未注入 = 旧行为全部放行）。 */
+    private val recordingGate: io.zer0.memory.runtime.MemoryRecordingGate? = null,
+    private val authorizeSession: suspend (SessionSummaryManager.SummaryData) -> (() -> Boolean)? = { { true } },
 ) {
 
     /**
@@ -142,6 +149,15 @@ class MemoryTicker(
     /** v2.6.2: 解析 target 对应的 FactStore，未注入 resolver 时回退默认 [factStore]。 */
     private fun factStoreForTarget(target: io.zer0.memory.compile.MemoryCompileTarget): io.zer0.memory.fact.FactStore? =
         resolveFactStore?.invoke(target) ?: factStore
+
+    /**
+     * 会话级记忆写入许可（次日整理/回填用）。
+     *
+     * 未注入 [authorizeSession] 时默认放行；宿主可据此排掉 ignoreMemory 会话，
+     * 使它们既不进摘要也不进 today/daily/week/facts 编译。
+     */
+    private suspend fun summaryAllowed(summary: io.zer0.memory.summary.SessionSummaryManager.SummaryData): Boolean =
+        authorizeSession(summary) != null
 
     /** 当前生效的 [MemoryConfig](每次访问都重新读取闭包,保证拿到用户最新设置)。 */
     val config: MemoryConfig get() = runtimeContext.getConfig()
@@ -208,9 +224,7 @@ class MemoryTicker(
      */
     private val sessionNotificationTargets = ConcurrentHashMap<String, MemoryCompileTarget>()
 
-    /** 正在跑 rollingSummary 的 session id(防止重入)。 */
-    private val summaryInProgress = mutableSetOf<String>()
-    private val summaryInProgressLock = Mutex()
+    private val summaryInProgress = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
 
     /**
      * v1.0.51: compileToday 互斥锁 — serialize 对 TODAY section 的写入。
@@ -557,7 +571,7 @@ class MemoryTicker(
     // ──────────────────────────────────────────────
 
     /**
-     * @return true 表示 rollingSummary 成功且有变化(session 摘要已更新,适合立即跑事实提取)
+     * @return 摘要刚提交或已核验的同份摘要仍有待处理事实。
      */
     private suspend fun doRollingSummary(
         sessionId: String,
@@ -568,36 +582,79 @@ class MemoryTicker(
         trigger: String,
         assistantId: String = "",
         spaceId: String? = null,
+        isAuthorized: () -> Boolean = { true },
+        source: RollingSummarySource? = null,
     ): Boolean {
         // 入口闸:恢复窗口内不发起模型调用 —— 结果落不进库,白跑一次只烧 token。
         if (writesBlocked()) {
             Logger.d(TAG, "rollingSummary: 备份恢复进行中,跳过 (${sessionId.take(8)}…)")
             return false
         }
-        // 重入保护: 同一 session 不并发跑两次 rolling
-        summaryInProgressLock.withLock {
-            if (sessionId in summaryInProgress) return false
-            summaryInProgress.add(sessionId)
-        }
-        try {
-            markStepStart("rollingSummary", trigger)
-            // v1.0.50: 全局并发限制 — 即使快速切多个会话,同时只有 3 个 rollingSummary 在跑
-            val result = rollingSummaryConcurrency.withPermit {
-                summaryManager.rollingSummary(
-                    sessionId,
-                    messages,
-                    model,
-                    locale,
-                    timeZone,
-                    SessionSummaryManager.SummaryOwnership(
+        if (!isAuthorized()) return false
+        return try {
+            val fullFingerprint = source?.let { rollingSourceFingerprint(messages) }
+            val finished = CompletableDeferred<Unit>()
+            var waited = false
+            while (true) {
+                val running = summaryInProgress.putIfAbsent(sessionId, finished) ?: break
+                // 等待者必须证明自己持有当前全量来源；分页窗口与手动任务沿用重入保护。
+                if (source == null || fullFingerprint == null ||
+                    !source.matches(sessionId, assistantId, spaceId.orEmpty(), fullFingerprint)
+                ) return false
+                running.await()
+                if (writesBlocked() || !isAuthorized() || !source.authorization.isCurrent()) return false
+                waited = true
+            }
+            val result = try {
+                markStepStart("rollingSummary", trigger)
+                rollingSummaryConcurrency.withPermit {
+                    val target = MemoryCompileTarget(
                         assistantId = assistantId,
-                        spaceId = spaceId?.ifBlank { null }
-                            ?: runtimeContext.getCurrentSpaceId().ifBlank { "default" },
-                    ),
-                )
+                        scope = assistantId.takeIf { it.isNotBlank() && it != "default" } ?: "main",
+                        spaceId = spaceId ?: runtimeContext.getCurrentSpaceId(),
+                    )
+                    val store = resolveFactStore?.invoke(target) ?: factStore
+                    val version = store?.scopedMutationVersion(target.normalizedScope, target.normalizedSpaceId)
+                    val cutoff = store?.latestScopedDeletion(target.normalizedScope, target.normalizedSpaceId)?.let(Instant::parse)
+                    val eligibleBase = if (cutoff == null) messages else messages.filter { it.createdAt > cutoff.toEpochMilli() }
+                    val eligible = io.zer0.memory.runtime.filterRecordableItems(
+                        items = eligibleBase,
+                        assistantId = assistantId.ifBlank { "default" },
+                        spaceId = target.normalizedSpaceId,
+                        gate = recordingGate,
+                    ) { it.createdAt }
+                    if (eligible.size < eligibleBase.size) {
+                        Logger.d(TAG, "rollingSummary: 暂停区间内消息已过滤 (${sessionId.take(8)}…, ${eligibleBase.size - eligible.size} 条)")
+                    }
+                    val canWrite = {
+                        isAuthorized() && store?.scopedMutationVersion(target.normalizedScope, target.normalizedSpaceId) == version
+                    }
+                    summaryManager.rollingSummary(
+                        sessionId,
+                        eligible,
+                        model,
+                        locale,
+                        timeZone,
+                        SessionSummaryManager.SummaryOwnership(
+                            assistantId = assistantId,
+                            spaceId = spaceId?.ifBlank { null }
+                                ?: runtimeContext.getCurrentSpaceId().ifBlank { "default" },
+                        ),
+                        isAuthorized = canWrite,
+                        resetBefore = cutoff,
+                        sourceCheck = if (source != null && fullFingerprint != null) {
+                            RollingSummarySourceCheck(source, fullFingerprint, version, canWrite, waited)
+                        } else {
+                            null // 未带来源核验器的入口继续按传入窗口生成。
+                        },
+                    )
+                }
+            } finally {
+                summaryInProgress.remove(sessionId, finished)
+                finished.complete(Unit)
             }
             // v1.0.50: 根据 changed 区分日志,避免"LLM 返回空 → changed=false → 误打 updated"掩盖故障
-            return if (result.changed) {
+            if (result.changed) {
                 Logger.d(TAG, "rolling summary updated: ${sessionId.take(8)}… (trigger=$trigger, ${result.summary.length} chars)")
                 markSuccess("rollingSummary")
                 markStepRecovered("滚动摘要")
@@ -606,16 +663,14 @@ class MemoryTicker(
                 // changed=false 可能是: 空对话 / LLM 返回空 / 增量无新内容
                 Logger.d(TAG, "rolling summary unchanged: ${sessionId.take(8)}… (trigger=$trigger, summary=${result.summary.length} chars)")
                 // 不标记失败 — 空对话/无增量是正常情况;真正的 LLM 失败会走 catch 分支
-                false
+                result.reusedDirty
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             markFailure("rollingSummary", e)
             logStepError("滚动摘要 ($sessionId)", e)
-            return false
-        } finally {
-            summaryInProgressLock.withLock { summaryInProgress.remove(sessionId) }
+            false
         }
     }
 
@@ -663,34 +718,42 @@ class MemoryTicker(
         locale: String,
         timeZone: String,
         targetOverride: MemoryCompileTarget? = null,
-    ) {
+    ): Boolean {
         if (writesBlocked()) {
             Logger.d(TAG, "compileToday: 备份恢复进行中,跳过")
-            return
+            return false
         }
-        if (!stepBackoff.shouldRun("compileToday")) return
+        if (!stepBackoff.shouldRun("compileToday")) return false
         try {
             markStepStart("compileToday", "turn")
             val target = targetOverride ?: currentCompileTarget()
             // v1.0.51: serialize compileToday 调用,避免 notifyTurn/notifySessionEnd 并发写 TODAY section 竞态
             compileTodayLock.withLock {
                 // A-19: 只编译主助手摘要,子助手会话摘要不得串台进入"今天"段
-                compiler.compileToday(summaryManager, model, locale, timeZone, target = target)
+                check(
+                    compiler.compileToday(
+                        summaryManager, model, locale, timeZone,
+                        target = target,
+                        authorizeSummary = ::summaryAllowed,
+                    ) != MemoryCompiler.Result.FAILED,
+                )
             }
             // 编译期间闸变严 = 本次写入被写入边界拦下，不能当成功上报。
             if (writesBlocked()) {
                 Logger.d(TAG, "compileToday: 恢复窗口内未落库,不计成功")
-                return
+                return false
             }
             // assemble 在 muse 是 lazy 的:readCompiledMemoryMarkdown 由 ChatService 实时调用
             // 这里不显式触发文件写,只通知 health
             markSuccess("compileToday")
             markStepRecovered("compileToday")
+            return true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             markFailure("compileToday", e)
             logStepError("compileToday", e)
+            return false
         }
     }
 
@@ -749,6 +812,7 @@ class MemoryTicker(
                                 locale,
                                 timeZone,
                                 target = target,
+                                authorizeSummary = ::summaryAllowed,
                             )
                             completed = markStepDone("compileDaily", context, completed, fence) ?: return
                             markSuccess("compileDaily")
@@ -773,7 +837,7 @@ class MemoryTicker(
                     try {
                         markStepStart("compileToday", "daily")
                         // A-19: 只编译主助手摘要
-                        compiler.compileToday(summaryManager, model, locale, timeZone, target = target)
+                        compiler.compileToday(summaryManager, model, locale, timeZone, target = target, authorizeSummary = ::summaryAllowed)
                         completed = markStepDone("compileToday", context, completed, fence) ?: return
                         markSuccess("compileToday")
                         markStepRecovered("compileToday(daily)")
@@ -827,7 +891,11 @@ class MemoryTicker(
                     try {
                         markStepStart("compileFacts", "daily")
                         // A-19: 只编译主助手摘要
-                        compiler.compileFacts(summaryManager, model, locale, runtimeContext.getConfig(), target = target)
+                        compiler.compileFacts(
+                            summaryManager, model, locale, runtimeContext.getConfig(),
+                            target = target,
+                            authorizeSummary = ::summaryAllowed,
+                        )
                         // v12 (T2-1): 编译产物与 facts 表对账 — 用户在记忆页编辑/合并事实后,
                         // 产物同步为 facts 表现值,下次注入不再携带旧表述。失败不影响主流程。
                         // v2.6.2（记忆审计）: 对账读取与写入都用同一 target —— 旧实现读默认 factStore、
@@ -861,7 +929,9 @@ class MemoryTicker(
             if (canRunStep("deepMemory", completed)) {
                 try {
                     markStepStart("deepMemory", "daily")
-                    val result = deepProcessor.processDirtySessions(summaryManager, model, locale, runtimeContext.getConfig())
+                    val result = deepProcessor.processDirtySessions(
+                summaryManager, model, locale, runtimeContext.getConfig(), authorizeSession,
+            )
                     val stepCompleted = markStepDone("deepMemory", context, completed, fence) ?: return
                     if (result.processed > 0) {
                         Logger.i(TAG, "deep-memory: ${result.processed} session, ${result.factsAdded} 条新事实")
@@ -976,9 +1046,11 @@ class MemoryTicker(
         timeZone: String = TimeContext.DEFAULT_TIMEZONE,
         assistantId: String = "",
         spaceId: String? = null,
+        isAuthorized: () -> Boolean = { true },
+        rollingSource: RollingSummarySource? = null,
     ) {
         if (stopped) return
-        if (!isMemoryEnabled()) return
+        if (!isMemoryEnabled() || !isAuthorized()) return
         captureNotificationTarget(sessionId, assistantId, spaceId)
         // v1.78: 原子 read-modify-write,防止并发切会话时丢计数
         // L1: ConcurrentHashMap.merge 对 absent key 会写入 defaultValue(1),且累加永不返回 null,
@@ -1002,10 +1074,12 @@ class MemoryTicker(
                     "threshold",
                     assistantId = target.assistantId.orEmpty(),
                     spaceId = target.normalizedSpaceId,
+                    isAuthorized = isAuthorized,
+                    source = rollingSource,
                 )
                 // 编译/装配比摘要更重，按自己的间隔走：只有同时命中时才跑，
                 // 保证用到的摘要一定是本轮刚更新过的。
-                if (shouldCompileToday(count)) {
+                if (shouldCompileToday(count) && isAuthorized()) {
                     doCompileTodayAndAssemble(model, locale, timeZone, target)
                 }
             }
@@ -1028,22 +1102,22 @@ class MemoryTicker(
         timeZone: String = TimeContext.DEFAULT_TIMEZONE,
         assistantId: String = "",
         spaceId: String? = null,
+        isAuthorized: () -> Boolean = { true },
     ): Job {
         if (stopped) return scope.launch { /* no-op */ }
         val capturedTarget = sessionNotificationTargets.remove(sessionId)
         val count = turnCounts.remove(sessionId) ?: 0
-        if (!isMemoryEnabled()) return scope.launch { /* no-op */ }
+        if (!isMemoryEnabled() || !isAuthorized()) return scope.launch { /* no-op */ }
         // 计数为 0 原本直接 return —— 但 `turnCounts` 只是内存表，
         // 进程重启后归零，于是「重启 → 进会话 → 退出」这条路径会静默跳过收尾摘要，
         // 摘要停在旧版本，下一次靠阈值触发时把整段对话重新摘要一遍
         // （用户观感就是「记忆被反复重新处理」）。
         //
         // 这里不再只信内存计数，而是同时看消息条数：有实际对话就允许跑收尾。
-        // 收尾本身是幂等的（rollingSummary 按 messageCount 增量、compileToday 有指纹），
-        // 重复调用不会产生新内容，代价只是可能的空转，比「该收尾却没跑」划算。
         val hasConversation = count > 0 || messages.any { it.role == io.zer0.ai.core.MessageRole.USER }
         if (!hasConversation) return scope.launch { /* no-op */ }
         return launchTracked {
+            if (!isAuthorized()) return@launchTracked
             runSessionEndPipeline(
                 sessionId = sessionId,
                 messages = messages,
@@ -1053,6 +1127,8 @@ class MemoryTicker(
                 capturedTarget = capturedTarget,
                 assistantId = assistantId,
                 spaceId = spaceId,
+                isAuthorized = isAuthorized,
+                rollingSource = null,
             )
         }
     }
@@ -1071,14 +1147,17 @@ class MemoryTicker(
         timeZone: String = TimeContext.DEFAULT_TIMEZONE,
         assistantId: String = "",
         spaceId: String? = null,
+        isAuthorized: () -> Boolean = { true },
+        rollingSource: RollingSummarySource? = null,
     ): Job {
         if (stopped) return scope.launch { /* no-op */ }
         val capturedTarget = sessionNotificationTargets.remove(sessionId)
         // 与 notifySessionEnd 同理：内存计数在进程重启后归零，不能作为「要不要收尾」的唯一依据。
         // 这里从持久层取完整历史，`messages.size < 2` 已经足够判定「没有可摘要的对话」。
         turnCounts.remove(sessionId)
-        if (!isMemoryEnabled()) return scope.launch { /* no-op */ }
+        if (!isMemoryEnabled() || !isAuthorized()) return scope.launch { /* no-op */ }
         return launchTracked {
+            if (!isAuthorized()) return@launchTracked
             val messages = messagesProvider()
             if (messages.size < 2) return@launchTracked
             runSessionEndPipeline(
@@ -1090,6 +1169,8 @@ class MemoryTicker(
                 capturedTarget = capturedTarget,
                 assistantId = assistantId,
                 spaceId = spaceId,
+                isAuthorized = isAuthorized,
+                rollingSource = rollingSource,
             )
         }
     }
@@ -1103,12 +1184,14 @@ class MemoryTicker(
         capturedTarget: MemoryCompileTarget?,
         assistantId: String,
         spaceId: String?,
+        isAuthorized: () -> Boolean,
+        rollingSource: RollingSummarySource?,
     ) {
         try {
             // v1.0.51: rollingSummary 成功且有变化后,立即跑事实提取(不等 daily pipeline)
             // 用户退出对话后,刚说的事实(如"下周三有考试")能立刻进 FactStore,下次对话即可用
             val target = resolveSessionNotificationTarget(capturedTarget, assistantId, spaceId)
-            val changed = doRollingSummary(
+            val needsDeepProcessing = doRollingSummary(
                 sessionId,
                 messages,
                 model,
@@ -1117,11 +1200,19 @@ class MemoryTicker(
                 "session_end",
                 assistantId = target.assistantId.orEmpty(),
                 spaceId = target.normalizedSpaceId,
+                isAuthorized = isAuthorized,
+                source = rollingSource,
             )
+            if (!isAuthorized()) return
             doCompileTodayAndAssemble(model, locale, timeZone, target)
-            if (changed) {
-                // rollingSummary 有变化 → session 变成 dirty → 立即提取事实
-                // processSession 内部会检查 dirty 状态,复用 Semaphore(3) 排队
+            if (needsDeepProcessing) {
+                if (rollingSource != null) {
+                    val current = summaryManager.getSummary(sessionId) ?: return
+                    if (!rollingSource.authorization.isCurrent() || current.assistantId != target.assistantId ||
+                        current.spaceId != target.normalizedSpaceId
+                    ) return
+                }
+                // 已覆盖的摘要仍可有待处理事实，收尾时继续交给提炼链路。
                 resultOf {
                     deepProcessor.processSession(
                         sessionId,
@@ -1129,6 +1220,7 @@ class MemoryTicker(
                         model,
                         locale,
                         runtimeContext.getConfig(),
+                        isAuthorized = isAuthorized,
                     )
                 }.onError { msg, t ->
                     Logger.w(TAG, "notifySessionEnd: processSession 失败: $msg", t)
@@ -1242,7 +1334,8 @@ class MemoryTicker(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                // timer job join 失败不阻塞后续清理
+                // timer job join 失败不阻塞后续清理；只记异常类型，不输出任务内部信息
+                Logger.w(TAG, "stop(): 等待计时任务结束失败 (${e.javaClass.simpleName})")
             }
         }
         stopTrackedJobs()
@@ -1279,7 +1372,8 @@ class MemoryTicker(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            // joinAll 中单个 Job 异常不阻塞整体退出
+            // joinAll 中单个 Job 异常不阻塞整体退出；只记异常类型，不输出任务内部信息
+            Logger.w(TAG, "stopTrackedJobs(): 等待后台任务收尾失败 (${e.javaClass.simpleName})")
         }
     }
 
@@ -1353,10 +1447,11 @@ class MemoryTicker(
         locale: String = "zh-CN",
         timeZone: String = TimeContext.DEFAULT_TIMEZONE,
         assistantId: String = "",
+        spaceId: String = "default",
+        isAuthorized: () -> Boolean = { true },
     ): Boolean {
-        if (stopped) return false
-        if (!isMemoryEnabled()) return false
-        return doRollingSummary(sessionId, messages, model, locale, timeZone, "backfill", assistantId)
+        if (stopped || !isMemoryEnabled() || !isAuthorized()) return false
+        return doRollingSummary(sessionId, messages, model, locale, timeZone, "backfill", assistantId, spaceId, isAuthorized)
     }
 
     /** v1.0.51: 报告 backfill 进度(供 UI 实时展示)。 */
@@ -1379,26 +1474,41 @@ class MemoryTicker(
      *
      * 失败步骤记录到 health,不中断整体流程。
      */
-    suspend fun forceCompileNow(model: Model? = null, locale: String = "zh-CN", timeZone: String = TimeContext.DEFAULT_TIMEZONE) {
-        if (stopped) return
-        if (!isMemoryEnabled()) return
+    suspend fun forceCompileNow(
+        model: Model? = null,
+        locale: String = "zh-CN",
+        timeZone: String = TimeContext.DEFAULT_TIMEZONE,
+        targetOverride: MemoryCompileTarget? = null,
+    ): Boolean {
+        val fence = dailyFence()
+        var success = true
+        if (stopped) return false
+        if (!isMemoryEnabled()) return false
         if (io.zer0.common.ProcessWriteGate.restoring) {
             Logger.d(TAG, "forceCompileNow: 备份恢复进行中，跳过本次记忆编译")
-            return
+            return false
         }
         // 1. 强制重跑 compileFacts(从 30 天摘要提取 fact,忽略指纹缓存外的 checkpoint)
         // 审查修复 (B-6): 纳入 compileFactsLock,与 doDaily step4 的 compileFacts 互斥,
         // 避免两链并发写 FACTS 段 last-writer-wins 丢产物。
         // v1.78 (H2): 包装 suspend 调用必须用 resultOf,避免吞 CancellationException
-        val target = currentCompileTarget()
+        val target = targetOverride ?: currentCompileTarget()
+        if (writesBlocked(fence)) return false
         compileFactsLock.withLock {
             markStepStart("compileFacts", "force")
             resultOf {
-                compiler.compileFacts(summaryManager, model, locale, runtimeContext.getConfig(), target = target)
+                check(
+                    compiler.compileFacts(
+                        summaryManager, model, locale, runtimeContext.getConfig(),
+                        target = target,
+                        authorizeSummary = ::summaryAllowed,
+                    ) != MemoryCompiler.Result.FAILED,
+                )
             }.onSuccess {
                 markSuccess("compileFacts")
                 markStepRecovered("compileFacts(force)")
             }.onError { msg, t ->
+                success = false
                 if (t != null) {
                     markFailure("compileFacts", t)
                     logStepError("compileFacts(force)", t)
@@ -1408,16 +1518,25 @@ class MemoryTicker(
             }
         }
         // 2. 强制重跑 deepMemory(处理 dirty sessions,提取深层事实)
-        if (io.zer0.common.ProcessWriteGate.restoring) return
+        if (writesBlocked(fence) || !isMemoryEnabled()) return false
         markStepStart("deepMemory", "force")
         resultOf {
-            val result = deepProcessor.processDirtySessions(summaryManager, model, locale, runtimeContext.getConfig())
+            val result = deepProcessor.processDirtySessions(
+                summaryManager, model, locale, runtimeContext.getConfig(),
+                authorizeSession = { summary ->
+                    if (summary.assistantId.ifBlank { "default" } == target.assistantId &&
+                        summary.spaceId.ifBlank { "default" } == target.normalizedSpaceId
+                    ) authorizeSession(summary) else null
+                },
+            )
+            check(result.failures == 0)
             if (result.processed > 0) {
                 Logger.i(TAG, "forceCompileNow: deep-memory ${result.processed} session, ${result.factsAdded} 新事实")
             }
             markSuccess("deepMemory")
             markStepRecovered("deepMemory(force)")
         }.onError { msg, t ->
+            success = false
             if (t != null) {
                 markFailure("deepMemory", t)
                 logStepError("deepMemory(force)", t)
@@ -1426,8 +1545,8 @@ class MemoryTicker(
             }
         }
         // 3. 刷新 today 编译记忆(让 system prompt 下次注入用最新内容)
-        if (io.zer0.common.ProcessWriteGate.restoring) return
-        doCompileTodayAndAssemble(model, locale, timeZone)
+        if (writesBlocked(fence) || !isMemoryEnabled()) return false
+        return doCompileTodayAndAssemble(model, locale, timeZone, target) && success && !writesBlocked(fence)
     }
 
     /**

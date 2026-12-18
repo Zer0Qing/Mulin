@@ -1,7 +1,9 @@
 # 插件作者指南
 
-> 面向"想给 Muse 加能力"的人。所有内容与当前代码一致；**尚不可用的能力单独列在最后一节**，
+> 面向"想给 Mulin 加能力"的人。所有内容与当前代码一致；**尚不可用的能力单独列在最后一节**，
 > 不要照文档写完才发现没接上。
+
+另有 [ToolPkg 本地导入与宿主接口](toolpkg.md)，适用于 `.toolpkg` 归档。该页说明 API 版本、重新导入与签名、授权边界、模型使用量记录和窗口示例。本文其余章节使用 Mulin 原生插件 SDK。
 
 ## 1. 两种扩展形态，先选对
 
@@ -139,6 +141,8 @@ KV 存储那一条是 `storage`（不带 `.read`），两者不是一回事。
 需要自定义排版/图表时用 `manifest.uiPanel`（HTML，WebView 渲染）作为逃生口。
 
 ## 8. 签名与市场
+
+[提交插件审核](https://github.com/Zer0Qing/Mulin/issues/new?template=plugin-submission.yml)时，请提供源码、许可证、插件包和一个使用示例。
 
 - 签名 payload 是 `manifest.json` 的**规范化 JSON**（紧凑、无空格、字段按声明顺序、含默认值）；
 - 默认值不参与序列化的字段（`hooks` `toolCards` `uiView` 等）**必须**在 `sign.py` 的

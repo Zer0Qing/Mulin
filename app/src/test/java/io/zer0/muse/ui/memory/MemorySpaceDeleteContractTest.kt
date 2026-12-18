@@ -32,7 +32,18 @@ class MemorySpaceDeleteContractTest {
 
     private fun viewModelSource() = source("src/main/java/io/zer0/muse/ui/memory/MemorySpaceViewModel.kt")
 
-    private fun strings(qualifier: String) = source("src/main/res/$qualifier/strings_audit_memory_groups.xml")
+    private fun strings(qualifier: String): String {
+        val dir = listOf(
+            File("src/main/res/$qualifier"),
+            File("app/src/main/res/$qualifier"),
+            File("../app/src/main/res/$qualifier"),
+        ).firstOrNull { it.isDirectory }
+            ?: error("找不到 src/main/res/$qualifier，工作目录=${File(".").absolutePath}")
+        return dir.listFiles { f -> f.isFile && f.name.startsWith("strings") && f.name.endsWith(".xml") }
+            ?.sortedBy(File::getName)
+            ?.joinToString("\n") { it.readText() }
+            .orEmpty()
+    }
 
     @Test
     fun `删除确认必须传入后果说明`() {
@@ -77,6 +88,9 @@ class MemorySpaceDeleteContractTest {
             assertTrue("$dir 缺 audit_memory_space_deleted", xml.contains("<string name=\"audit_memory_space_deleted\">"))
         }
 
+        assertTrue(zh.contains("两个空间中所有助手的整理回滚点"))
+        assertTrue(en.contains("rollback points in both spaces"))
+        assertTrue(es.contains("en ambos espacios"))
         assertTrue("中文后果说明要讲清合并到默认空间", zh.contains("合并到默认空间"))
         assertTrue("中文后果说明要提到整理回滚点会清除", zh.contains("整理回滚点"))
         assertTrue("中文后果说明要说明事实和摘要保留", zh.contains("保留"))

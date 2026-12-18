@@ -89,11 +89,14 @@ class PluginMarketVersionsUiTest {
         )
         val locales = listOf("values", "values-en", "values-es", "values-ja", "values-ko", "values-pt-rBR", "values-ru")
         locales.forEach { locale ->
-            val file = listOf(
-                File("app/src/main/res/$locale/strings_ui_main.xml"),
-                File("src/main/res/$locale/strings_ui_main.xml"),
-            ).firstOrNull { it.exists() } ?: error("找不到 $locale 的 strings_ui_main.xml")
-            val text = file.readText()
+            val dir = listOf(
+                File("app/src/main/res/$locale"),
+                File("src/main/res/$locale"),
+            ).firstOrNull { it.isDirectory } ?: error("找不到 $locale 的资源目录")
+            val text = dir.listFiles { f -> f.isFile && f.name.startsWith("strings") && f.name.endsWith(".xml") }
+                ?.sortedBy(File::getName)
+                ?.joinToString("\n") { it.readText() }
+                .orEmpty()
             keys.forEach { key ->
                 val value = Regex(
                     """<string name="$key">(.*?)</string>""",

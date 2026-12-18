@@ -47,12 +47,14 @@ class SharedScreenImageActivity : ComponentActivity() {
         val progress = ProgressBar(this).apply {
             contentDescription = getString(R.string.assist_shared_image_loading)
         }
-        setContentView(FrameLayout(this).apply {
-            addView(
-                progress,
-                FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
-            )
-        })
+        setContentView(
+            FrameLayout(this).apply {
+                addView(
+                    progress,
+                    FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER),
+                )
+            },
+        )
     }
 
     override fun onResume() {

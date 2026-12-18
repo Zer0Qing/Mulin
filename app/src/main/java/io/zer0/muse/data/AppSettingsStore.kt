@@ -5,7 +5,9 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import io.zer0.common.Logger
+import io.zer0.muse.util.AppLocales
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -14,6 +16,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * P2-2 拆分：应用级设置子仓库。
@@ -32,30 +36,43 @@ class AppSettingsStore(private val context: Context) {
     /** v1.131: 语言快速同步缓存，供主线程 attachBaseContext 同步读取。 */
     private val languageSyncCache = context.getSharedPreferences("muse_language_cache", Context.MODE_PRIVATE)
     private val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + GlobalCoroutineExceptionHandler)
+    private val languageWriteMutex = Mutex()
 
-    val languageFlow: Flow<String> = store.data.mapDistinct { prefs -> prefs[KEY_LANGUAGE] ?: "system" }
+    val languageFlow: Flow<String> = store.data.mapDistinct { prefs ->
+        AppLocales.normalizeSelection(prefs[KEY_LANGUAGE].orEmpty())
+    }
 
     init {
-        // 历史用户升级到 v1.131+ 时 SP 为空，需从 DataStore 拷贝一次；异步执行不阻塞启动。
         cacheScope.launch {
             try {
-                val dsLang = store.data.mapDistinct { prefs -> prefs[KEY_LANGUAGE] ?: "system" }.first()
-                if (languageSyncCache.getString(KEY_LANGUAGE_SP, null) == null) {
-                    languageSyncCache.edit().putString(KEY_LANGUAGE_SP, dsLang).apply()
+                // Restore can replace DataStore settings without calling saveLanguage.
+                languageFlow.collect {
+                    languageWriteMutex.withLock { writeLanguageCache(languageFlow.first()) }
                 }
-            } catch (e: Exception) {
-                Logger.w("AppSettingsStore", "language SP cache migration failed: ${e.message}", e)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: java.io.IOException) {
+                Logger.w("AppSettingsStore", "Could not refresh the language startup cache", error)
             }
         }
     }
 
     suspend fun saveLanguage(lang: String) {
-        store.edit { it[KEY_LANGUAGE] = lang }
-        languageSyncCache.edit().putString(KEY_LANGUAGE_SP, lang).apply()
+        val normalized = AppLocales.normalizeSelection(lang)
+        languageWriteMutex.withLock {
+            store.edit { it[KEY_LANGUAGE] = normalized }
+            writeLanguageCache(normalized)
+        }
+    }
+
+    private fun writeLanguageCache(language: String) {
+        if (languageSyncCache.getString(KEY_LANGUAGE_SP, null) != language) {
+            languageSyncCache.edit().putString(KEY_LANGUAGE_SP, language).apply()
+        }
     }
 
     /** 同步读取语言设置，避免冷启动时主线程阻塞读 DataStore。 */
-    fun getLanguageSync(): String = languageSyncCache.getString(KEY_LANGUAGE_SP, "system") ?: "system"
+    fun getLanguageSync(): String = AppLocales.normalizeSelection(languageSyncCache.getString(KEY_LANGUAGE_SP, null).orEmpty())
 
     private companion object {
         private val KEY_LANGUAGE = stringPreferencesKey("language")

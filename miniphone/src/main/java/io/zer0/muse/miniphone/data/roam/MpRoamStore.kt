@@ -4,6 +4,7 @@ import io.zer0.muse.miniphone.api.MiniPhoneHost
 import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.entity.MpRoamNpcEntity
 import io.zer0.muse.miniphone.data.db.entity.MpRoamStateEntity
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -85,6 +86,7 @@ internal class MpRoamStore(
      */
     suspend fun encounter(host: MiniPhoneHost, characterId: String, locationId: String, locationName: String): String? {
         val generated = host.composeScene(characterId, buildEncounterBrief(locationName))
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         if (generated.isNullOrBlank()) return null
         val (name, persona) = parseEncounterOutput(generated)
         if (name.isBlank()) return null

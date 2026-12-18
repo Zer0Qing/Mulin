@@ -43,10 +43,13 @@ data class FactProjectionEntity(
 
     @ColumnInfo(name = "updated_at")
     val updatedAt: String,
+
+    @ColumnInfo(name = "pending_facts", defaultValue = "NULL")
+    val pendingFacts: String? = null,
 )
 
 sealed interface ProjectionPublishResult {
-    data class Published(val generationId: String, val sourceRevision: Long) : ProjectionPublishResult
+    data class Published(val generationId: String, val sourceRevision: Long, val insertedFacts: Int = 0) : ProjectionPublishResult
     data class Superseded(val currentRevision: Long) : ProjectionPublishResult
     data class Missing(val generationId: String) : ProjectionPublishResult
 }

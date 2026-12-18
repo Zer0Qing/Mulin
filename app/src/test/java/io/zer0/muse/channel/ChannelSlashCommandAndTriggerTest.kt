@@ -31,7 +31,10 @@ class ChannelSlashCommandAndTriggerTest {
         assertTrue(ChannelGroupTriggerPolicy.shouldRespond(mentionCfg, isGroup = false, isMentioned = false, text = "hi"))
         assertFalse(ChannelGroupTriggerPolicy.shouldRespond(mentionCfg, isGroup = true, isMentioned = false, text = "random chat"))
         assertTrue(ChannelGroupTriggerPolicy.shouldRespond(mentionCfg, isGroup = true, isMentioned = true, text = "check this"))
-        assertTrue(ChannelGroupTriggerPolicy.shouldRespond(mentionCfg, isGroup = true, isMentioned = false, text = "hi @musehelper"))
+        assertFalse(ChannelGroupTriggerPolicy.shouldRespond(mentionCfg, isGroup = true, isMentioned = false, text = "hi @musehelper"))
+        val telegramCfg = mentionCfg.copy(platform = ChannelPlatform.TELEGRAM)
+        assertFalse(ChannelGroupTriggerPolicy.shouldRespond(telegramCfg, isGroup = true, isMentioned = false, text = "hi @musehelper"))
+        assertTrue(ChannelGroupTriggerPolicy.shouldRespond(telegramCfg, isGroup = true, isMentioned = true, text = "hi @musehelper"))
 
         val keywordCfg = mentionCfg.copy(
             groupTriggerMode = ChannelConfig.GROUP_TRIGGER_KEYWORD,

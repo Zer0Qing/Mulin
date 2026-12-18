@@ -1,6 +1,7 @@
 package io.zer0.muse.data.session
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -8,6 +9,20 @@ import org.junit.Test
  * R-DB-05: messages_fts DDL 选择与 FTS5 查询词转换测试。
  */
 class MessageFtsDdlTest {
+
+    @Test
+    fun unicode61UsesEscapedSubstringSearchForContinuousCjkOnly() {
+        for (query in listOf("成都", "ひらがな", "서울", "中文2026", "成_%都")) {
+            assertTrue(query, MessageFtsManager.requiresSubstringSearch(query, useFts5 = true))
+        }
+        assertFalse(MessageFtsManager.requiresSubstringSearch("成都", useFts5 = false))
+        for (fts5 in listOf(true, false)) {
+            assertFalse(MessageFtsManager.requiresSubstringSearch("成都 照片", fts5))
+            assertFalse(MessageFtsManager.requiresSubstringSearch("photo", fts5))
+            assertTrue(MessageFtsManager.requiresSubstringSearch("都", fts5))
+            assertTrue(MessageFtsManager.requiresSubstringSearch("%%", fts5))
+        }
+    }
 
     @Test
     fun `fts5 ddl uses external content and unicode61`() {
@@ -30,7 +45,7 @@ class MessageFtsDdlTest {
         assertEquals(3, MessageFtsDdl.fts5TriggerSqls.size)
         assertTrue(MessageFtsDdl.fts5TriggerSqls[0].contains("AFTER INSERT ON messages"))
         assertTrue(MessageFtsDdl.fts5TriggerSqls[1].contains("AFTER DELETE ON messages"))
-        assertTrue(MessageFtsDdl.fts5TriggerSqls[2].contains("AFTER UPDATE OF content ON messages"))
+        assertTrue(MessageFtsDdl.fts5TriggerSqls[2].contains("AFTER UPDATE OF content, superseded ON messages"))
     }
 
     @Test

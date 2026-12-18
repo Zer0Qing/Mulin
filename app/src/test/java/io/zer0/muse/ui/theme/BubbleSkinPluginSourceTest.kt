@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -42,6 +43,29 @@ class BubbleSkinPluginSourceTest {
             // muse_settings DataStore 单例在同一 Robolectric sandbox 内被多个测试类共享:
             // 清理本测试写入,避免污染既有 BubbleSkinStoreTest 的默认值断言。
             store.deleteSkin("shared-id")
+            store.saveSelectedSkinId(BubbleSkinCatalog.DEFAULT_SKIN_ID)
+        }
+    }
+
+    @Test
+    fun importedCopiesDoNotReplacePluginSkinsEvenWhenThosePluginsAreDisabled() = runBlocking {
+        val source = FakePluginSkinSource()
+        val plugin = installedSkin("plugin-id", enabled = false)
+        source.entries = listOf(plugin)
+        val store = BubbleSkinStore(context, source)
+        try {
+            store.saveSelectedSkinId(plugin.skin.id)
+            val result = store.confirmImport(plugin.skin.copy(name = "Custom version"), select = false)
+            require(result is BubbleSkinImportResult.Saved)
+            assertNotEquals(plugin.skin.id, result.skin.id)
+            assertNull(store.libraryFlow.first().selectedSkin)
+
+            source.entries = listOf(plugin.copy(enabled = true))
+            source.revision.value += 1
+            assertEquals(plugin.skin, store.libraryFlow.first().selectedSkin)
+            assertEquals(listOf(result.skin), store.customSkinsFlow.first())
+            store.deleteSkin(result.skin.id)
+        } finally {
             store.saveSelectedSkinId(BubbleSkinCatalog.DEFAULT_SKIN_ID)
         }
     }

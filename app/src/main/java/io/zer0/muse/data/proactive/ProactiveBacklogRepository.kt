@@ -1,5 +1,6 @@
 package io.zer0.muse.data.proactive
 
+import io.zer0.muse.data.milestone.CompanionshipMilestones
 import java.util.UUID
 
 data class ClaimedBacklog(
@@ -31,7 +32,7 @@ class ProactiveBacklogRepository(
         val alreadyDispatched = backlog.getAll().mapTo(mutableSetOf(), ProactiveBacklogDispatchEntity::thoughtId)
         var inserted = 0
         eligible.forEach { thought ->
-            if (thought.id in alreadyDispatched) return@forEach
+            if (thought.id in alreadyDispatched || CompanionshipMilestones.isRetired(thought)) return@forEach
             val id = UUID.nameUUIDFromBytes("muse-backlog:${thought.id}".toByteArray()).toString()
             val rowId = backlog.insertIfAbsent(
                 ProactiveBacklogDispatchEntity(
@@ -55,7 +56,7 @@ class ProactiveBacklogRepository(
             .filter { !BacklogDispatchState.isTerminal(it.state) }
             .forEach { dispatch ->
                 val thought = thoughts.getById(dispatch.thoughtId)
-                val isInvalid = thought == null || thought.status != ThoughtStatus.OPEN.name ||
+                val isInvalid = thought == null || CompanionshipMilestones.isRetired(thought) || thought.status != ThoughtStatus.OPEN.name ||
                     thought.lastSurfacedAt != null || (thought.expiresAt != null && thought.expiresAt <= now)
                 if (isInvalid) backlog.expireForThought(dispatch.thoughtId, now)
             }
@@ -67,7 +68,7 @@ class ProactiveBacklogRepository(
         repeat(CLAIM_RETRIES) {
             val candidate = backlog.findNextReady(now) ?: return null
             val thought = thoughts.getById(candidate.thoughtId)
-            if (thought == null || thought.status != ThoughtStatus.OPEN.name || thought.lastSurfacedAt != null) {
+            if (thought == null || CompanionshipMilestones.isRetired(thought) || thought.status != ThoughtStatus.OPEN.name || thought.lastSurfacedAt != null) {
                 backlog.expireForThought(candidate.thoughtId, now)
                 return@repeat
             }
@@ -77,6 +78,12 @@ class ProactiveBacklogRepository(
             }
         }
         return null
+    }
+
+    internal suspend fun retireMilestoneDispatches(now: Long) {
+        for (thought in thoughts.getOpenMilestones()) {
+            if (CompanionshipMilestones.isRetired(thought)) backlog.retireForThought(thought.id, now)
+        }
     }
 
     suspend fun releaseExpiredClaims(now: Long): Int {

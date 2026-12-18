@@ -3,6 +3,7 @@ package io.zer0.muse.web.a2a
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.sun.net.httpserver.HttpServer
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
@@ -17,11 +18,12 @@ import io.zer0.muse.data.session.MessageFtsRuntime
 import io.zer0.muse.data.session.MessageImageStore
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionRepository
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -41,10 +43,70 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.net.InetSocketAddress
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class A2aDurableLedgerTest {
+    @Test
+    fun `outbound client delegates queries cancels and receives a real handler artifact over HTTP`() = withDatabase { db, sessions ->
+        val modelStarted = CompletableDeferred<Unit>()
+        val releaseModel = CompletableDeferred<Unit>()
+        val chat = mockk<ChatService>()
+        val assistants = mockk<AssistantRepository>()
+        coEvery { assistants.getById("default") } returns null
+        coEvery {
+            chat.completeText(messages = any(), temperature = null, maxTokens = null, tools = null, utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A)
+        } coAnswers {
+            modelStarted.complete(Unit)
+            releaseModel.await()
+            ChatCompletion(text = "Artifact from the A2A handler")
+        }
+        val endpoint = A2aRpcEndpoint(A2aHandler(chat, sessions, assistants, "fixture", db))
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        withTimeout(15_000) {
+            val requestScope = this
+            server.createContext("/a2a") { exchange ->
+                exchange.use {
+                    if (exchange.requestHeaders.getFirst("Authorization") != "Bearer fixture") {
+                        exchange.sendResponseHeaders(401, -1)
+                    } else {
+                        val request = exchange.requestBody.bufferedReader().use { it.readText() }
+                        val response = runBlocking {
+                            endpoint.handle(request, "peer-fixture", exchange.requestHeaders.getFirst("A2A-Version"), requestScope)
+                        }
+                        val bytes = checkNotNull(response).toString().encodeToByteArray()
+                        exchange.responseHeaders.set("Content-Type", "application/json")
+                        exchange.sendResponseHeaders(200, bytes.size.toLong())
+                        exchange.responseBody.write(bytes)
+                    }
+                }
+            }
+            server.start()
+            try {
+                val url = "http://127.0.0.1:${server.address.port}/a2a"
+                val client = A2aOutboundClient()
+                val first = client.send(url, "fixture", "dispatch-1", "Summarize this input")
+                val taskId = checkNotNull(first.taskId)
+                modelStarted.await()
+                assertEquals(A2aOutboundState.WORKING, client.get(url, "fixture", taskId).state)
+                val queued = client.send(url, "fixture", "dispatch-2", "Summarize the next input")
+                assertEquals(A2aOutboundState.CANCELED, client.cancel(url, "fixture", checkNotNull(queued.taskId)).state)
+                releaseModel.complete(Unit)
+                var final = client.get(url, "fixture", taskId)
+                while (final.state == A2aOutboundState.WORKING || final.state == A2aOutboundState.SUBMITTED) {
+                    delay(25)
+                    final = client.get(url, "fixture", taskId)
+                }
+                assertEquals(A2aOutboundState.COMPLETED, final.state)
+                assertEquals("Artifact from the A2A handler", final.artifacts.single().text)
+            } finally {
+                releaseModel.complete(Unit)
+                server.stop(0)
+            }
+        }
+    }
+
     @Test
     fun `standard requests acknowledge queued tasks cancel and page within a single owner`() = withDatabase { db, sessions ->
         val modelStarted = CompletableDeferred<Unit>()
@@ -52,7 +114,9 @@ class A2aDurableLedgerTest {
         val service = mockk<ChatService>()
         val assistants = mockk<AssistantRepository>()
         coEvery { assistants.getById("default") } returns null
-        coEvery { service.completeText(messages = any(), temperature = null, maxTokens = null, tools = null) } coAnswers {
+        coEvery {
+            service.completeText(messages = any(), temperature = null, maxTokens = null, tools = null, utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A)
+        } coAnswers {
             modelStarted.complete(Unit)
             releaseModel.await()
             ChatCompletion(text = "text result")
@@ -72,12 +136,15 @@ class A2aDurableLedgerTest {
                 return requireNotNull(endpoint.handle(request.toString(), owner, "1.0", serverScope))
             }
             fun sendParams(messageId: String, immediately: Boolean, contextId: String? = null) = buildJsonObject {
-                put("message", buildJsonObject {
-                    put("messageId", messageId)
-                    put("role", "ROLE_USER")
-                    put("parts", JsonArray(listOf(buildJsonObject { put("text", "fixture") })))
-                    contextId?.let { put("contextId", it) }
-                })
+                put(
+                    "message",
+                    buildJsonObject {
+                        put("messageId", messageId)
+                        put("role", "ROLE_USER")
+                        put("parts", JsonArray(listOf(buildJsonObject { put("text", "fixture") })))
+                        contextId?.let { put("contextId", it) }
+                    },
+                )
                 put("configuration", buildJsonObject { put("returnImmediately", immediately) })
             }
             fun result(response: JsonObject) = response.getValue("result").jsonObject
@@ -110,10 +177,15 @@ class A2aDurableLedgerTest {
             assertTrue(artifact.getValue("artifactId").jsonPrimitive.content.isNotEmpty())
             assertEquals("text result", artifact.getValue("parts").jsonArray.single().jsonObject.getValue("text").jsonPrimitive.content)
 
-            val firstPage = result(rpc("ListTasks", buildJsonObject {
-                put("pageSize", 1)
-                put("contextId", contextId)
-            }))
+            val firstPage = result(
+                rpc(
+                    "ListTasks",
+                    buildJsonObject {
+                        put("pageSize", 1)
+                        put("contextId", contextId)
+                    },
+                ),
+            )
             assertEquals(2, firstPage.getValue("totalSize").jsonPrimitive.int)
             val cursor = firstPage.getValue("nextPageToken").jsonPrimitive.content
             assertTrue(cursor.isNotEmpty())
@@ -129,7 +201,15 @@ class A2aDurableLedgerTest {
             val foreignPage = result(rpc("ListTasks", JsonObject(emptyMap()), owner = "connection-b"))
             assertEquals(0, foreignPage.getValue("totalSize").jsonPrimitive.int)
         }
-        coVerify(exactly = 1) { service.completeText(messages = any(), temperature = null, maxTokens = null, tools = null) }
+        coVerify(exactly = 1) {
+            service.completeText(
+                messages = any(),
+                temperature = null,
+                maxTokens = null,
+                tools = null,
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A,
+            )
+        }
     }
 
     @Test
@@ -142,7 +222,9 @@ class A2aDurableLedgerTest {
         val service = mockk<ChatService>()
         val assistants = mockk<AssistantRepository>()
         coEvery { assistants.getById("default") } returns null
-        coEvery { service.completeText(messages = any(), temperature = null, maxTokens = null, tools = null) } coAnswers {
+        coEvery {
+            service.completeText(messages = any(), temperature = null, maxTokens = null, tools = null, utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A)
+        } coAnswers {
             if (modelStarted.complete(Unit)) withContext(NonCancellable) { releaseModel.await() }
             ChatCompletion(text = "late reply")
         }
@@ -173,7 +255,15 @@ class A2aDurableLedgerTest {
                 assertEquals(0, db.messageDao().countBySession(sessionId))
             }
         }
-        coVerify(exactly = 2) { service.completeText(messages = any(), temperature = null, maxTokens = null, tools = null) }
+        coVerify(exactly = 2) {
+            service.completeText(
+                messages = any(),
+                temperature = null,
+                maxTokens = null,
+                tools = null,
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A,
+            )
+        }
     }
 
     @Test
@@ -181,7 +271,9 @@ class A2aDurableLedgerTest {
         val service = mockk<ChatService>()
         val assistants = mockk<AssistantRepository>()
         coEvery { assistants.getById("default") } returns null
-        coEvery { service.completeText(messages = any(), temperature = null, maxTokens = null, tools = null) } returns
+        coEvery {
+            service.completeText(messages = any(), temperature = null, maxTokens = null, tools = null, utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A)
+        } returns
             ChatCompletion(text = "isolated reply")
         val first = A2aHandler(service, sessions, assistants, "test", db)
         val request = MessageSendParams(A2aMessage(parts = listOf(A2aPart(text = "original"))), taskId = "first")
@@ -214,7 +306,15 @@ class A2aDurableLedgerTest {
         assertTrue(db.sessionDao().observeAgentSessions().first().isEmpty())
         assertTrue(db.sessionDao().observeActive().first().isEmpty())
         assertTrue(db.messageDao().searchMessageContentLike("%original%").isEmpty())
-        coVerify(exactly = 2) { service.completeText(messages = any(), temperature = null, maxTokens = null, tools = null) }
+        coVerify(exactly = 2) {
+            service.completeText(
+                messages = any(),
+                temperature = null,
+                maxTokens = null,
+                tools = null,
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A,
+            )
+        }
     }
 
     @Test
@@ -231,11 +331,13 @@ class A2aDurableLedgerTest {
 
         val failedCommit = runCatching {
             worker.complete("client", working.copy(state = A2aTaskState.COMPLETED), generation) {
-                check(sessions.appendMessagePair(
-                    sessionId,
-                    UIMessage(role = MessageRole.USER, content = "original"),
-                    UIMessage(role = MessageRole.ASSISTANT, content = "partial"),
-                ))
+                check(
+                    sessions.appendMessagePair(
+                        sessionId,
+                        UIMessage(role = MessageRole.USER, content = "original"),
+                        UIMessage(role = MessageRole.ASSISTANT, content = "partial"),
+                    ),
+                )
                 error("interrupted terminal commit")
             }
         }
@@ -247,7 +349,15 @@ class A2aDurableLedgerTest {
         assertEquals(A2aTaskState.FAILED, prior.state)
         assertTrue(prior.error.orEmpty().contains("restart"))
         assertEquals(prior, restarted.getTask(working.id, owner = "client"))
-        coVerify(exactly = 0) { service.completeText(messages = any(), temperature = null, maxTokens = null, tools = null) }
+        coVerify(exactly = 0) {
+            service.completeText(
+                messages = any(),
+                temperature = null,
+                maxTokens = null,
+                tools = null,
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A,
+            )
+        }
     }
 
     private fun withDatabase(block: suspend (MuseDb, SessionRepository) -> Unit) = runBlocking {

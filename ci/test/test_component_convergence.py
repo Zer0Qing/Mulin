@@ -15,6 +15,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from check_component_convergence import (  # noqa: E402
     SYMBOLS,
+    direct_dropdown_files,
     evaluate,
     scan_ui,
     update_baseline,
@@ -54,6 +55,32 @@ def baseline_from(scans) -> dict:
 def test_required_symbols_covered():
     for name in REQUIRED:
         assert name in SYMBOLS, name
+
+
+def test_dropdown_guard_covers_both_apps():
+    root = make_root({
+        "A.kt": "import androidx.compose.material3.DropdownMenu as Menu\n",
+        "B.kt": "import io.zer0.material3.MuseDropdownMenu\n",
+    })
+    mini = root / "miniphone/src/main/kotlin/C.kt"
+    mini.parent.mkdir(parents=True)
+    mini.write_text("androidx.compose.material3.DropdownMenuItem(\n", encoding="utf-8")
+    wildcard = mini.with_name("D.kt")
+    wildcard.write_text("import androidx.compose.material3.*\nDropdownMenu(expanded, close) {}\n", encoding="utf-8")
+    shared = mini.with_name("Shared.kt")
+    shared.write_text(
+        "import androidx.compose.material3.*\n"
+        "// DropdownMenu(expanded, close) {}\n"
+        'val help = "DropdownMenu()"\n'
+        'val example = """\nDropdownMenu()\n"""\n'
+        "MuseDropdownMenu(expanded, close) {}\n",
+        encoding="utf-8",
+    )
+    assert direct_dropdown_files(root) == [
+        f"{UI_REL}/A.kt",
+        mini.relative_to(root).as_posix(),
+        wildcard.relative_to(root).as_posix(),
+    ]
 
 
 def test_import_counted():
@@ -145,6 +172,7 @@ if __name__ == "__main__":
     tests = [
         test_required_symbols_covered,
         test_import_counted,
+        test_dropdown_guard_covers_both_apps,
         test_fq_usage_counted,
         test_comment_mention_not_counted,
         test_wildcard_import_flagged,

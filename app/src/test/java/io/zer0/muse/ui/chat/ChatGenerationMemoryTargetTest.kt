@@ -11,6 +11,9 @@ class ChatGenerationMemoryTargetTest {
         val source = File("src/main/java/io/zer0/muse/ui/chat/ChatGenerationController.kt").readText()
 
         assertTrue(source.contains("generationAssistantId = state.assistant?.id"))
-        assertTrue(source.contains("state.transformContext?.extra(\"current_space\")"))
+        val notifyTurn = source.substringAfter("deps.memoryTicker.notifyTurn(").substringBefore("}.onError")
+        assertTrue(notifyTurn.contains("assistantId = snapshot.scope.assistantId"))
+        assertTrue(notifyTurn.contains("spaceId = snapshot.scope.spaceId"))
+        assertTrue(notifyTurn.contains("isAuthorized = snapshot.authorization::isCurrent"))
     }
 }

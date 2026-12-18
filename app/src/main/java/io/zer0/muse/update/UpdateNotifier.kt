@@ -65,18 +65,13 @@ class UpdateNotifier(
      */
     suspend fun checkAndNotify(context: Context, forceCheck: Boolean = false): UpdateCheckResult {
         // 用户可在设置中关闭自动检查;手动检查(forceCheck=true)仍允许
-        val enabled = settings.updateCheckEnabledFlow.firstSafe() ?: true
-        val allowedByInterval = forceCheck || (enabled && shouldCheck())
-        if (!forceCheck && !enabled) {
-            Logger.i(TAG, "update check disabled, skip")
-        } else if (!allowedByInterval) {
-            Logger.d(TAG, "update check interval not elapsed, skip")
+        if (!forceCheck && !automaticCheckDue(
+                settings.updateCheckEnabledFlow, settings.lastUpdateCheckTimeFlow, System.currentTimeMillis(),
+            )
+        ) {
+            return UpdateCheckResult.Skipped
         }
-        return if ((!enabled && !forceCheck) || !allowedByInterval) {
-            UpdateCheckResult.Skipped
-        } else {
-            performCheck(context)
-        }
+        return performCheck(context)
     }
 
     /** 两个手动入口共用此方法，统一缓存写入与预期网络/持久化错误映射。 */
@@ -120,16 +115,6 @@ class UpdateNotifier(
     }
 
     /**
-     * 判断距离上次检查是否已超过 24 小时。
-     */
-    private suspend fun shouldCheck(): Boolean {
-        val lastTime = settings.lastUpdateCheckTimeFlow.firstSafe() ?: 0L
-        if (lastTime <= 0L) return true
-        val elapsed = System.currentTimeMillis() - lastTime
-        return elapsed >= CHECK_INTERVAL_MILLIS
-    }
-
-    /**
      * 显示"发现新版本"通知 — 复用 MuseNotificationManager 的 CHANNEL_CHAT_COMPLETED 渠道。
      *
      * 通知标题:"发现新版本"
@@ -165,6 +150,12 @@ class UpdateNotifier(
         private const val NOTIF_ID_NEW_VERSION = 9001
 
         /** 自动检查最小间隔:24 小时。 */
+        internal suspend fun automaticCheckDue(enabled: Flow<Boolean>, last: Flow<Long>, now: Long): Boolean {
+            if (enabled.firstSafe() != true) return false
+            val previous = last.firstSafe() ?: return false
+            return previous <= 0L || now - previous >= CHECK_INTERVAL_MILLIS
+        }
+
         private const val CHECK_INTERVAL_MILLIS = 24L * 60 * 60 * 1000
 
         /**

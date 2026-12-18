@@ -28,6 +28,7 @@ data class MemoryConflictUi(
     val a: String,
     val b: String,
     val scope: String,
+    val spaceId: String,
 )
 
 data class MemoryUiState(
@@ -44,6 +45,8 @@ data class MemoryUiState(
     val lastUpdatedAt: String? = null,
     /** 完整错误堆栈(供 UI 可滚动展示,方便用户复制给开发者定位问题)。 */
     val errorTrace: String? = null,
+    /** 事实/置顶读取失败：保留上次列表与置顶，不用空白覆盖，可重试。 */
+    val factsReadFailed: Boolean = false,
     /**
      * v0.51: 记忆 dashboard 概览字段。
      *
@@ -88,6 +91,7 @@ data class MemoryUiState(
      */
     val groupChatMemories: List<GroupChatMemoryUiItem> = emptyList(),
     val groupChatMemoriesLoading: Boolean = false,
+    val groupChatMemoriesFailed: Boolean = false,
 )
 
 /**
@@ -134,7 +138,7 @@ data class MemoryItem(
     val spaceId: String? = null,
     /** 已合并进另一条记忆(不参与召回,列表仍可见)。 */
     val mergedIntoId: Long? = null,
-    /** 已退出自动召回(衰减到阈值以下,行仍在)。 */
+    /** 存储中的低分标记，置顶与关键记忆在下一次衰减结算前可能仍带此标记。 */
     val suppressed: Boolean = false,
     /** 被别的记忆取代(内容被新记忆推翻)。 */
     val superseded: Boolean = false,
@@ -147,16 +151,58 @@ data class MemoryItem(
     val evidenceMessageId: String? = null,
     /** v2.6.23(M2): 与另一条事实存在未裁决矛盾(UI 显示「两种说法」徽标与裁决入口)。 */
     val pendingConflictWith: Long? = null,
+    val impressionConfirmedAt: String? = null,
+    /** 原始写入来源（Fact 为事实 source，Experience 为 manual/llm/imported），用于卡片级来源徽章。 */
+    val originSource: String? = null,
 ) {
     /** 列表徽章与详情说明共用的状态投影(三种状态互相独立,可同时命中)。 */
     val status: MemoryFactStatus
-        get() = MemoryFactStatus(merged = mergedIntoId != null, suppressed = suppressed, superseded = superseded)
+        get() = MemoryFactStatus(
+            merged = mergedIntoId != null,
+            suppressed = isMemoryRecallSuppressed(suppressed, pinnedAt, importance),
+            superseded = superseded,
+        )
+}
+
+internal fun isMemoryRecallSuppressed(hasMarker: Boolean, pinnedAt: String?, importance: Int): Boolean =
+    hasMarker && pinnedAt == null && importance < 2
+
+/** 卡片级来源徽章：与详情页同一口径（事实按出处，经验库分手记与助手记录）。 */
+enum class MemoryOriginBadge {
+    USER_QUOTE,
+    ASSISTANT_SUMMARY,
+    IMPORTED,
+    MANUAL_EXPERIENCE,
+    ASSISTANT_EXPERIENCE,
+}
+
+internal fun memoryOriginBadge(item: MemoryItem): MemoryOriginBadge? = when (item.source) {
+    "Experience" -> when (item.originSource) {
+        "manual" -> MemoryOriginBadge.MANUAL_EXPERIENCE
+        "llm" -> MemoryOriginBadge.ASSISTANT_EXPERIENCE
+        else -> null
+    }
+    "Fact" -> when (io.zer0.muse.data.memory.factOriginKind(item.originSource.orEmpty(), hasDirectQuote = item.evidenceQuote?.isNotBlank() == true)) {
+        io.zer0.muse.data.memory.FactOriginKind.USER_QUOTE -> MemoryOriginBadge.USER_QUOTE
+        io.zer0.muse.data.memory.FactOriginKind.ASSISTANT_SUMMARY -> MemoryOriginBadge.ASSISTANT_SUMMARY
+        io.zer0.muse.data.memory.FactOriginKind.IMPORTED -> MemoryOriginBadge.IMPORTED
+    }
+    else -> null
+}
+
+@androidx.annotation.StringRes
+internal fun memoryOriginBadgeLabelRes(badge: MemoryOriginBadge): Int = when (badge) {
+    MemoryOriginBadge.USER_QUOTE -> io.zer0.muse.R.string.audit07_memory_origin_user_quote
+    MemoryOriginBadge.ASSISTANT_SUMMARY -> io.zer0.muse.R.string.audit07_memory_origin_assistant_summary
+    MemoryOriginBadge.IMPORTED -> io.zer0.muse.R.string.audit07_memory_origin_imported
+    MemoryOriginBadge.MANUAL_EXPERIENCE -> io.zer0.muse.R.string.finish_i_h42_origin_manual
+    MemoryOriginBadge.ASSISTANT_EXPERIENCE -> io.zer0.muse.R.string.finish_i_h42_origin_assistant_record
 }
 
 /**
  * 记忆「不在正常使用中」的状态投影。
  *
- * 三种状态各自独立判定 —— 一条记忆可能既已出场又被合并,做成互斥枚举会让列表
+ * 三种状态各自独立判定 —— 一条记忆可能暂不自动引用且已被合并,做成互斥枚举会让列表
  * 漏掉其中一个真实原因,用户看到的徽章就不足以解释它为什么不生效。
  *
  * @param merged 已合并进另一条记忆(指向聚合后的新行)
@@ -183,7 +229,7 @@ internal fun memoryFactKey(scope: String?, id: Long): String = "${scope.orEmpty(
  * 单条事实行的状态判定(纯函数,便于单测)。
  *
  * @param mergedIntoId 本行 merged_into_id
- * @param suppressedAt 本行 suppressed_at(非空即已出场)
+ * @param suppressedAt 本行的低分标记
  * @param supersededKeys 由 [memoryFactKey] 组成的「已被其他行取代」集合
  */
 internal fun memoryFactStatusOf(

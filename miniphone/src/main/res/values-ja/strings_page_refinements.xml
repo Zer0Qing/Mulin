@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_memo_personal">個人メモ</string>
+    <string name="mp_memo_missing_character">削除されたキャラクター</string>
+    <string name="mp_memo_share">このメモを共有</string>
+    <string name="mp_memo_save_failed">保存できませんでした。メモは残っています。</string>
+    <string name="mp_memo_share_failed">メモを受け取れるアプリがありません。</string>
+    <string name="mp_memo_edit">編集</string>
+    <string name="mp_memo_delete_failed">削除できませんでした。もう一度お試しください。</string>
+    <string name="mp_inner_voice_open_chat">元のチャットを開く</string>
+    <string name="mp_inner_voice_chat_unavailable">元のチャットを利用できません</string>
+    <string name="mp_holiday_local_dates">日付には端末のタイムゾーンが使われます。</string>
+    <string name="mp_holiday_invalid_date">有効な日付を入力してください。</string>
+    <string name="mp_roam_generating">キャラクターを生成中…</string>
+    <string name="mp_roam_encounter_failed">キャラクターを生成できませんでした。モデルや接続を確認して再試行してください。</string>
+    <string name="mp_roam_model_required">キャラクターに出会うにはモデルへの接続が必要です。</string>
+    <string name="mp_redpacket_send_failed">お年玉を送れませんでした。もう一度お試しください。</string>
+    <string name="mp_redpacket_already_claimed">受け取り済み</string>
+    <string name="mp_redpacket_withdraw">取り消す</string>
+    <string name="mp_redpacket_state_withdrawn">取り消し済み</string>
+    <string name="mp_ringtone_choose_file">音声を選ぶ</string>
+    <string name="mp_ringtone_preview">試聴</string>
+</resources>

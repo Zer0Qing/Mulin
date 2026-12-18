@@ -4,9 +4,15 @@ import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
 import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.UIMessage
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.audit.AuditLogger
+import io.zer0.muse.data.session.MessageFtsDdl
 import io.zer0.muse.data.session.MessageImageStore
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionRepository
@@ -16,7 +22,6 @@ import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -69,6 +74,11 @@ class ReviewBeforePublicationTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         db = Room.inMemoryDatabaseBuilder(context, MuseDb::class.java)
+            .addCallback(object : RoomDatabase.Callback() {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    db.execSQL(MessageFtsDdl.createSql(useFts5 = false))
+                }
+            })
             .allowMainThreadQueries()
             .build()
         repo = AgentBotRepository(
@@ -110,20 +120,54 @@ class ReviewBeforePublicationTest {
         dir.deleteRecursively()
     }
 
-    private suspend fun taskAndRun(sessionId: String, resourceScope: String = "notes.md"): Pair<BotTaskEntity, TaskRunEntity> {
-        val task = repo.createTask(
-            botId = "bot-1",
-            originSessionId = sessionId,
-            requestMessageId = "m1",
-            goal = "把 notes.md 的错字改掉",
-            acceptanceCriteria = "只改错字",
-            resourceScope = resourceScope,
+    private suspend fun conversation(owner: String = "bot-1"): String {
+        if (db.assistantDao().getById(owner) == null) {
+            db.assistantDao().upsert(AssistantEntity(id = owner, name = "Synthetic assistant"))
+        }
+        return sessions.createAgentSession(owner)
+    }
+
+    private suspend fun request(sessionId: String, owner: String, goal: String): AgentTurnIdentity {
+        val message = UIMessage(role = MessageRole.USER, content = goal)
+        val accepted = checkNotNull(
+            repo.commitUserInput(
+                sessions = sessions,
+                botId = owner,
+                sessionId = sessionId,
+                message = message,
+                replacedMessageId = null,
+                payloadRef = "",
+            ),
         )
-        val run = repo.openRun(task.taskId)!!
-        repo.transition(task.taskId, BotTaskStatusMachine.Event.START)
-        repo.transition(task.taskId, BotTaskStatusMachine.Event.EXECUTE_DONE)
-        repo.closeRun(run.runId, TaskRunStatus.COMPLETED)
-        return task to run
+        assertEquals(accepted.event.sequence, repo.latestUserInputSequence(owner, sessionId))
+        assertEquals(MessageRole.USER.name, db.messageDao().getById(sessionId, message.id.toString())?.role)
+        return AgentTurnIdentity(owner, sessionId, message.id.toString(), accepted.event.sequence)
+    }
+
+    private suspend fun acceptedTask(sessionId: String, resourceScope: String): BotTaskEntity {
+        val goal = if (resourceScope.isBlank()) "Read the task input" else "把 notes.md 的错字改掉"
+        val identity = request(sessionId, "bot-1", goal)
+        return checkNotNull(
+            repo.createTaskForInput(
+                TaskCreationInput(
+                    identity = identity,
+                    goal = goal,
+                    acceptanceCriteria = if (resourceScope.isBlank()) "" else "只改错字",
+                    resourceScope = resourceScope,
+                ),
+            ),
+        )
+    }
+
+    private suspend fun taskAndRun(sessionId: String, resourceScope: String = "notes.md"): Pair<BotTaskEntity, TaskRunEntity> {
+        val task = acceptedTask(sessionId, resourceScope)
+        return task to reviewedRun(task)
+    }
+
+    private suspend fun reviewedRun(task: BotTaskEntity): TaskRunEntity {
+        val run = checkNotNull(repo.claimAndOpenRun(task.taskId)).second
+        assertTrue(repo.finishExecution(task.taskId, run.runId, run.taskRevision, rawClaim))
+        return run
     }
 
     private fun payloadWithClaim(stagedId: String): String = rawClaim + "\n" + BotResultApplier.STAGED_MARKER + stagedId + "]"
@@ -150,6 +194,21 @@ class ReviewBeforePublicationTest {
     }
 
     private suspend fun messages(sessionId: String) = db.messageDao().getRecentBySession(sessionId, 50)
+        .filterNot { it.role == MessageRole.USER.name }
+
+    private suspend fun assertSingleReply(task: BotTaskEntity) {
+        val rows = db.messageDao().getRecentBySession(task.originSessionId, 50)
+        assertEquals(2, rows.size)
+        val user = rows.single { it.role == MessageRole.USER.name }
+        assertEquals(task.requestMessageId, user.id)
+        val reply = rows.single { it.role == MessageRole.ASSISTANT.name }
+        assertEquals(user.id, reply.parentMessageId)
+        val record = outbox().single()
+        assertEquals(task.botId, record.botId)
+        assertEquals(task.originSessionId, record.originSessionId)
+        assertEquals(PublicationStatus.COMMITTED, record.status)
+        assertEquals(reply.id, record.messageId)
+    }
 
     private suspend fun outbox() = db.publicationOutboxDao().getAll()
 
@@ -160,16 +219,16 @@ class ReviewBeforePublicationTest {
 
     @Test
     fun `background decision survives replay and requeues the exact task with its answer`() = runTest {
-        val origin = sessions.createAgentSession("default")
-        val canonical = sessions.createAgentSession("default")
+        val origin = conversation()
+        val canonical = conversation()
         repo.ensureBinding("bot-1", canonical)
         val (task, run) = taskAndRun(origin)
 
         val outcome = applier.process(task, run, rawClaim, "", "只改错字")
         assertEquals(ReviewDisposition.NEEDS_USER, outcome.disposition)
         assertTrue("A decision is not a completed result", publishableFacts(task.taskId).isEmpty())
-        val event = repo.latestTaskEvent(task.taskId, run.runId, BotEventKind.REVIEW_READY)!!
-        val fact = ReviewDecision.decode(event.payloadRef)!!
+        val event = checkNotNull(repo.latestTaskEvent(task.taskId, run.runId, BotEventKind.REVIEW_READY))
+        val fact = checkNotNull(ReviewDecision.decode(event.payloadRef))
         assertFalse(fact.publicationAllowed)
         assertEquals(BotTaskStatus.NEEDS_USER, fact.finalState)
 
@@ -210,11 +269,11 @@ class ReviewBeforePublicationTest {
 
     @Test
     fun `decision delivery rejects both a wrong scope and a review that no longer blocks`() = runTest {
-        val origin = sessions.createAgentSession("default")
-        val canonical = sessions.createAgentSession("default")
+        val origin = conversation()
+        val canonical = conversation()
         val (task, run) = taskAndRun(origin)
         applier.process(task, run, rawClaim, "", "只改错字")
-        val event = repo.latestTaskEvent(task.taskId, run.runId, BotEventKind.REVIEW_READY)!!
+        val event = checkNotNull(repo.latestTaskEvent(task.taskId, run.runId, BotEventKind.REVIEW_READY))
 
         assertEquals(
             AgentBotResultPublisher.Outcome.REFUSED,
@@ -228,7 +287,7 @@ class ReviewBeforePublicationTest {
 
     @Test
     fun `partial result stays internal until explicitly allowed`() = runTest {
-        val sessionId = sessions.createAgentSession("default")
+        val sessionId = conversation()
         targets["notes.md"] = "原内容"
         val (task, run) = taskAndRun(sessionId)
         // 发过通知：已发生且无法回滚 → 只能判 PARTIAL。
@@ -260,15 +319,14 @@ class ReviewBeforePublicationTest {
         assertTrue("PARTIAL 不得产生对外消息", messages(sessionId).isEmpty())
         assertTrue(outbox().isEmpty())
 
-        val fact = reviewFact(task.taskId)
-        assertNotNull(fact)
-        assertFalse(fact!!.publicationAllowed)
+        val fact = checkNotNull(reviewFact(task.taskId))
+        assertFalse(fact.publicationAllowed)
         assertEquals(BotTaskStatus.PARTIAL, fact.finalState)
     }
 
     @Test
     fun `unknown result is never published`() = runTest {
-        val sessionId = sessions.createAgentSession("default")
+        val sessionId = conversation()
         targets["notes.md"] = "原内容"
         val (task, run) = taskAndRun(sessionId)
         // 基线漂移：目标在任务跑的过程中被改过 → UNKNOWN。
@@ -296,14 +354,13 @@ class ReviewBeforePublicationTest {
             repo.getTask(task.taskId)?.status,
         )
 
-        val fact = reviewFact(task.taskId)
-        assertNotNull(fact)
-        assertFalse(fact!!.publicationAllowed)
+        val fact = checkNotNull(reviewFact(task.taskId))
+        assertFalse(fact.publicationAllowed)
     }
 
     @Test
     fun `stale candidate cannot mark task succeeded`() = runTest {
-        val sessionId = sessions.createAgentSession("default")
+        val sessionId = conversation()
         targets["notes.md"] = "原内容"
         val (task, run) = taskAndRun(sessionId)
         val baseHash = StagedArtifactStore.hashOf("原内容")
@@ -324,9 +381,8 @@ class ReviewBeforePublicationTest {
         assertFalse("过期候选没有应用", outcome.applied)
         assertEquals(BotTaskStatus.UNKNOWN, repo.getTask(task.taskId)?.status)
         assertTrue(publishableFacts(task.taskId).isEmpty())
-        val fact = reviewFact(task.taskId)
-        assertNotNull(fact)
-        assertEquals(ReviewDisposition.UNKNOWN, fact!!.disposition)
+        val fact = checkNotNull(reviewFact(task.taskId))
+        assertEquals(ReviewDisposition.UNKNOWN, fact.disposition)
         assertEquals(BotTaskStatus.UNKNOWN, fact.finalState)
         assertFalse(fact.publicationAllowed)
         assertTrue(messages(sessionId).isEmpty())
@@ -334,7 +390,7 @@ class ReviewBeforePublicationTest {
 
     @Test
     fun `read only task publishes its summary without creating a file candidate`() = runTest {
-        val sessionId = sessions.createAgentSession("default")
+        val sessionId = conversation()
         val (task, run) = taskAndRun(sessionId, resourceScope = "")
 
         val outcome = applier.process(
@@ -350,7 +406,10 @@ class ReviewBeforePublicationTest {
         assertEquals(BotTaskStatus.SUCCEEDED, repo.getTask(task.taskId)?.status)
         assertTrue("摘要不是文件候选", staging.listStaged().isEmpty())
         val publicationEvent = publishableFacts(task.taskId).single()
-        assertTrue(results.publish(publicationEvent, "bot-1", sessionId))
+        repeat(2) {
+            assertEquals(AgentBotResultPublisher.Outcome.PUBLISHED, results.dispatch(publicationEvent, "bot-1", sessionId))
+        }
+        assertSingleReply(task)
         val published = messages(sessionId).single().content
         assertTrue(published.contains("只读任务摘要（未独立验证）"))
         assertTrue(published.contains(rawClaim))
@@ -358,7 +417,7 @@ class ReviewBeforePublicationTest {
 
     @Test
     fun `write task without a structured artifact waits for the user`() = runTest {
-        val sessionId = sessions.createAgentSession("default")
+        val sessionId = conversation()
         val (task, run) = taskAndRun(sessionId)
 
         val outcome = applier.process(
@@ -377,18 +436,34 @@ class ReviewBeforePublicationTest {
 
     @Test
     fun `failure event retry publishes one stable notice`() = runTest {
-        val sessionId = sessions.createAgentSession("default")
+        val sessionId = conversation()
+        val task = acceptedTask(sessionId, resourceScope = "")
+        val run = checkNotNull(repo.claimAndOpenRun(task.taskId)).second
         val failed = repo.appendEvent(
             botId = "bot-1",
             originSessionId = sessionId,
-            taskId = "task-failed",
-            runId = "run-failed",
+            taskId = task.taskId,
+            runId = run.runId,
             kind = BotEventKind.TASK_FAILED,
-            dedupeKey = "task-failed:task-failed:run-failed",
+            dedupeKey = "task-failed:${task.taskId}:${run.runId}",
+        )
+        assertEquals(AgentBotResultPublisher.Outcome.REFUSED, results.dispatch(failed, "bot-1", sessionId))
+        assertTrue("失败事件必须等实际尝试结算", messages(sessionId).isEmpty())
+        assertTrue(
+            repo.reconcileInterruptedRun(
+                run,
+                io.zer0.common.ProcessWriteGate.generation,
+                "runner_failed",
+                TaskRunStatus.FAILED,
+            ),
         )
 
-        assertTrue(results.publish(failed, "bot-1", sessionId))
-        assertTrue(results.publish(failed, "bot-1", sessionId))
+        repeat(2) {
+            assertEquals(AgentBotResultPublisher.Outcome.PUBLISHED, results.dispatch(failed, "bot-1", sessionId))
+        }
+        assertSingleReply(task)
+        assertEquals(BotTaskStatus.UNKNOWN, repo.getTask(task.taskId)?.status)
+        assertFalse(messages(sessionId).single().content.contains(rawClaim))
 
         assertEquals("重试失败事件不能重复发提示", 1, messages(sessionId).size)
         assertEquals("消息与发件箱保持一条", 1, outbox().size)
@@ -396,7 +471,7 @@ class ReviewBeforePublicationTest {
 
     @Test
     fun `accepted result publishes exactly once with the review summary`() = runTest {
-        val sessionId = sessions.createAgentSession("default")
+        val sessionId = conversation()
         targets["notes.md"] = "原内容"
         val (task, run) = taskAndRun(sessionId)
         val baseHash = StagedArtifactStore.hashOf("原内容")
@@ -414,17 +489,18 @@ class ReviewBeforePublicationTest {
         assertTrue("审核通过且真的写了目标", outcome.applied)
         assertEquals(ReviewDisposition.ACCEPT, outcome.disposition)
 
-        val fact = reviewFact(task.taskId)
-        assertNotNull(fact)
-        assertTrue("审核明确允许发布", fact!!.publicationAllowed)
+        val fact = checkNotNull(reviewFact(task.taskId))
+        assertTrue("审核明确允许发布", fact.publicationAllowed)
         assertEquals(BotTaskStatus.SUCCEEDED, fact.finalState)
         assertEquals(BotTaskStatus.SUCCEEDED, repo.getTask(task.taskId)?.status)
 
         val event = publishableFacts(task.taskId).single()
         // 重复投递（事件未被确认前重试）不能产生第二条消息。
-        assertTrue(results.publish(event, "bot-1", sessionId))
-        assertTrue(results.publish(event, "bot-1", sessionId))
+        repeat(2) {
+            assertEquals(AgentBotResultPublisher.Outcome.PUBLISHED, results.dispatch(event, "bot-1", sessionId))
+        }
         drainInbox(sessionId)
+        assertSingleReply(task)
 
         val published = messages(sessionId)
         assertEquals("审核允许后只能有一条对外消息", 1, published.size)
@@ -440,8 +516,57 @@ class ReviewBeforePublicationTest {
     }
 
     @Test
+    fun wrongAssistantCannotPublishAgainstAnotherOwnersRealInput() = runTest {
+        val alternate = conversation()
+        val sessionId = conversation("other")
+        val foreign = request(sessionId, "other", "Read the task input")
+        assertRejectedOrigin(sessionId, foreign.requestId, alternate)
+        assertEquals(foreign.requestId, db.messageDao().getRecentBySession(sessionId, 10).single().id)
+    }
+
+    @Test
+    fun correctOwnerCannotPublishWithAMissingRequest() = runTest {
+        val sessionId = conversation()
+        assertRejectedOrigin(sessionId, "missing-input", conversation())
+        assertTrue(db.messageDao().getRecentBySession(sessionId, 10).isEmpty())
+    }
+
+    private suspend fun assertRejectedOrigin(sessionId: String, requestId: String, fallback: String) {
+        val task = repo.createTask(
+            botId = "bot-1",
+            originSessionId = sessionId,
+            requestMessageId = requestId,
+            goal = "Read the task input",
+            acceptanceCriteria = "",
+        )
+        val run = reviewedRun(task)
+        assertTrue(applier.process(task, run, rawClaim, "", "").accepted)
+        val event = publishableFacts(task.taskId).single()
+        repeat(2) {
+            assertEquals(AgentBotResultPublisher.Outcome.REFUSED, results.dispatch(event, "bot-1", fallback))
+        }
+        assertTrue(messages(sessionId).isEmpty())
+        assertTrue(messages(fallback).isEmpty())
+        assertTrue(outbox().isEmpty())
+    }
+
+    @Test
+    fun waitingApprovalRejectsCompletionWithoutCreatingAReviewOrPublication() = runTest {
+        val task = acceptedTask(conversation(), "notes.md")
+        val run = checkNotNull(repo.claimAndOpenRun(task.taskId)).second
+        checkNotNull(repo.transition(task.taskId, BotTaskStatusMachine.Event.WAIT_APPROVAL))
+        assertFalse(repo.finishExecution(task.taskId, run.runId, run.taskRevision, rawClaim))
+        assertEquals(BotTaskStatus.WAITING_APPROVAL, repo.getTask(task.taskId)?.status)
+        assertEquals(TaskRunStatus.RUNNING, repo.listRuns(task.taskId).single().status)
+        assertNull(repo.latestTaskEvent(task.taskId, run.runId, BotEventKind.TASK_RESULT_READY))
+        assertNull(reviewFact(task.taskId))
+        assertTrue(publishableFacts(task.taskId).isEmpty())
+        assertTrue(outbox().isEmpty())
+    }
+
+    @Test
     fun `raw execution result alone is not a publication trigger`() = runTest {
-        val sessionId = sessions.createAgentSession("default")
+        val sessionId = conversation()
         val event = repo.appendEvent(
             botId = "bot-1",
             originSessionId = sessionId,

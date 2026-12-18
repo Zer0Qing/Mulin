@@ -25,8 +25,18 @@ class ConfigImporterTest {
     fun setUp() {
         settings = mockk(relaxed = true)
         every { settings.providersFlow } returns flowOf(emptyList())
-        coEvery { settings.addProvider(any()) } answers { }
+        coEvery { settings.importProviderIfAbsent(any()) } returns true
         importer = ConfigImporter(settings)
+    }
+
+    @Test
+    fun repeatedIdWithinOneImportIsCountedAndWrittenOnlyOnce() = runBlocking {
+        val input = """{"providers":[{"id":"same","name":"A","apiHost":"https://fixture.invalid","models":["fixture"]},
+            {"id":"same","name":"B","apiHost":"https://fixture.invalid","models":["fixture"]}]}"""
+        val result = importer.importFromJson(input)
+        assertEquals(1, result.imported)
+        assertEquals(listOf("B"), result.skippedProviders)
+        io.mockk.coVerify(exactly = 1) { settings.importProviderIfAbsent(any()) }
     }
 
     @Test
@@ -109,7 +119,7 @@ class ConfigImporterTest {
     @Test
     fun `infers anthropic provider type from host`() = runBlocking {
         val captured = mutableListOf<ProviderConfig>()
-        coEvery { settings.addProvider(any()) } answers {
+        coEvery { settings.importProviderIfAbsent(any()) } answers {
             captured.add(firstArg())
         }
         val json = """

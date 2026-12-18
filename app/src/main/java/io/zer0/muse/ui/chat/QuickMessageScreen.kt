@@ -1,24 +1,26 @@
 package io.zer0.muse.ui.chat
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,144 +28,301 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow // v1.48 (h21): 名称/预览省略号
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.common.AppJson
+import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
+import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.quickmsg.QuickMessageEntity
+import io.zer0.muse.data.quickmsg.QuickMessageRepository
+import io.zer0.muse.data.quickmsg.QuickMessagePins
+import io.zer0.muse.data.quickmsg.pinKey
+import io.zer0.muse.data.quickmsg.withQuickMessagePins
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseActionSheetRow
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseDropdown
-import io.zer0.muse.ui.common.form.MuseFloatingButton
+import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.navigation.MuseTopBar
 import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
-import io.zer0.muse.ui.common.settings.SectionLabel
 import io.zer0.muse.ui.common.settings.SettingsSwitchRow
 import io.zer0.muse.ui.common.state.MuseEmptyState
-import io.zer0.muse.ui.common.surface.MuseSurface
+import io.zer0.muse.ui.common.state.MuseErrorStateBox
+import io.zer0.muse.ui.common.state.MuseLoadingState
+import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.common.surface.MusePageScaffold
 import io.zer0.muse.ui.common.surface.museBottomBarInsets
 import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MuseShapes
-import org.koin.androidx.compose.koinViewModel
+import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseSpacing
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.koin.compose.koinInject
+import java.util.UUID
 
-/**
- * Phase 8.5: QuickMessage(快捷消息)管理页。
- *
- * 顶层: 全部 QuickMessage 条目列表(可新增/编辑/删除/启用切换)。
- * 编辑态: 单条 QuickMessage 表单(name/content/scope/assistantId/sortIndex/enabled)。
- *
- * 模板变量: {{input}}(当前输入框内容) / {{clipboard}}(剪贴板) / {{date}}(日期)
- */
-@OptIn(ExperimentalMaterial3Api::class)
+private val quickMessageLibraryWrites = Mutex()
+
+internal suspend fun readQuickMessageClipboard(context: Context): String = withContext(Dispatchers.IO) {
+    context.getSystemService(ClipboardManager::class.java)?.primaryClip?.takeIf { it.itemCount > 0 }
+        ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+}
+
+private val quickMessageSaver = Saver<QuickMessageEntity?, String>(
+    save = { entity -> entity?.let { AppJson.encodeToString(QuickMessageEntity.serializer(), it) } },
+    restore = { json -> AppJson.decodeFromString(QuickMessageEntity.serializer(), json) },
+)
+
 @Composable
-fun QuickMessageScreen(onBack: () -> Unit, viewModel: ChatViewModel = koinViewModel()) {
+fun QuickMessageScreen(onBack: () -> Unit, viewModel: ChatViewModel = koinInject()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    // v1.97 (P1-1): 进入管理页时懒加载 QuickMessage 列表
-    LaunchedEffect(Unit) { viewModel.refreshAllQuickMessages() }
-    var editing by remember { mutableStateOf<QuickMessageEntity?>(null) }
-    var isNew by remember { mutableStateOf(false) }
-    var deleteTarget by remember { mutableStateOf<QuickMessageEntity?>(null) }
+    QuickMessageLibrary(onBack, state.assistants, koinInject())
+}
 
-    val newDefaultName = stringResource(R.string.quick_msg_new_default_name)
-    // 新建动作只在一处定义：FAB 与空态按钮共用，避免两处各写一份实体构造。
-    val onCreate: () -> Unit = {
-        val now = System.currentTimeMillis()
-        editing = QuickMessageEntity(
-            id = "qmsg-$now",
-            name = newDefaultName,
-            createdAt = now,
-            updatedAt = now,
-        )
-        isNew = true
+@Composable
+internal fun ChatQuickMessageDialog(
+    assistantId: String,
+    eligibleIds: Set<String>,
+    assistants: List<AssistantEntity>,
+    onDismiss: () -> Unit,
+    onFill: suspend (QuickMessageEntity) -> Boolean,
+    repository: QuickMessageRepository = koinInject(),
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false, usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        QuickMessageLibrary(onDismiss, assistants, repository, assistantId, eligibleIds, onFill)
     }
-    // i18n: 预提取字符串资源,避免在 onClick 等非 Composable lambda 内调用 stringResource
+}
 
-    editing?.let { entity ->
+@Composable
+internal fun QuickMessageLibrary(
+    onBack: () -> Unit,
+    assistants: List<AssistantEntity>,
+    repository: QuickMessageRepository,
+    assistantId: String? = null,
+    eligibleIds: Set<String> = emptySet(),
+    onFill: (suspend (QuickMessageEntity) -> Boolean)? = null,
+) {
+    val context = LocalContext.current.applicationContext
+    val pinStore = remember(context) { QuickMessagePins(context) }
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    var entries by remember { mutableStateOf<List<QuickMessageEntity>?>(null) }
+    var pins by remember { mutableStateOf(emptySet<String>()) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var loadAttempt by remember { mutableStateOf(0) }
+    var editing by rememberSaveable(stateSaver = quickMessageSaver) { mutableStateOf<QuickMessageEntity?>(null) }
+    var isNew by rememberSaveable { mutableStateOf(false) }
+    var editingPinned by rememberSaveable { mutableStateOf(false) }
+    var pinUpdatePending by rememberSaveable { mutableStateOf(false) }
+    var deleteTarget by remember { mutableStateOf<QuickMessageEntity?>(null) }
+    var writing by remember { mutableStateOf(false) }
+    var writeError by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(repository, pinStore, assistantId, loadAttempt) {
+        loadFailed = false
+        resultOf {
+            repository.observeAll().combine(pinStore.pins) { rows, pinned ->
+                val visible = if (assistantId == null) rows else rows.filter {
+                    it.scope == "global" || (it.scope == "assistant" && it.assistantId == assistantId)
+                }
+                visible.withQuickMessagePins(pinned) to pinned
+            }.collect { (rows, pinned) ->
+                entries = rows
+                pins = pinned
+            }
+        }
+            .onError { _, cause ->
+                Logger.w("QuickMessages", "Could not load quick messages", cause)
+                loadFailed = true
+            }
+    }
+
+    fun write(@StringRes error: Int, action: suspend () -> Boolean, onSuccess: () -> Unit = {}, @StringRes missingError: Int = error) {
+        if (writing) return
+        writing = true
+        writeError = null
+        val generation = ProcessWriteGate.generation
+        scope.launch {
+            try {
+                resultOf {
+                    quickMessageLibraryWrites.withLock {
+                        check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+                        action()
+                    }
+                }
+                    .onSuccess { applied -> if (applied) onSuccess() else writeError = missingError }
+                    .onError { _, cause ->
+                        Logger.w("QuickMessages", "Could not save quick message changes", cause)
+                        writeError = error
+                    }
+            } finally {
+                writing = false
+            }
+        }
+    }
+
+    val unnamed = stringResource(R.string.quick_msg_unnamed)
+    val defaultName = stringResource(R.string.quick_msg_new_default_name)
+    val newLabel = stringResource(R.string.quick_msg_new_cd)
+    val onCreate: () -> Unit = {
+        if (!writing) {
+            writeError = null
+            isNew = true
+            editingPinned = false
+            pinUpdatePending = false
+            editing = QuickMessageEntity(id = UUID.randomUUID().toString(), name = defaultName)
+        }
+    }
+
+    val editingEntry = editing
+    if (editingEntry != null) {
         QuickMessageEditPage(
-            initial = entity,
+            initial = editingEntry,
             isNew = isNew,
-            assistants = state.assistants,
+            initiallyPinned = editingPinned,
+            assistants = assistants,
+            writing = writing,
+            writeError = writeError,
             onBack = {
                 editing = null
-                isNew = false
+                writeError = null
             },
-            onSave = { saved ->
-                viewModel.saveQuickMessage(saved)
-                editing = null
-                isNew = false
+            onSave = { updated, saveAsNew, pinned ->
+                val creating = isNew || saveAsNew
+                val generation = ProcessWriteGate.generation
+                write(
+                    error = R.string.quick_msg_save_failed,
+                    action = save@{
+                        check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+                        val applyPin = pinUpdatePending || (creating && pinned) || pinned != editingPinned
+                        if (creating) {
+                            repository.upsert(updated)
+                            // If pin storage fails, retry by updating the row that already exists.
+                            isNew = false
+                            editing = updated
+                        } else if (!repository.update(updated)) {
+                            return@save false
+                        }
+                        if (applyPin) {
+                            pinUpdatePending = true
+                            pinStore.setPinned(updated, pinned, generation)
+                            pinUpdatePending = false
+                        }
+                        true
+                    },
+                    onSuccess = { editing = null },
+                    missingError = R.string.quick_msg_original_removed,
+                )
             },
         )
         return
     }
 
-    io.zer0.muse.ui.common.surface.MusePageScaffold(
+    BackHandler(enabled = writing) {}
+    val messages = entries
+    val namesById = remember(assistants) { assistants.associate { it.id to it.name } }
+    MusePageScaffold(
         topBar = {
             MuseTopBar(
                 title = stringResource(R.string.quick_msg_screen_title),
-                onBack = onBack,
-            )
-        },
-        floatingActionButton = {
-            MuseFloatingButton(
-                icon = MuseIcons.plus,
-                onClick = {
-                    onCreate()
+                onBack = { if (!writing) onBack() },
+                actions = {
+                    if (!loadFailed && !messages.isNullOrEmpty()) {
+                        MuseTactileButton(
+                            icon = MuseIcons.plus,
+                            contentDescription = newLabel,
+                            onClick = onCreate,
+                            enabled = !writing,
+                        )
+                    }
                 },
-                contentDescription = stringResource(R.string.quick_msg_new_cd),
             )
         },
     ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                Text(
-                    text = stringResource(R.string.quick_msg_intro),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
+        Column(Modifier.fillMaxSize().padding(innerPadding).museBottomBarInsets()) {
+            if (deleteTarget == null) {
+                writeError?.let { error ->
+                    QuickMessageError(error, Modifier.padding(MusePaddings.pageMargin))
+                }
             }
-            items(state.allQuickMessages, key = { it.id }) { entry ->
-                QuickMessageCard(
-                    entry = entry,
-                    assistantName = state.assistants.firstOrNull { it.id == entry.assistantId }?.name,
-                    onEdit = {
-                        editing = entry
-                        isNew = false
-                    },
-                    onDelete = { deleteTarget = entry },
-                    onToggleEnabled = {
-                        viewModel.saveQuickMessage(entry.copy(enabled = !entry.enabled))
-                    },
+            when {
+                loadFailed -> MuseErrorStateBox(
+                    message = stringResource(R.string.quick_msg_load_failed),
+                    onRetry = { loadAttempt++ },
                 )
-            }
-            if (state.allQuickMessages.isEmpty()) {
-                item {
-                    MuseEmptyState(
-                        icon = MuseIcons.bolt,
-                        title = stringResource(R.string.quick_msg_empty_title),
-                        actionText = stringResource(R.string.quick_msg_new_cd),
-                        onAction = onCreate,
-                    )
+                messages == null -> MuseLoadingState()
+                messages.isEmpty() -> MuseEmptyState(
+                    icon = MuseIcons.bolt,
+                    title = stringResource(R.string.quick_msg_empty_title),
+                    subtitle = stringResource(R.string.quick_msg_intro),
+                    actionText = newLabel,
+                    onAction = onCreate,
+                )
+                else -> LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().padding(horizontal = MusePaddings.pageMargin),
+                    contentPadding = PaddingValues(vertical = MuseSpacing.sm),
+                ) {
+                    itemsIndexed(messages, key = { _, entry -> entry.id }) { index, entry ->
+                        if (index > 0) MuseDivider(startIndent = Dp.Hairline)
+                        QuickMessageCard(
+                            entry = entry,
+                            assistantName = namesById[entry.assistantId],
+                            writing = writing || deleteTarget != null,
+                            pinned = entry.pinKey in pins,
+                            onFill = if (onFill != null && entry.enabled && entry.id in eligibleIds) {
+                                { write(R.string.ui107_chat_quick_fill_failed, { onFill(entry) }, onBack) }
+                            } else {
+                                null
+                            },
+                            onEdit = {
+                                writeError = null
+                                isNew = false
+                                editingPinned = entry.pinKey in pins
+                                pinUpdatePending = false
+                                editing = entry
+                            },
+                            onDelete = {
+                                writeError = null
+                                deleteTarget = entry
+                            },
+                            onToggleEnabled = { enabled ->
+                                write(R.string.quick_msg_toggle_failed, { repository.setEnabled(entry.id, enabled) })
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -172,14 +331,39 @@ fun QuickMessageScreen(onBack: () -> Unit, viewModel: ChatViewModel = koinViewMo
     deleteTarget?.let { target ->
         ConfirmDeleteDialog(
             title = stringResource(R.string.quick_msg_delete_title),
-            itemName = target.name,
+            itemName = target.name.ifBlank { unnamed },
+            consequence = stringResource(R.string.quick_msg_delete_consequence),
+            deleting = writing,
+            errorMessage = writeError?.let { stringResource(it) },
             onConfirm = {
-                viewModel.deleteQuickMessage(target.id)
-                deleteTarget = null
+                val generation = ProcessWriteGate.generation
+                write(
+                    error = R.string.quick_msg_delete_failed,
+                    action = {
+                        check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+                        repository.delete(target.id)
+                        pinStore.setPinned(target, false, generation)
+                        true
+                    },
+                    onSuccess = { deleteTarget = null },
+                )
             },
-            onDismiss = { deleteTarget = null },
+            onDismiss = {
+                deleteTarget = null
+                writeError = null
+            },
         )
     }
+}
+
+@Composable
+private fun QuickMessageError(@StringRes error: Int, modifier: Modifier = Modifier) {
+    Text(
+        text = stringResource(error),
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }
 
 @Composable
@@ -188,13 +372,15 @@ private fun QuickMessageCard(
     assistantName: String?,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
-    onToggleEnabled: () -> Unit,
+    writing: Boolean,
+    pinned: Boolean,
+    onFill: (() -> Unit)?,
+    onToggleEnabled: (Boolean) -> Unit,
 ) {
-    // i18n: 预提取字符串资源,避免在 ifBlank/semantics 等非 Composable lambda 内调用 stringResource
     val unnamedText = stringResource(R.string.quick_msg_unnamed)
-    val disabledText = stringResource(R.string.common_state_disabled)
     val scopeGlobalText = stringResource(R.string.quick_msg_scope_global)
-    val scopeAssistantText = stringResource(R.string.quick_msg_scope_assistant, assistantName ?: entry.assistantId)
+    val scopeAssistantText = assistantName?.let { stringResource(R.string.quick_msg_scope_assistant, it) }
+        ?: stringResource(R.string.quick_msg_assistant_unavailable)
     val enabledStateText = stringResource(R.string.common_state_enabled)
     val disabledStateText = stringResource(R.string.common_state_disabled)
     val editCd = stringResource(R.string.common_edit)
@@ -203,134 +389,116 @@ private fun QuickMessageCard(
     val scopeLabel = when (entry.scope) {
         "global" -> scopeGlobalText
         "assistant" -> scopeAssistantText
-        else -> entry.scope
+        else -> stringResource(R.string.quick_msg_scope_unavailable)
     }
-    val scopeLabelText = stringResource(R.string.quick_msg_scope_label, scopeLabel)
     val stateDesc = if (entry.enabled) enabledStateText else disabledStateText
-    // v2.x 统一化: 行内动作收敛为「更多」菜单(防止窄屏文本列被多个按钮挤压)
-    val moreCd = stringResource(R.string.settings_mcp_more)
+    val displayName = entry.name.ifBlank { unnamedText }
+    val switchLabel = stringResource(R.string.quick_msg_switch_label, displayName)
+    val moreCd = stringResource(R.string.quick_msg_more_label, displayName)
     var menuExpanded by remember { mutableStateOf(false) }
 
-    MuseSurface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MuseShapes.medium,
-        color = if (entry.enabled) {
-            MaterialTheme.colorScheme.surfaceVariant
-        } else {
-            MaterialTheme.colorScheme.surface
-        },
+    Row(
+        modifier = Modifier.fillMaxWidth().testTag("quick-message-${entry.id}"),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier.weight(1f)
+                .heightIn(min = MuseIconSizes.touchTarget)
+                .clickable(enabled = !writing, onClickLabel = editCd, onClick = onEdit)
+                .padding(vertical = MuseSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
         ) {
-            Icon(
-                imageVector = MuseIcons.bolt,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(28.dp),
+            Text(
+                text = displayName,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
             )
-            Spacer(Modifier.size(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = entry.name.ifBlank { unnamedText },
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                        color = if (entry.enabled) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.outline
-                        },
-                        // v1.48 (h21): 名称单行 + 省略号,防止长名撑破布局
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (!entry.enabled) {
-                        Spacer(Modifier.size(6.dp))
-                        Text(
-                            text = disabledText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
-                        )
-                    }
-                }
+            if (pinned) {
                 Text(
-                    text = scopeLabelText,
-                    style = MaterialTheme.typography.bodySmall,
+                    text = stringResource(R.string.ui107_chat_quick_pinned),
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp),
                 )
-                if (entry.content.isNotEmpty()) {
-                    Text(
-                        text = entry.content.take(40).replace("\n", " "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        // v1.48 (h21): 预览补 ellipsis(原仅 maxLines=1,无省略号会硬截断)
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
-            MuseSwitch(
-                checked = entry.enabled,
-                onCheckedChange = { onToggleEnabled() },
-                modifier = Modifier.semantics {
-                    stateDescription = stateDesc
-                },
+            if (entry.content.isNotBlank()) {
+                Text(
+                    text = entry.content,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = scopeLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (onFill != null) {
+                MuseCapsuleButton(
+                    text = stringResource(R.string.ui107_chat_quick_fill),
+                    onClick = onFill,
+                    enabled = !writing,
+                    variant = IosCapsuleButtonVariant.Text,
+                    fillWidth = false,
+                    labelMaxLines = 2,
+                )
+            }
+        }
+        MuseSwitch(
+            checked = entry.enabled,
+            onCheckedChange = if (writing) null else onToggleEnabled,
+            modifier = Modifier.semantics {
+                contentDescription = switchLabel
+                stateDescription = stateDesc
+            },
+        )
+        Box {
             MuseTactileButton(
                 icon = MuseIcons.moreVertical,
                 onClick = { menuExpanded = true },
                 contentDescription = moreCd,
                 size = MuseIconSizes.touchTarget,
-                iconSize = 18.dp,
+                iconSize = MuseIconSizes.iconMedium,
+                enabled = !writing,
             )
+            MuseAnchoredMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                alignEnd = true,
+            ) {
+                MuseActionSheetRow(
+                    icon = MuseIcons.edit,
+                    text = editCd,
+                    onClick = {
+                        menuExpanded = false
+                        onEdit()
+                    },
+                )
+                MuseActionSheetRow(
+                    icon = MuseIcons.trash,
+                    text = deleteCd,
+                    contentColor = MaterialTheme.colorScheme.error,
+                    onClick = {
+                        menuExpanded = false
+                        onDelete()
+                    },
+                )
+            }
         }
-    }
-
-    if (menuExpanded) {
-        MuseDialog(
-            onDismissRequest = { menuExpanded = false },
-            content = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    MuseActionSheetRow(
-                        icon = MuseIcons.edit,
-                        text = editCd,
-                        onClick = {
-                            menuExpanded = false
-                            onEdit()
-                        },
-                    )
-                    MuseActionSheetRow(
-                        icon = MuseIcons.trash,
-                        text = deleteCd,
-                        contentColor = MaterialTheme.colorScheme.error,
-                        onClick = {
-                            menuExpanded = false
-                            onDelete()
-                        },
-                    )
-                }
-            },
-            confirmText = stringResource(R.string.common_close),
-            onConfirm = { menuExpanded = false },
-            onDismiss = { menuExpanded = false },
-        )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun QuickMessageEditPage(
     initial: QuickMessageEntity,
     isNew: Boolean,
-    assistants: List<io.zer0.muse.data.assistant.AssistantEntity>,
+    initiallyPinned: Boolean,
+    assistants: List<AssistantEntity>,
+    writing: Boolean,
+    @StringRes writeError: Int?,
     onBack: () -> Unit,
-    onSave: (QuickMessageEntity) -> Unit,
+    onSave: (QuickMessageEntity, Boolean, Boolean) -> Unit,
 ) {
     var name by rememberSaveable { mutableStateOf(initial.name) }
     var content by rememberSaveable { mutableStateOf(initial.content) }
@@ -338,64 +506,75 @@ private fun QuickMessageEditPage(
     var assistantId by rememberSaveable { mutableStateOf(initial.assistantId) }
     var sortIndex by rememberSaveable { mutableStateOf(initial.sortIndex.toString()) }
     var enabled by rememberSaveable { mutableStateOf(initial.enabled) }
+    var pinned by rememberSaveable { mutableStateOf(initiallyPinned) }
+    var validate by rememberSaveable { mutableStateOf(false) }
+    var confirmDiscard by rememberSaveable { mutableStateOf(false) }
 
-    // i18n: 预提取字符串资源,避免在 onClick 等非 Composable lambda 内调用 stringResource
-    val unnamedText = stringResource(R.string.quick_msg_unnamed)
-    val saveText = stringResource(R.string.common_save)
-    val newTitleText = stringResource(R.string.quick_msg_new_title)
-    val editTitleText = stringResource(R.string.quick_msg_edit_title)
-    val unsavedTitle = stringResource(R.string.quick_msg_unsaved_title)
-    val unsavedContent = stringResource(R.string.quick_msg_unsaved_content)
-    val discardText = stringResource(R.string.quick_msg_discard)
-    val scopeGlobalOpt = stringResource(R.string.quick_msg_scope_global_opt)
-    val scopeAssistantOpt = stringResource(R.string.quick_msg_scope_assistant_opt)
+    val hasChanges = name != initial.name || content != initial.content || scope != initial.scope ||
+        assistantId != initial.assistantId || sortIndex != initial.sortIndex.toString() || enabled != initial.enabled || pinned != initiallyPinned
+    val assistantOptions = assistants.map { it.id to it.name }
+    val selectedAssistant = assistantId.takeIf { id -> assistantOptions.any { it.first == id } }.orEmpty()
+    val order = sortIndex.trim().ifBlank { "0" }.toIntOrNull()
+    val scopeKnown = scope == "global" || scope == "assistant"
+    val validationError = when {
+        content.isBlank() -> R.string.quick_msg_content_required
+        !scopeKnown -> R.string.quick_msg_scope_required
+        scope == "assistant" && selectedAssistant.isEmpty() -> R.string.quick_msg_assistant_required
+        order == null -> R.string.quick_msg_order_invalid
+        else -> null
+    }
 
-    // v1.48: 返回键拦截,避免误退丢失编辑
-    var showDiscardConfirm by rememberSaveable { mutableStateOf(false) }
-    val hasUnsavedChanges = remember(name, content, scope, assistantId, sortIndex, enabled) {
-        name != initial.name || content != initial.content ||
-            scope != initial.scope || assistantId != initial.assistantId ||
-            sortIndex != initial.sortIndex.toString() ||
-            enabled != initial.enabled
+    val back: () -> Unit = {
+        if (!writing) {
+            if (hasChanges) confirmDiscard = true else onBack()
+        }
     }
-    BackHandler {
-        if (hasUnsavedChanges) showDiscardConfirm = true else onBack()
-    }
-    if (showDiscardConfirm) {
+    BackHandler(onBack = back)
+    if (confirmDiscard) {
         MuseDialog(
-            onDismissRequest = { showDiscardConfirm = false },
-            title = unsavedTitle,
-            content = { Text(unsavedContent) },
-            confirmText = discardText,
+            onDismissRequest = { confirmDiscard = false },
+            title = stringResource(R.string.quick_msg_unsaved_title),
+            content = { Text(stringResource(R.string.quick_msg_unsaved_content)) },
+            confirmText = stringResource(R.string.quick_msg_discard),
             onConfirm = {
-                showDiscardConfirm = false
+                confirmDiscard = false
                 onBack()
             },
             destructive = true,
         )
     }
 
-    io.zer0.muse.ui.common.surface.MusePageScaffold(
+    val unnamed = stringResource(R.string.quick_msg_unnamed)
+    val saveAsNew = writeError == R.string.quick_msg_original_removed
+    MusePageScaffold(
         topBar = {
             MuseTopBar(
-                title = if (isNew) newTitleText else editTitleText,
-                onBack = {
-                    if (hasUnsavedChanges) showDiscardConfirm = true else onBack()
-                },
+                title = stringResource(if (isNew) R.string.quick_msg_new_title else R.string.quick_msg_edit_title),
+                onBack = back,
                 actions = {
                     MuseCapsuleButton(
-                        text = saveText,
+                        text = stringResource(if (saveAsNew) R.string.quick_msg_save_as_new else R.string.common_save),
+                        loading = writing,
                         onClick = {
-                            val saved = initial.copy(
-                                name = name.trim().ifBlank { unnamedText },
-                                content = content,
-                                scope = scope,
-                                assistantId = if (scope == "assistant") assistantId else "",
-                                sortIndex = sortIndex.trim().toIntOrNull() ?: 0,
-                                enabled = enabled,
-                                updatedAt = System.currentTimeMillis(),
-                            )
-                            onSave(saved)
+                            validate = true
+                            if (validationError == null && order != null) {
+                                val now = System.currentTimeMillis()
+                                onSave(
+                                    initial.copy(
+                                        id = if (saveAsNew) UUID.randomUUID().toString() else initial.id,
+                                        name = name.trim().ifBlank { unnamed },
+                                        content = content,
+                                        scope = scope,
+                                        assistantId = if (scope == "assistant") selectedAssistant else "",
+                                        sortIndex = order,
+                                        enabled = enabled,
+                                        createdAt = if (saveAsNew) now else initial.createdAt,
+                                        updatedAt = now,
+                                    ),
+                                    saveAsNew,
+                                    pinned,
+                                )
+                            }
                         },
                         variant = IosCapsuleButtonVariant.Text,
                         fillWidth = false,
@@ -405,72 +584,79 @@ private fun QuickMessageEditPage(
         },
     ) { innerPadding ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .museBottomBarInsets()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize().imePadding().museBottomBarInsets().padding(innerPadding)
+                .padding(horizontal = MusePaddings.pageMargin),
         ) {
-            Spacer(Modifier.height(4.dp))
-
-            SectionLabel(stringResource(R.string.quick_msg_section_basic))
-            MuseTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text(stringResource(R.string.common_name)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-            SectionLabel(stringResource(R.string.quick_msg_section_content))
-            MuseTextField(
-                value = content,
-                onValueChange = { content = it },
-                label = { Text(stringResource(R.string.quick_msg_field_content)) },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
-            )
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-            SectionLabel(stringResource(R.string.quick_msg_section_scope))
-            MuseDropdown(
-                value = scope,
-                onValueChange = { scope = it },
-                label = stringResource(R.string.quick_msg_field_scope),
-                options = listOf(
-                    "global" to scopeGlobalOpt,
-                    "assistant" to scopeAssistantOpt,
-                ),
-            )
-            if (scope == "assistant") {
+            val error = if (validate && validationError != null) validationError else writeError
+            error?.let { QuickMessageError(it, Modifier.padding(vertical = MuseSpacing.sm)) }
+            Column(
+                modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                    .padding(vertical = MuseSpacing.sm),
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
+            ) {
+                MuseTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(stringResource(R.string.common_name)) },
+                    enabled = !writing,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                MuseTextField(
+                    value = content,
+                    onValueChange = { content = it },
+                    label = { Text(stringResource(R.string.quick_msg_field_content)) },
+                    supportingText = { Text(stringResource(R.string.quick_msg_variables)) },
+                    isError = validate && content.isBlank(),
+                    enabled = !writing,
+                    minLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                MuseDivider(startIndent = Dp.Hairline)
                 MuseDropdown(
-                    value = assistantId,
-                    onValueChange = { assistantId = it },
-                    label = stringResource(R.string.quick_msg_field_bind_assistant),
-                    options = assistants.map { it.id to "${it.avatarEmoji} ${it.name}" },
+                    value = scope.takeIf { scopeKnown }.orEmpty(),
+                    onValueChange = { scope = it },
+                    label = stringResource(R.string.quick_msg_field_scope),
+                    options = listOf(
+                        "global" to stringResource(R.string.quick_msg_scope_global_opt),
+                        "assistant" to stringResource(R.string.quick_msg_scope_assistant_opt),
+                    ),
+                    enabled = !writing,
+                )
+                if (scope == "assistant") {
+                    MuseDropdown(
+                        value = selectedAssistant,
+                        onValueChange = { assistantId = it },
+                        label = stringResource(R.string.quick_msg_field_bind_assistant),
+                        options = assistantOptions,
+                        enabled = !writing && assistantOptions.isNotEmpty(),
+                    )
+                }
+                MuseTextField(
+                    value = sortIndex,
+                    onValueChange = { sortIndex = it },
+                    label = { Text(stringResource(R.string.quick_msg_field_sort_index)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    isError = validate && order == null,
+                    enabled = !writing,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                SettingsSwitchRow(
+                    title = stringResource(R.string.ui107_chat_quick_pin),
+                    checked = pinned,
+                    onCheckedChange = { pinned = it },
+                    enabled = !writing,
+                    contentPadding = PaddingValues(vertical = MuseSpacing.xs),
+                )
+                SettingsSwitchRow(
+                    title = stringResource(R.string.common_enable),
+                    checked = enabled,
+                    onCheckedChange = { enabled = it },
+                    enabled = !writing,
+                    contentPadding = PaddingValues(vertical = MuseSpacing.xs),
                 )
             }
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-            SectionLabel(stringResource(R.string.quick_msg_section_behavior))
-            MuseTextField(
-                value = sortIndex,
-                onValueChange = { sortIndex = it.filter(Char::isDigit) },
-                label = { Text(stringResource(R.string.quick_msg_field_sort_index)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            SettingsSwitchRow(
-                title = stringResource(R.string.common_enable),
-                subtitle = stringResource(R.string.quick_msg_field_enabled_desc),
-                checked = enabled,
-                onCheckedChange = { enabled = it },
-                contentPadding = PaddingValues(0.dp),
-            )
-
-            Spacer(Modifier.height(24.dp))
         }
     }
 }

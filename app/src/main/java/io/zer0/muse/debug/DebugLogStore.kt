@@ -5,8 +5,6 @@ import io.zer0.muse.ui.theme.MuseDateFormats
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.atomic.AtomicInteger
@@ -80,9 +78,6 @@ object DebugLogStore {
     @Volatile
     private var exportDir: File? = null
 
-    /** 导出文件名时间戳格式(避免文件名冲突 + 便于按时间排序)。 */
-    private val exportDateFormat = SimpleDateFormat(MuseDateFormats.FILE_TIMESTAMP_UNDERSCORE, Locale.US)
-
     /**
      * 初始化导出目录。在 Application.onCreate 调用一次。
      *
@@ -110,6 +105,7 @@ object DebugLogStore {
             tag = tag,
             message = message,
             throwable = throwable?.let { stackTraceToString(it) },
+            diagnostics = throwable?.let(DebugLogDiagnostics::capture),
         )
         buffer.addLast(entry)
         // 超出上限淘汰最旧(ConcurrentLinkedDeque 没有 trim 等原子操作,先 add 再 trim 安全)。
@@ -135,21 +131,12 @@ object DebugLogStore {
         sizeCounter.set(0)
     }
 
-    /**
-     * 导出当前缓冲区全部日志到文件。
-     *
-     * 文件路径:`cacheDir/logs/debug_export_yyyyMMdd_HHmmss.txt`,
-     * 已通过 FileProvider 暴露,可直接分享。
-     *
-     * @return 导出的文件;若 [init] 未调用或写入失败返回 null
-     */
-    fun exportToFile(): File? {
+    /** 每次分享使用独立文件，避免后一次导出覆盖已授权的内容。 */
+    fun exportToFile(entries: List<DebugLogEntry>): File? {
         val dir = exportDir ?: return null
-        val entries = buffer.toList()
         if (entries.isEmpty()) return null
-        val fileName = "debug_export_${exportDateFormat.format(Date())}.txt"
-        val file = File(dir, fileName)
         return try {
+            val file = File.createTempFile("debug_export_", ".txt", dir)
             file.bufferedWriter().use { writer ->
                 entries.forEach { entry ->
                     writer.write(entry.formatLine())
@@ -192,6 +179,7 @@ data class DebugLogEntry(
     val tag: String,
     val message: String,
     val throwable: String? = null,
+    val diagnostics: DebugLogDiagnostics? = null,
 ) {
     /** 导出文件时的单行格式:时间戳 等级/标签: 消息 [throwable]。 */
     fun formatLine(): String {

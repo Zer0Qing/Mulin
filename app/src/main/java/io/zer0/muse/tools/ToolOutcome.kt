@@ -2,6 +2,8 @@ package io.zer0.muse.tools
 
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -20,6 +22,8 @@ data class ToolOutcome(
     val content: String,
     val details: Map<String, Any?> = emptyMap(),
     val isError: Boolean = false,
+    val resultUnconfirmed: Boolean = false,
+    internal val progressSummary: String? = null,
 ) {
     companion object {
         fun ok(content: String, details: Map<String, Any?> = emptyMap()) = ToolOutcome(content, details, isError = false)
@@ -29,6 +33,13 @@ data class ToolOutcome(
 
     /** 给 LLM 的文本(兼容旧语义,直接取 content)。 */
     val text: String get() = content
+}
+
+/** Keeps status beside the authorized result through the existing string-based tool route. */
+internal class ToolProgressCapture(val toolName: String) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ToolProgressCapture>
+
+    var summary: String? = null
 }
 
 internal fun scriptToolOutcome(payload: String): ToolOutcome {

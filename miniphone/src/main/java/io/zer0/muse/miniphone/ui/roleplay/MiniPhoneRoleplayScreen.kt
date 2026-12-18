@@ -3,39 +3,49 @@ package io.zer0.muse.miniphone.ui.roleplay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.material3.MuseDropdownMenu
+import io.zer0.material3.MuseDropdownOption
 import io.zer0.muse.miniphone.R
 import io.zer0.muse.miniphone.api.MpCharacter
 import io.zer0.muse.miniphone.data.db.entity.MpRpEndingEntity
 import io.zer0.muse.miniphone.data.db.entity.MpRpSaveEntity
 import io.zer0.muse.miniphone.data.db.entity.MpRpScriptEntity
 import io.zer0.muse.miniphone.data.roleplay.MpRoleplayState
-import io.zer0.muse.miniphone.ui.icons.MiniPhoneIcons
+import io.zer0.muse.miniphone.ui.rememberMiniWrite
 import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
 import kotlinx.coroutines.flow.Flow
 
@@ -51,111 +61,193 @@ internal fun MiniPhoneRoleplayScreen(
     characters: List<MpCharacter>,
     savesFor: (String) -> Flow<List<MpRpSaveEntity>>,
     endingsFor: (String) -> Flow<List<MpRpEndingEntity>>,
-    onCreateScript: (String, String) -> Unit,
-    onUpdateScript: (String, String, String) -> Unit,
-    onDeleteScript: (String) -> Unit,
+    onCreateScript: suspend (String, String) -> Unit,
+    onUpdateScript: suspend (String, String, String) -> Unit,
+    onDeleteScript: suspend (MpRpScriptEntity) -> Boolean,
     onStartRun: (String, String, String) -> Unit,
     onAdvance: (String, String) -> Unit,
     onConclude: (String) -> Unit,
-    onDeleteSave: (String) -> Unit,
+    onDeleteSave: suspend (MpRpSaveEntity) -> Boolean,
     onBack: () -> Unit,
+    onFork: (String, Int, String) -> Unit,
 ) {
     val colors = MiniPhoneTheme.colors
     val rows by scripts.collectAsStateWithLifecycle(initialValue = emptyList())
-    var draftTitle by remember { mutableStateOf("") }
-    var draftBody by remember { mutableStateOf("") }
-    var editingScriptId by remember { mutableStateOf<String?>(null) }
+    var draftTitle by rememberSaveable { mutableStateOf("") }
+    var draftBody by rememberSaveable { mutableStateOf("") }
+    var editingScriptId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    fun resetEditor() {
-        draftTitle = ""
-        draftBody = ""
-        editingScriptId = null
+    var editorOpen by rememberSaveable { mutableStateOf(false) }
+    var showSaves by rememberSaveable { mutableStateOf(false) }
+    val scriptsPosition = rememberLazyListState()
+    val savesPosition = rememberLazyListState()
+    val tabState = rememberSaveableStateHolder()
+    val write = rememberMiniWrite()
+    var pendingEdit by remember { mutableStateOf<RoleplayEditRequest?>(null) }
+    var deletion by remember { mutableStateOf<RoleplayDeletion?>(null) }
+    var focusTarget by remember { mutableStateOf<String?>(null) }
+    val activeTab = if (showSaves) MiniPhoneRoleplayTags.SAVES_TAB else MiniPhoneRoleplayTags.SCRIPTS_TAB
+
+    fun openEditor(script: MpRpScriptEntity?) {
+        editingScriptId = script?.id
+        draftTitle = script?.title.orEmpty()
+        draftBody = script?.body.orEmpty()
+        editorOpen = true
     }
 
-    fun commitEditor() {
-        if (draftTitle.isBlank() || draftBody.isBlank()) return
-        val editing = editingScriptId
-        if (editing == null) onCreateScript(draftTitle, draftBody) else onUpdateScript(editing, draftTitle, draftBody)
-        resetEditor()
+    fun requestEditor(script: MpRpScriptEntity?) {
+        if (write.busy) return
+        if (script?.id == editingScriptId) {
+            editorOpen = true
+            return
+        }
+        val original = rows.firstOrNull { it.id == editingScriptId }
+        if (draftTitle != original?.title.orEmpty() || draftBody != original?.body.orEmpty()) {
+            pendingEdit = RoleplayEditRequest(script)
+        } else {
+            openEditor(script)
+        }
+    }
+
+    pendingEdit?.let { request ->
+        AlertDialog(
+            onDismissRequest = { pendingEdit = null },
+            title = { Text(stringResource(R.string.mp_replace_script)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingEdit = null
+                    openEditor(request.script)
+                }) { Text(stringResource(R.string.mp_discard_draft)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingEdit = null }) { Text(stringResource(R.string.mp_cancel)) }
+            },
+        )
+    }
+
+    deletion?.let { target ->
+        RoleplayDeleteDialog(
+            target = target,
+            onDismiss = { stale ->
+                deletion = null
+                focusTarget = if (stale) activeTab else target.triggerTag
+            },
+            onConfirm = {
+                when (target) {
+                    is RoleplayDeletion.Script -> onDeleteScript(target.script)
+                    is RoleplayDeletion.Save -> onDeleteSave(target.save)
+                }
+            },
+            onDeleted = {
+                if (target is RoleplayDeletion.Script && editingScriptId == target.script.id) editingScriptId = null
+                deletion = null
+                focusTarget = activeTab
+            },
+        )
+    }
+
+    if (editorOpen) {
+        RoleplayEditorDialog(
+            title = draftTitle,
+            body = draftBody,
+            editing = editingScriptId != null,
+            busy = write.busy,
+            onTitleChange = { draftTitle = it },
+            onBodyChange = { draftBody = it },
+            onCommit = {
+                val editing = editingScriptId
+                val title = draftTitle
+                val body = draftBody
+                if (title.isNotBlank() && body.isNotBlank()) {
+                    write {
+                        if (editing == null) onCreateScript(title, body) else onUpdateScript(editing, title, body)
+                        draftTitle = ""
+                        draftBody = ""
+                        editingScriptId = null
+                        editorOpen = false
+                    }
+                }
+            },
+            onDismiss = { editorOpen = false },
+        )
     }
 
     Column(
         modifier = Modifier.fillMaxSize().testTag(MiniPhoneRoleplayTags.PAGE).background(colors.background),
     ) {
-        RoleplayHeader(onBack)
-        LazyColumn(
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            contentPadding = PaddingValues(horizontal = MiniPhoneTheme.dimens.pageMargin, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                RoleplayEditor(
-                    title = draftTitle,
-                    body = draftBody,
-                    editing = editingScriptId != null,
-                    onTitleChange = { draftTitle = it },
-                    onBodyChange = { draftBody = it },
-                    onCommit = { commitEditor() },
-                    onCancel = { resetEditor() },
-                )
-            }
-            if (rows.isEmpty()) {
-                item { RoleplayEmpty() }
-            } else {
-                items(rows, key = { it.id }) { script ->
-                    RoleplayScriptCard(
-                        script = script,
-                        characters = characters,
-                        savesFor = savesFor,
-                        endingsFor = endingsFor,
-                        onEdit = {
-                            editingScriptId = script.id
-                            draftTitle = script.title
-                            draftBody = script.body
-                        },
-                        onDelete = onDeleteScript,
-                        onStartRun = onStartRun,
-                        onAdvance = onAdvance,
-                        onConclude = onConclude,
-                        onDeleteSave = onDeleteSave,
-                    )
+        RoleplayHeader(onBack = onBack, onNewScript = { requestEditor(null) })
+        RoleplayTabs(
+            showSaves = showSaves,
+            focusTarget = focusTarget,
+            onSelect = { savesTab ->
+                showSaves = savesTab
+                focusTarget = null
+            },
+        )
+        val margin = MiniPhoneTheme.dimens.pageMargin
+        tabState.SaveableStateProvider(showSaves) {
+            LazyColumn(
+                state = if (showSaves) savesPosition else scriptsPosition,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentPadding = PaddingValues(horizontal = margin, vertical = margin / 2),
+                verticalArrangement = Arrangement.spacedBy(margin),
+            ) {
+                if (rows.isEmpty()) {
+                    item { RoleplayEmpty(showSaves) }
+                } else {
+                    items(rows, key = { it.id }) { script ->
+                        val saves by remember(script.id) { savesFor(script.id) }
+                            .collectAsStateWithLifecycle(initialValue = emptyList())
+                        val endings by remember(script.id) { endingsFor(script.id) }
+                            .collectAsStateWithLifecycle(initialValue = emptyList())
+                        if (showSaves) {
+                            RoleplaySavedRuns(
+                                script = script,
+                                saves = saves,
+                                endings = endings,
+                                focusTarget = focusTarget,
+                                onAdvance = onAdvance,
+                                onConclude = onConclude,
+                                onDeleteSave = { save ->
+                                    focusTarget = null
+                                    deletion = RoleplayDeletion.Save(script.title, save)
+                                },
+                                onFork = onFork,
+                            )
+                        } else {
+                            RoleplayScriptCard(
+                                script = script,
+                                initiallyExpanded = script.id == rows.firstOrNull()?.id,
+                                characters = characters,
+                                saveCount = saves.size,
+                                endingCount = endings.size,
+                                restoreFocus = focusTarget == MiniPhoneRoleplayTags.scriptMenu(script.id),
+                                onEdit = { requestEditor(script) },
+                                onDelete = {
+                                    focusTarget = null
+                                    deletion = RoleplayDeletion.Script(script)
+                                },
+                                onStartRun = onStartRun,
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-@Composable
-private fun RoleplayHeader(onBack: () -> Unit) {
-    val colors = MiniPhoneTheme.colors
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = MiniPhoneIcons.Back,
-            contentDescription = stringResource(R.string.mp_rp_back),
-            tint = colors.textPrimary,
-            modifier = Modifier.clip(CircleShape).clickable(onClick = onBack)
-                .padding(6.dp).size(22.dp).testTag(MiniPhoneRoleplayTags.BACK),
-        )
-        Spacer(Modifier.size(8.dp))
-        Text(
-            text = stringResource(R.string.mp_rp_title),
-            style = MiniPhoneTheme.typography.body.copy(color = colors.textPrimary),
-        )
-    }
-}
+private data class RoleplayEditRequest(val script: MpRpScriptEntity?)
 
 @Composable
-private fun RoleplayEmpty() {
+private fun RoleplayEmpty(showSaves: Boolean) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(24.dp).testTag(MiniPhoneRoleplayTags.EMPTY),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = stringResource(R.string.mp_rp_empty),
+            text = stringResource(if (showSaves) R.string.mp_rp_no_saved_runs else R.string.mp_rp_empty),
             style = MiniPhoneTheme.typography.caption,
             color = MiniPhoneTheme.colors.textSecondary,
         )
@@ -163,163 +255,48 @@ private fun RoleplayEmpty() {
 }
 
 @Composable
-private fun RoleplayEditor(
-    title: String,
-    body: String,
-    editing: Boolean,
-    onTitleChange: (String) -> Unit,
-    onBodyChange: (String) -> Unit,
-    onCommit: () -> Unit,
-    onCancel: () -> Unit,
-) {
-    Column(Modifier.fillMaxWidth()) {
-        OutlinedTextField(
-            value = title,
-            onValueChange = onTitleChange,
-            placeholder = { Text(stringResource(R.string.mp_rp_script_title_hint)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag(MiniPhoneRoleplayTags.TITLE_INPUT),
-        )
-        OutlinedTextField(
-            value = body,
-            onValueChange = onBodyChange,
-            placeholder = { Text(stringResource(R.string.mp_rp_script_body_hint)) },
-            minLines = 3,
-            maxLines = 6,
-            modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag(MiniPhoneRoleplayTags.BODY_INPUT),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-            RoleplayChip(
-                label = stringResource(if (editing) R.string.mp_rp_update_script else R.string.mp_rp_create_script),
-                tag = MiniPhoneRoleplayTags.COMMIT_SCRIPT,
-                enabled = title.isNotBlank() && body.isNotBlank(),
-                onClick = onCommit,
-            )
-            if (editing) {
-                RoleplayChip(stringResource(R.string.mp_rp_cancel_edit), MiniPhoneRoleplayTags.CANCEL_EDIT) { onCancel() }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RoleplayScriptCard(
+private fun RoleplaySavedRuns(
     script: MpRpScriptEntity,
-    characters: List<MpCharacter>,
-    savesFor: (String) -> Flow<List<MpRpSaveEntity>>,
-    endingsFor: (String) -> Flow<List<MpRpEndingEntity>>,
-    onEdit: () -> Unit,
-    onDelete: (String) -> Unit,
-    onStartRun: (String, String, String) -> Unit,
+    saves: List<MpRpSaveEntity>,
+    endings: List<MpRpEndingEntity>,
+    focusTarget: String?,
     onAdvance: (String, String) -> Unit,
     onConclude: (String) -> Unit,
-    onDeleteSave: (String) -> Unit,
+    onDeleteSave: (MpRpSaveEntity) -> Unit,
+    onFork: (String, Int, String) -> Unit,
 ) {
-    var expanded by remember(script.id) { mutableStateOf(false) }
-    var selectedCharacterId by remember(script.id, characters.firstOrNull()?.id) {
-        mutableStateOf(characters.firstOrNull()?.id)
-    }
-    val saves by savesFor(script.id).collectAsStateWithLifecycle(initialValue = emptyList())
-    val endings by endingsFor(script.id).collectAsStateWithLifecycle(initialValue = emptyList())
-    val colors = MiniPhoneTheme.colors
-    val typography = MiniPhoneTheme.typography
-
-    Column(
-        modifier = Modifier.fillMaxWidth().background(colors.surface).padding(12.dp),
-    ) {
-        // 展开开关就在标题这一行上：定位标签跟着 clickable 走，点到这一行才真的会展开
-        Row(
-            modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }
-                .testTag(MiniPhoneRoleplayTags.scriptRow(script.id)),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = script.title,
-                style = typography.body.copy(color = colors.textPrimary),
-                modifier = Modifier.weight(1f),
-            )
-            Icon(
-                imageVector = MiniPhoneIcons.Discover,
-                contentDescription = null,
-                tint = colors.textSecondary,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-        Text(
-            text = script.body,
-            style = typography.caption.copy(color = colors.textSecondary),
-            maxLines = if (expanded) Int.MAX_VALUE else 2,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-            if (characters.isEmpty()) {
+    val margin = MiniPhoneTheme.dimens.pageMargin
+    RoleplayCard {
+        Column(Modifier.fillMaxWidth().padding(margin)) {
+            RoleplaySectionTitle(script.title)
+            if (saves.isEmpty()) {
                 Text(
-                    text = stringResource(R.string.mp_rp_no_characters),
-                    style = typography.caption,
-                    color = colors.textSecondary,
-                    modifier = Modifier.testTag(MiniPhoneRoleplayTags.noCharacters(script.id)),
+                    text = stringResource(R.string.mp_rp_saves_empty),
+                    style = MiniPhoneTheme.typography.caption,
+                    color = MiniPhoneTheme.colors.textSecondary,
+                    modifier = Modifier.padding(top = margin / 4).testTag(MiniPhoneRoleplayTags.savesEmpty(script.id)),
                 )
-            } else {
-                characters.forEach { character ->
-                    RoleplayChip(
-                        label = character.name,
-                        tag = MiniPhoneRoleplayTags.character(script.id, character.id),
-                        active = selectedCharacterId == character.id,
-                    ) { selectedCharacterId = character.id }
-                }
             }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-            RoleplayChip(
-                label = stringResource(R.string.mp_rp_start_run),
-                tag = MiniPhoneRoleplayTags.startRun(script.id),
-                enabled = selectedCharacterId != null,
-            ) { selectedCharacterId?.let { onStartRun(script.id, it, script.title) } }
-            RoleplayChip(stringResource(R.string.mp_rp_edit_script), MiniPhoneRoleplayTags.editScript(script.id)) { onEdit() }
-            RoleplayChip(
-                stringResource(R.string.mp_rp_delete_script),
-                MiniPhoneRoleplayTags.deleteScript(script.id),
-                accent = false,
-            ) { onDelete(script.id) }
-        }
-        if (expanded) {
-            RoleplaySaveSection(script.id, saves, onAdvance, onConclude, onDeleteSave)
+            saves.forEach { save ->
+                key(save.id) { RoleplaySaveRow(save, focusTarget, onAdvance, onConclude, onDeleteSave, onFork) }
+            }
             RoleplayEndingSection(script.id, endings)
         }
     }
 }
 
-@Composable
-private fun RoleplaySaveSection(
-    scriptId: String,
-    saves: List<MpRpSaveEntity>,
-    onAdvance: (String, String) -> Unit,
-    onConclude: (String) -> Unit,
-    onDeleteSave: (String) -> Unit,
-) {
-    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
-        RoleplaySectionTitle(stringResource(R.string.mp_rp_saves))
-        if (saves.isEmpty()) {
-            Text(
-                text = stringResource(R.string.mp_rp_saves_empty),
-                style = MiniPhoneTheme.typography.caption,
-                color = MiniPhoneTheme.colors.textSecondary,
-                modifier = Modifier.padding(top = 4.dp).testTag(MiniPhoneRoleplayTags.savesEmpty(scriptId)),
-            )
-        } else {
-            saves.forEach { save -> RoleplaySaveRow(save, onAdvance, onConclude, onDeleteSave) }
-        }
-    }
-}
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RoleplaySaveRow(
     save: MpRpSaveEntity,
+    focusTarget: String?,
     onAdvance: (String, String) -> Unit,
     onConclude: (String) -> Unit,
-    onDeleteSave: (String) -> Unit,
+    onDeleteSave: (MpRpSaveEntity) -> Unit,
+    onFork: (String, Int, String) -> Unit,
 ) {
-    var action by remember(save.id) { mutableStateOf("") }
+    var expanded by rememberSaveable(save.id) { mutableStateOf(false) }
+    var action by rememberSaveable(save.id) { mutableStateOf("") }
     val state = remember(save.stateJson) { MpRoleplayState.fromJson(save.stateJson) }
     val narrative = state?.latestText?.takeIf { it.isNotBlank() }
     val colors = MiniPhoneTheme.colors
@@ -327,13 +304,38 @@ private fun RoleplaySaveRow(
     Column(
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag(MiniPhoneRoleplayTags.saveRow(save.id)),
     ) {
-        Text(save.title, style = typography.body.copy(color = colors.textPrimary))
-        Text(
-            text = stringResource(R.string.mp_rp_turn, save.turn),
-            style = typography.timestamp,
-            color = colors.textSecondary,
-            modifier = Modifier.padding(top = 2.dp),
-        )
+        val gap = MiniPhoneTheme.dimens.pageMargin / 2
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(save.title, style = typography.body, color = colors.textPrimary)
+                Text(
+                    text = stringResource(R.string.mp_rp_turn, save.turn),
+                    style = typography.timestamp,
+                    color = colors.textSecondary,
+                )
+            }
+            RoleplayChip(
+                label = stringResource(if (expanded) R.string.mp_chat_collapse else R.string.mp_rp_continue_save),
+                tag = MiniPhoneRoleplayTags.continueSave(save.id),
+            ) { expanded = !expanded }
+        }
+        if (!expanded) return@Column
+        state?.branch?.let { branch ->
+            val origin = if (branch.turn == 0) {
+                stringResource(R.string.mp_rp_fork_opening)
+            } else {
+                stringResource(R.string.mp_rp_turn, branch.turn)
+            }
+            Text(
+                stringResource(R.string.mp_rp_branch_origin, branch.parentTitle, origin),
+                style = typography.timestamp,
+                color = colors.textSecondary,
+            )
+        }
         Text(
             text = narrative ?: stringResource(R.string.mp_rp_state_unreadable),
             style = typography.caption,
@@ -356,7 +358,12 @@ private fun RoleplaySaveRow(
             singleLine = true,
             modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag(MiniPhoneRoleplayTags.actionInput(save.id)),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+        val actionGap = MiniPhoneTheme.dimens.pageMargin / 2
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(top = actionGap),
+            horizontalArrangement = Arrangement.spacedBy(actionGap),
+            verticalArrangement = Arrangement.spacedBy(actionGap),
+        ) {
             RoleplayChip(stringResource(R.string.mp_rp_advance), MiniPhoneRoleplayTags.advance(save.id)) {
                 onAdvance(save.id, action)
             }
@@ -367,7 +374,35 @@ private fun RoleplaySaveRow(
                 stringResource(R.string.mp_rp_delete_save),
                 MiniPhoneRoleplayTags.deleteSave(save.id),
                 accent = false,
-            ) { onDeleteSave(save.id) }
+                modifier = roleplayFocusOnReturn(focusTarget == MiniPhoneRoleplayTags.deleteSave(save.id)),
+            ) { onDeleteSave(save) }
+        }
+        if (state != null) RoleplayForkMenu(save, state, onFork)
+    }
+}
+
+@Composable
+private fun RoleplayForkMenu(save: MpRpSaveEntity, state: MpRoleplayState, onFork: (String, Int, String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        RoleplayChip(stringResource(R.string.mp_rp_fork), MiniPhoneRoleplayTags.fork(save.id)) { expanded = true }
+        MuseDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            val points = listOf(0) + state.turns.map { it.turn }
+            points.asReversed().forEach { turn ->
+                val point = if (turn == 0) {
+                    stringResource(R.string.mp_rp_fork_opening)
+                } else {
+                    stringResource(R.string.mp_rp_turn, turn)
+                }
+                val branchTitle = stringResource(R.string.mp_rp_branch_title, save.title, point)
+                MuseDropdownOption(
+                    text = { Text(point) },
+                    onClick = {
+                        expanded = false
+                        onFork(save.id, turn, branchTitle)
+                    },
+                )
+            }
         }
     }
 }
@@ -406,24 +441,32 @@ private fun RoleplaySectionTitle(value: String) {
 }
 
 @Composable
-private fun RoleplayChip(
+internal fun RoleplayChip(
     label: String,
     tag: String,
-    active: Boolean = false,
+    selected: Boolean? = null,
     accent: Boolean = true,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val colors = MiniPhoneTheme.colors
     val color = when {
         !enabled -> colors.textSecondary
-        active || accent -> colors.accent
+        selected == true || accent -> colors.accent
         else -> colors.textSecondary
+    }
+    val action = if (selected != null) {
+        Modifier.selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+    } else {
+        Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
     }
     Text(
         text = label,
         style = MiniPhoneTheme.typography.caption.copy(color = color),
-        modifier = Modifier.clip(CircleShape).clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp).testTag(tag),
+        modifier = modifier.clip(CircleShape).then(action)
+            .heightIn(min = MiniPhoneTheme.dimens.pageHeaderHeight)
+            .padding(horizontal = MiniPhoneTheme.dimens.pageMargin / 2, vertical = MiniPhoneTheme.dimens.pageMargin / 3)
+            .testTag(tag),
     )
 }

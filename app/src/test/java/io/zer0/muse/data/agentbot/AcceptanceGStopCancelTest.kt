@@ -32,15 +32,22 @@ class AcceptanceGStopCancelTest {
     fun `G1 stop reply has a UI entry`() {
         assertTrue(
             "停止回复必须有按钮 —— 否则用户只能取消任务",
-            screen.contains("viewModel::stopReply"),
+            screen.contains("viewModel.foregroundReplyStopAction(assistantId, boundSessionId)"),
+        )
+        assertTrue(
+            "停止动作必须接到可点击的停止回复入口",
+            screen.contains("stop_foreground_reply") && screen.contains("onClick = stop"),
         )
     }
 
     @Test
     fun `G1 and G2 are two different actions`() {
         // 两个动作必须调用不同的方法，不能共用一个入口。
-        assertTrue("停止回复走 stopReply", screen.contains("stopReply"))
-        assertTrue("取消任务走 onCancel/cancelTask", rows.contains("onCancel(row.taskId)"))
+        assertTrue("停止回复走 foregroundReplyStopAction", screen.contains("foregroundReplyStopAction("))
+        assertTrue(
+            "取消任务走 onCancel/cancelTask",
+            rows.contains("onCancel?.invoke(row.taskId)") && screen.contains("viewModel::cancelTask"),
+        )
         assertTrue(
             "两者不能是同一个方法",
             !screen.contains("stopReply(row.taskId)"),
@@ -60,17 +67,19 @@ class AcceptanceGStopCancelTest {
 
     @Test
     fun `cancel task goes through the scheduler`() {
-        val at = vm.indexOf("fun cancelTask(")
-        assertTrue(at > 0)
-        val body = vm.substring(at, minOf(at + 400, vm.length))
-        assertTrue("取消任务必须走调度器（它要判副作用）", body.contains("scheduler.cancel"))
+        val body = vm.substringAfter("fun cancelTask(", missingDelimiterValue = "")
+            .substringBefore("fun retryTask(")
+        assertTrue(body.isNotEmpty())
+        assertTrue("已有原生任务必须走接管控制", body.contains("liveConversation.control(liveTask, BotLiveCommandKind.CANCEL)"))
+        assertTrue("取消任务必须走调度器（它要判副作用）", body.contains("scheduler.cancel(task, generation)"))
     }
 
     @Test
     fun `G3 cancellation does not pretend to roll back`() {
         // 清单 G3：已产生的改动不被回滚，也不假装回滚。
-        val at = vm.indexOf("fun cancelTask(")
-        val body = vm.substring(at, minOf(at + 400, vm.length))
+        val body = vm.substringAfter("fun cancelTask(", missingDelimiterValue = "")
+            .substringBefore("fun retryTask(")
+        assertTrue(body.isNotEmpty())
         assertTrue(
             "取消不能做任何回滚动作",
             !body.contains("rollback") && !body.contains("revert"),

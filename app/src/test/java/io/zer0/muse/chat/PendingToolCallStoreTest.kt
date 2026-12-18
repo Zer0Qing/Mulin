@@ -2,10 +2,35 @@ package io.zer0.muse.chat
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.UIMessage
 import io.zer0.muse.data.SecureKeyCipher
+import io.zer0.muse.data.plugin.market.PluginCatalogEntry
+import io.zer0.muse.data.session.ConversationTurnEntity
+import io.zer0.muse.data.session.MessageMarkers
+import io.zer0.muse.data.session.SessionEntity
+import io.zer0.muse.data.session.SessionRepository
+import io.zer0.muse.data.session.ToolRoundEntity
+import io.zer0.muse.ui.chat.ChatStateAccessor
+import io.zer0.muse.ui.chat.ChatStateStore
+import io.zer0.muse.ui.chat.ChatToolApprovalHostBridge
+import io.zer0.muse.ui.chat.ChatToolResumeCoordinator
+import io.zer0.muse.ui.chat.ChatUiState
+import io.zer0.muse.ui.chat.RecoveredChatTools
+import io.zer0.muse.ui.chat.loadChatToolRecovery
+import io.zer0.muse.ui.chat.refreshChatToolRecovery
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -37,6 +62,94 @@ class PendingToolCallStoreTest {
     @After
     fun tearDown() {
         PendingToolCallStore.persistenceCipher = io.zer0.muse.data.SecureKeyStore
+    }
+
+    @Test
+    fun restartingContinuesFromReceiptsWithoutInvokingTheToolsAgain() = runBlocking {
+        val chat = "recovery-chat"
+        val question = UIMessage(role = MessageRole.USER, content = "Set up a schedule")
+        val reply = UIMessage(
+            role = MessageRole.ASSISTANT,
+            content = MessageMarkers.markInterrupted("Saved."),
+            parentGroupId = question.id.toString(),
+        )
+        val first = PendingToolCallStore.PendingToolCall(
+            chat, "finished", "scheduled_task_create", "{}", 1,
+            turnId = "selected-turn", generationId = "selected-generation",
+            assistantMessageId = reply.id.toString(), questionMessageId = question.id.toString(),
+        )
+        val second = first.copy(toolCallId = "in-flight", createdAt = 2)
+        val stale = first.copy(
+            toolCallId = "earlier",
+            turnId = "earlier-turn",
+            assistantMessageId = UIMessage(role = MessageRole.ASSISTANT, content = "").id.toString(),
+        )
+        PendingToolCallStore.saveAll(listOf(first, second, stale))
+        PendingToolCallStore.recordResult(chat, first.toolCallId, "saved receipt")
+        PendingToolCallStore.recordResult(chat, stale.toolCallId, "older branch receipt")
+        val state = ChatStateStore()
+        state.messages.value = listOf(question, reply)
+        val accessor = mockk<ChatStateAccessor>(relaxed = true)
+        val recovered = mutableListOf<RecoveredChatTools>()
+        val scope = this
+        val bridge = mockk<ChatToolApprovalHostBridge>(relaxed = true) {
+            every { stateAccessor } returns accessor
+            every { stateStore } returns state
+            every { coroutineScope } returns scope
+            every { currentSessionIdForApproval() } returns chat
+            coEvery { sessionRepository.getSessionById(chat) } returns SessionEntity(chat, "Recovery", 1L, 1L)
+            coEvery { sessionRepository.getMessageAsUiMessage(chat, reply.id.toString()) } returns reply
+            every { launchRecoveredToolReply(any(), chat, capture(recovered)) } returns true
+        }
+        val coordinator = ChatToolResumeCoordinator(bridge)
+        coordinator.resumePendingToolCalls(chat, stale.recoveryKey) { true }
+        coroutineContext[Job]?.children?.toList()?.joinAll()
+        assertTrue(recovered.isEmpty())
+        coordinator.resumePendingToolCalls(chat, first.recoveryKey) { true }
+        coroutineContext[Job]?.children?.toList()?.joinAll()
+
+        val report = recovered.single()
+        assertEquals(first.recoveryKey, report.key)
+        assertTrue(report.originalReply)
+        assertTrue(report.context.contains("saved receipt"))
+        assertTrue(report.context.contains("Result unknown"))
+        assertFalse(report.context.contains("older branch receipt"))
+        coVerify(exactly = 0) { bridge.recheckApprovalForResume(any(), any()) }
+        verify(exactly = 0) { bridge.routeGuard }
+        assertEquals(3, PendingToolCallStore.getForChat(chat).size)
+        PendingToolCallStore.clearForChat(chat)
+    }
+
+    @Test
+    fun pluginApprovalRetainsTheOriginalEntryAndCanOnlyBeClaimedOnce() = runTest {
+        val session = "plugin-original-chat"
+        val other = "plugin-other-chat"
+        val call = PendingToolCallStore.PendingToolCall(
+            session,
+            "same-provider-call",
+            "plugin_market_install",
+            """{"plugin_id":"demo"}""",
+            10L,
+            PendingToolCallStore.APPROVAL_PENDING,
+            turnId = "original-turn",
+        )
+        val entry = PluginCatalogEntry(id = "demo", version = "1", artifactSha256 = "old")
+        PendingToolCallStore.saveAll(listOf(call, call.copy(chatId = other)))
+        assertTrue(PendingToolCallStore.bindPluginApproval(session, call.toolCallId, entry))
+        assertFalse(PendingToolCallStore.bindPluginApproval(session, call.toolCallId, entry.copy(artifactSha256 = "new")))
+        PendingToolCallStore.init(context)
+        assertEquals(entry, PendingToolCallStore.getForChat(session).single().pluginEntry)
+        assertFalse(PendingToolCallStore.claimPluginApproval(other, call.toolCallId))
+        assertTrue(PendingToolCallStore.claimPluginApproval(session, call.toolCallId))
+        assertFalse(PendingToolCallStore.claimPluginApproval(session, call.toolCallId))
+
+        PendingToolCallStore.recordResult(session, call.toolCallId, "installed")
+        assertFalse(PendingToolCallStore.updateState(call.toolCallId, PendingToolCallStore.ABORTED, chatId = session))
+        assertEquals("installed", PendingToolCallStore.getForChat(session).single().result)
+        PendingToolCallStore.clearTurn(session, "original-turn")
+        assertTrue(PendingToolCallStore.getForChat(session).isEmpty())
+        assertEquals(call.copy(chatId = other), PendingToolCallStore.getForChat(other).single())
+        PendingToolCallStore.clearForChat(other)
     }
 
     @Test
@@ -115,5 +228,140 @@ class PendingToolCallStoreTest {
         assertTrue(!file.readText().contains(secret))
         assertEquals(pending.arguments, PendingToolCallStore.getForChat(pending.chatId).single().arguments)
         PendingToolCallStore.clearForChat(pending.chatId)
+    }
+
+    @Test
+    fun discardKeepsBannerOnFailedWriteAndIgnoresLateSuccessAfterSwitch() = runBlocking {
+        val chat = "discard-session"
+        val call = PendingToolCallStore.PendingToolCall(chat, "failed", "read_file", "{}", 1)
+        PendingToolCallStore.save(call)
+        val state = ChatStateStore()
+        state.state.value = state.state.value.copy(currentSessionId = chat)
+        val accessor = mockk<ChatStateAccessor>()
+        every { accessor.snapshot } answers { state.state.value }
+        every { accessor.update(any()) } answers {
+            state.state.value = firstArg<(ChatUiState) -> ChatUiState>()(state.state.value)
+        }
+        val repository = mockk<SessionRepository>()
+        refreshChatToolRecovery(accessor, repository, chat) { true }
+        assertEquals(1, state.state.value.pendingToolCallCount)
+        assertEquals(call.recoveryKey, state.state.value.streamState.toolRecovery.single().key)
+        val owner = this
+        val app = context
+        val bridge = mockk<ChatToolApprovalHostBridge>(relaxed = true) {
+            every { stateAccessor } returns accessor
+            every { stateStore } returns state
+            every { sessionRepository } returns repository
+            every { appContext } returns app
+            every { coroutineScope } returns owner
+            every { currentSessionIdForApproval() } answers { state.state.value.currentSessionId }
+        }
+        val coordinator = ChatToolResumeCoordinator(bridge)
+        PendingToolCallStore.persistenceCipher = object : SecureKeyCipher by cipher {
+            override suspend fun encrypt(plain: String): String = error("failed write")
+        }
+        coordinator.discard(chat, call.recoveryKey) { true }
+        coroutineContext[Job]?.children?.toList()?.joinAll()
+        assertEquals(1, state.state.value.pendingToolCallCount)
+        assertEquals(listOf(call), PendingToolCallStore.getForChat(chat))
+        assertEquals(app.getString(io.zer0.muse.R.string.perf_discard_failed), state.state.value.toast)
+        var sameGeneration = true
+        PendingToolCallStore.persistenceCipher = object : SecureKeyCipher by cipher {
+            override suspend fun encrypt(plain: String): String {
+                state.state.value = state.state.value.copy(currentSessionId = "other", pendingToolCallCount = 3)
+                sameGeneration = false
+                return cipher.encrypt(plain)
+            }
+        }
+        coordinator.discard(chat, call.recoveryKey) { sameGeneration }
+        coroutineContext[Job]?.children?.toList()?.joinAll()
+        assertEquals(3, state.state.value.pendingToolCallCount)
+        assertTrue(PendingToolCallStore.getForChat(chat).isEmpty())
+        PendingToolCallStore.persistenceCipher = cipher
+        PendingToolCallStore.save(call)
+        state.state.value = state.state.value.copy(currentSessionId = chat, pendingToolCallCount = 1)
+        PendingToolCallStore.persistenceCipher = object : SecureKeyCipher by cipher {
+            override suspend fun encrypt(plain: String): String {
+                sameGeneration = false
+                return cipher.encrypt(plain)
+            }
+        }
+        sameGeneration = true
+        coordinator.discard(chat, call.recoveryKey) { sameGeneration }
+        coroutineContext[Job]?.children?.toList()?.joinAll()
+        assertEquals(1, state.state.value.pendingToolCallCount)
+        PendingToolCallStore.persistenceCipher = cipher
+        PendingToolCallStore.save(call)
+        coordinator.discard(chat, call.recoveryKey) { true }
+        coroutineContext[Job]?.children?.toList()?.joinAll()
+        assertEquals(0, state.state.value.pendingToolCallCount)
+    }
+
+    @Test
+    fun duplicateCallsAreRejectedBeforeWritingAndOtherChatsRemainIndependent() = runBlocking {
+        val first = PendingToolCallStore.PendingToolCall("a", "shared", "calculator", "{}", 1)
+        val second = first.copy(chatId = "b")
+        PendingToolCallStore.saveAll(listOf(first, second))
+        assertTrue(runCatching { PendingToolCallStore.saveAll(listOf(first, first.copy(toolName = "echo"))) }.isFailure)
+        PendingToolCallStore.recordResult("a", "shared", "ok")
+        assertEquals("ok", PendingToolCallStore.getForChat("a").single { it.toolCallId == "shared" }.result)
+        assertEquals(second, PendingToolCallStore.getForChat("b").single { it.toolCallId == "shared" })
+    }
+
+    @Test
+    fun savedReceiptCannotBeReplacedByAnotherGenerationOrLateCancellation() = runTest {
+        val call = PendingToolCallStore.PendingToolCall("session", "call", "scheduled_task_create", "{}", 5, generationId = "owner")
+        PendingToolCallStore.save(call)
+        PendingToolCallStore.recordResult(call.chatId, call.toolCallId, "wrong generation", generationId = "other")
+        assertEquals(call, PendingToolCallStore.getForChat(call.chatId).single())
+        PendingToolCallStore.recordResult(call.chatId, call.toolCallId, "created", generationId = "owner")
+        assertFalse(PendingToolCallStore.updateState(call.toolCallId, PendingToolCallStore.ABORTED, chatId = call.chatId))
+        assertTrue(runCatching { PendingToolCallStore.saveAll(listOf(call)) }.isFailure)
+        assertEquals("created", PendingToolCallStore.getForChat(call.chatId).single().result)
+    }
+
+    @Test
+    fun recoveredBatchUsesDurableReceiptsAndClearsOnlyAnAlreadyCommittedReply() = runTest {
+        val chat = "session"
+        val repository = mockk<SessionRepository>()
+        val reply = UIMessage(role = MessageRole.ASSISTANT, content = "Finished")
+        val question = UIMessage(role = MessageRole.USER, content = "Set up a schedule")
+        val turn = ConversationTurnEntity("turn", chat, question.id.toString(), reply.id.toString(), "FAILED", startedAt = 1, updatedAt = 3)
+        val call = PendingToolCallStore.PendingToolCall(chat, "call", "scheduled_task_create", "{}", 2, turnId = turn.turnId)
+        val waiting = call.copy(toolCallId = "waiting", executionState = PendingToolCallStore.APPROVAL_PENDING)
+        val other = call.copy(chatId = "other")
+        PendingToolCallStore.saveAll(listOf(call, waiting, other))
+        coEvery { repository.getToolRecoveryTurn(chat, turn.turnId) } returns turn
+        coEvery { repository.getToolRecoveryReceipts(turn) } returns listOf(
+            ToolRoundEntity("round", turn.turnId, 1, call.toolCallId, call.toolName, "{}", "created", "SUCCESS", 2, 3),
+        )
+        coEvery { repository.hasCompletedToolRecoveryReply(chat, reply.id.toString(), 2) } returns false
+        val pending = loadChatToolRecovery(repository, chat, reconcile = true).single()
+        assertEquals(2, pending.summary.recordCount)
+        assertEquals(1, pending.summary.savedResults)
+        assertEquals(0, pending.summary.unknownResults)
+        assertFalse(pending.summary.pendingInstall)
+        assertEquals("created", pending.calls.first().result)
+
+        coEvery { repository.hasCompletedToolRecoveryReply(chat, reply.id.toString(), 2) } returns true
+        coEvery { repository.getMessageAsUiMessage(chat, reply.id.toString()) } returnsMany listOf(
+            reply.copy(content = reply.content + MessageMarkers.truncatedSuffix),
+            reply,
+        )
+        assertEquals(1, loadChatToolRecovery(repository, chat, reconcile = true).size)
+        assertTrue(loadChatToolRecovery(repository, chat, reconcile = true).isEmpty())
+        assertEquals(other, PendingToolCallStore.getForChat(other.chatId).single())
+    }
+
+    @Test
+    fun discardingOneReplyLeavesOtherBranchesAndSessions() = runTest {
+        val call = PendingToolCallStore.PendingToolCall("session", "call", "scheduled_task_create", "{}", 5, turnId = "first")
+        val otherBranch = call.copy(toolCallId = "other-branch", turnId = "second")
+        val otherSession = call.copy(chatId = "other-session")
+        PendingToolCallStore.saveAll(listOf(call, otherBranch, otherSession))
+        PendingToolCallStore.recordResult(call.chatId, call.toolCallId, "created")
+        PendingToolCallStore.clearRecovery(call.chatId, call.recoveryKey)
+        assertEquals(listOf(otherBranch), PendingToolCallStore.getForChat(call.chatId))
+        assertEquals(listOf(otherSession), PendingToolCallStore.getForChat(otherSession.chatId))
     }
 }

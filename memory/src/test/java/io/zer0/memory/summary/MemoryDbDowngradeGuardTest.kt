@@ -165,11 +165,14 @@ class MemoryDbDowngradeGuardTest {
         databaseFile.writeText("not a sqlite database")
         val originalBytes = databaseFile.readBytes()
 
-        try {
-            assertNull(MemoryDbDowngradeGuard.archiveIfNewer(context, databaseName, MEMORY_DB_VERSION))
-        } catch (_: IllegalStateException) {
+        val archived = try {
+            MemoryDbDowngradeGuard.archiveIfNewer(context, databaseName, MEMORY_DB_VERSION)
+        } catch (e: IllegalStateException) {
             // SQLite may report an invalid database while reading its version; either way, keep it intact.
+            assertTrue("拒绝非法数据库时需说明原因", !e.message.isNullOrBlank())
+            null
         }
+        assertNull(archived)
         assertTrue(databaseFile.exists())
         assertTrue(originalBytes.contentEquals(databaseFile.readBytes()))
     }

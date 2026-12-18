@@ -67,6 +67,25 @@ class MiniPhoneRelationScreenTest {
     }
 
     @Test
+    fun lateAndRemovedCharactersStillLeaveASelectableSource() {
+        val contacts = androidx.compose.runtime.mutableStateOf(emptyList<MpCharacter>())
+        compose.setContent {
+            MiniPhoneTheme(darkTheme = false) {
+                MiniPhoneRelationScreen(edges, contacts.value, { _, _, _ -> }, { _, _ -> }, {}, {})
+            }
+        }
+        compose.onNodeWithTag(MiniPhoneRelationTags.EMPTY).assertIsDisplayed()
+        val first = MpCharacter(id = "c1", name = "甲")
+        val second = MpCharacter(id = "c2", name = "乙")
+        contacts.value = listOf(first, second)
+        compose.onNodeWithTag(MiniPhoneRelationTags.target("c2")).assertIsDisplayed()
+        compose.onNodeWithTag(MiniPhoneRelationTags.character("c2")).performClick()
+        contacts.value = listOf(first)
+        compose.onNodeWithTag(MiniPhoneRelationTags.character("c1")).assertIsDisplayed()
+        compose.onNodeWithTag(MiniPhoneRelationTags.target("c1")).assertDoesNotExist()
+    }
+
+    @Test
     fun `没有角色时展示空态`() {
         render(characters = emptyList())
         compose.onNodeWithTag(MiniPhoneRelationTags.PAGE).assertIsDisplayed()

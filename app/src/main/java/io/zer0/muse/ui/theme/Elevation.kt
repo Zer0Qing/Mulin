@@ -1,6 +1,9 @@
 package io.zer0.muse.ui.theme
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 
 /**
@@ -33,4 +36,12 @@ object MuseElevation {
 
     /** v2.x: 全屏模态 / 悬浮大元素 — 24dp(补回大档位,供全屏覆盖层使用)。 */
     val overlay: Dp = 24.dp
+}
+
+internal object MuseFloatShadow {
+    val lightMain = Shadow(radius = 28.dp, offset = DpOffset(0.dp, 10.dp), color = Color.Black, alpha = 0.09f)
+    val lightEdge = Shadow(radius = 3.dp, offset = DpOffset(0.dp, 1.dp), color = Color.Black, alpha = 0.05f)
+    val darkMain = Shadow(radius = 34.dp, offset = DpOffset(0.dp, 14.dp), color = Color.Black, alpha = 0.54f)
+    val darkEdge = Shadow(radius = 0.dp, spread = MuseBorderWidth.hairline, color = Color.White, alpha = 0.09f)
+    val popupInset = MuseSpacing.xxl
 }

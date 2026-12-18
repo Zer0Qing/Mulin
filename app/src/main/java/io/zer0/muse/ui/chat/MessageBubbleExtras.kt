@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,26 +48,34 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.zer0.ai.core.AttachmentRef
 import io.zer0.ai.core.RagCitation
 import io.zer0.common.FileSizeFormatter
 import io.zer0.muse.R
+import io.zer0.muse.knowledge.integration.EvidenceSourceState
 import io.zer0.muse.ui.common.feedback.MuseDialog
-import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AttachmentChip
 import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.knowledge.KnowledgeCitationExcerpt
+import io.zer0.muse.ui.knowledge.citationPositionLabel
 import io.zer0.muse.ui.markdown.RichContentCard
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseElevation
@@ -73,9 +83,17 @@ import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.bodySmallMedium
+import io.zer0.muse.ui.theme.labelSmallStrong
 import io.zer0.muse.ui.theme.pill
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import io.zer0.muse.tools.ToolDataPrivacy
+import io.zer0.muse.ui.common.chat.ReplyOperation
+import io.zer0.muse.ui.common.chat.ReplyOperationStatus
+import io.zer0.muse.web.SearchReceipt
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -105,8 +123,12 @@ internal fun ToolCallCard(
     onCardAction: ((io.zer0.muse.ui.markdown.CardAction) -> Unit)? = null,
     /** v2.6.7: 卡片身份(聊天场景传消息 id),注入为 window.muse.cardId。 */
     cardId: String? = null,
+    budgetBlocked: Boolean = false,
+    traceOperation: ReplyOperation? = null,
+    showSearchInitially: Boolean = false,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    val isWebSearch = toolName == "web_search" || toolName == "search"
+    var expanded by rememberSaveable(cardId, toolName) { mutableStateOf(showSearchInitially && isWebSearch) }
 
     // v2.6.0: show_card 专用渲染 —— 工具参数(title/code/data)直接渲染为内联卡片,
     // 不再展示原始参数键值对。解析失败(参数残缺)时回落普通工具卡展示。
@@ -116,26 +138,40 @@ internal fun ToolCallCard(
 
     // v2.0: 插件工具卡 — 插件为该工具声明自定义 HTML 卡片时提供查看入口
     var showPluginCard by rememberSaveable { mutableStateOf(false) }
-    val pluginManager: io.zer0.muse.data.plugin.PluginManager = org.koin.compose.koinInject()
-    val pluginCardHtml by produceState<String?>(
-        initialValue = pluginManager.getCachedToolCardHtml(toolName),
-        key1 = toolName,
-        key2 = pluginManager,
-    ) {
-        if (!pluginManager.isToolCardHtmlCached(toolName)) {
-            value = withContext(Dispatchers.IO) {
-                runCatching { pluginManager.loadToolCardHtml(toolName) }.getOrNull()
-            }
+    // 工具详情面板：完整脱敏参数与完整结果。
+    var showDetail by rememberSaveable(cardId, toolName) { mutableStateOf(false) }
+    val pluginCardHtml by produceState<String?>(null, toolName, expanded) {
+        value = null
+        if (!expanded) return@produceState
+        val plugins = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<io.zer0.muse.data.plugin.PluginManager>() ?: return@produceState
+        value = if (plugins.isToolCardHtmlCached(toolName)) {
+            plugins.getCachedToolCardHtml(toolName)
+        } else {
+            withContext(Dispatchers.IO) { runCatching { plugins.loadToolCardHtml(toolName) }.getOrNull() }
         }
     }
 
     // isSuccess=false 且 result 空 → 视为执行中（工具刚下发、尚无结果）
-    val isRunning = !isSuccess && result.isBlank()
-    val hasFailed = !isSuccess && result.isNotBlank()
+    val isRunning = traceOperation?.status?.isOpen ?: (!isSuccess && result.isBlank())
+    val hasFailed = traceOperation?.status?.needsAttention ?: (!isSuccess && result.isNotBlank() && !budgetBlocked)
 
     // 产物直出与普通工具卡都要用到的标签，提前解出来。
-    val labelResources = LocalContext.current.resources
-    val label = remember(toolName) { ToolCallVisuals.labelFor(toolName, labelResources) }
+    val labelResources = LocalResources.current
+    val label = ToolCallVisuals.labelFor(toolName, labelResources)
+
+    // 读屏：主标题作为标题节点，头部按钮同时广播执行状态与展开/收起状态。
+    val statusLabel = stringResource(
+        when {
+            isRunning -> R.string.ux91_traceui_running
+            hasFailed -> R.string.ux91_traceui_failed
+            budgetBlocked -> R.string.ux91_traceui_blocked
+            else -> R.string.ux91_traceui_succeeded
+        },
+    )
+    val expandStateLabel = stringResource(if (expanded) R.string.ux91_traceui_expanded else R.string.ux91_traceui_collapsed)
+    val headerStateLabel = stringResource(R.string.chat_tool_detail_state, statusLabel, expandStateLabel)
+    val toggleActionLabel = stringResource(if (expanded) R.string.action_collapse else R.string.common_expand)
 
     // ── 产物直出 ──────────────────────────────────────────────────────────
     //
@@ -147,7 +183,7 @@ internal fun ToolCallCard(
     //
     // 规则：执行成功且有可展示产物时，直接渲染产物（带一行极淡的来源标识），
     // 不再套工具卡外壳；失败/执行中/无可展示产物时，保持原有工具卡（便于排查）。
-    if (!isRunning && !hasFailed) {
+    if (isSuccess) {
         val directOutput = remember(toolName, arguments, result) {
             resolveDirectOutput(toolName, arguments, result)
         }
@@ -163,10 +199,21 @@ internal fun ToolCallCard(
         }
     }
 
+    // Apply the same privacy boundary to standalone and grouped diagnostics after rendering actual artifacts.
+    val safeArgs = remember(toolName, arguments) {
+        ToolDataPrivacy.redactText(ToolDataPrivacy.safeArgumentsForPersistence(toolName, arguments))
+    }
+    val safeResult = remember(toolName, result) {
+        if (result.isBlank()) result else ToolDataPrivacy.safeResultForPersistence(toolName, result)
+    }
     // v1.79: extractFilePaths 含 file.exists() 磁盘 IO,移到 LaunchedEffect + IO 线程
     var attachments by remember(result) { mutableStateOf(emptyList<Pair<String, Long?>>()) }
-    LaunchedEffect(result) {
-        attachments = withContext(Dispatchers.IO) { extractFilePaths(result) }
+    LaunchedEffect(result, toolName) {
+        attachments = if (toolName == "create_download") {
+            emptyList()
+        } else {
+            withContext(Dispatchers.IO) { extractFilePaths(result) }
+        }
     }
     // 有附件时默认展开,让用户直接看到可下载的文件芯片
     LaunchedEffect(attachments.isNotEmpty()) {
@@ -174,22 +221,50 @@ internal fun ToolCallCard(
     }
 
     // I18N-01: 工具摘要/标签经资源解析(zh+en 已入 strings_tools)
-    val resources = LocalContext.current.resources
+    val resources = LocalResources.current
+    val configuration = LocalConfiguration.current
     val icon = remember(toolName) { ToolCallVisuals.iconFor(toolName) }
     // label 已在函数开头解出（产物直出分支需要提前使用）
     // F-19: 生成图片/视频/二维码类工具，若结果含图片源则渲染 AsyncImage 缩略图
     val imageSources = remember(toolName, result) {
         if (toolName in IMAGE_PREVIEW_TOOL_NAMES) extractImageSources(result) else emptyList()
     }
-    val summary = remember(toolName, arguments, result, isSuccess, isRunning, resources.configuration) {
+    val summary = remember(toolName, arguments, result, isSuccess, isRunning, budgetBlocked, configuration) {
         when {
             isRunning -> resources.getString(R.string.tool_trace_running).trimEnd('.', '…') + "…"
-            else -> ToolCallVisuals.terminalSummaryFor(result, resources)
-                ?: ToolCallVisuals.summaryFor(toolName, arguments, result, isSuccess, resources)
+            budgetBlocked -> safeResult
+            else -> ToolCallVisuals.terminalSummaryFor(safeResult, resources)
+                ?: ToolCallVisuals.summaryFor(toolName, safeArgs, safeResult, isSuccess, resources)
         }
     }
 
+    val searchItems = remember(toolName, isSuccess, result, traceOperation?.status) {
+        if (isWebSearch && isSuccess &&
+            (traceOperation == null || traceOperation.status == ReplyOperationStatus.SUCCEEDED)
+        ) SearchReceipt.parse(safeResult) else emptyList()
+    }
+    val searchArgs = remember(isWebSearch, safeArgs) {
+        if (isWebSearch) runCatching { JSONObject(safeArgs) }.getOrNull() else null
+    }
+    val query = searchArgs?.optString("query")?.trim()?.takeIf { it.isNotBlank() }
+    val detailLine = buildList<String> {
+        if (searchItems.isNotEmpty()) {
+            if (query != null) add(label)
+            add(stringResource(R.string.tool_receipt_snippets, searchItems.size))
+            if (searchArgs?.optString("date_range") == "past_week") add(stringResource(R.string.tool_receipt_week))
+        } else {
+            if (traceOperation != null) add(stringResource(traceOperation.status.label))
+            if (summary.isNotBlank() && (!isRunning || traceOperation == null) && summary !in this &&
+                (query == null || !summary.contains(query))
+            ) add(summary)
+            if (isEmpty()) add(label)
+        }
+        if (traceOperation != null && traceOperation.attempts > 1) {
+            add(stringResource(R.string.ux91_traceui_attempts, traceOperation.attempts))
+        }
+    }.joinToString(" · ")
     val accentColor = when {
+        budgetBlocked -> MaterialTheme.colorScheme.onSurfaceVariant
         hasFailed -> MaterialTheme.colorScheme.error
         isRunning -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.primary
@@ -201,13 +276,23 @@ internal fun ToolCallCard(
         else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
     }
     val chipBg = when {
+        budgetBlocked -> MaterialTheme.colorScheme.surfaceVariant
         hasFailed -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
         isRunning -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
         else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
     }
+    // 参数键值对：超过 8 行、值含数组/对象或值过长时视为已截断，可在详情面板看完整脱敏原文。
+    val paramRows = remember(safeArgs, configuration) { parseParamRows(safeArgs, resources) }
+    val showDetailEntry = remember(safeArgs, safeResult, paramRows) {
+        safeArgs.isNotBlank() && (
+            paramRows.truncated ||
+                safeArgs.length > ARGS_DETAIL_THRESHOLD_CHARS ||
+                ToolDetailChunks.isLongResult(safeResult)
+            )
+    }
 
     Surface(
-        color = cardBg,
+        color = if (traceOperation != null && !hasFailed) MaterialTheme.colorScheme.surface else cardBg,
         shape = MuseShapes.medium,
         tonalElevation = MuseElevation.none,
         modifier = modifier.fillMaxWidth(),
@@ -217,7 +302,12 @@ internal fun ToolCallCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { expanded = !expanded }
+                    .clickable(role = Role.Button, onClickLabel = toggleActionLabel) { expanded = !expanded }
+                    .semantics {
+                        heading()
+                        stateDescription = headerStateLabel
+                    }
+                    .testTag(ToolDetailTags.HEADER)
                     .padding(vertical = MusePaddings.tightGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -246,24 +336,34 @@ internal fun ToolCallCard(
                 Spacer(Modifier.width(MusePaddings.contentGap))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
+                        text = query ?: label,
+                        style = MaterialTheme.typography.bodySmallMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() },
                     )
                     Text(
-                        text = summary,
-                        style = MaterialTheme.typography.bodySmall,
+                        text = detailLine,
+                        style = MaterialTheme.typography.labelSmall,
                         color = if (hasFailed) {
                             MaterialTheme.colorScheme.error
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (searchItems.isNotEmpty()) {
+                    // 状态由头部按钮的 stateDescription 广播；图标保持装饰性，避免覆盖标题读屏。
+                    Icon(
+                        MuseIcons.check,
+                        null,
+                        tint = accentColor,
+                        modifier = Modifier.size(MuseIconSizes.iconSmall),
+                    )
+                    Spacer(Modifier.width(MusePaddings.tightGap))
                 }
                 // 执行耗时：让用户能区分“慢在模型”与“慢在工具”。
                 // 执行中不展示（durationMs 为 null），完成后显示。
@@ -271,7 +371,7 @@ internal fun ToolCallCard(
                     Text(
                         text = formatToolDuration(durationMs),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )
                     Spacer(Modifier.width(4.dp))
@@ -284,11 +384,7 @@ internal fun ToolCallCard(
                 )
                 Icon(
                     imageVector = MuseIcons.chevronDown,
-                    contentDescription = if (expanded) {
-                        stringResource(R.string.action_collapse)
-                    } else {
-                        stringResource(R.string.common_expand)
-                    },
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .size(MuseIconSizes.iconSmall)
@@ -308,7 +404,7 @@ internal fun ToolCallCard(
                 ) {
                     // v2.6.0: show_card 卡片本体 —— 直接渲染 HTML/SVG 卡片,
                     // 不再展示原始参数键值对与文本结果。
-                    if (showCardSpec != null) {
+                    if (showCardSpec != null && !budgetBlocked) {
                         io.zer0.muse.ui.markdown.RichContentCard(
                             language = if (showCardSpec.isSvg) "svg" else "html",
                             content = showCardSpec.code,
@@ -321,13 +417,22 @@ internal fun ToolCallCard(
                         )
                     } else {
                         // 参数：键值对展示（不再裸 {"k":"v"}）
-                        val paramRows = remember(arguments, resources.configuration) { parseParamRows(arguments, resources) }
-                        if (paramRows.isNotEmpty()) {
-                            ParamSection(rows = paramRows)
+                        if (searchItems.isNotEmpty()) {
+                            SearchReceiptList(searchItems, cardId ?: toolName)
+                        } else if (safeResult.isNotBlank()) {
+                            ResultSection(result = safeResult, hasFailed = hasFailed)
                         }
-                        // 结果：带标题的输出框，JSON/diff/表格走专用渲染
-                        if (result.isNotBlank()) {
-                            ResultSection(result = result, hasFailed = hasFailed)
+                        if (paramRows.rows.isNotEmpty() || searchItems.isNotEmpty()) {
+                            ToolReceiptDisclosure(
+                                title = stringResource(if (searchItems.isEmpty()) R.string.chat_tool_params else R.string.tool_receipt_raw),
+                                identity = cardId ?: toolName,
+                            ) {
+                                if (paramRows.rows.isNotEmpty()) ParamSection(paramRows.rows)
+                                if (searchItems.isNotEmpty()) ResultSection(safeResult, hasFailed = false)
+                            }
+                        }
+                        if (showDetailEntry) {
+                            ToolDetailEntry(onClick = { showDetail = true })
                         }
                     }
                     // 附件芯片
@@ -346,7 +451,7 @@ internal fun ToolCallCard(
                     if (imageSources.isNotEmpty()) {
                         var previewIndex by remember { mutableStateOf<Int?>(null) }
                         val stringSources = remember(imageSources) {
-                            imageSources.take(6).map { src ->
+                            imageSources.map { src ->
                                 if (src is java.io.File) "file://${src.absolutePath}" else src.toString()
                             }
                         }
@@ -396,6 +501,17 @@ internal fun ToolCallCard(
         }
     }
 
+    // 工具详情面板：完整脱敏参数与完整结果（分块惰性展示，支持复制）。
+    if (showDetail) {
+        ToolDetailSheet(
+            title = query ?: label,
+            arguments = safeArgs,
+            result = safeResult,
+            hasFailed = hasFailed,
+            onDismiss = { showDetail = false },
+        )
+    }
+
     // v2.0: 插件工具卡弹窗 — 只读渲染插件 HTML,数据经 window.__TOOL_CARD__ 注入
     val currentPluginHtml = pluginCardHtml
     if (showPluginCard && currentPluginHtml != null) {
@@ -405,7 +521,7 @@ internal fun ToolCallCard(
             content = {
                 RichContentCard(
                     language = "html",
-                    content = buildToolCardHtml(currentPluginHtml, toolName, arguments, result, isSuccess),
+                    content = buildToolCardHtml(currentPluginHtml, toolName, safeArgs, safeResult, isSuccess),
                     showPreviewButton = true,
                 )
             },
@@ -437,19 +553,12 @@ private fun buildToolCardHtml(html: String, toolName: String, arguments: String,
 @Composable
 private fun ParamSection(rows: List<Pair<String, String>>) {
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap)) {
-        Text(
-            text = stringResource(R.string.chat_tool_params),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = FontWeight.SemiBold,
-        )
         rows.forEach { (k, v) ->
             Row(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = k,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmallMedium,
                     color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Medium,
                     // LAYOUT-01: 参数名固定 84.dp 列宽，补限行以免长键名在窄列里逐字换行
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -471,44 +580,40 @@ private fun ParamSection(rows: List<Pair<String, String>>) {
 /**
  * 展开态的结果分区：标题 "结果" + 浅色输出框。
  *
- * 截断（>500 字符）时保持纯文本，避免渲染半个 JSON/diff；完整结果走 [ToolResultRenderer]。
+ * 短结果（≤500 字符）保持原有智能渲染；长结果先显示不拆代理对的有界预览，
+ * 展开后在有界高度内按分块惰性渲染（[ToolChunkedText]），渲染失败时分块保持不变。
  */
 @Composable
 private fun ResultSection(result: String, hasFailed: Boolean) {
     val context = LocalContext.current
+    val copyScope = rememberCoroutineScope()
     val resultLabel = stringResource(R.string.chat_tool_result)
-    // Long results keep a bounded preview so智能渲染 stays cheap, but the user can
-    // still expand the full text and copy it without leaving the message.
+    val copyLabel = stringResource(R.string.common_copy)
     var showFullResult by rememberSaveable(result) { mutableStateOf(false) }
-    val isTruncated = result.length > RESULT_PREVIEW_CHARS
+    val isTruncated = ToolDetailChunks.isLongResult(result)
+    val toggleStateLabel = stringResource(if (showFullResult) R.string.ux91_traceui_expanded else R.string.ux91_traceui_collapsed)
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = resultLabel,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmallStrong,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.SemiBold,
                 // LAYOUT-01: 已取宽的结果标签补限行，剩余宽度极小时不再逐字换行
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).semantics { heading() },
             )
             // LAYOUT-01: 行尾动作标签只限行、不取宽（左侧"结果"已 weight(1f)，取宽会把它挤到中间）
             Text(
-                text = stringResource(R.string.common_copy),
+                text = copyLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .clip(MuseShapes.small)
-                    .clickable {
-                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                            as android.content.ClipboardManager
-                        clipboard.setPrimaryClip(
-                            android.content.ClipData.newPlainText("Muse Tool Result", result),
-                        )
-                        MuseToast.show(context.getString(R.string.chat_copied_toast))
+                    .clickable(role = Role.Button, onClickLabel = copyLabel) {
+                        copyScope.launch { copyChatText(context, result) }
                     }
                     .padding(MusePaddings.tinyGap),
             )
@@ -521,17 +626,15 @@ private fun ResultSection(result: String, hasFailed: Boolean) {
             Column(modifier = Modifier.padding(MusePaddings.contentGap)) {
                 when {
                     !isTruncated -> ToolResultRenderer(result = result)
-                    showFullResult -> Text(
+                    showFullResult -> ToolChunkedText(
                         text = result,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = if (hasFailed) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        hasFailed = hasFailed,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = ToolDetailViewport.inlineResultMaxHeight),
                     )
                     else -> Text(
-                        text = result.take(RESULT_PREVIEW_CHARS) + "…",
+                        text = ToolDetailChunks.preview(result),
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         color = if (hasFailed) {
                             MaterialTheme.colorScheme.error
@@ -541,21 +644,23 @@ private fun ResultSection(result: String, hasFailed: Boolean) {
                     )
                 }
                 if (isTruncated) {
+                    val toggleLabel = stringResource(
+                        if (showFullResult) {
+                            R.string.chat_tool_result_collapse
+                        } else {
+                            R.string.chat_tool_result_expand
+                        },
+                        result.length,
+                    )
                     Text(
-                        text = stringResource(
-                            if (showFullResult) {
-                                R.string.chat_tool_result_collapse
-                            } else {
-                                R.string.chat_tool_result_expand
-                            },
-                            result.length,
-                        ),
+                        text = toggleLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .padding(top = MusePaddings.tinyGap)
                             .clip(MuseShapes.small)
-                            .clickable { showFullResult = !showFullResult }
+                            .clickable(role = Role.Button, onClickLabel = toggleLabel) { showFullResult = !showFullResult }
+                            .semantics { stateDescription = toggleStateLabel }
                             .padding(MusePaddings.tinyGap),
                     )
                 }
@@ -564,33 +669,43 @@ private fun ResultSection(result: String, hasFailed: Boolean) {
     }
 }
 
-/** Bounded preview shown before the user expands a long tool result. */
-private const val RESULT_PREVIEW_CHARS = 500
-
 // ── 参数解析 ────────────────────────────────────────────────────────────
 
-private data class ParamRow(val key: String, val value: String)
+/** 参数键值对是否被截短展示；超长参数可在详情面板看完整脱敏原文。 */
+private data class ToolParamRows(val rows: List<Pair<String, String>>, val truncated: Boolean)
 
-/** 把 arguments JSON 解析成键值对行；非 JSON 或空时返回空列表（UI 不显示参数区）。 */
-private fun parseParamRows(arguments: String, resources: android.content.res.Resources): List<Pair<String, String>> {
+private const val PARAM_ROW_LIMIT = 8
+private const val PARAM_VALUE_INLINE_CHARS = 80
+private const val ARGS_DETAIL_THRESHOLD_CHARS = 400
+
+/** 把 arguments JSON 解析成键值对行；非 JSON、非法 JSON 或空时返回空列表（UI 不显示参数区）。 */
+private fun parseParamRows(arguments: String, resources: android.content.res.Resources): ToolParamRows {
     val t = arguments.trim()
-    if (t.isEmpty() || !t.startsWith("{")) return emptyList()
-    val obj = runCatching { JSONObject(t) }.getOrNull() ?: return emptyList()
+    if (t.isEmpty() || !t.startsWith("{")) return ToolParamRows(emptyList(), truncated = false)
+    val obj = runCatching { JSONObject(t) }.getOrNull() ?: return ToolParamRows(emptyList(), truncated = false)
     val rows = mutableListOf<Pair<String, String>>()
     val keys = obj.keys().asSequence().toList()
+    var truncated = keys.size > PARAM_ROW_LIMIT
     for (k in keys) {
         val v = obj.opt(k)
         if (v == null || v == JSONObject.NULL) continue
         val display: String = when (v) {
             is String -> v
             is Boolean, is Number -> v.toString()
-            is JSONArray -> resources.getString(R.string.code_more_array_items, v.length())
-            is JSONObject -> "{…}"
+            is JSONArray -> {
+                truncated = true
+                resources.getString(R.string.code_more_array_items, v.length())
+            }
+            is JSONObject -> {
+                truncated = true
+                "{…}"
+            }
             else -> v.toString()
         }
+        if (v is String && (v.length > PARAM_VALUE_INLINE_CHARS || v.contains('\n'))) truncated = true
         if (display.isNotBlank()) rows += k to display
     }
-    return rows.take(8) // 参数过多时截断展示
+    return ToolParamRows(rows.take(PARAM_ROW_LIMIT), truncated)
 }
 
 // ── v2.6.0: show_card 参数解析与内联卡片渲染 ───────────────────────────
@@ -882,9 +997,18 @@ internal fun RagCitationChips(
     citations: List<RagCitation>,
     modifier: Modifier = Modifier,
     onOpenDocument: ((RagCitation) -> Unit)? = null,
+    /**
+     * 统一定位回调：sourceType=message 定位原消息，knowledge 打开来源预览。
+     * 与 [onOpenDocument] 并存是为了不破坏既有调用方；优先使用 onOpen。
+     */
+    onOpen: ((RagCitation) -> Unit)? = null,
+    /** 展开/收起通知：宿主要据此暂停“流式自动跟随”，保住用户阅读位置。 */
+    onExpandChanged: ((Boolean) -> Unit)? = null,
+    answer: String = "",
 ) {
     // 同一消息内若出现重复 index(数据异常/重复注入),distinctBy 兜底避免 LazyRow key 冲突
     val uniqueCitations = remember(citations) { citations.distinctBy { it.index } }
+    val cited = remember(answer) { explicitKnowledgeCitationIndexes(answer) }
     var expandedIndex by rememberSaveable { mutableStateOf(-1) }
     Column(modifier = modifier.fillMaxWidth()) {
         LazyRow(
@@ -897,7 +1021,9 @@ internal fun RagCitationChips(
                     citation = citation,
                     isExpanded = expandedIndex == citation.index,
                     onClick = {
-                        expandedIndex = if (expandedIndex == citation.index) -1 else citation.index
+                        val next = if (expandedIndex == citation.index) -1 else citation.index
+                        expandedIndex = next
+                        onExpandChanged?.invoke(next >= 0)
                     },
                 )
             }
@@ -906,16 +1032,25 @@ internal fun RagCitationChips(
         if (expanded != null) {
             RagCitationDetail(
                 citation = expanded,
+                citedInAnswer = expanded.index in cited,
                 onOpenDocument = onOpenDocument,
+                onOpen = onOpen,
             )
         }
     }
 }
 
 /** 展开的引用详情:片段标题 + 摘要 + 分数 + 动作行(打开文档 / 复制摘要)。 */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun RagCitationDetail(citation: RagCitation, onOpenDocument: ((RagCitation) -> Unit)?) {
+private fun RagCitationDetail(
+    citation: RagCitation,
+    citedInAnswer: Boolean,
+    onOpenDocument: ((RagCitation) -> Unit)?,
+    onOpen: ((RagCitation) -> Unit)?,
+) {
     val context = LocalContext.current
+    val copyScope = rememberCoroutineScope()
     Surface(
         shape = MuseShapes.small,
         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -926,12 +1061,14 @@ private fun RagCitationDetail(citation: RagCitation, onOpenDocument: ((RagCitati
         Column(modifier = Modifier.padding(MusePaddings.contentGap)) {
             Text(
                 text = stringResource(
-                    R.string.chat_knowledge_chunk_title,
-                    citation.docTitle,
-                    citation.chunkIndex,
+                    if (citedInAnswer) R.string.knowledge_citation_answer else R.string.knowledge_citation_provided,
                 ),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = citation.docTitle,
+                style = MaterialTheme.typography.bodySmall,
             )
             Spacer(Modifier.height(MusePaddings.tightGap))
             Text(
@@ -939,39 +1076,30 @@ private fun RagCitationDetail(citation: RagCitation, onOpenDocument: ((RagCitati
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            Text(
-                text = stringResource(
-                    R.string.chat_knowledge_chunk_score,
-                    "%.2f".format(citation.score),
-                    citation.matchType,
-                ),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.padding(top = MusePaddings.tightGap),
-            )
-            // Phase 2: 引用动作 — 打开文档(可选回调)/ 复制摘要(剪贴板)
-            Row(
+            FlowRow(
                 modifier = Modifier.padding(top = MusePaddings.tightGap),
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (onOpenDocument != null) {
+                if (onOpen != null || onOpenDocument != null) {
                     RagCitationAction(
-                        text = stringResource(R.string.chat_citation_open_doc),
-                        onClick = { onOpenDocument(citation) },
+                        text = stringResource(
+                            when {
+                                onOpen == null -> R.string.chat_citation_open_doc
+                                citation.sourceType == RagCitation.SOURCE_MESSAGE -> R.string.knowledge_citation_open_message
+                                else -> R.string.knowledge_citation_check
+                            },
+                        ),
+                        onClick = { (onOpen ?: onOpenDocument)?.invoke(citation) },
                     )
                 }
-                RagCitationAction(
-                    text = stringResource(R.string.chat_citation_copy_snippet),
-                    onClick = {
-                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                            as android.content.ClipboardManager
-                        clipboard.setPrimaryClip(
-                            android.content.ClipData.newPlainText("Muse RAG Citation", citation.snippet),
-                        )
-                        MuseToast.show(context.getString(R.string.chat_copied_toast))
-                    },
-                )
+                if (citation.snippet.isNotBlank()) {
+                    RagCitationAction(
+                        text = stringResource(R.string.chat_citation_copy_snippet),
+                        onClick = {
+                            copyScope.launch { copyChatText(context, citation.snippet) }
+                        },
+                    )
+                }
             }
         }
     }
@@ -980,14 +1108,11 @@ private fun RagCitationDetail(citation: RagCitation, onOpenDocument: ((RagCitati
 /** 引用详情内的文本动作按钮。 */
 @Composable
 private fun RagCitationAction(text: String, onClick: () -> Unit) {
-    Text(
+    MuseCapsuleButton(
         text = text,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier
-            .clip(MuseShapes.small)
-            .clickable(onClick = onClick)
-            .padding(MusePaddings.tinyGap),
+        onClick = onClick,
+        variant = IosCapsuleButtonVariant.Text,
+        fillWidth = false,
     )
 }
 
@@ -1040,22 +1165,6 @@ private fun RagCitationChip(citation: RagCitation, isExpanded: Boolean, onClick:
             )
         }
     }
-}
-
-// 情绪特效使用固定字号，属装饰性内联样式，不进入正文排版层级
-private fun moodSkinEffectStyle(effect: String): androidx.compose.ui.text.SpanStyle = when (effect) {
-    "glow" -> androidx.compose.ui.text.SpanStyle(
-        color = io.zer0.muse.ui.theme.MoodSkinColors.glow,
-        fontWeight = FontWeight.SemiBold,
-    )
-    "big" -> androidx.compose.ui.text.SpanStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold) // 情绪特效装饰字号
-    "huge" -> androidx.compose.ui.text.SpanStyle(fontSize = 26.sp, fontWeight = FontWeight.Bold) // 情绪特效装饰字号
-    "whisper" -> androidx.compose.ui.text.SpanStyle(fontSize = 13.sp, color = io.zer0.muse.ui.theme.MoodSkinColors.whisper) // 情绪特效装饰字号
-    "red" -> androidx.compose.ui.text.SpanStyle(color = io.zer0.muse.ui.theme.MoodSkinColors.red, fontWeight = FontWeight.Bold)
-    "shake" -> androidx.compose.ui.text.SpanStyle(color = io.zer0.muse.ui.theme.MoodSkinColors.shake, letterSpacing = 1.sp)
-    "blur" -> androidx.compose.ui.text.SpanStyle(color = io.zer0.muse.ui.theme.MoodSkinColors.blur)
-    "glitch" -> androidx.compose.ui.text.SpanStyle(color = io.zer0.muse.ui.theme.MoodSkinColors.glitch, letterSpacing = 2.sp)
-    else -> androidx.compose.ui.text.SpanStyle()
 }
 
 @Composable
@@ -1126,7 +1235,6 @@ private fun TaskProgressBadge(
                 text = "$successCount/$total",
                 style = MaterialTheme.typography.labelSmall,
                 color = badgeColor,
-                fontWeight = FontWeight.Medium,
             )
         }
     }
@@ -1156,7 +1264,7 @@ internal sealed interface DirectOutput {
     data class Media(val sources: List<Any>) : DirectOutput
 
     /** 已落盘的文件（下载/导出）。 */
-    data class File(val paths: List<String>) : DirectOutput
+    data class File(val paths: List<String>, val downloadName: String? = null) : DirectOutput
 }
 
 /** 直出型工具 → 产物类型。执行成功时跳过工具卡外壳，直接把产物呈现给用户。 */
@@ -1215,19 +1323,14 @@ internal fun resolveDirectOutput(toolName: String, arguments: String, result: St
             if (sources.isEmpty()) null else DirectOutput.Media(sources)
         }
         toolName in FILE_OUTPUT_TOOLS -> {
-            val paths = extractFilePathsSync(result)
-            if (paths.isEmpty()) null else DirectOutput.File(paths)
+            val receipt = parseDownloadReceipt(result)
+            receipt?.let { (name, uri) -> DirectOutput.File(listOf(uri), name) }
         }
         else -> null
     }
 }
 
-/** 同步版路径提取（只做正则匹配，不查文件系统），用于纯函数判定与渲染。 */
-private fun extractFilePathsSync(result: String): List<String> =
-    runCatching { FILE_PATH_REGEX.findAll(result).map { it.value }.distinct().toList() }
-        .getOrDefault(emptyList())
-
-private val FILE_PATH_REGEX = Regex("""/[\w\-./]+\.(md|txt|json|csv|pdf|zip|png|jpg|jpeg|webp|mp4)\b""")
+internal fun parseDownloadReceipt(result: String): Pair<String, String>? = io.zer0.muse.tools.FileTools.parseDownloadReceipt(result)
 
 /**
  * 渲染直出产物：极淡的来源标识 + 产物本体。
@@ -1289,13 +1392,13 @@ private fun DirectToolOutput(
                 Icon(
                     imageVector = MuseIcons.sparkle,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.outline,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(12.dp),
                 )
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1349,7 +1452,7 @@ private fun DirectToolOutput(
             is DirectOutput.File -> {
                 Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
                     output.paths.forEach { path ->
-                        AttachmentChip(filePath = path, fileSize = null)
+                        AttachmentChip(filePath = path, fileSize = null, downloadName = output.downloadName)
                     }
                 }
             }
@@ -1366,42 +1469,50 @@ private fun DirectToolOutput(
 @Composable
 internal fun MessageAttachmentChips(attachments: List<AttachmentRef>, onOpen: (AttachmentRef) -> Unit) {
     Column(
-        verticalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap),
+        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
         modifier = Modifier.fillMaxWidth(),
     ) {
         attachments.forEach { attachment ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(MuseShapes.medium)
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                    .clickable { onOpen(attachment) }
+                    .clip(MuseShapes.small)
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .clickable(role = Role.Button) { onOpen(attachment) }
                     .heightIn(min = MuseIconSizes.touchTarget)
-                    .padding(horizontal = MusePaddings.contentGap, vertical = MusePaddings.labelVerticalGap),
+                    .padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
             ) {
+                val metadataColor = MaterialTheme.colorScheme.onSurfaceVariant
                 Icon(
                     imageVector = attachmentIcon(attachment),
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(MuseIconSizes.iconSmallTiny),
+                    tint = metadataColor,
+                    modifier = Modifier.size(MuseIconSizes.iconSmall),
                 )
-                Text(
-                    text = attachment.name,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (attachment.size > 0) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = FileSizeFormatter.format(attachment.size),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = attachment.name,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    if (attachment.size > 0) {
+                        Text(
+                            text = FileSizeFormatter.format(attachment.size),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = metadataColor,
+                        )
+                    }
                 }
+                Icon(
+                    imageVector = MuseIcons.chevronRight,
+                    contentDescription = null,
+                    tint = metadataColor,
+                    modifier = Modifier.size(MuseIconSizes.iconSmall),
+                )
             }
         }
     }
@@ -1418,7 +1529,7 @@ internal fun WorkspaceAttachmentPreview(attachment: AttachmentRef, onDismiss: ()
     val manager = org.koin.compose.koinInject<io.zer0.muse.workspace.WorkspaceManager>()
     val path = attachment.workspacePath
     val export = io.zer0.muse.ui.workspace.rememberWorkspaceFileExport(manager, sessionId)
-    val saveCopy: (() -> Unit)? = path?.let { source -> { export?.invoke(source, attachment.name) } }
+    val saveCopy: (() -> Unit)? = path?.let { source -> { export(source, attachment.name) } }
     val office = io.zer0.muse.doc.OfficePreviewFormat.from(attachment.name, attachment.mimeType)
     if (path != null && office != null) {
         io.zer0.muse.ui.workspace.WorkspaceOfficePreview(
@@ -1434,12 +1545,19 @@ internal fun WorkspaceAttachmentPreview(attachment: AttachmentRef, onDismiss: ()
     val media = produceState<io.zer0.muse.workspace.WorkspaceManager.MediaTarget?>(null, path, attachment.mimeType, sessionId) {
         value = if (path != null && !isPdfAttachment(attachment) && !isTextAttachment(attachment)) {
             manager.resolveMedia(path, manager.sessionMountIds(sessionId))
-        } else null
+        } else {
+            null
+        }
     }.value
     val uri = media?.uri?.toString()
+    val audio = if (path != null && media != null) {
+        io.zer0.muse.workspace.WorkspaceAudioSource.from(media, path, sessionId)
+    } else {
+        null
+    }
     when {
-        media?.kind == io.zer0.muse.workspace.WorkspaceFileKind.AUDIO && media.uri != null -> {
-            io.zer0.muse.ui.workspace.WorkspaceAudioPreview(attachment.name, media.uri, onDismiss, saveCopy)
+        audio != null -> {
+            io.zer0.muse.ui.workspace.WorkspaceAudioPreview(attachment.name, audio, onDismiss, saveCopy)
             return
         }
         uri != null && media?.kind == io.zer0.muse.workspace.WorkspaceFileKind.IMAGE -> {
@@ -1447,7 +1565,7 @@ internal fun WorkspaceAttachmentPreview(attachment: AttachmentRef, onDismiss: ()
                 images = listOf(uri),
                 initialIndex = 0,
                 onDismiss = onDismiss,
-                onSaveImage = saveCopy?.let { save -> { _ -> save() } },
+                onSaveImage = saveCopy?.let { save -> { _, _ -> save() } },
             )
             return
         }
@@ -1490,6 +1608,8 @@ private fun AttachmentPreviewDialog(
     }
 
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
+    val copyScope = rememberCoroutineScope()
     var text by remember(attachment.id) { mutableStateOf<String?>(null) }
     var loaded by remember(attachment.id) { mutableStateOf(false) }
     LaunchedEffect(attachment.id, exceedsLimit) {
@@ -1529,29 +1649,27 @@ private fun AttachmentPreviewDialog(
                 mode = mode,
                 language = lang,
                 onDismiss = onDismiss,
-                extraActions = if (onSaveCopy == null) emptyList() else listOf(
-                    io.zer0.muse.ui.artifact.ReaderExtraAction(
-                        icon = MuseIcons.download,
-                        label = stringResource(R.string.workspace_export),
-                        onClick = onSaveCopy,
-                    ),
-                ),
+                extraActions = if (onSaveCopy == null) {
+                    emptyList()
+                } else {
+                    listOf(
+                        io.zer0.muse.ui.artifact.ReaderExtraAction(
+                            icon = MuseIcons.download,
+                            label = stringResource(R.string.workspace_export),
+                            onClick = onSaveCopy,
+                        ),
+                    )
+                },
                 onCopy = { copied ->
-                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                        as android.content.ClipboardManager
-                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText(attachment.name, copied))
-                    MuseToast.show(context.getString(R.string.chat_copied_toast))
+                    copyScope.launch { copyChatText(context, copied) }
                 },
                 onShare = {
-                    val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(android.content.Intent.EXTRA_SUBJECT, attachment.name)
-                        putExtra(android.content.Intent.EXTRA_TEXT, body)
-                    }
-                    io.zer0.muse.util.ShareIntentHelper.startChooserSafely(
+                    io.zer0.muse.util.ShareIntentHelper.shareTextOrFileSafely(
                         context = context,
-                        shareIntent = shareIntent,
-                        chooserTitle = context.getString(R.string.artifact_share_chooser),
+                        mime = "text/plain",
+                        subject = attachment.name,
+                        content = body,
+                        chooserTitle = localizedResources.getString(R.string.artifact_share_chooser),
                     )
                 },
             )
@@ -1614,3 +1732,49 @@ private val TEXT_ATTACHMENT_EXTENSIONS =
 
 /** 内联预览的字节上限：超过就不往 Compose 里塞，避免一段日志把界面卡住。 */
 private const val MAX_INLINE_PREVIEW_BYTES = 512 * 1024
+
+/**
+ * 引用来源预览：可定位时展示定位标签；已删除/文件移动/旧版引用只展示历史片段与失效原因。
+ */
+@Composable
+internal fun RagCitationSourceDialog(preview: CitationPreview, onDismiss: () -> Unit, onOpenDocument: (() -> Unit)? = null) {
+    val resolution = preview.resolution
+    val statusText = when (resolution.state) {
+        EvidenceSourceState.AVAILABLE -> stringResource(R.string.knowledge_citation_verified)
+        EvidenceSourceState.SNAPSHOT_ONLY -> stringResource(R.string.chat_citation_source_snapshot_only)
+        EvidenceSourceState.DOC_DELETED -> stringResource(R.string.chat_citation_source_deleted)
+        EvidenceSourceState.FILE_MOVED -> stringResource(R.string.chat_citation_source_moved)
+        EvidenceSourceState.LEGACY_CITATION -> stringResource(R.string.knowledge_citation_unverified)
+        EvidenceSourceState.ERROR -> stringResource(R.string.chat_citation_source_error)
+    }
+    MuseDialog(
+        onDismissRequest = onDismiss,
+        title = resolution.docTitle,
+        confirmText = stringResource(R.string.knowledge_open_cited_document),
+        onConfirm = onOpenDocument?.takeIf { resolution.canOpenDocument && resolution.sourceText != null },
+        dismissText = stringResource(R.string.common_close),
+        onDismiss = onDismiss,
+        content = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+            ) {
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val source = resolution.sourceText
+                if (source != null) {
+                    citationPositionLabel(resolution.locator)?.let {
+                        Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                    KnowledgeCitationExcerpt(source, resolution.snapshotText)
+                } else if (resolution.snapshotText.isNotBlank()) {
+                    KnowledgeCitationExcerpt(resolution.snapshotText, "")
+                }
+            }
+        },
+    )
+}

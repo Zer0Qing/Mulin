@@ -110,7 +110,7 @@ class MessageBubbleBodylessWorkTest {
             .assertExists()
             .performClick()
 
-        assertEquals(messageCopyText(content), copiedText)
+        assertEquals(messageCopyText(message), copiedText)
         assertEquals(1, regenerateCount)
         assertEquals(1, quoteCount)
     }
@@ -144,7 +144,7 @@ class MessageBubbleBodylessWorkTest {
         compose.onNodeWithContentDescription(context.getString(R.string.common_copy))
             .assertExists()
             .performClick()
-        assertEquals(messageCopyText(content), copiedText)
+        assertEquals(messageCopyText(message), copiedText)
     }
 
     @Test

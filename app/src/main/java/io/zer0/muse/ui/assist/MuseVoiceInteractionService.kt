@@ -39,6 +39,7 @@ class MuseVoiceInteractionSessionService : VoiceInteractionSessionService() {
 
 class MuseVoiceInteractionSession(context: Context) : VoiceInteractionSession(context) {
     private val handler = Handler(Looper.getMainLooper())
+
     // 系统助理会话是长生命周期作用域：没接全局处理器时，后台失败会直接冒泡到线程默认处理器。
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + GlobalCoroutineExceptionHandler)
     private val keyguard = context.getSystemService(KeyguardManager::class.java)
@@ -86,8 +87,9 @@ class MuseVoiceInteractionSession(context: Context) : VoiceInteractionSession(co
 
     @RequiresApi(29)
     override fun onHandleAssist(state: AssistState) {
-        if (state.isFocused) handleFocusedAssist(state.assistStructure, state.assistContent, singleActivity = state.count == 1)
-        else if (state.index < 0) handleFocusedAssist(null, null)
+        if (state.isFocused) {
+            handleFocusedAssist(state.assistStructure, state.assistContent, singleActivity = state.count == 1)
+        } else if (state.index < 0) handleFocusedAssist(null, null)
     }
 
     @Suppress("OVERRIDE_DEPRECATION")

@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -56,11 +57,12 @@ private const val MAX_LATEX_LENGTH = 5000
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun FormulaView(latex: String, modifier: Modifier = Modifier) {
-    val onBackgroundColor = MaterialTheme.colorScheme.onBackground
+fun FormulaView(latex: String, modifier: Modifier = Modifier, foreground: Color? = null, backdrop: Color? = null) {
+    val onBackgroundColor = foreground ?: MaterialTheme.colorScheme.onBackground
     val textColorHex = String.format("#%06X", 0xFFFFFF and onBackgroundColor.toArgb())
     // L-MD14 修复: 错误色用 MaterialTheme.error 而非硬编码 #B00020
     val errorColorHex = String.format("#%06X", 0xFFFFFF and MaterialTheme.colorScheme.error.toArgb())
+    val textBackground = backdrop?.let { String.format("#%06X", 0xFFFFFF and it.toArgb()) } ?: "transparent"
 
     // M8 修复: 超长公式降级为源码文本,避免每个公式块创建 WebView 造成内存压力
     // 已知限制: 降级后不渲染公式图形,仅显示原始 LaTeX 源码;长消息多公式场景优先保内存。
@@ -68,8 +70,11 @@ fun FormulaView(latex: String, modifier: Modifier = Modifier) {
         Spacer(Modifier.height(6.dp))
         Text(
             text = latex,
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = FontFamily.Monospace,
+                background = backdrop ?: Color.Unspecified,
+            ),
+            color = foreground ?: MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = modifier
                 .fillMaxWidth()
                 .padding(8.dp),
@@ -80,8 +85,8 @@ fun FormulaView(latex: String, modifier: Modifier = Modifier) {
 
     // 缓存 HTML 模板:latex 或颜色变化时才重新生成
     val errorPrefix = stringResource(R.string.audit_formula_error)
-    val html = remember(latex, textColorHex, errorColorHex, errorPrefix) {
-        buildHtml(latex, textColorHex, errorColorHex, errorPrefix)
+    val html = remember(latex, textColorHex, errorColorHex, errorPrefix, textBackground) {
+        buildHtml(latex, textColorHex, errorColorHex, errorPrefix, textBackground)
     }
 
     Spacer(Modifier.height(6.dp))
@@ -101,7 +106,7 @@ fun FormulaView(latex: String, modifier: Modifier = Modifier) {
         domStorageEnabled = false,
         webViewClient = remember { RichContentWebViewClient() },
         onWebViewCreated = { webView ->
-            webView.addJavascriptInterface(heightSink, CardHeightSink.NAME)
+            heightSink.attachTo(webView)
         },
         modifier = modifier
             .fillMaxWidth()
@@ -129,7 +134,7 @@ fun FormulaView(latex: String, modifier: Modifier = Modifier) {
  * @param textColorHex 正文颜色(ARGB 转 #RRGGBB)
  * @param errorColorHex 错误提示颜色(L-MD14: 由调用方传入主题 error 色)
  */
-private fun buildHtml(latex: String, textColorHex: String, errorColorHex: String, errorPrefix: String): String {
+private fun buildHtml(latex: String, textColorHex: String, errorColorHex: String, errorPrefix: String, textBackground: String): String {
     val errorPrefixJs = kotlinx.serialization.json.JsonPrimitive(errorPrefix).toString().replace("</", "<\\/")
     // 转义 latex 中的特殊字符,避免破坏 JS 字符串
     val escaped = latex
@@ -163,6 +168,9 @@ private fun buildHtml(latex: String, textColorHex: String, errorColorHex: String
     width: 100%;
     text-align: center;
   }
+  .katex .base {
+    background: $textBackground;
+  }
   .katex-error {
     font-family: monospace;
     color: $errorColorHex;
@@ -186,7 +194,10 @@ private fun buildHtml(latex: String, textColorHex: String, errorColorHex: String
       });
     } catch (e) {
       // L5 修复: 用 textContent 替代 innerHTML,避免 e.message 被解析为 HTML 造成注入
-      document.getElementById("formula").textContent = $errorPrefixJs + e.message;
+      const error = document.createElement("span");
+      error.className = "katex-error";
+      error.textContent = $errorPrefixJs + e.message;
+      document.getElementById("formula").replaceChildren(error);
     }
   };
 </script>

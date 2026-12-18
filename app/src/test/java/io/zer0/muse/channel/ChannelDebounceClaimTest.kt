@@ -109,6 +109,23 @@ class ChannelDebounceClaimTest {
     }
 
     @Test
+    fun `同一渠道两个群发相同正文不会被当成重复事件`() {
+        record("feishu", "group:a", "同一句话", base, platform = "FEISHU")
+        record("feishu", "group:b", "同一句话", base + 100, platform = "FEISHU")
+        nowMillis.set(base + 4_000)
+
+        val first = journal.claimPendingBatch(windowMs = 2_000, maxBatch = 8).single()
+        val second = journal.claimPendingBatch(windowMs = 2_000, maxBatch = 8).single()
+
+        assertEquals("同一句话", first.summary)
+        assertEquals("同一句话", second.summary)
+        assertTrue(first.dispatchId != second.dispatchId)
+        // 两条都已领取并进入 PROCESSING；pendingCount 统计的是"未终结"的派发，
+        // 所以这里应当是 2 而不是 0 —— 断言 0 会把"已领取"误当成"已结束"。
+        assertEquals(2, journal.pendingCount())
+    }
+
+    @Test
     fun `媒体消息不等待窗口也不被并入文本批`() {
         // 队头是媒体:立即单条返回
         record("qq-a", "user1", "", base, media = "image")
@@ -122,6 +139,43 @@ class ChannelDebounceClaimTest {
         nowMillis.set(base + 5_000)
         val textBatch = journal.claimPendingBatch(windowMs = 2_000, maxBatch = 8)
         assertEquals(listOf("d-qq-a-user1-${base + 100}"), textBatch.map { it.dispatchId })
+    }
+
+    @Test
+    fun privateCommandsSeparateTextOnBothSides() {
+        record("test", "peer", "before", base, platform = "TELEGRAM")
+        record("test", "peer", "/pause", base + 100, platform = "TELEGRAM")
+        record("test", "peer", "after", base + 200, platform = "TELEGRAM")
+        nowMillis.set(base + 3_000)
+        for (text in listOf("before", "/pause", "after")) {
+            val claimed = journal.claimPendingBatch(2_000, 8).single()
+            assertEquals(text, claimed.summary)
+            journal.completeDispatch(claimed.dispatchId, ignored = false)
+        }
+    }
+
+    @Test
+    fun laterMentionAndKeywordAreRetainedAcrossRetry() {
+        for ((index, text) in listOf("first", "keyword").withIndex()) {
+            val source = ChannelInbox.Source(
+                "TELEGRAM",
+                "peer",
+                "test",
+                "event-$index",
+                isGroup = true,
+                isMentioned = index == 1,
+            )
+            assertTrue(ChannelInbox.recordWithJournal(journal, source, text, ""))
+            nowMillis.addAndGet(100)
+        }
+        nowMillis.addAndGet(3_000)
+        val first = journal.claimPendingBatch(2_000, 8).first()
+        assertTrue(first.isMentioned)
+        assertTrue(first.batchText.contains("keyword"))
+        journal.releaseDispatch(first.dispatchId)
+        val retry = journal.claimPendingBatch(2_000, 8).single()
+        assertTrue(retry.isMentioned)
+        assertEquals(first.batchText, retry.batchText)
     }
 
     @Test

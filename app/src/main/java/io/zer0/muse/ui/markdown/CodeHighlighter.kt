@@ -36,6 +36,20 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object CodeHighlighter {
 
+    /** 超过此字符数或行数时跳过高亮,避免对超大代码跑全量正则。 */
+    internal const val MAX_HIGHLIGHT_CHARS = 12_000
+    internal const val MAX_HIGHLIGHT_LINES = 300
+
+    /** 该代码是否在高亮预算内(字符数与行数双上限)。 */
+    internal fun withinHighlightBudget(code: String, language: String?): Boolean {
+        if (code.length > MAX_HIGHLIGHT_CHARS) return false
+        var lines = 1
+        for (ch in code) {
+            if (ch == '\n' && ++lines > MAX_HIGHLIGHT_LINES) return false
+        }
+        return true
+    }
+
     /** 各语言关键字集(小写)。 */
     private val KEYWORDS: Map<String, Set<String>> = mapOf(
         "kotlin" to setOf(
@@ -266,29 +280,35 @@ object CodeHighlighter {
      */
     @Composable
     fun highlight(code: String, language: String?): AnnotatedString {
+        val colors = highlightColors()
+        return remember(code, language, colors) { highlightCode(code, language, colors) }
+    }
+
+    /**
+     * 纯函数高亮实现(供 Compose 与单测共用)。
+     * 超出 [MAX_HIGHLIGHT_CHARS] / [MAX_HIGHLIGHT_LINES] 预算时原样返回纯文本。
+     */
+    internal fun highlightCode(code: String, language: String?, colors: HighlightColors): AnnotatedString {
+        if (code.isEmpty()) return AnnotatedString(code)
+        if (!withinHighlightBudget(code, language)) return AnnotatedString(code)
         val rawLang = language?.lowercase()?.trim()
         // E6 升级: diff 识别 — fence 语言可能是 "diff" / "git diff" / "unified diff"
         val isDiff = rawLang != null && rawLang.contains("diff")
         // L3 修复: 别名归一化(js→javascript 等),再查关键字集与缓存
         val normalizedLang = if (isDiff) "diff" else LANG_ALIASES[rawLang] ?: rawLang
-        val colors = highlightColors()
-        if (isDiff) {
-            return remember(code, colors) { highlightDiff(code, colors) }
-        }
-        return remember(code, language, colors) {
-            buildAnnotatedString {
-                val regex = getRegex(normalizedLang)
-                var lastEnd = 0
-                regex.findAll(code).forEach { match ->
-                    if (match.range.first > lastEnd) {
-                        append(code.substring(lastEnd, match.range.first))
-                    }
-                    appendHighlightedToken(match.value, match, colors)
-                    lastEnd = match.range.last + 1
+        if (isDiff) return highlightDiff(code, colors)
+        return buildAnnotatedString {
+            val regex = getRegex(normalizedLang)
+            var lastEnd = 0
+            regex.findAll(code).forEach { match ->
+                if (match.range.first > lastEnd) {
+                    append(code.substring(lastEnd, match.range.first))
                 }
-                if (lastEnd < code.length) {
-                    append(code.substring(lastEnd))
-                }
+                appendHighlightedToken(match.value, match, colors)
+                lastEnd = match.range.last + 1
+            }
+            if (lastEnd < code.length) {
+                append(code.substring(lastEnd))
             }
         }
     }

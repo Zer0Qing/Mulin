@@ -2,8 +2,10 @@ package io.zer0.muse.ui.artifact
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import io.zer0.muse.ui.common.form.MuseTextAction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -19,11 +21,14 @@ import io.zer0.muse.R
 import io.zer0.muse.data.artifact.ArtifactEntity
 import io.zer0.muse.data.artifact.ArtifactRepository
 import io.zer0.muse.data.artifact.WORKSPACE_FILE_ARTIFACT_TYPE
+import io.zer0.muse.data.artifact.WorkspaceDeliveryReview
 import io.zer0.muse.data.artifact.WorkspaceFileArtifact
+import io.zer0.muse.data.artifact.reviewWorkspaceDelivery
 import io.zer0.muse.ui.chat.WorkspaceAttachmentPreview
 import io.zer0.muse.ui.chat.WorkspaceQuickPickDialog
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.screen.WorkspaceFileHistorySheet
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.workspace.WorkspaceManager
 import kotlinx.coroutines.launch
@@ -44,21 +49,54 @@ internal fun WorkspaceArtifactOpenHost(artifact: ArtifactEntity, onDismiss: () -
     var saving by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<WorkspaceManager.RelinkArtifactResult?>(null) }
     var locationChecks by remember { mutableStateOf(0) }
-    val available = key(reference, live?.sessionId, locationChecks) {
-        produceState<Boolean?>(null) {
+    var historyOpen by remember { mutableStateOf(false) }
+    val savePdf = rememberWorkspaceArtifactPdfExport(workspace)
+    val preview = key(reference, live?.content, live?.sessionId, live?.messageId, live?.createdAt, locationChecks) {
+        produceState<WorkspaceArtifactPreview?>(null) {
             val current = live
-            if (reference?.pendingMove != null) workspace.recoverFileReferences()
-            value = current != null && reference != null && workspace.isArtifactFileAvailable(reference, current.sessionId)
+            val file = reference
+            if (file?.pendingMove != null) workspace.recoverFileReferences()
+            value = if (current == null || file == null) {
+                WorkspaceArtifactPreview.Unavailable(null)
+            } else {
+                reviewedWorkspacePreview(workspace, current, file)
+            }
         }.value
     }
     val current = live
     val selected = selection
+    val historyPath = reference?.path
+    val unavailable = preview as? WorkspaceArtifactPreview.Unavailable
+    val review = unavailable?.review
+    val canRelink = reference != null && current != null && preview is WorkspaceArtifactPreview.Unavailable &&
+        (review == null || workspaceDeliveryAllowsRelink(review))
     when {
-        available == true && reference != null && current != null -> key(reference.path) {
+        historyOpen && historyPath != null -> WorkspaceFileHistorySheet(
+            manager = workspace,
+            path = historyPath,
+            onDismiss = { historyOpen = false },
+            onSaved = {
+                historyOpen = false
+                locationChecks++
+            },
+        )
+        preview is WorkspaceArtifactPreview.Pdf -> key(reference?.contentSha256, reference?.path) {
+            DocPreviewDialog(
+                fileName = preview.snapshot.file.fileName,
+                loadBytes = { preview.snapshot.bytes },
+                onDismiss = onDismiss,
+                onSaveCopy = { savePdf(preview.snapshot) },
+                canSendCopy = { workspace.canSendArtifactPdf(preview.snapshot) },
+            )
+        }
+        preview == WorkspaceArtifactPreview.File && reference != null && current != null -> key(reference.path) {
             WorkspaceAttachmentPreview(
                 AttachmentRef(
-                    id = artifact.id, name = reference.fileName, mimeType = reference.mimeType,
-                    size = reference.sizeBytes, workspacePath = reference.path,
+                    id = artifact.id,
+                    name = reference.fileName,
+                    mimeType = reference.mimeType,
+                    size = reference.sizeBytes,
+                    workspacePath = reference.path,
                 ),
                 onDismiss = onDismiss,
                 sessionId = current.sessionId,
@@ -74,7 +112,9 @@ internal fun WorkspaceArtifactOpenHost(artifact: ArtifactEntity, onDismiss: () -
             },
         )
         selected != null && current != null -> RelinkArtifactDialog(
-            selected, saving, failure,
+            selected,
+            saving,
+            failure,
             onBack = {
                 if (!saving) {
                     selection = null
@@ -106,17 +146,84 @@ internal fun WorkspaceArtifactOpenHost(artifact: ArtifactEntity, onDismiss: () -
             dismissText = stringResource(R.string.common_close),
             onDismiss = onDismiss,
             confirmText = stringResource(R.string.chat_artifact_relink),
-            onConfirm = if (available == false && reference != null && current != null) {
+            onConfirm = if (canRelink) {
                 { choosing = true }
-            } else null,
+            } else {
+                null
+            },
             content = {
                 when {
-                    available == null && reference != null -> MuseSpinner()
+                    preview == null && reference != null -> MuseSpinner()
+                    review != null -> WorkspaceDeliveryIssue(
+                        review = review,
+                        onRecheck = { locationChecks++ },
+                        onOpenHistory = { historyOpen = true },
+                    )
                     reference != null -> Text(stringResource(R.string.chat_artifact_file_location_unconfirmed))
                     else -> Text(stringResource(R.string.chat_attachment_preview_failed))
                 }
             },
         )
+    }
+}
+
+/** 每次打开或重新核对都按交付摘要复核；只有核对一致才进入预览。 */
+private suspend fun reviewedWorkspacePreview(
+    workspace: WorkspaceManager,
+    card: ArtifactEntity,
+    file: WorkspaceFileArtifact,
+): WorkspaceArtifactPreview = when (val review = reviewWorkspaceDelivery(workspace, card, file)) {
+    is WorkspaceDeliveryReview.Verified ->
+        if (file.mimeType == "application/pdf" && file.sizeBytes in 1L..MAX_DOC_BYTES.toLong()) {
+            workspace.readArtifactPdf(card, file, MAX_DOC_BYTES)?.let { WorkspaceArtifactPreview.Pdf(it) }
+                ?: WorkspaceArtifactPreview.Unavailable(review)
+        } else {
+            WorkspaceArtifactPreview.File
+        }
+    is WorkspaceDeliveryReview.Changed,
+    is WorkspaceDeliveryReview.Missing,
+    is WorkspaceDeliveryReview.PermissionRevoked,
+    is WorkspaceDeliveryReview.Unverified,
+    -> WorkspaceArtifactPreview.Unavailable(review)
+}
+
+private sealed interface WorkspaceArtifactPreview {
+    data class Pdf(val snapshot: WorkspaceManager.ArtifactPdfSnapshot) : WorkspaceArtifactPreview
+    data object File : WorkspaceArtifactPreview
+    data class Unavailable(val review: WorkspaceDeliveryReview?) : WorkspaceArtifactPreview
+}
+
+@Composable
+private fun WorkspaceDeliveryIssue(
+    review: WorkspaceDeliveryReview,
+    onRecheck: () -> Unit,
+    onOpenHistory: () -> Unit,
+) {
+    val message = workspaceDeliveryMessageRes(review)
+    val history = workspaceDeliveryHistoryAvailable(review)
+    Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+        if (message != null) Text(stringResource(message))
+        if (history) {
+            Text(
+                text = stringResource(R.string.artifact_delivery_history_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+            MuseTextAction(
+                text = stringResource(R.string.artifact_delivery_recheck),
+                onClick = onRecheck,
+                labelMaxLines = 2,
+            )
+            if (history) {
+                MuseTextAction(
+                    text = stringResource(R.string.artifact_delivery_history),
+                    onClick = onOpenHistory,
+                    labelMaxLines = 2,
+                )
+            }
+        }
     }
 }
 

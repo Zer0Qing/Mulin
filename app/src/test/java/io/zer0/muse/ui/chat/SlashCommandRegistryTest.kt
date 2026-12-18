@@ -27,8 +27,10 @@ class SlashCommandRegistryTest {
     }
 
     @Test
-    fun `parse ignores trailing arguments`() {
-        assertEquals(SlashCommand.PIN, SlashCommand.parse("/pin 12345"))
+    fun `prose starting with a built in command stays plain text`() {
+        assertNull(SlashCommand.parse("/pin 12345"))
+        assertNull(SlashCommand.parse("/reset after this message"))
+        assertNull(SlashCommand.parse("/archive\nwith these notes"))
     }
 
     @Test

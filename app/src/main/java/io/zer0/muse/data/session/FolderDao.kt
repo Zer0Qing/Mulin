@@ -23,22 +23,22 @@ interface FolderDao {
 
     /** 插入新文件夹(冲突时忽略)。 */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insert(folder: FolderEntity)
+    suspend fun insert(folder: FolderEntity): Long
 
     /** 更新文件夹(名称/排序/展开状态)。 */
     @Update
-    suspend fun update(folder: FolderEntity)
+    suspend fun update(folder: FolderEntity): Int
 
     /**
      * M-SESS8: 原子重命名文件夹(避免读-改-写并发丢失更新)。
      * 同步维护 updatedAt。
      */
     @Query("UPDATE folders SET name = :name, updatedAt = :now WHERE id = :id")
-    suspend fun updateName(id: String, name: String, now: Long)
+    suspend fun updateName(id: String, name: String, now: Long): Int
 
     /** 按 id 删除文件夹(会话的 folderId 由 SessionDao.setFolderId 清空)。 */
     @Query("DELETE FROM folders WHERE id = :id")
-    suspend fun deleteById(id: String)
+    suspend fun deleteById(id: String): Int
 
     /** 文件夹总数。 */
     @Query("SELECT COUNT(*) FROM folders")
@@ -57,6 +57,9 @@ interface FolderDao {
     /** v1.107: 直接设置文件夹会话计数(回填/校准用)。 */
     @Query("UPDATE folders SET sessionCount = :count WHERE id = :id")
     suspend fun setSessionCount(id: String, count: Int)
+
+    @Query("UPDATE folders SET sessionCount = (SELECT COUNT(*) FROM sessions WHERE folderId = :id AND deletedAt IS NULL) WHERE id = :id")
+    suspend fun refreshSessionCount(id: String)
 
     @Query("SELECT * FROM folders")
     suspend fun getAll(): List<FolderEntity>

@@ -5,12 +5,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -21,12 +17,12 @@ import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.SettingsSegmentedRow
 import io.zer0.muse.ui.common.settings.SettingsSliderRow
+import io.zer0.muse.ui.common.state.MuseLoadingState
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.theme.MuseIconSizes
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -36,55 +32,44 @@ import org.koin.compose.koinInject
 @Composable
 fun MemorySettingsPage(onBack: () -> Unit, onOpenMemorySpace: () -> Unit = {}) {
     val settings: SettingsRepository = koinInject()
-    val memoryConfig by settings.memoryConfigFlow.collectAsStateWithLifecycle(initialValue = MemoryConfig())
+    val memoryConfig by settings.memoryConfigFlow.collectAsStateWithLifecycle(initialValue = null)
     val memoryEnabled by settings.memoryEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
     val scope = rememberCoroutineScope()
+    val persist = rememberSettingWrite()
     val experienceEnabled by settings.experienceEnabledFlow.collectAsStateWithLifecycle(initialValue = false)
     val floorLimiterEnabled by settings.floorLimiterEnabledFlow.collectAsStateWithLifecycle(initialValue = false)
     val floorLimit by settings.floorLimitFlow.collectAsStateWithLifecycle(initialValue = 16)
     val chatPreferences by settings.chatPreferencesFlow.collectAsStateWithLifecycle(
         initialValue = io.zer0.muse.data.ChatPreferences(),
     )
+    // 执行前列明影响：原文保留、摘要/索引/整理停写、远端与备份不受影响。
+    val pauseImpactText = stringResource(R.string.audit07_pause_impact_scope)
 
-    var localConfig by remember { mutableStateOf(memoryConfig) }
-    var localConfigDirty by remember { mutableStateOf(false) }
-
-    LaunchedEffect(memoryConfig) {
-        if (!localConfigDirty) localConfig = memoryConfig
-    }
-
-    LaunchedEffect(localConfig, localConfigDirty) {
-        if (!localConfigDirty) return@LaunchedEffect
-        delay(400)
-        val err = MemoryConfig.validate(localConfig)
-        if (err != null) {
-            MuseToast.show(err)
-            localConfig = memoryConfig
-            localConfigDirty = false
-        } else {
-            settings.saveMemoryConfig(localConfig)
-            localConfigDirty = false
+    val persisted = memoryConfig
+    if (persisted == null) {
+        SettingsSubPageScaffold(title = stringResource(R.string.settings_memory_page_title), onBack = onBack) {
+            item(key = "memory_config_loading") { MuseLoadingState() }
         }
+        return
     }
+    val draft = rememberSettingsDraft(persisted, 400) { value ->
+        val error = MemoryConfig.validate(value)
+        if (error != null) MuseToast.show(error) else settings.saveMemoryConfig(value)
+    }
+    val localConfig = draft.value
 
     SettingsSubPageScaffold(title = stringResource(R.string.settings_memory_page_title), onBack = onBack) {
-        item(key = "memory_space_group") {
-            CardGroup(title = { Text(stringResource(R.string.memory_space_entry)) }) {
-                navigationItem(
-                    key = "memory_space_manage",
-                    title = stringResource(R.string.memory_space_manage_title),
-                    onClick = onOpenMemorySpace,
-                )
-            }
-        }
-
         item(key = "memory_system_group") {
-            CardGroup(title = { Text(stringResource(R.string.settings_memory_system_section)) }) {
+            CardGroup(
+                modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.MemoryEnabled),
+                title = { Text(stringResource(R.string.settings_memory_system_section)) },
+            ) {
                 switchItem(
                     key = "memory_enable",
                     title = stringResource(R.string.settings_assistant_memory_enable),
                     checked = memoryEnabled,
-                    onCheckedChange = { v -> scope.launch { settings.saveMemoryEnabled(v) } },
+                    subtitle = pauseImpactText,
+                    onCheckedChange = { enabled -> persist { settings.saveMemoryEnabled(enabled) } },
                     leadingContent = {
                         Icon(
                             MuseIcons.atom,
@@ -97,7 +82,6 @@ fun MemorySettingsPage(onBack: () -> Unit, onOpenMemorySpace: () -> Unit = {}) {
                 switchItem(
                     key = "memory_about_you_profile",
                     title = stringResource(R.string.settings_memory_about_you_title),
-                    subtitle = stringResource(R.string.settings_memory_about_you_desc),
                     checked = chatPreferences.aboutYouProfileEnabled,
                     onCheckedChange = { enabled ->
                         scope.launch {
@@ -120,8 +104,7 @@ fun MemorySettingsPage(onBack: () -> Unit, onOpenMemorySpace: () -> Unit = {}) {
                     title = stringResource(R.string.settings_memory_conversation_recall),
                     checked = localConfig.conversationRecallEnabled,
                     onCheckedChange = { enabled ->
-                        localConfigDirty = true
-                        localConfig = localConfig.copy(conversationRecallEnabled = enabled)
+                        draft.value = draft.value.copy(conversationRecallEnabled = enabled)
                     },
                     leadingContent = {
                         Icon(
@@ -146,6 +129,22 @@ fun MemorySettingsPage(onBack: () -> Unit, onOpenMemorySpace: () -> Unit = {}) {
                         )
                     },
                 )
+            }
+        }
+
+        item(key = "memory_space_group") {
+            CardGroup {
+                navigationItem(
+                    key = "memory_space_manage",
+                    title = stringResource(R.string.memory_space_manage_title),
+                    icon = MuseIcons.folder,
+                    onClick = onOpenMemorySpace,
+                )
+            }
+        }
+
+        item(key = "ui106_graph_memory_retention") {
+            CardGroup(title = { Text(stringResource(R.string.ui106_graph_retention)) }) {
                 content(key = "memory_token_budget") {
                     SettingsSliderRow(
                         icon = MuseIcons.server,
@@ -156,8 +155,7 @@ fun MemorySettingsPage(onBack: () -> Unit, onOpenMemorySpace: () -> Unit = {}) {
                         steps = 10,
                         valueText = "${localConfig.tokenBudget}",
                         onValueChange = { v ->
-                            localConfigDirty = true
-                            localConfig = localConfig.copy(tokenBudget = v.toInt())
+                            draft.value = draft.value.copy(tokenBudget = v.toInt())
                         },
                     )
                 }
@@ -171,8 +169,7 @@ fun MemorySettingsPage(onBack: () -> Unit, onOpenMemorySpace: () -> Unit = {}) {
                         steps = 10,
                         valueText = "%.3f".format(localConfig.decayPerDay),
                         onValueChange = { v ->
-                            localConfigDirty = true
-                            localConfig = localConfig.copy(decayPerDay = v)
+                            draft.value = draft.value.copy(decayPerDay = v)
                         },
                     )
                 }
@@ -186,8 +183,7 @@ fun MemorySettingsPage(onBack: () -> Unit, onOpenMemorySpace: () -> Unit = {}) {
                         steps = 14,
                         valueText = "%.1f".format(localConfig.hitBonus),
                         onValueChange = { v ->
-                            localConfigDirty = true
-                            localConfig = localConfig.copy(hitBonus = v)
+                            draft.value = draft.value.copy(hitBonus = v)
                         },
                     )
                 }
@@ -202,8 +198,7 @@ fun MemorySettingsPage(onBack: () -> Unit, onOpenMemorySpace: () -> Unit = {}) {
                         steps = 17,
                         valueText = "%.1f".format(localConfig.compileThreshold),
                         onValueChange = { v ->
-                            localConfigDirty = true
-                            localConfig = localConfig.copy(compileThreshold = v)
+                            draft.value = draft.value.copy(compileThreshold = v)
                         },
                     )
                 }
@@ -217,19 +212,10 @@ fun MemorySettingsPage(onBack: () -> Unit, onOpenMemorySpace: () -> Unit = {}) {
                         steps = 24,
                         valueText = "%.1fx".format(localConfig.forgetSpeed),
                         onValueChange = { v ->
-                            localConfigDirty = true
-                            localConfig = localConfig.copy(forgetSpeed = v)
+                            draft.value = draft.value.copy(forgetSpeed = v)
                         },
                     )
                 }
-                actionItem(
-                    key = "memory_restore_default",
-                    title = stringResource(R.string.settings_memory_restore_default),
-                    onClick = {
-                        localConfigDirty = true
-                        localConfig = MemoryConfig()
-                    },
-                )
             }
         }
 
@@ -277,6 +263,17 @@ fun MemorySettingsPage(onBack: () -> Unit, onOpenMemorySpace: () -> Unit = {}) {
                         )
                     }
                 }
+            }
+        }
+        item(key = "ui106_graph_memory_defaults") {
+            CardGroup {
+                actionItem(
+                    key = "memory_restore_default",
+                    title = stringResource(R.string.settings_memory_restore_default),
+                    onClick = {
+                        draft.value = MemoryConfig()
+                    },
+                )
             }
         }
     }

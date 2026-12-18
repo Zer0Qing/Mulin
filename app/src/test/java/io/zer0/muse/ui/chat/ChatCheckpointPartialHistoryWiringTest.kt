@@ -18,7 +18,12 @@ class ChatCheckpointPartialHistoryWiringTest {
                 ?.let { Files.newBufferedReader(it).use { reader -> reader.readText() } }
                 ?: error("ChatStreamCoordinator.kt not found")
 
-        assertTrue(source.contains("getAllMessagesForWarmup(sessionId)"))
-        assertTrue(source.contains("checkpointReader.getValid(sessionId"))
+        val applyCheckpoint = source.substringAfter("private suspend fun applySessionCheckpoint(")
+        assertTrue(
+            applyCheckpoint.contains("sessionRepository.verifyPagedCheckpointSources(persisted, sourceIds, history, requireLatestWindow)"),
+        )
+        assertTrue(applyCheckpoint.contains("sessionRepository.visibleCheckpointSources(sessionId, assistantId, requiredIds)"))
+        assertTrue(applyCheckpoint.contains("val visible = validationIds(requireLatestWindow = true) ?: return"))
+        assertTrue(applyCheckpoint.contains("checkpointReader.getValid(sessionId, visible, expected = persisted)"))
     }
 }

@@ -30,6 +30,7 @@ class WebhookAuthPolicyTest {
         val config = ChannelConfig(
             id = "feishu",
             platform = ChannelPlatform.FEISHU,
+            assistantId = "fixture-bot",
             webhookEnabled = true,
             webhookVerificationToken = "verify-token",
         )
@@ -45,12 +46,14 @@ class WebhookAuthPolicyTest {
         val first = ChannelConfig(
             id = "feishu-a",
             platform = ChannelPlatform.FEISHU,
+            assistantId = "fixture-bot",
             webhookEnabled = true,
             webhookVerificationToken = "token-a",
         )
         val second = ChannelConfig(
             id = "feishu-b",
             platform = ChannelPlatform.FEISHU,
+            assistantId = "fixture-bot",
             webhookEnabled = true,
             webhookVerificationToken = "token-b",
         )
@@ -85,6 +88,7 @@ class WebhookAuthPolicyTest {
             id = "qq",
             platform = ChannelPlatform.QQ,
             appSecret = secret,
+            assistantId = "fixture-bot",
             webhookEnabled = true,
             webhookVerificationToken = callbackToken,
         )
@@ -120,6 +124,7 @@ class WebhookAuthPolicyTest {
             id = "qq",
             platform = ChannelPlatform.QQ,
             appSecret = secret,
+            assistantId = "fixture-bot",
             webhookEnabled = true,
             webhookVerificationToken = callbackToken,
         )

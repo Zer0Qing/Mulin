@@ -43,11 +43,13 @@ class VisionBridgePureFunctionsTest {
         val capturedMessages = slot<List<io.zer0.ai.core.UIMessage>>()
         every { settings.visionEnabledFlow } returns flowOf(true)
         every { settings.visionModelIdFlow } returns flowOf(model.id)
-        every { settings.visionProviderIdFlow } returns flowOf(provider.id)
+        every { settings.visionSelectionFlow } returns flowOf(provider.id to model.id)
         coEvery { settings.getAllProviders() } returns listOf(provider)
         coEvery {
             chatService.completeText(
                 capture(capturedMessages), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                beforeDispatch = any(),
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.VISION,
             )
         } returns ChatCompletion(text = "ok")
 
@@ -123,9 +125,9 @@ class VisionBridgePureFunctionsTest {
     }
 
     @Test
-    fun `reasoning-only vision completion remains usable`() {
-        assertEquals("识别结果", effectiveVisionResponseText("", "识别结果"))
-        assertEquals("正文", effectiveVisionResponseText("正文", "不要覆盖正文"))
+    fun `only visible vision completion can be used`() {
+        assertTrue(runCatching { verifiedVisionText("<think>仅思考</think>", "stop") }.exceptionOrNull() is VisionAnalysisException)
+        assertEquals("正文", verifiedVisionText("<think>不要覆盖正文</think>正文", "stop"))
     }
 
     @Test

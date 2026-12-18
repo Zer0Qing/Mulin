@@ -66,14 +66,14 @@ class ChatPerformanceInvariantsTest {
     }
 
     @Test
-    fun `MarkdownParseCache put serves stream completion without re-parsing`() {
+    fun `static Markdown parses once when read repeatedly`() {
         val msgId = "msg-stream-1"
         val body = "# Title\n\nStreamed paragraph"
         val preParsed = listOf(MarkdownBlock.Paragraph(body))
 
-        MarkdownParseCache.put(msgId, body, preParsed)
+        MarkdownParseCache.getOrParse(msgId, body) { preParsed }
         val resolved = MarkdownParseCache.getOrParse(msgId, body) {
-            error("Should reuse seeded streaming parse result without re-parsing")
+            error("Static cache should reuse the completed document")
         }
 
         assertSame(preParsed, resolved)

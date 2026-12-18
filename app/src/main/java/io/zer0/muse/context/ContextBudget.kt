@@ -54,23 +54,41 @@ class ContextBudget(private val limits: Map<ContextSection, Int> = DEFAULT_LIMIT
      * 空白文本原样返回;未超限原样返回;超限保留头部并附注记。
      * 审查修复(P2): 注记长度从 [limit] 内预留,保证结果总长 ≤ 上限,
      * 而不是截取 limit 后再追加注记导致必然超预算。
+     * 头部截断点不拆代理对;预算小到放不下注记时退化为不加注记的纯头部截断。
      */
     fun clamp(section: ContextSection, text: String): Clamped {
         val limit = limits[section]
         val originalChars = text.length
         return when {
             limit == null || originalChars <= limit -> Clamped(text, false, originalChars)
+            limit <= 0 -> Clamped("", true, originalChars)
             else -> {
                 val notice = truncationNotice(section, originalChars, limit)
-                // 注记计入预算:头部预留 = 上限 - 注记长度(下限 0)
-                val headLength = (limit - notice.length).coerceAtLeast(0)
-                Clamped(text.take(headLength) + notice, true, originalChars)
+                // 注记计入预算:头部预留 = 上限 - 注记长度
+                val headLength = limit - notice.length
+                if (headLength <= 0) {
+                    // 小预算下注记自身放不下:退化为不加注记的纯头部截断,仍守住上限与字符边界
+                    Clamped(text.takeHeadSafe(limit), true, originalChars)
+                } else {
+                    Clamped(text.takeHeadSafe(headLength) + notice, true, originalChars)
+                }
             }
         }
     }
 
     /** 便捷入口:只取截断后文本。 */
     fun clampText(section: ContextSection, text: String): String = clamp(section, text).text
+
+    /**
+     * 保留头部且不切开 UTF-16 代理对:截断点落在一对代理字符之间时退到完整字符边界。
+     * 非基本平面汉字与 emoji 都占两个 char,退让后结果仍不超过 [count]。
+     */
+    private fun String.takeHeadSafe(count: Int): String {
+        if (count <= 0) return ""
+        if (count >= length) return this
+        val end = if (this[count - 1].isHighSurrogate() && this[count].isLowSurrogate()) count - 1 else count
+        return substring(0, end)
+    }
 
     companion object {
         /**

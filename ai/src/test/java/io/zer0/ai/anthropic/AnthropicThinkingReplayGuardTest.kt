@@ -6,6 +6,7 @@ import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderSpecificConfig
 import io.zer0.ai.core.ProviderType
+import io.zer0.ai.core.ReasoningReplayIdentity
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
@@ -100,6 +101,7 @@ class AnthropicThinkingReplayGuardTest {
             reasoning = "own thinking",
             thinkingSignature = "sig-own",
             modelId = "claude-sonnet-4-5",
+            reasoningOrigin = ReasoningReplayIdentity("anthropic-guard-test", ProviderType.ANTHROPIC, "claude-sonnet-4-5"),
         )
 
         provider().completeText(request(history, "claude-sonnet-4-5"))

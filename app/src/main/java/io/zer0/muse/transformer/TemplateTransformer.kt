@@ -6,6 +6,7 @@ import android.os.Build
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -103,7 +104,8 @@ class TemplateTransformer(
             put("user_name", userNickname)
             put("nickname", userNickname)
             put("userName", userNickname) // v1.97: camelCase 别名
-            val assistantName = (context.extra("assistant_name") as? String) ?: "Muse"
+            val assistantName = (context.extra("assistant_name") as? String)?.takeIf(String::isNotBlank)
+                ?: BUILT_IN_ASSISTANT_NAME
             put("assistant_name", assistantName)
             put("char", assistantName)
             put("character_name", assistantName)

@@ -25,52 +25,18 @@ class SessionTermStore(private val dao: SessionTermDao) {
         hits: List<SessionTerms.TermHit>,
         now: Long = System.currentTimeMillis(),
     ) = withContext(Dispatchers.IO) {
-        hits.forEach { hit ->
-            val existing = dao.find(SessionTermEntity.SCOPE_SESSION, sessionId, hit.term)
-            if (existing == null) {
-                dao.insert(
-                    SessionTermEntity(
-                        term = hit.term,
-                        meaning = hit.meaning,
-                        sessionId = sessionId,
-                        assistantId = assistantId,
-                        occurrences = 1,
-                        firstSeenAt = now,
-                        lastSeenAt = now,
-                    ),
-                )
-            } else {
-                dao.update(
-                    existing.copy(
-                        // 解释只增不清:后来的裸候选不该把已知含义抹掉
-                        meaning = hit.meaning ?: existing.meaning,
-                        occurrences = existing.occurrences + 1,
-                        lastSeenAt = now,
-                    ),
-                )
-            }
-        }
+        dao.recordObserved(sessionId, assistantId, hits, now)
     }
 
     /** 用户确认(可以同时补一条解释)。确认后才算"可以当既定说法用"。 */
     suspend fun confirm(id: Long, meaning: String? = null) = withContext(Dispatchers.IO) {
-        val entity = dao.getById(id) ?: return@withContext false
-        dao.update(entity.copy(confirmed = true, meaning = meaning?.takeIf { it.isNotBlank() } ?: entity.meaning))
-        true
+        dao.confirmTerm(id, meaning)
     }
 
-    /** 提升为助手级。是用户的显式动作,系统不自动搬。 */
-    suspend fun promoteToAssistant(id: Long) = withContext(Dispatchers.IO) {
-        val entity = dao.getById(id) ?: return@withContext false
-        // 同一个助手下这个词可能已经被别的会话提升过:保留先立的那一条(它的解释可能被用户改过),
-        // 把这一条删掉。留两条同名助手级条目会在注入时随机挤掉一条。
-        val twin = dao.findAssistantScoped(entity.assistantId, entity.term)
-        if (twin != null && twin.id != entity.id) {
-            dao.delete(entity)
-            return@withContext true
-        }
-        dao.update(entity.copy(scope = SessionTermEntity.SCOPE_ASSISTANT, confirmed = true))
-        true
+    suspend fun promoteToAssistant(id: Long) = promoteResult(id) == TermPromotion.Saved
+
+    suspend fun promoteResult(id: Long) = withContext(Dispatchers.IO) {
+        dao.promoteTerm(id)
     }
 
     suspend fun remove(id: Long) = withContext(Dispatchers.IO) {
@@ -94,7 +60,7 @@ class SessionTermStore(private val dao: SessionTermDao) {
      * 术语本来就带 assistant_id,按助手列是唯一能把两种作用域放在同一页上的口径;
      * 按会话列的话,设置页没有"当前会话",页面会退化成空列表。
      */
-    suspend fun listByAssistantScope(assistantId: String, limit: Int = 200) = withContext(Dispatchers.IO) {
+    suspend fun listByAssistantScope(assistantId: String, limit: Int = Int.MAX_VALUE) = withContext(Dispatchers.IO) {
         dao.listByAssistant(assistantId, limit)
     }
 

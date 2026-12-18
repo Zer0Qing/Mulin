@@ -25,4 +25,25 @@
     <string name="mp_rp_conclude">幕引き</string>
     <string name="mp_rp_delete_save">セーブを削除</string>
     <string name="mp_rp_state_unreadable">局面スナップショットを読み取れません</string>
+    <string name="mp_rp_library">脚本ライブラリ</string>
+    <string name="mp_rp_scripts_tab">脚本</string>
+    <string name="mp_rp_script_actions">「%1$s」の操作</string>
+    <string name="mp_rp_edit_script_action">脚本を編集</string>
+    <string name="mp_rp_launch_script">開始</string>
+    <string name="mp_rp_continue_save">再開</string>
+    <string name="mp_rp_no_saved_runs">セーブがありません</string>
+    <string name="mp_rp_delete_target">「%1$s」を削除しますか？</string>
+    <string name="mp_rp_delete_script_scope">この脚本のセーブとエンディングもすべて削除されます。元に戻せません。</string>
+    <string name="mp_rp_delete_save_scope">この回の進行状況とエンディングが削除されます。元に戻せません。</string>
+    <string name="mp_rp_delete_failed">削除できませんでした。もう一度お試しください。</string>
+    <string name="mp_rp_delete_stale">内容が変更または削除されました。この画面を閉じて選び直してください。</string>
+    <string name="mp_rp_close">閉じる</string>
+    <string name="mp_rp_save_context">%1$s・%2$s</string>
+    <string name="mp_rp_count_summary">%1$s・%2$s</string>
+    <plurals name="mp_rp_save_count">
+        <item quantity="other">セーブ %1$d 件</item>
+    </plurals>
+    <plurals name="mp_rp_ending_count">
+        <item quantity="other">エンディング %1$d 件</item>
+    </plurals>
 </resources>

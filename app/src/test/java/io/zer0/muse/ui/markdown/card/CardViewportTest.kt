@@ -97,4 +97,16 @@ class CardViewportTest {
         focus.clearFocus()
         assertFalse(focus.isFocused("a"))
     }
+
+    @Test
+    fun onlyTouchesOutsideCurrentCardReleaseScroll() {
+        val controller = CardFocusController()
+        controller.focus("a")
+        controller.updateBounds("a", androidx.compose.ui.geometry.Rect(10f, 10f, 20f, 20f))
+        controller.updateBounds("b", androidx.compose.ui.geometry.Rect.Zero)
+        controller.clearIfOutside(androidx.compose.ui.geometry.Offset(12f, 12f))
+        assertTrue(controller.isFocused("a"))
+        controller.clearIfOutside(androidx.compose.ui.geometry.Offset(22f, 12f))
+        assertFalse(controller.isFocused("a"))
+    }
 }

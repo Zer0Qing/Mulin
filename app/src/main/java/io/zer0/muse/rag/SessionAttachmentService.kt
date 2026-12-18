@@ -74,6 +74,13 @@ class SessionAttachmentService(
      */
     fun activeAttachmentDocIds(sessionId: String): Set<String> = attachmentsBySession(sessionId).mapTo(linkedSetOf()) { it.docId }
 
+    suspend fun authorizedAttachmentDocIds(sessionId: String): Set<String> {
+        val enabled = resultOf { settingsRepository.getRagConfig().sessionAttachmentEnabled }
+            .onError { _, error -> Logger.w(TAG, "Could not read attachment retrieval settings", error) }
+            .getOrNull() == true
+        return if (enabled) activeAttachmentDocIds(sessionId) else emptySet()
+    }
+
     /**
      * 索引一个会话附件。
      *

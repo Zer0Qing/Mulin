@@ -12,10 +12,18 @@ import io.zer0.muse.miniphone.data.chat.groupTitleOf
 import io.zer0.muse.miniphone.data.db.dao.MpThreadDao
 import io.zer0.muse.miniphone.data.db.entity.MpThreadEntity
 import io.zer0.muse.miniphone.data.settings.MpMomentAutoStore
+import io.zer0.muse.miniphone.data.settings.MpMomentQuietHours
 import io.zer0.muse.miniphone.ui.launchGuarded
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import io.zer0.muse.miniphone.data.settings.miniPhoneSettingsDataStore
+import io.zer0.muse.miniphone.ui.chat.ChatSegment
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -61,20 +69,46 @@ class MiniPhoneShellViewModel(
     /** 最近一次收到的角色名单:建群时用它把选中的 id 换成群名用的名字。 */
     private var charactersById: Map<String, MpCharacter> = emptyMap()
 
-    val uiState: StateFlow<ShellUiState> = combine(
-        combine(threadDao.observeThreads(), host.observeCharacters(), host.observeProfile(), ::assembleWithCharacterCache),
-        settings.enabledFlow,
-        settings.chatProactiveEnabledFlow,
-    ) { state, autoMomentEnabled, chatProactiveEnabled ->
-        state.copy(
-            autoMomentEnabled = autoMomentEnabled,
-            chatProactiveEnabled = chatProactiveEnabled,
-            appVersionName = appVersionName,
-        )
+    private val reload = MutableStateFlow(0)
+    private val scheduling = host.backgroundSchedulingEnabled()
+
+    fun retryEntries() {
+        reload.update { it + 1 }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val uiState: StateFlow<ShellUiState> = reload.flatMapLatest {
+        combine(
+            combine(
+                threadDao.observeThreads(),
+                host.observeCharacters(),
+                host.observeProfile(),
+                host.primaryCharacterId(),
+                settings.chatEntries,
+                ::assembleWithCharacterCache,
+            ),
+            settings.enabledFlow,
+            settings.chatProactiveEnabledFlow,
+            settings.quietHoursFlow,
+            settings.interactiveCharacterIdsFlow,
+        ) { state, autoMomentEnabled, chatProactiveEnabled, quietHours, interactiveCharacterIds ->
+            if (state.entriesFailed) return@combine state
+            state.copy(
+                schedulingEnabled = scheduling,
+                autoMomentEnabled = autoMomentEnabled,
+                chatProactiveEnabled = chatProactiveEnabled,
+                quietHours = quietHours.normalized(),
+                interactiveCharacterIds = interactiveCharacterIds,
+                appVersionName = appVersionName,
+            )
+        }.catch { error ->
+            if (error !is java.io.IOException) throw error
+            emit(ShellUiState(entriesReady = false, entriesFailed = true))
+        }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(KEEP_ALIVE_MS),
-        initialValue = ShellUiState(),
+        initialValue = ShellUiState(entriesReady = false),
     )
 
     /**
@@ -88,6 +122,8 @@ class MiniPhoneShellViewModel(
      */
     suspend fun openOrCreateThread(characterId: String): String? {
         if (characterId.isBlank()) return null
+        val state = uiState.first { it.entriesReady || it.entriesFailed }
+        if (!state.entriesReady || characterId in state.hiddenCharacters) return null
         return openThreadMutex.withLock { existingOrNewThread(characterId) }
     }
 
@@ -132,9 +168,27 @@ class MiniPhoneShellViewModel(
         threads: List<MpThreadEntity>,
         characters: List<MpCharacter>,
         profile: MpProfile,
+        primary: String?,
+        entries: Map<String, Boolean>?,
     ): ShellUiState {
+        if (entries == null) {
+            charactersById = emptyMap()
+            return ShellUiState(entriesReady = false, entriesFailed = true)
+        }
         charactersById = characters.associateBy { it.id }
-        return assembleShellState(threads, characters, profile)
+        val hidden = charactersById.keys.filterNotTo(mutableSetOf()) { id ->
+            io.zer0.muse.miniphone.data.chat.chatEntryVisible(id, primary, entries)
+        }
+        hidden += entries.filterValues { !it }.keys
+        val (removed, visible) = threads.partition { !it.isGroup && it.characterId in hidden }
+        return assembleShellState(visible, characters, profile).copy(
+            hiddenCharacters = hidden,
+            hiddenThreads = removed.mapTo(mutableSetOf()) { it.id },
+        )
+    }
+
+    fun setChatEntry(id: String, visible: Boolean) {
+        viewModelScope.launchGuarded(LOG_TAG, "保存聊天入口") { settings.setChatEntry(id, visible) }
     }
 
     /**
@@ -156,6 +210,20 @@ class MiniPhoneShellViewModel(
         viewModelScope.launchGuarded(LOG_TAG, "切「角色主动私信」") { settings.setChatProactiveEnabled(enabled) }
     }
 
+    /** 设置静默时段:两个小时都收敛到 0..23,跨零点合法。 */
+    fun setQuietHours(startHour: Int, endHour: Int) {
+        viewModelScope.launchGuarded(LOG_TAG, "设置朋友圈静默时段") {
+            settings.setQuietHours(MpMomentQuietHours(startHour = startHour, endHour = endHour).normalized())
+        }
+    }
+
+    /** 设置主动互动角色白名单;null 表示恢复为全部角色。 */
+    fun setInteractiveCharacterIds(characterIds: Set<String>?) {
+        viewModelScope.launchGuarded(LOG_TAG, "设置主动互动角色") {
+            settings.setInteractiveCharacterIds(characterIds)
+        }
+    }
+
     /** 置顶 / 取消置顶一条会话。 */
     fun setThreadPinned(threadId: String, pinned: Boolean) {
         viewModelScope.launchGuarded(LOG_TAG, "置顶/取消置顶会话") { store.setPinned(threadId, pinned) }
@@ -168,12 +236,16 @@ class MiniPhoneShellViewModel(
 
     /** 删一个会话及其全部消息。 */
     fun deleteThread(threadId: String) {
-        viewModelScope.launchGuarded(LOG_TAG, "删一个会话及其全部消息") { store.deleteThread(threadId) }
+        viewModelScope.launchGuarded(LOG_TAG, "删一个会话及其全部消息") {
+            ChatSegment.erase(context?.miniPhoneSettingsDataStore, threadId) { store.deleteThread(threadId) }
+        }
     }
 
     /** 清空聊天记录(所有会话与消息);朋友圈等其它数据不动。 */
     fun clearConversations() {
-        viewModelScope.launchGuarded(LOG_TAG, "清空聊天记录") { store.clearAll() }
+        viewModelScope.launchGuarded(LOG_TAG, "清空聊天记录") {
+            ChatSegment.erase(context?.miniPhoneSettingsDataStore) { store.clearAll() }
+        }
     }
 
     private companion object {

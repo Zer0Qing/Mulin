@@ -20,7 +20,7 @@ class WebhookEventDeduplicatorTest {
         assertFalse(afterRestart.claim("QQ", "qq-b", "event-1"))
         assertTrue(afterRestart.claim("QQ", "qq-a", "event-2"))
 
-        now += 10 * 60 * 1000L + 1
+        now += 24 * 60 * 60 * 1000L + 1
         val afterRetention = WebhookEventDeduplicator(file) { now }
         assertTrue(afterRetention.claim("QQ", "qq-a", "event-1"))
     }

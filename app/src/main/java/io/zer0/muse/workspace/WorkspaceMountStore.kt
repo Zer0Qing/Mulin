@@ -2,8 +2,8 @@ package io.zer0.muse.workspace
 
 import android.content.Context
 import io.zer0.common.Logger
-import io.zer0.muse.data.AtomicFileStore
 import io.zer0.common.resultOf
+import io.zer0.muse.data.AtomicFileStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -97,7 +97,11 @@ class WorkspaceMountStore(private val context: Context) {
      *
      * @return 成功后返回落盘后的挂载列表；失败返回带原因的错误
      */
-    suspend fun upsert(mount: WorkspaceMount): MountStoreResult = withContext(Dispatchers.IO) {
+    suspend fun upsert(mount: WorkspaceMount): MountStoreResult = storeMount(mount, false)
+
+    internal suspend fun recordGrantCleanup(mount: WorkspaceMount): MountStoreResult = storeMount(mount.copy(removalPending = true), true)
+
+    private suspend fun storeMount(mount: WorkspaceMount, cleanup: Boolean): MountStoreResult = withContext(Dispatchers.IO) {
         if (mount.id in BUILT_IN_MOUNT_IDS) {
             return@withContext MountStoreResult.Error("内置挂载不可修改")
         }
@@ -118,12 +122,17 @@ class WorkspaceMountStore(private val context: Context) {
             }
         }
         mutex.withLock {
-            val stored = try { readStored() } catch (error: Exception) {
+            val stored = try {
+                readStored()
+            } catch (error: Exception) {
                 Logger.w(TAG, "保留无法读取的挂载表，停止新增目录", error)
                 return@withLock MountStoreResult.Error("目录记录无法读取，请先恢复原记录")
             }
             if (stored.any { it.id != mount.id && sameRoot(it, mount) }) {
                 return@withLock MountStoreResult.Error("该目录已经挂载过了")
+            }
+            if ((mount.removalPending && !cleanup) || stored.any { it.id == mount.id && it.removalPending }) {
+                return@withLock MountStoreResult.Error("请先完成移除，再添加目录")
             }
             val next = stored.filter { it.id != mount.id } + mount
             if (!writeStored(next)) return@withLock MountStoreResult.Error("保存失败")
@@ -131,38 +140,46 @@ class WorkspaceMountStore(private val context: Context) {
         }
     }
 
-    /**
-     * 删除一条挂载。
-     *
-     * 只删登记，不动磁盘上的文件——挂载是一条授权记录，不是所有权。
-     *
-     * @return 是否真的删掉了一条
-     */
-    suspend fun remove(id: String): Boolean = withContext(Dispatchers.IO) {
-        if (id in BUILT_IN_MOUNT_IDS) return@withContext false
+    /** 先保存移除意图，确保应用重开后仍能继续清理。 */
+    internal suspend fun beginRemoval(id: String): WorkspaceMount? = withContext(Dispatchers.IO) {
+        if (id in BUILT_IN_MOUNT_IDS) return@withContext null
         mutex.withLock {
-            val stored = readStored()
-            val next = stored.filter { it.id != id }
-            if (next.size == stored.size) return@withLock false
-            if (!writeStored(next)) return@withLock false
-            true
+            val stored = readForRemoval() ?: return@withLock null
+            val index = stored.indexOfFirst { it.id == id && !it.system }
+            if (index < 0) return@withLock null
+            val mount = stored[index]
+            if (mount.removalPending) return@withLock mount
+            val pending = mount.copy(removalPending = true)
+            val next = stored.toMutableList().apply { set(index, pending) }
+            pending.takeIf { writeStored(next) }
         }
     }
+
+    /** 只有清理完成的移除请求才会释放挂载标识。 */
+    internal suspend fun finishRemoval(id: String): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val stored = readForRemoval() ?: return@withLock false
+            stored.any { it.id == id && it.removalPending } && writeStored(stored.filterNot { it.id == id })
+        }
+    }
+
+    private fun readForRemoval(): List<WorkspaceMount>? = resultOf { readStored() }
+        .getOrNull()
 
     /** 记录一次使用，用于界面按最近使用排序。 */
     suspend fun touch(id: String): Unit = withContext(Dispatchers.IO) {
         if (id in BUILT_IN_MOUNT_IDS) return@withContext
         mutex.withLock {
             val stored = readStored()
-            val index = stored.indexOfFirst { it.id == id }
+            val index = stored.indexOfFirst { it.id == id && !it.removalPending }
             if (index < 0) return@withLock
             val next = stored.toMutableList()
             next[index] = next[index].copy(lastUsedAt = System.currentTimeMillis())
-            writeStored(next)
+            writeStored(next, scopeChanged = false)
         }
     }
 
-    /** 读取落盘的挂载表；文件缺失或损坏时返回空表，不让坏文件挡住整个工作区。 */
+    /** 缺文件视为初始状态，损坏文件交给调用方处理，避免覆盖原记录。 */
     private fun readStored(): List<WorkspaceMount> {
         if (!storeFile.exists()) return emptyList()
         val parsed: List<WorkspaceMount> = resultOf {
@@ -180,9 +197,10 @@ class WorkspaceMountStore(private val context: Context) {
      * 不用 `android.util.AtomicFile`：它的 `finishWrite` 在替换失败时只留下一个 `.new`
      * 残件而不抛错，调用方以为写成功、磁盘上仍是旧表 —— 删掉的目录下次启动又回来了。
      */
-    private fun writeStored(mounts: List<WorkspaceMount>): Boolean = resultOf {
+    private fun writeStored(mounts: List<WorkspaceMount>, scopeChanged: Boolean = true): Boolean = resultOf {
         val payload = json.encodeToString(ListSerializer(WorkspaceMount.serializer()), mounts)
         AtomicFileStore.writeText(storeFile, payload)
+        if (scopeChanged) WorkspaceSessionBindingStore.notifyScopeChanged()
     }.onError { message, _ -> Logger.w(TAG, "写入挂载表失败: $message") }.isSuccess
 
     /** 两条挂载是否指向同一个位置。 */

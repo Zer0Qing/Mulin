@@ -3,6 +3,7 @@ package io.zer0.muse.ui.chat
 import android.content.res.Resources
 import io.zer0.ai.core.UIMessage
 import io.zer0.muse.R
+import io.zer0.muse.tools.ToolDataPrivacy
 
 /**
  * 按工具名聚合的任务级工具轨迹摘要。
@@ -98,7 +99,8 @@ private const val TOOL_TRACE_PREVIEW_LIMIT = 120
 
 /** 折叠态摘要文案:状态先走资源(res),null(预览/纯函数)时回退空串。 */
 internal fun toolTraceRecordSummary(record: ToolCallRecord, res: Resources? = null): String {
-    val normalized = record.result.replace(Regex("\\s+"), " ").trim()
+    // 折叠态预览先脱敏：凭据不能因为收起过程而留在界面上。
+    val normalized = ToolDataPrivacy.redactText(record.result).replace(Regex("\\s+"), " ").trim()
     return when {
         record.isRunningToolTrace() -> res?.getString(R.string.tool_trace_running) ?: ""
         normalized.isBlank() -> res?.getString(R.string.tool_trace_empty) ?: ""

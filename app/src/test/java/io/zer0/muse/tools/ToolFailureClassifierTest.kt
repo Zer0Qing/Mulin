@@ -6,13 +6,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 工具失败分类的测试。
- *
- * 助手自审：「失败只允许修正一次这条约束是对的，但错误信息含糊时我只能猜，一猜就废」。
- * 这里钉住分类与可重试性：权限类必须不可重试（重试无用），参数类可重试，
- * 判断不了时保守判不可重试。
- */
 class ToolFailureClassifierTest {
 
     private fun classify(text: String, timedOut: Boolean = false) = ToolFailureClassifier.classify(text, timedOut)
@@ -22,7 +15,7 @@ class ToolFailureClassifierTest {
         val v = classify("[超时] 工具 web_fetch 120 秒未响应,已终止")
 
         assertEquals(FailureKind.TIMEOUT, v.kind)
-        assertTrue("超时通常可安全重试一次", v.retryable)
+        assertTrue("工具报告的超时可以由调用方判断是否安全重试", v.retryable)
     }
 
     @Test
@@ -30,6 +23,14 @@ class ToolFailureClassifierTest {
         val v = classify("网络连接失败", timedOut = true)
 
         assertEquals(FailureKind.TIMEOUT, v.kind)
+        assertFalse(v.retryable)
+    }
+
+    @Test
+    fun `ambiguous MCP outcome is not retryable even with a timeout in its detail`() {
+        val verdict = classify("Error: MCP tool outcome unknown. Request timeout")
+        assertEquals(FailureKind.UNKNOWN, verdict.kind)
+        assertFalse(verdict.retryable)
     }
 
     @Test

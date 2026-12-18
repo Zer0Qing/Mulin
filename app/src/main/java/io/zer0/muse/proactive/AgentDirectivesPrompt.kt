@@ -19,7 +19,7 @@ internal object AgentDirectivesPrompt {
 
     /** 预算只算条目正文，标题与提示行不计 —— 免得标题长短挤掉用户真正写的内容。 */
     fun build(directives: List<AgentDirective>, totalBudgetChars: Int, locale: String = "zh-CN"): Result {
-        val active = directives.filter { it.enabled && it.text.isNotBlank() }
+        val active = directives.filter { it.enabled && it.text.isNotBlank() && it.deliveryCondition.isBlank() }
         if (active.isEmpty() || totalBudgetChars <= 0) return Result("", emptyList())
 
         // 「不希望」在前，保证模型先读到禁止项

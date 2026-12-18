@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
@@ -52,6 +53,21 @@ class MiniPhoneWardrobeScreenTest {
         equipped = equipped,
         updatedAt = 1,
     )
+
+    @Test
+    fun lastCharacterCanBeSelectedInOverflowingSharedChoices() {
+        val choices = List(20) { index -> "Character $index" to "choice-$index" }
+        val selection = androidx.compose.runtime.mutableStateOf(choices.first().second)
+        compose.setContent {
+            MiniPhoneTheme(darkTheme = false) {
+                MiscChipRow(choices, selection.value) { selection.value = it }
+            }
+        }
+        val last = compose.onNodeWithTag(choices.last().second)
+        last.performScrollTo().performClick().assertIsSelected()
+        compose.runOnIdle { assertEquals(choices.last().second, selection.value) }
+        compose.onNodeWithTag(choices.first().second).performScrollTo().performClick().assertIsSelected()
+    }
 
     private fun render() {
         compose.setContent {

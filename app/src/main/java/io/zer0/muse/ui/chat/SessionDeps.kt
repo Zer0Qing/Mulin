@@ -7,6 +7,8 @@ import io.zer0.muse.data.chat.ConversationTreeSnapshotStore
 import io.zer0.muse.schedule.ChatGenerationManager
 import io.zer0.muse.session.ConversationSessionManager
 import io.zer0.muse.tools.SessionPermissionStore
+import kotlinx.coroutines.Deferred
+import kotlin.uuid.Uuid
 
 /**
  * v1.x: 会话编排(createNewSession/switchSession/restartContext 等)的依赖 bundle。
@@ -26,7 +28,6 @@ internal class SessionDeps(
     val onStopTts: () -> Unit,
     val onDisposeAsr: () -> Unit,
     val onNotifySessionEnd: () -> Unit,
-    val currentSessionIdForApproval: () -> String?,
     val globalActiveProviderId: () -> String?,
     val globalSelectedModelId: () -> String?,
     val onSend: () -> Unit,
@@ -40,4 +41,8 @@ internal class SessionDeps(
     val selectedModelForSession: (sessionId: String?) -> String?,
     val onSessionSwitched: (sessionId: String) -> Unit,
     val requeueOutboxForSession: suspend (sessionId: String) -> Unit,
+    val flushComposerDraft: (ChatUiState) -> Deferred<Boolean>? = { null },
+    val isQueuedSendInFlight: (String, Uuid) -> Boolean = { _, _ -> false },
+    val onModeSwitchFailed: (Boolean) -> Unit = {},
+    val onCancelTranslation: () -> Unit = {},
 )

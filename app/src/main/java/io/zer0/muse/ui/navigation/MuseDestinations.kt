@@ -33,9 +33,12 @@ data object NotificationListenerRoute
 @Serializable
 data object ChannelSettingsRoute
 
+@Serializable
+internal data class AssistantChannelsRoute(val assistantId: String)
+
 /** v2.0.1: 渠道对话页(按渠道查看联系人对话与上下文)。 */
 @Serializable
-data class ChannelConversationsRoute(val channelId: String)
+data class ChannelConversationsRoute(val channelId: String, val assistantId: String? = null)
 
 /**
  * v2.6.10: 单个联系人的会话流页。
@@ -44,7 +47,7 @@ data class ChannelConversationsRoute(val channelId: String)
  * 气泡形式才能看出谁说了什么、上下文怎么接的。
  */
 @Serializable
-data class ChannelChatRoute(val channelId: String, val from: String)
+data class ChannelChatRoute(val channelId: String, val from: String, val replyRouteId: String? = null)
 
 /** v1.0.92: OAuth 连接器页(通用 OAuth2 接入)。 */
 @Serializable
@@ -57,10 +60,39 @@ data object DataManagementRoute
 data object KnowledgeRoute
 
 @Serializable
+data class KnowledgeStudyRoute(val kbId: String)
+
+@Serializable
+data class KnowledgeDocumentRoute(
+    val documentId: String,
+    val citation: String? = null,
+    val query: String? = null,
+    val topicId: String? = null,
+    val searchPassageKey: String? = null,
+)
+
+@Serializable
+data class KnowledgeSearchMatchRoute(val documentId: String, val query: String)
+
+@Serializable
 data object CoverManagerRoute
 
 @Serializable
+data class KnowledgeCoverPickerRoute(
+    val documentId: String,
+    val libraryId: String,
+    val previousFileName: String?,
+    val generation: Long,
+)
+
+@Serializable
 data object SettingsRoute
+
+@Serializable
+data object SettingsSearchRoute
+
+@Serializable
+data object DeviceContextRoute
 
 /**
  * 设置一级分类页。
@@ -80,10 +112,25 @@ data class SettingsGroupRoute(
 )
 
 @Serializable
+data class SettingsDirectoryGroupRoute(val kind: String, val focusEntry: String = "")
+
+@Serializable
+data class SettingsAppearanceSectionRoute(val section: String)
+
+@Serializable
+data object SettingsLiquidGlassRoute
+
+@Serializable
 data object AccountRoute
 
 @Serializable
 data object SettingsModelRoute
+
+@Serializable
+data object SettingsProviderPickerRoute
+
+@Serializable
+data class SettingsNewProviderRoute(val presetId: String? = null)
 
 @Serializable
 data object SettingsWebSearchRoute
@@ -131,13 +178,31 @@ data object SettingsDataRoute
 data object SettingsRuntimeRoute
 
 @Serializable
+data object SettingsLocalModelsRoute
+
+@Serializable
+data object SettingsOfflineSpeechModelsRoute
+
+@Serializable
 data class SettingsCloudBackupRoute(val includeSecrets: Boolean = false)
+
+@Serializable
+data class SettingsDeviceBackupRoute(val includeSecrets: Boolean)
 
 @Serializable
 data object SettingsAppearanceRoute
 
 @Serializable
+data class SettingsDesktopPetRoute(val section: Int = 0)
+
+@Serializable
 data object SettingsAboutRoute
+
+@Serializable
+data object AuthorSupportRoute
+
+@Serializable
+data class FeedbackRoute(val type: String)
 
 @Serializable
 data object SettingsChatRoute
@@ -195,6 +260,9 @@ data object SettingsCrashReportRoute
 @Serializable
 data object SettingsTutorialRoute
 
+@Serializable
+data class SettingsTutorialTopicRoute(val topicId: String)
+
 /** v2.6.7 fix (AUDIT F9): 用户偏好管理页（助手记住的长期要求）。 */
 @Serializable
 data object SettingsPreferenceRoute
@@ -206,7 +274,7 @@ data object SettingsSecurityRoute
 data object SettingsProxyRoute
 
 @Serializable
-data object SettingsMultiAgentRoute
+data class SettingsMultiAgentRoute(val teamId: String? = null)
 
 @Serializable
 data object SettingsAgentRoute
@@ -257,6 +325,9 @@ data object SettingsBrowserRoute
 data object PluginManageRoute
 
 @Serializable
+data class InstalledPluginRoute(val pluginId: String, val provider: Boolean)
+
+@Serializable
 data object KnowledgeBaseManageRoute
 
 @Serializable
@@ -273,6 +344,9 @@ data object MemoryRoute
 
 @Serializable
 data object FavoritesRoute
+
+@Serializable
+internal data class FavoriteDetailRoute(val favoriteId: String)
 
 @Serializable
 data object LorebooksRoute
@@ -302,6 +376,9 @@ data class AssistantPromptRoute(val assistantId: String)
 data class AssistantExtensionsRoute(val assistantId: String)
 
 @Serializable
+data class AssistantToolsRoute(val assistantId: String)
+
+@Serializable
 data class AssistantMemoryRoute(val assistantId: String)
 
 @Serializable
@@ -311,6 +388,9 @@ data class AssistantAdvancedRoute(val assistantId: String)
 data object HomeRoute
 
 @Serializable
+data object DailyBriefingRoute
+
+@Serializable
 data object SearchRoute
 
 /** v2.6.9: 常驻后台设置页。 */
@@ -318,7 +398,7 @@ data object SearchRoute
 data object KeepAliveSettingsRoute
 
 /**
- * 小手机入口页（受 `FeatureFlags.MINI_PHONE` 控制）。
+ * 小手机入口页（由模块开关与助手资料入口开关控制）。
  *
  * 页面内容由 `:miniphone` 模块自绘，主 App 只提供路由与角色/资料；
  * 该模块自带数据库与聊天链路，不再复用主 App 的会话表。
@@ -329,8 +409,8 @@ data object MiniPhoneRoute
 /**
  * v2.6.7（P0-3）: 小手机内聊天页。
  *
- * 与 [ChatDetailRoute] 分开：从「消息」Tab 点会话进这里，外壳是微信风格，
- * 返回回到小手机；[ChatDetailRoute] 仍是主 App 的完整对话页。
+ * 从小手机的「消息」页打开此路由，返回时回到小手机。
+ * 主应用的完整对话页使用 [ChatDetailRoute]。
  * 复用同一个 [ChatScreen]（传 ChatSurface.MINI_PHONE），
  * 不另写一份聊天页，避免与主线长期分叉。
  */
@@ -341,13 +421,26 @@ data object MiniPhoneChatRoute
 data object ChatDetailRoute
 
 @Serializable
+internal data class AgentMessageHandoffRoute(val assistantId: String)
+
+@Serializable
 data object PromptTemplateManagerRoute
 
 @Serializable
-data class GroupChatDetailRoute(val chatId: String)
+internal data class AssistantPromptTemplatePickerRoute(val assistantId: String)
+
+@Serializable
+data class GroupChatDetailRoute(
+    val chatId: String,
+    val messageId: String? = null,
+    val query: String? = null,
+)
 
 @Serializable
 data object ScheduledTasksRoute
+
+@Serializable
+data class ReminderHistoryRoute(val selectedId: String? = null)
 
 @Serializable
 data class ScheduledTaskRoute(val taskId: String, val executionId: String? = null)
@@ -361,6 +454,12 @@ data class QuickNoteRoute(val noteId: String)
 
 @Serializable
 data object AgentDmRoute
+
+@Serializable
+data object UserInboxRoute
+
+@Serializable
+data class UserInboxMessageRoute(val id: String)
 
 @Serializable
 data object TranslateRoute

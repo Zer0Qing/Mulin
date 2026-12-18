@@ -157,6 +157,31 @@ class SessionMemoryCleanupTest {
     }
 
     @Test
+    fun cleanupReportsFailedFingerprintAndContinuesWithOtherSessions() = runTest {
+        val touched = mutableListOf<String>()
+        val failing = SessionMemoryCleanup(
+            summaryDao = memoryDb.sessionSummaryDao(),
+            checkpointDao = memoryDb.contextCheckpointDao(),
+            scopedSectionDao = memoryDb.scopedCompiledSectionDao(),
+            groupChatMemoryDao = museDb.groupChatMemoryDao(),
+            factDbProvider = factProvider,
+            fileWriter = MemoryFileWriter(filesRoot),
+            contradictionStore = contradictions,
+            pinnedMemoryStore = pinnedStore,
+            memoryDreamDao = memoryDb.memoryDreamDao(),
+            dreamArchiveStore = dreamArchive,
+            legacySectionDao = memoryDb.compiledSectionDao(),
+            invalidateFingerprintCache = { id ->
+                touched += id
+                if (id == "a") error("Injected failure")
+                1
+            },
+        )
+        assertEquals(1, failing.cleanSessions(listOf("a", "b")))
+        assertEquals(listOf("a", "b"), touched)
+    }
+
+    @Test
     fun `cleanSessions is idempotent`() = runTest {
         val sessionId = "session-twice"
         memoryDb.sessionSummaryDao().upsert(summary(sessionId, assistantId = "default"))

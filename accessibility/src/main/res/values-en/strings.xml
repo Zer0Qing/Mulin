@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="accessibility_service_description">Muse UI automation service. Allows Muse to read the screen content of any app and perform click/swipe/input actions to control the device. Only enable if you trust this; it does not monitor in the background.</string>
+    <string name="accessibility_service_description">Mulin UI automation service. Allows Mulin to read the screen content of any app and perform click/swipe/input actions to control the device. Only enable if you trust this; it does not monitor in the background.</string>
+    <string name="device_automation_cloud_vision_disclosure">When a cloud vision model is used, screen images and interface summaries may be sent to the model provider.</string>
+    <string name="standalone_accessibility_service_name">Mulin Accessibility Service (standalone)</string>
 </resources>

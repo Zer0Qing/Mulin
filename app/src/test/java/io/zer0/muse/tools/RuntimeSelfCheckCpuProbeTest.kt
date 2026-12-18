@@ -1,5 +1,8 @@
 package io.zer0.muse.tools
 
+import io.zer0.muse.runtime.RuntimeInstallOperation
+import io.zer0.muse.runtime.RuntimeInstallPhase
+import io.zer0.muse.runtime.RuntimeState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -7,6 +10,15 @@ import org.junit.Test
 
 /** 自检里的 CPU 探测量：正常时 ok，取不到时 warn，且不影响整体结论。 */
 class RuntimeSelfCheckCpuProbeTest {
+    @Test
+    fun versionProbesRequireCompleteNonemptyOutput() {
+        val version = io.zer0.muse.runtime.MuseRuntime.ExecResult(0, "v24.1.0", "")
+        assertTrue(RuntimeSelfCheckTool.validVersion(version))
+        assertFalse(RuntimeSelfCheckTool.validVersion(version.copy(stdout = " ")))
+        assertFalse(RuntimeSelfCheckTool.validVersion(version.copy(captureError = "incomplete")))
+        assertFalse(RuntimeSelfCheckTool.validVersion(version.copy(timedOut = true)))
+        assertFalse(RuntimeSelfCheckTool.validVersion(version.copy(exitCode = 1)))
+    }
 
     private val okProbe = RuntimeSelfCheckTool.CpuProbe(entries = 8, parallelism = 8, envCount = 8)
     private val emptyProbe = RuntimeSelfCheckTool.CpuProbe(entries = 0, parallelism = 0, envCount = 8)
@@ -47,5 +59,25 @@ class RuntimeSelfCheckCpuProbeTest {
     fun `tool definition is registered under the stable name`() {
         assertEquals("runtime_selfcheck", RuntimeSelfCheckTool.toolDef().name)
         assertEquals(ToolRiskLevel.SAFE, RuntimeSelfCheckTool.toolDef().riskLevel)
+    }
+
+    @Test
+    fun `pending download does not change the active version`() {
+        val operation = RuntimeInstallOperation(
+            operationId = "fixture",
+            runtimeId = "ubuntu-node",
+            abi = "arm64-v8a",
+            revision = "r2",
+            phase = RuntimeInstallPhase.DOWNLOADING,
+            downloadedBytes = 512,
+            totalBytes = 2_048,
+            updatedAt = 1L,
+        )
+        val ready = StringBuilder().also { RuntimeSelfCheckTool.appendInstallState(it, RuntimeState.Ready("r1", 100), operation) }
+        assertTrue(ready.contains("r1 已启用"))
+        assertTrue(ready.contains("r2 · 下载（512 / 2048 字节）"))
+        val missing = StringBuilder().also { RuntimeSelfCheckTool.appendInstallState(it, RuntimeState.NotInstalled, operation) }
+        assertTrue(missing.contains("尚未安装"))
+        assertFalse(missing.contains("已启用"))
     }
 }

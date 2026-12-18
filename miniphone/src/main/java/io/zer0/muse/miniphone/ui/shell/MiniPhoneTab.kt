@@ -90,8 +90,21 @@ internal object MiniPhoneTags {
     const val THREAD_DELETE_CONFIRM = "mp-thread-delete-confirm"
     const val THREAD_DELETE_CANCEL = "mp-thread-delete-cancel"
 
-    /** 我页的三个入口:我的朋友圈、清空聊天记录、版本信息。 */
+    /** 我页的入口:我的朋友圈、朋友圈互动设置、清空聊天记录、版本信息。 */
     const val MY_MOMENTS_ROW = "mp-my-moments-row"
+    const val QUIET_HOURS_ROW = "mp-quiet-hours-row"
+    const val QUIET_HOURS_DIALOG = "mp-quiet-hours-dialog"
+    const val QUIET_HOURS_START_MINUS = "mp-quiet-hours-start-minus"
+    const val QUIET_HOURS_START_PLUS = "mp-quiet-hours-start-plus"
+    const val QUIET_HOURS_END_MINUS = "mp-quiet-hours-end-minus"
+    const val QUIET_HOURS_END_PLUS = "mp-quiet-hours-end-plus"
+    const val QUIET_HOURS_CONFIRM = "mp-quiet-hours-confirm"
+    const val INTERACTIVE_CHARACTERS_ROW = "mp-interactive-characters-row"
+    const val INTERACTIVE_CHARACTERS_DIALOG = "mp-interactive-characters-dialog"
+    const val INTERACTIVE_CHARACTERS_CONFIRM = "mp-interactive-characters-confirm"
+
+    fun interactiveCharacter(characterId: String): String = "mp-interactive-character-$characterId"
+
     const val CLEAR_CHATS_ROW = "mp-clear-chats-row"
     const val CLEAR_CHATS_DIALOG = "mp-clear-chats-dialog"
     const val CLEAR_CHATS_CONFIRM = "mp-clear-chats-confirm"

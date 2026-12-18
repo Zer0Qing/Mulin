@@ -35,6 +35,7 @@ data class ResolvedSpeechEndpoint(
     val model: String,
     val source: SpeechEndpointSource,
     val fallbackReason: String? = null,
+    val requiresReplacement: Boolean = false,
 ) {
     /** 是否是因为跟随失败而回退(调用方据此打 WARN)。 */
     val isProviderFallback: Boolean
@@ -68,7 +69,8 @@ object SpeechProviderResolver {
     fun canFollowAsr(provider: AsrProviderType): Boolean = when (provider) {
         AsrProviderType.SYSTEM, AsrProviderType.LOCAL_SENSEVOICE, AsrProviderType.DASHSCOPE -> false
         AsrProviderType.DASHSCOPE_FILE, AsrProviderType.STEP, AsrProviderType.OPENAI_WHISPER,
-        AsrProviderType.OPENAI_REALTIME, AsrProviderType.AGNES -> true
+        AsrProviderType.OPENAI_REALTIME, AsrProviderType.AGNES,
+        -> true
     }
 
     /** 解析 TTS(云端引擎)的实际连接参数。 */
@@ -136,7 +138,7 @@ object SpeechProviderResolver {
             REASON_PROVIDER_MISSING
         } else if (!provider.enabled) {
             REASON_PROVIDER_DISABLED
-        } else if (modelId.isBlank()) {
+        } else if (modelId.isBlank() || modelId in provider.hiddenModelIds) {
             REASON_MODEL_MISSING
         } else if (requiresKey && provider.apiKey.isBlank()) {
             REASON_CREDENTIALS_MISSING
@@ -145,7 +147,13 @@ object SpeechProviderResolver {
         } else {
             null
         }
-        if (reason != null) return manualResult.copy(fallbackReason = reason)
+        if (reason != null) {
+            return if (providerId.isBlank()) {
+                manualResult.copy(fallbackReason = reason)
+            } else {
+                manual("", "", "").copy(fallbackReason = reason, requiresReplacement = true)
+            }
+        }
         val resolvedProvider = provider ?: return manualResult.copy(fallbackReason = REASON_PROVIDER_MISSING)
         return ResolvedSpeechEndpoint(
             baseUrl = resolvedProvider.resolvedBaseUrl(),
@@ -166,6 +174,15 @@ object SpeechProviderResolver {
         val declaresCapabilities = model.userEdited || model.verification == ModelVerification.VERIFIED || takesAudio || makesAudio
         return matches || !declaresCapabilities
     }
+
+    /**
+     * 语音通话预检的模型条件：供应商里至少有一个显式声明支持流式输出的模型。
+     * 模型列表为空表示尚未拉取，不据此拦截；列表非空但全部标为非流式时视为不能拨通。
+     */
+    fun supportsStreamingCall(provider: ProviderConfig?): Boolean {
+        val models = provider?.models.orEmpty()
+        return models.isEmpty() || models.any { it.supportsStreaming }
+    }
 }
 
 /**
@@ -175,7 +192,7 @@ object SpeechProviderResolver {
  * apiKey / baseUrl / model,其余字段(采样率、VAD、热词等)保持不变。
  */
 fun AsrConfig.withResolvedEndpoint(resolved: ResolvedSpeechEndpoint): AsrConfig = when (resolved.source) {
-    SpeechEndpointSource.MANUAL -> this
+    SpeechEndpointSource.MANUAL -> if (resolved.requiresReplacement) copy(apiKey = "", baseUrl = "", model = "") else this
     SpeechEndpointSource.PROVIDER -> copy(
         apiKey = resolved.apiKey,
         baseUrl = resolved.baseUrl,

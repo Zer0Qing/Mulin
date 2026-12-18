@@ -88,6 +88,15 @@ class SessionTermStoreTest {
     }
 
     @Test
+    fun aLaterObservationCannotReplaceAConfirmedMeaning() = runTest {
+        store.recordObserved("chat", "assistant", listOf(hit("term", "first")))
+        val id = dao.getAll().single().id
+        assertTrue(store.confirm(id, "user"))
+        store.recordObserved("chat", "assistant", listOf(hit("term", "guess")))
+        assertEquals("user", dao.getById(id)?.meaning)
+    }
+
+    @Test
     fun `不同会话各自一行_作用域默认在会话内`() = runTest {
         store.recordObserved("s-1", "default", listOf(hit("开黑")), now = 1L)
         store.recordObserved("s-2", "default", listOf(hit("开黑")), now = 1L)
@@ -133,11 +142,27 @@ class SessionTermStoreTest {
         val second = dao.find(SessionTermEntity.SCOPE_SESSION, "s-2", "开黑")!!
 
         assertTrue(store.promoteToAssistant(first.id))
-        assertTrue(store.promoteToAssistant(second.id))
+        assertFalse(store.promoteToAssistant(second.id))
+        assertEquals(TermPromotion.Conflict, store.promoteResult(second.id))
+        assertEquals("组队打游戏", dao.getById(second.id)?.meaning)
 
         val assistantRows = dao.listForScope(SessionTermEntity.SCOPE_ASSISTANT, null)
         assertEquals("两个会话提升同一个词,助手级只能有一行", 1, assistantRows.size)
         assertEquals("先立的那条保留它的解释(可能被用户改过)", "一起打排位", assistantRows.single().meaning)
+    }
+
+    @Test
+    fun mergeOnlyCompatibleTermsAndReadBeyondFirstTwoHundred() = runTest {
+        store.recordObserved("one", "a", listOf(hit("same")), now = 1L)
+        assertTrue(store.promoteToAssistant(dao.getAll().single().id))
+        store.recordObserved("two", "a", listOf(hit("same", "meaning")), now = 2L)
+        val duplicate = dao.getAll().last().id
+        assertTrue(store.promoteToAssistant(duplicate))
+        assertEquals("meaning", dao.getAll().single().meaning)
+        assertFalse(store.confirm(duplicate))
+        assertEquals(TermPromotion.Missing, store.promoteResult(duplicate))
+        store.recordObserved("two", "a", List(201) { hit("term$it") })
+        assertEquals(202, store.listByAssistantScope("a").size)
     }
 
     @Test

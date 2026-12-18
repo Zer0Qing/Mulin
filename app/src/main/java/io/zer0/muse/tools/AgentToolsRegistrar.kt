@@ -20,8 +20,8 @@ import io.zer0.muse.data.card.CardTemplate
 import io.zer0.muse.data.card.StructuredCard
 import io.zer0.muse.data.subagent.SubagentThreadStore
 import io.zer0.muse.notification.MuseNotificationManager
+import io.zer0.muse.terminal.TermuxChannel
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.runBlocking
 
 /**
  * Agent 工具注册器（实现自既有工具系统）。
@@ -82,6 +82,7 @@ class AgentToolsRegistrar(
     private val contextOccupancy: (() -> Pair<Int, Int>?)? = null,
     /** facts 表查不到时的编译摘要回落口；为空时 search_memory 只报事实表结果。 */
     private val compiledSummarySearch: SearchMemoryTool.CompiledSummarySearch? = null,
+    private val assistantRepository: io.zer0.muse.data.assistant.AssistantRepository,
 ) {
     init {
         registerAll()
@@ -125,16 +126,14 @@ class AgentToolsRegistrar(
         // v2.6.7: 工具可用性总览 —— 一次告诉模型「现在真正能用什么」。
         // 助手自审：「206 个工具，而且没有地图」。它要的不是更多工具，是边界。
         automationManager?.let { manager ->
-            toolRegistry.register(ToolStatusTool.toolDef()) { args ->
-                ToolStatusTool.execute(
-                    args,
-                    toolRegistry,
-                    manager,
-                    runtimePermissionChecks = mapOf(
-                        ToolRequirements.Channel.CONTACTS to (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_CONTACTS) == android.content.pm.PackageManager.PERMISSION_GRANTED),
-                        ToolRequirements.Channel.CALENDAR to (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_CALENDAR) == android.content.pm.PackageManager.PERMISSION_GRANTED),
-                        ToolRequirements.Channel.CALENDAR_WRITE to (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_CALENDAR) == android.content.pm.PackageManager.PERMISSION_GRANTED),
-                        ToolRequirements.Channel.WRITE_SYSTEM_SETTINGS to android.provider.Settings.System.canWrite(context),
+            toolRegistry.registerOutcomeWithContext(ToolStatusTool.toolDef()) { args, executionContext ->
+                ToolOutcome.ok(
+                    ToolStatusTool.execute(
+                        args = args,
+                        registry = toolRegistry,
+                        automation = manager,
+                        runtimePermissionChecks = toolStatusRuntimePermissionChecks(context),
+                        executionContext = executionContext,
                     ),
                 )
             }
@@ -143,41 +142,47 @@ class AgentToolsRegistrar(
         // Phase 1C：置顶记忆
         toolRegistry.registerWithContext(PinMemoryTool.toolDef()) { args, executionContext ->
             longTermMemoryWriteBlockReason(executionContext)
-                ?: runBlocking { pinMemoryViaUseCases(memoryUseCases, executionContext, args) }
+                ?: memoryAccessBlockReason(executionContext)
+                ?: pinMemoryViaUseCases(memoryUseCases, executionContext, args)
         }
-        // 记忆系统参数：此前只有内容读写，参数只能在设置页手拖。
-        toolRegistry.registerWithContext(MemoryConfigTool.getDef()) { _, _ ->
-            MemoryConfigTool.get(settings)
-        }
-        toolRegistry.registerWithContext(MemoryConfigTool.setDef()) { args, _ ->
-            MemoryConfigTool.set(args, settings)
-        }
+        // 记忆系统参数：统一注册以绑定预览上下文与执行前复核
+        MemoryConfigTool.register(toolRegistry, context, settings)
         toolRegistry.registerWithContext(UnpinMemoryTool.toolDef()) { args, executionContext ->
             longTermMemoryWriteBlockReason(executionContext, "modify")
-                ?: runBlocking { unpinMemoryViaUseCases(memoryUseCases, executionContext, args) }
+                ?: memoryAccessBlockReason(executionContext)
+                ?: unpinMemoryViaUseCases(memoryUseCases, executionContext, args)
         }
 
         // Phase 3B：经验工具
         toolRegistry.registerOutcomeWithContext(RecallExperienceTool.toolDef()) { args, executionContext ->
-            ToolOutcome.ok(RecallExperienceTool.execute(args, experienceRepository, executionContext))
+            ToolOutcome.ok(
+                memoryAccessBlockReason(executionContext) ?: RecallExperienceTool.execute(args, experienceRepository, executionContext),
+            )
         }
         toolRegistry.registerWithContext(RecordExperienceTool.toolDef()) { args, executionContext ->
-            RecordExperienceTool.execute(args, experienceRepository, executionContext)
+            longTermMemoryWriteBlockReason(executionContext)
+                ?: memoryAccessBlockReason(executionContext)
+                ?: RecordExperienceTool.execute(args, experienceRepository, executionContext)
         }
 
         // Phase 1 v6：长期记忆搜索
         toolRegistry.registerWithContext(SearchMemoryTool.toolDef()) { args, executionContext ->
-            SearchMemoryTool.executeWithUseCases(args, memoryUseCases, executionContext, compiledSummarySearch)
+            memoryAccessBlockReason(executionContext)
+                ?: SearchMemoryTool.executeWithUseCases(args, memoryUseCases, executionContext, compiledSummarySearch).let { result ->
+                    memoryAccessBlockReason(executionContext) ?: result
+                }
         }
 
         // v2.x: 记忆库显式写入/删除 — 助手自管记忆能力(作用域/空间走执行上下文,不可伪造)
         toolRegistry.registerWithContext(SaveMemoryTool.toolDef()) { args, executionContext ->
             longTermMemoryWriteBlockReason(executionContext, "save")
-                ?: runBlocking { saveMemoryViaUseCases(memoryUseCases, executionContext, args) }
+                ?: memoryAccessBlockReason(executionContext)
+                ?: saveMemoryViaUseCases(memoryUseCases, executionContext, args)
         }
         toolRegistry.registerWithContext(DeleteMemoryTool.toolDef()) { args, executionContext ->
             longTermMemoryWriteBlockReason(executionContext, "delete")
-                ?: runBlocking { deleteMemoryViaUseCases(memoryUseCases, executionContext, args) }
+                ?: memoryAccessBlockReason(executionContext)
+                ?: deleteMemoryViaUseCases(memoryUseCases, executionContext, args)
         }
 
         // v2.x 阶段3:工具库按需检索(命中即装载,后续轮次可见;装载 ≠ 放行)
@@ -203,11 +208,13 @@ class AgentToolsRegistrar(
             toolRegistry,
             io.zer0.muse.workspace.WorkspaceLocation.resolve(context).apply { mkdirs() },
             workspaceBindings,
+            context = context,
+            waits = deferredResultStore,
         )
         // v2.2.1 Termux 通道:完整 Linux 环境命令执行(需用户安装 Termux 并授权;未就绪时返回配置引导)
         toolRegistry.registerOutcomeWithContext(TermuxExecTool.toolDef()) { args, executionContext ->
             io.zer0.muse.workspace.WorkspaceScriptScope.execute(context, executionContext?.sessionId) {
-                ToolOutcome.ok(TermuxExecTool.execute(args, context))
+                TermuxExecTool.executeOutcome(args, context)
             } ?: ToolOutcome.error(
                 io.zer0.muse.workspace.WorkspaceScriptScope.EXTERNAL_OUTPUT_REFUSED,
                 mapOf("errorType" to "workspace_directory_scope"),
@@ -217,6 +224,14 @@ class AgentToolsRegistrar(
         // 普通聊天里的“许愿”：把当前助手绑定到主动消息调度器。
         toolRegistry.registerWithContext(ProactiveWishTool.toolDef()) { args, executionContext ->
             ProactiveWishTool.execute(args, settings, executionContext, proactiveThoughtStore)
+        }
+        toolRegistry.registerWithContext(WriteHomeSummaryTool.toolDef()) { args, executionContext ->
+            WriteHomeSummaryTool.execute(
+                args = args,
+                context = executionContext,
+                assistantName = { id -> assistantRepository.getById(id)?.takeIf { it.enabled }?.name },
+                save = settings::appendHomeSummary,
+            )
         }
 
         // v2.6.9: 牵挂记账 —— 主动消息新机制的主要燃料。
@@ -245,11 +260,15 @@ class AgentToolsRegistrar(
         }
 
         // v2.6.7：用户偏好学习 —— 用户说「以后别…」时存成硬约束
-        toolRegistry.register(UserPreferenceTool.toolDef()) { args ->
-            val store =
-                org.koin.core.context.GlobalContext.get()
-                    .get<io.zer0.muse.data.PreferenceStore>()
-            UserPreferenceTool.execute(args, store)
+        toolRegistry.registerWithContext(UserPreferenceTool.toolDef()) { args, executionContext ->
+            val store = org.koin.core.context.GlobalContext.get().get<io.zer0.muse.data.PreferenceStore>()
+            longTermMemoryWriteBlockReason(executionContext)
+                ?: memoryAccessBlockReason(executionContext)
+                ?: if (executionContext.globalMemoryShared) {
+                    UserPreferenceTool.execute(args, store, executionContext.memoryUserText, executionContext.mayUseMemory)
+                } else {
+                    "Error: Global reply preferences are unavailable in this conversation."
+                }
         }
 
         // Phase 4B：展示卡片（v2.0: 支持绑定结构化数据）
@@ -270,7 +289,9 @@ class AgentToolsRegistrar(
                     args["data"]
                 }
                 if (!initialData.isNullOrBlank()) {
-                    cardDataStore?.put(cardId, initialData)
+                    if (cardDataStore?.put(cardId, initialData) == false) {
+                        return@registerWithContext "Error: could not save initial card data."
+                    }
                 }
             }
             result
@@ -326,7 +347,9 @@ class AgentToolsRegistrar(
                         StructuredCard.supportedData(template, data, title)?.boundData(template)
                             ?: return@registerWithContext "Error: invalid ${template.toolName} update. The existing card was kept."
                     }
-                    cardDataStore.put(cardId, nextData)
+                    if (!cardDataStore.put(cardId, nextData)) {
+                        return@registerWithContext "Error: card update failed. The existing data was kept."
+                    }
                     if (previouslyBound || cardId == ctx.messageId) {
                         "Card '$cardId' data updated (${data.length} chars)."
                     } else {
@@ -352,26 +375,39 @@ class AgentToolsRegistrar(
 
         // v1.202: 子 agent 任务工具(launch / reply / close 三件套 + status / cancel / list)
         // 之前漏注册导致 subagent_task 工具永远不可用,此处补齐
-        toolRegistry.register(SubagentTool.toolDef()) { args ->
+        toolRegistry.registerWithContext(SubagentTool.toolDef()) { args, executionContext ->
             SubagentTool.execute(
                 args = args,
                 skillExecutor = skillExecutor,
                 subagentThreadStore = subagentThreadStore,
                 deferredResultStore = deferredResultStore,
                 appScope = appScope,
+                origin = executionContext.delegationOrigin,
+                hostSessionId = executionContext.sessionId,
             )
         }
 
         // v1.0.52 P2-1: 同步阻塞式独立子 agent(完整工具循环 + maxToolCalls 限制 + XML 协议)
         // 与 subagent_task(非阻塞异步)互补:适合短调研任务,主 agent 等待并收到结构化 XML
-        toolRegistry.register(SubagentRunSkill.toolDef()) { args ->
-            SubagentRunSkill.execute(args, subagentRunner)
+        toolRegistry.registerWithContext(SubagentRunSkill.toolDef()) { args, executionContext ->
+            SubagentRunSkill.execute(args, subagentRunner, executionContext)
         }
 
         // v1.0.53 Phase 1: subagent_close — 主动关闭子 agent 线程
         // 主 agent 用此工具释放不再需要的线程;子 agent 内部禁止调用(SubagentRunner RECURSIVE_FORBIDDEN_TOOLS)
-        toolRegistry.register(SubagentCloseTool.toolDef()) { args ->
-            SubagentCloseTool.execute(args, subagentThreadStore)
+        toolRegistry.registerWithContext(SubagentCloseTool.toolDef()) { args, executionContext ->
+            val ownedSessionId = executionContext.delegationOrigin?.sessionId?.trim()?.takeIf { it.isNotBlank() }
+                ?: executionContext.sessionId?.trim()?.takeIf { it.isNotBlank() }
+            if (ownedSessionId == null) {
+                "Error: session identity is required to close a subagent thread."
+            } else {
+                SubagentCloseTool.execute(
+                    args = args,
+                    threadStore = subagentThreadStore,
+                    origin = executionContext.delegationOrigin?.takeIf { it.sessionId.isNotBlank() },
+                    hostSessionId = executionContext.sessionId?.takeIf { it.isNotBlank() },
+                )
+            }
         }
     }
 }
@@ -388,8 +424,29 @@ private fun io.zer0.muse.tools.ToolExecutionContext.scopeKey(): MemoryScopeKey =
  * 守卫放在这里而不是每个分支各写一句，是为了让 pin/unpin/save/delete 四条入口
  * 不可能出现「某条忘了挡」的情况。
  */
+private fun memoryAccessBlockReason(context: ToolExecutionContext?): String? =
+    if (context?.mayUseMemory?.invoke() == true) null else "Error: Memory is paused for this turn."
+
 internal fun longTermMemoryWriteBlockReason(context: ToolExecutionContext, action: String = "write"): String? =
     if (context.isSubagentContext) "subagent context cannot $action long-term memory" else null
+
+/**
+ * tool_status 的运行时权限探针。
+ *
+ * 必须在每次调用时重新读取：用户在本进程运行期间授予或撤回权限后，下一次查询
+ * 要反映新状态。注册时定格会把「刚授权」报成未授权，也会把「已撤权」继续报成可用。
+ */
+internal fun toolStatusRuntimePermissionChecks(context: Context): Map<ToolRequirements.Channel, Boolean> = mapOf(
+    ToolRequirements.Channel.TERMUX to (TermuxChannel.get(context).availability() is TermuxChannel.Availability.Ready),
+    ToolRequirements.Channel.CONTACTS to toolStatusPermissionGranted(context, android.Manifest.permission.READ_CONTACTS),
+    ToolRequirements.Channel.CALENDAR to toolStatusPermissionGranted(context, android.Manifest.permission.READ_CALENDAR),
+    ToolRequirements.Channel.CALENDAR_WRITE to toolStatusPermissionGranted(context, android.Manifest.permission.WRITE_CALENDAR),
+    ToolRequirements.Channel.WRITE_SYSTEM_SETTINGS to android.provider.Settings.System.canWrite(context),
+)
+
+private fun toolStatusPermissionGranted(context: Context, permission: String): Boolean =
+    androidx.core.content.ContextCompat.checkSelfPermission(context, permission) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED
 
 /** save_memory 的唯一实现路径：解析参数 → MemoryUseCases → 面向模型的文案。 */
 internal suspend fun saveMemoryViaUseCases(useCases: MemoryUseCases, context: ToolExecutionContext, args: Map<String, String>): String {
@@ -402,6 +459,7 @@ internal suspend fun saveMemoryViaUseCases(useCases: MemoryUseCases, context: To
         val result = useCases.save(
             SaveMemoryRequest(
                 scope = context.scopeKey(),
+                isAuthorized = context.mayUseMemory ?: { true },
                 fact = FactStore.Fact(
                     fact = content,
                     tags = tags,
@@ -409,6 +467,7 @@ internal suspend fun saveMemoryViaUseCases(useCases: MemoryUseCases, context: To
                     category = category,
                     source = "user_explicit",
                     confidence = 1.0f,
+                    sessionId = context.sessionId,
                 ),
             ),
         )
@@ -422,7 +481,7 @@ internal suspend fun saveMemoryViaUseCases(useCases: MemoryUseCases, context: To
 internal suspend fun pinMemoryViaUseCases(useCases: MemoryUseCases, context: ToolExecutionContext, args: Map<String, String>): String {
     val content = args["content"]?.trim().orEmpty()
     if (content.isBlank()) return "Error: content parameter is required."
-    return when (val result = useCases.pin(PinMemoryRequest(context.scopeKey(), content))) {
+    return when (val result = useCases.pin(PinMemoryRequest(context.scopeKey(), content, context.mayUseMemory ?: { true }))) {
         is PinMemoryResult.Pinned -> "Pinned successfully (id: ${result.id.take(8)}...)."
         is PinMemoryResult.Rejected -> "Error: ${result.reason}"
     }
@@ -436,6 +495,7 @@ internal suspend fun unpinMemoryViaUseCases(useCases: MemoryUseCases, context: T
                 scope = context.scopeKey(),
                 id = args["id"]?.trim(),
                 keyword = args["keyword"]?.trim(),
+                isAuthorized = context.mayUseMemory ?: { true },
             ),
         )
     ) {
@@ -452,6 +512,7 @@ internal suspend fun unpinMemoryViaUseCases(useCases: MemoryUseCases, context: T
 internal suspend fun deleteMemoryViaUseCases(useCases: MemoryUseCases, context: ToolExecutionContext, args: Map<String, String>): String {
     val scope = context.scopeKey()
     val idArg = args["id"]?.trim()?.toLongOrNull()
+    if (!args["id"].isNullOrBlank() && (idArg == null || idArg <= 0)) return "Error: invalid local memory ID."
     val targetId = if (idArg != null && idArg > 0) {
         idArg
     } else {
@@ -468,7 +529,7 @@ internal suspend fun deleteMemoryViaUseCases(useCases: MemoryUseCases, context: 
         }
     }
     if (targetId == null) return "No matching memory found to delete."
-    return when (val result = useCases.delete(DeleteMemoryRequest(scope, targetId))) {
+    return when (val result = useCases.delete(DeleteMemoryRequest(scope, targetId, context.mayUseMemory ?: { true }))) {
         is DeleteMemoryResult.Deleted -> "Deleted from long-term memory (id: ${result.id})."
         DeleteMemoryResult.Missing -> "No matching memory found to delete."
         is DeleteMemoryResult.Rejected -> "Error: ${result.reason}"

@@ -33,7 +33,11 @@ internal data class DeviceWorkflowPause(
     val outcomeUnknown: Boolean,
     val recordedAt: Long,
     val checkpointId: String,
+    val structured: Boolean = false,
+    val allowedResolutions: Set<DeviceWorkflowResolution> = DeviceWorkflowResolution.entries.toSet(),
 )
+
+internal enum class DeviceWorkflowSettlement { SAVED, STALE, INVALID_INPUT, NOT_ALLOWED }
 
 internal sealed interface DeviceWorkflowCheckpointState {
     data class Pending(val pause: DeviceWorkflowPause) : DeviceWorkflowCheckpointState
@@ -58,23 +62,22 @@ class DeviceWorkflowRecovery(private val journal: WorkflowJournal) {
             val manifest = readManifest(runId) ?: return@withContext DeviceWorkflowCheckpointState.Unavailable
             if (!journal.pathOf(runId).isFile) return@withContext DeviceWorkflowCheckpointState.Unavailable
             val steps = readProtectedPlan(manifest) ?: return@withContext DeviceWorkflowCheckpointState.Unavailable
-            if (workflowStepKeys(steps, journal).values.toList() != manifest.keys ||
-                steps.map { it.action.trim().lowercase() } != manifest.actions
-            ) return@withContext DeviceWorkflowCheckpointState.Unavailable
-            val entries = verifiedEntries(runId, manifest) ?: return@withContext DeviceWorkflowCheckpointState.Unavailable
+            val entries = verifiedEntries(runId, manifest, steps) ?: return@withContext DeviceWorkflowCheckpointState.Unavailable
             if (entries.any { entry ->
                     val action = manifest.actions[entry.nodeSeq]
                     entry.status == "done" && !isTransientScreenWorkflowResult(action, entry.result) &&
-                        decodeWorkflowResult(entry.nodeSeq, action, entry.result) == null
+                        decodeWorkflowResult(entry.nodeSeq, steps[entry.nodeSeq], entry.result) == null
                 }
-            ) return@withContext DeviceWorkflowCheckpointState.Unavailable
+            ) {
+                return@withContext DeviceWorkflowCheckpointState.Unavailable
+            }
             val waiting = entries.firstOrNull { it.status != "done" }
             when {
                 runId in running -> DeviceWorkflowCheckpointState.Busy
                 waiting == null -> DeviceWorkflowCheckpointState.Ready
-                waiting != entries.lastOrNull() -> DeviceWorkflowCheckpointState.Unavailable
-                waiting.status == WORKFLOW_RETRY_APPROVED -> DeviceWorkflowCheckpointState.Ready
-                waiting.status in WORKFLOW_PAUSE_STATUSES -> pauseFor(runId, manifest, waiting)
+                waiting != entries.lastOrNull() && waiting.status != STATUS_RESULT_UNAVAILABLE -> DeviceWorkflowCheckpointState.Unavailable
+                waiting.status in setOf(WORKFLOW_RETRY_APPROVED, STATUS_NOT_DISPATCHED) -> DeviceWorkflowCheckpointState.Ready
+                waiting.status in WORKFLOW_PAUSE_STATUSES -> pauseFor(runId, manifest, waiting, steps[waiting.nodeSeq])
                     ?.let { DeviceWorkflowCheckpointState.Pending(it) } ?: DeviceWorkflowCheckpointState.Unavailable
                 else -> DeviceWorkflowCheckpointState.Unavailable
             }
@@ -115,46 +118,87 @@ class DeviceWorkflowRecovery(private val journal: WorkflowJournal) {
     }
 
     internal suspend fun settle(pause: DeviceWorkflowPause, resolution: DeviceWorkflowResolution, suppliedText: String? = null): Boolean =
-        journal.withRunLock(pause.runId) {
-            val manifest = withContext(Dispatchers.IO) { readManifest(pause.runId) } ?: return@withRunLock false
-            val entry = waitingCheckpoint(pause.runId, manifest) ?: return@withRunLock false
-            if (entry.nodeSeq != pause.stepIndex || entry.checkpointId != pause.checkpointId) return@withRunLock false
-            val action = manifest.actions[entry.nodeSeq]
-            val text = if (resolution == DeviceWorkflowResolution.SUPPLY_TEXT) {
-                suppliedText?.let(AutomationWorkflowBindings::validText) ?: return@withRunLock false
-            } else {
-                null
-            }
-            val retry = resolution == DeviceWorkflowResolution.RETRY
-            val payload = if (retry) {
-                ""
-            } else {
-                AppJson.encodeToString(AutomationWorkflowStepResult.serializer(), AutomationWorkflowStepResult(
+        settleWithResult(pause, resolution, suppliedText) == DeviceWorkflowSettlement.SAVED
+
+    internal suspend fun settleWithResult(
+        pause: DeviceWorkflowPause,
+        resolution: DeviceWorkflowResolution,
+        suppliedText: String? = null,
+    ): DeviceWorkflowSettlement = journal.withRunLock(pause.runId) {
+        val manifest = withContext(Dispatchers.IO) { readManifest(pause.runId) }
+            ?: return@withRunLock DeviceWorkflowSettlement.STALE
+        val steps = if (manifest.protectedPlan != null) {
+            readProtectedPlan(manifest) ?: return@withRunLock DeviceWorkflowSettlement.STALE
+        } else {
+            null
+        }
+        val entry = waitingCheckpoint(pause.runId, manifest, steps) ?: return@withRunLock DeviceWorkflowSettlement.STALE
+        if (entry.nodeSeq != pause.stepIndex || entry.checkpointId != pause.checkpointId) {
+            return@withRunLock DeviceWorkflowSettlement.STALE
+        }
+        val step = steps?.getOrNull(entry.nodeSeq)
+        if (steps != null && (step == null || workflowStepKey(step, entry.nodeSeq, journal) != entry.key)) {
+            return@withRunLock DeviceWorkflowSettlement.STALE
+        }
+        if (resolution !in allowedResolutions(entry, step)) return@withRunLock DeviceWorkflowSettlement.NOT_ALLOWED
+
+        val text = if (resolution == DeviceWorkflowResolution.SUPPLY_TEXT) {
+            suppliedText?.let(AutomationWorkflowBindings::validText) ?: return@withRunLock DeviceWorkflowSettlement.INVALID_INPUT
+        } else {
+            null
+        }
+        val declaration = step?.outputSchema
+        val checked = if (declaration != null && text != null) {
+            val schema = AutomationOutputSchema.compile(declaration).getOrNull() ?: return@withRunLock DeviceWorkflowSettlement.STALE
+            (schema.check(text) as? AutomationOutputCheck.Valid)?.value ?: return@withRunLock DeviceWorkflowSettlement.INVALID_INPUT
+        } else {
+            null
+        }
+        withContext(Dispatchers.IO) { touchManifest(pause.runId) }
+        if (resolution == DeviceWorkflowResolution.RETRY) {
+            journal.approveDeviceRetry(pause.runId, manifest.owner, entry)
+        } else {
+            val payload = AppJson.encodeToString(
+                AutomationWorkflowStepResult.serializer(),
+                AutomationWorkflowStepResult(
                     index = entry.nodeSeq,
-                    action = action,
+                    action = manifest.actions[entry.nodeSeq],
                     success = true,
                     message = if (text == null) "用户确认跳过此步骤" else "用户已补录结果",
-                    outputText = text,
+                    outputText = text.takeIf { checked == null },
+                    structuredOutput = checked,
                     resolution = resolution,
-                ))
-            }
-            withContext(Dispatchers.IO) { touchManifest(pause.runId) }
-            journal.recordRequired(
-                pause.runId, entry.nodeSeq, entry.key, payload,
-                if (retry) WORKFLOW_RETRY_APPROVED else "done",
-                if (text == null) WorkflowJournal.NODE_KIND_TOOL_ONLY else WorkflowJournal.NODE_KIND_SENSITIVE_TOOL,
+                ),
             )
-            changes.update { it + 1 }
-            true
+            journal.recordRequired(
+                pause.runId,
+                entry.nodeSeq,
+                entry.key,
+                payload,
+                "done",
+                when {
+                    checked != null -> WorkflowJournal.NODE_KIND_PROTECTED_DEVICE_RESULT
+                    text != null -> WorkflowJournal.NODE_KIND_SENSITIVE_TOOL
+                    else -> WorkflowJournal.NODE_KIND_TOOL_ONLY
+                },
+            )
         }
+        changes.update { it + 1 }
+        DeviceWorkflowSettlement.SAVED
+    }
 
     private suspend fun loadPending(): List<DeviceWorkflowPause> = withContext(Dispatchers.IO) {
         journal.deviceRunIds().mapNotNull { runId ->
             if (runId in running) return@mapNotNull null
             try {
                 val manifest = readManifest(runId) ?: return@mapNotNull null
-                val entry = waitingCheckpoint(runId, manifest) ?: return@mapNotNull null
-                pauseFor(runId, manifest, entry)?.takeUnless { runId in running }
+                val steps = if (manifest.protectedPlan != null) {
+                    readProtectedPlan(manifest) ?: return@mapNotNull null
+                } else {
+                    null
+                }
+                val entry = waitingCheckpoint(runId, manifest, steps) ?: return@mapNotNull null
+                pauseFor(runId, manifest, entry, steps?.getOrNull(entry.nodeSeq))?.takeUnless { runId in running }
             } catch (canceled: CancellationException) {
                 throw canceled
             } catch (error: IOException) {
@@ -167,24 +211,60 @@ class DeviceWorkflowRecovery(private val journal: WorkflowJournal) {
         }.sortedByDescending { it.recordedAt }
     }
 
-    private suspend fun waitingCheckpoint(runId: String, manifest: Manifest): WorkflowJournal.Entry? {
-        val entries = verifiedEntries(runId, manifest) ?: return null
+    private suspend fun waitingCheckpoint(
+        runId: String,
+        manifest: Manifest,
+        steps: List<AutomationWorkflowStep>?,
+    ): WorkflowJournal.Entry? {
+        val entries = verifiedEntries(runId, manifest, steps) ?: return null
         val waiting = entries.firstOrNull { it.status != "done" } ?: return null
-        return waiting.takeIf { it == entries.lastOrNull() && it.status in WORKFLOW_PAUSE_STATUSES }
+        return waiting.takeIf {
+            it.status in WORKFLOW_PAUSE_STATUSES && (it == entries.lastOrNull() || it.status == STATUS_RESULT_UNAVAILABLE)
+        }
     }
 
-    private suspend fun verifiedEntries(runId: String, manifest: Manifest): List<WorkflowJournal.Entry>? {
-        val entries = journal.loadForDeviceResume(runId).values.sortedBy { it.nodeSeq }
+    private suspend fun verifiedEntries(
+        runId: String,
+        manifest: Manifest,
+        steps: List<AutomationWorkflowStep>?,
+    ): List<WorkflowJournal.Entry>? {
+        if (steps != null && (workflowStepKeys(steps, journal).values.toList() != manifest.keys ||
+                steps.map { it.action.trim().lowercase() } != manifest.actions)
+        ) return null
+        val entries = journal.loadForDeviceResume(runId, manifest.owner).values.sortedBy { it.nodeSeq }
         if (entries.withIndex().any { (index, entry) -> index != entry.nodeSeq || manifest.keys.getOrNull(index) != entry.key }) {
             return null
         }
-        return entries
+        return entries.map { entry -> steps?.get(entry.nodeSeq)?.let { verifyWorkflowCompletion(it, entry) } ?: entry }
     }
 
-    private fun pauseFor(runId: String, manifest: Manifest, entry: WorkflowJournal.Entry): DeviceWorkflowPause? =
-        entry.checkpointId?.let { checkpoint ->
-            DeviceWorkflowPause(runId, entry.nodeSeq, manifest.actions[entry.nodeSeq], entry.status != STATUS_FAILED_KNOWN, entry.ts, checkpoint)
-        }
+    private fun pauseFor(
+        runId: String,
+        manifest: Manifest,
+        entry: WorkflowJournal.Entry,
+        step: AutomationWorkflowStep?,
+    ): DeviceWorkflowPause? {
+        val checkpoint = entry.checkpointId ?: return null
+        val allowed = allowedResolutions(entry, step)
+        if (allowed.isEmpty()) return null
+        return DeviceWorkflowPause(
+            runId,
+            entry.nodeSeq,
+            manifest.actions[entry.nodeSeq],
+            entry.status in setOf(STATUS_RUNNING, STATUS_FAILED),
+            entry.ts,
+            checkpoint,
+            step?.outputSchema != null,
+            allowed,
+        )
+    }
+
+    private fun allowedResolutions(entry: WorkflowJournal.Entry, step: AutomationWorkflowStep?): Set<DeviceWorkflowResolution> = when {
+        entry.status == STATUS_RESULT_UNAVAILABLE || entry.status == STATUS_RESULT_REJECTED ->
+            if (step == null) emptySet() else setOf(DeviceWorkflowResolution.SUPPLY_TEXT)
+        step?.outputSchema != null -> setOf(DeviceWorkflowResolution.SUPPLY_TEXT, DeviceWorkflowResolution.RETRY)
+        else -> DeviceWorkflowResolution.entries.toSet()
+    }
 
     @Suppress("ReturnCount")
     private suspend fun admit(runId: String, owner: String, resume: Boolean, supplied: List<AutomationWorkflowStep>?): Admission {
@@ -276,4 +356,4 @@ class DeviceWorkflowRecovery(private val journal: WorkflowJournal) {
     }
 }
 
-internal const val WORKFLOW_RETRY_APPROVED = "retry_approved"
+internal const val WORKFLOW_RETRY_APPROVED = WorkflowJournal.DEVICE_RETRY_APPROVED

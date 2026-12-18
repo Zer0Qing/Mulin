@@ -26,9 +26,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -40,7 +40,15 @@ import java.util.UUID
 
 class ChannelWorkflowTicketsTest {
     @get:Rule val temp = TemporaryFolder()
-    private val config = ChannelConfig("feed", ChannelPlatform.FEISHU, autoReply = true, replyRouteId = "account-a")
+    private val config =
+        ChannelConfig(
+            "feed",
+            ChannelPlatform.FEISHU,
+            autoReply = true,
+            assistantId = "assistant",
+            replyRouteId = "account-a",
+            proactiveEnabled = true,
+        )
     private val origin = ChannelWorkflowOrigin(config.platform, config.id, config.replyRouteId, "peer")
     private val groupEvent = ChannelInbox.Inbound(
         platform = "FEISHU",
@@ -55,7 +63,10 @@ class ChannelWorkflowTicketsTest {
 
     @Test
     fun expectsExactWorkflowCommandsAndPrivateAuthenticatedOrigins() {
-        assertEquals(ChannelWorkflowCommand.Run("routine-id", "line 1\nline 2"), parseChannelWorkflowCommand("/workflow routine-id line 1\nline 2"))
+        assertEquals(
+            ChannelWorkflowCommand.Run("routine-id", "line 1\nline 2"),
+            parseChannelWorkflowCommand("/workflow routine-id line 1\nline 2"),
+        )
         assertEquals(ChannelWorkflowCommand.Status("request-id"), parseChannelWorkflowCommand("/task request-id"))
         assertEquals(ChannelWorkflowCommand.Cancel("request-id"), parseChannelWorkflowCommand("/cancel-task request-id"))
         assertEquals(ChannelWorkflowCommand.File("request-id", "会议 纪要.md"), parseChannelWorkflowCommand("/task-file request-id 会议 纪要.md"))
@@ -118,7 +129,8 @@ class ChannelWorkflowTicketsTest {
         lateinit var ticket: ChannelWorkflowTicket
         withStore(file) { store ->
             ticket = requireNotNull(store.submit(group, "group-event", "assistant", "routine", "", generation))
-            val other = requireNotNull(store.submit(group.copy(groupSenderId = "ou_other"), "group-event", "assistant", "routine", "", generation))
+            val other =
+                requireNotNull(store.submit(group.copy(groupSenderId = "ou_other"), "group-event", "assistant", "routine", "", generation))
             assertFalse(ticket.id == other.id)
         }
         withStore(file) { store ->
@@ -277,8 +289,11 @@ class ChannelWorkflowTicketsTest {
             assertEquals(
                 ChannelWorkflowResponse("unavailable"),
                 service.respond(
-                    groupEvent.copy(feishuWorkflowSender = "ou_other"), config, ChannelWorkflowCommand.Cancel(approved.id),
-                    generation, "assistant",
+                    groupEvent.copy(feishuWorkflowSender = "ou_other"),
+                    config,
+                    ChannelWorkflowCommand.Cancel(approved.id),
+                    generation,
+                    "assistant",
                 ),
             )
             assertEquals(approved, store.get(approved.id))
@@ -303,16 +318,26 @@ class ChannelWorkflowTicketsTest {
             val service = ChannelWorkflowService(mockk(), store, manager, repository, mockk(), workspace)
             val reviewed = "审核通过正文"
             var currentText = reviewed
-            var source = RoutineWorkflowShareSource.File("internal-session", "reports/notes.md", "notes.md", "review", StagedArtifactStore.hashOf(reviewed))
+            var source = RoutineWorkflowShareSource.File(
+                "internal-session",
+                "reports/notes.md",
+                "notes.md",
+                "review",
+                StagedArtifactStore.hashOf(reviewed),
+            )
             coEvery { repository.readRoutineWorkflowShareSource(approved.id, "notes.md", approved.access) } answers { source }
             coEvery { workspace.sessionMountIds(source.sessionId) } returns setOf("task-mount")
-            coEvery { workspace.readTextSnapshot(source.targetRef, WorkspaceManager.MAX_READ_BYTES.toInt() / 4, setOf("task-mount")) } answers { currentText }
+            coEvery {
+                workspace.readTextSnapshot(source.targetRef, WorkspaceManager.MAX_READ_BYTES.toInt() / 4, setOf("task-mount"))
+            } answers { currentText }
             val request = ChannelWorkflowCommand.File(approved.id, "notes.md")
             val direct = groupEvent.copy(from = group.groupSenderId, isGroup = false)
 
             assertNull(service.readFileResult(groupEvent, config, request, generation))
             assertNull(service.readFileResult(direct.copy(feishuWorkflowSender = ""), config, request, generation))
-            assertNull(service.readFileResult(direct.copy(from = "ou_other", feishuWorkflowSender = "ou_other"), config, request, generation))
+            assertNull(
+                service.readFileResult(direct.copy(from = "ou_other", feishuWorkflowSender = "ou_other"), config, request, generation),
+            )
             assertArrayEquals(reviewed.encodeToByteArray(), service.readFileResult(direct, config, request, generation)?.bytes)
             currentText = "替换后的正文"
             assertNull(service.readFileResult(direct, config, request, generation))
@@ -345,7 +370,12 @@ class ChannelWorkflowTicketsTest {
     fun generatedWorkflowFilesRequireThePublishedTypeAndByteHash() {
         val file = byteArrayOf(0x50, 0x4b, 0x03, 0x04, 0, -1)
         val source = RoutineWorkflowShareSource.File(
-            "session", "reports/published.docx", "published.docx", "review", Hashing.sha256Hex(file), generatedFile = true,
+            "session",
+            "reports/published.docx",
+            "published.docx",
+            "review",
+            Hashing.sha256Hex(file),
+            generatedFile = true,
         )
         assertArrayEquals(file, reviewedGeneratedWorkflowFile(source, file))
         assertNull(reviewedGeneratedWorkflowFile(source.copy(generatedFile = false), file))
@@ -438,9 +468,14 @@ class ChannelWorkflowTicketsTest {
             val repository = mockk<AgentBotRepository>()
             coEvery { repository.listPublishedRemoteRoutineWorkflows(CHANNEL_WORKFLOW_OWNER, listOf(ticket.id)) } returns listOf(publishedRun(ticket))
             val options = ChannelSendOptions(
-                targetOverride = peer.from, contextTokenOverride = "peer-context", expectedReplyRouteId = peer.routeId, automaticReply = true,
+                targetOverride = peer.from,
+                contextTokenOverride = "peer-context",
+                expectedReplyRouteId = peer.routeId,
+                automaticReply = true,
             )
-            coEvery { manager.sendTextWithOptions(wechat.id, "status only", options) } returns ChannelSendResult(false, "unknown", deliveryUncertain = true)
+            coEvery {
+                manager.sendTextWithOptions(wechat.id, "status only", options)
+            } returns ChannelSendResult(false, "unknown", deliveryUncertain = true)
             val delivery = ChannelWorkflowNoticeDelivery(context, store, manager, repository, { true }, { clock })
 
             WeClawContextCache.put(peer.replyScope, "other-peer", "other-context")
@@ -452,6 +487,46 @@ class ChannelWorkflowTicketsTest {
             delivery.tick()
             coVerify(exactly = 1) { manager.sendTextWithOptions(wechat.id, "status only", options) }
             assertEquals(ChannelWorkflowNoticeState.UNKNOWN, store.observeNoticeStates().first()[ticket.id])
+        }
+    }
+
+    @Test
+    fun completionNoticeWaitsForQuietHoursThenSendsOnSchedule() = runBlocking {
+        withStore(File(temp.root, "quiet-notices.preferences_pb")) { store ->
+            val quietConfig = config.copy(quietHoursEnabled = true, quietHoursStart = 22, quietHoursEnd = 8)
+            val ticket = approveForNotice(store, origin)
+            val manager = mockk<ChannelManager>()
+            every { manager.channels } returns MutableStateFlow(listOf(quietConfig))
+            val repository = mockk<AgentBotRepository>()
+            val context = mockk<Context>()
+            every { context.getString(R.string.channel_workflow_completed) } returns "completed"
+            every { context.getString(R.string.channel_workflow_status_reply, ticket.id, "completed") } returns "status only"
+            coEvery { repository.listPublishedRemoteRoutineWorkflows(CHANNEL_WORKFLOW_OWNER, listOf(ticket.id)) } returns listOf(publishedRun(ticket))
+            val options = ChannelSendOptions(
+                targetOverride = origin.from,
+                expectedReplyRouteId = origin.routeId,
+                automaticReply = true,
+            )
+            coEvery { manager.sendTextWithOptions(config.id, "status only", options) } returns ChannelSendResult(true, "sent")
+            var hour = 23
+            val delivery = ChannelWorkflowNoticeDelivery(
+                context,
+                store,
+                manager,
+                repository,
+                { true },
+                { clock },
+                hourOf = { hour },
+            )
+
+            delivery.tick()
+            coVerify(exactly = 0) { manager.sendTextWithOptions(any(), any(), any()) }
+            assertEquals(ChannelWorkflowNoticeState.PENDING, store.observeNoticeStates().first()[ticket.id])
+
+            hour = 9
+            delivery.tick()
+            coVerify(exactly = 1) { manager.sendTextWithOptions(config.id, "status only", options) }
+            assertEquals(ChannelWorkflowNoticeState.SENT, store.observeNoticeStates().first()[ticket.id])
         }
     }
 
@@ -474,11 +549,14 @@ class ChannelWorkflowTicketsTest {
         val scope = CoroutineScope(job + Dispatchers.IO)
         try {
             val store = PreferenceDataStoreFactory.create(scope = scope, produceFile = { file })
-            block(ChannelWorkflowTickets(
-                store, now = { clock },
-                encrypt = { Base64.getEncoder().encodeToString(it.encodeToByteArray()) },
-                decrypt = { Base64.getDecoder().decode(it).decodeToString() },
-            ))
+            block(
+                ChannelWorkflowTickets(
+                    store,
+                    now = { clock },
+                    encrypt = { Base64.getEncoder().encodeToString(it.encodeToByteArray()) },
+                    decrypt = { Base64.getDecoder().decode(it).decodeToString() },
+                ),
+            )
         } finally {
             job.cancelAndJoin()
         }

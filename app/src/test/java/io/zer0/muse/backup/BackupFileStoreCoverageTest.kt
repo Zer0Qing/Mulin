@@ -1,5 +1,6 @@
 package io.zer0.muse.backup
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -22,9 +23,9 @@ class BackupFileStoreCoverageTest {
     @Test
     fun `ndjson declares and counts file store records`() {
         val source = File("src/main/java/io/zer0/muse/backup/BackupService.kt").readText()
-        val readBackSource = File("src/main/java/io/zer0/muse/backup/BackupReadBackValidation.kt").readText()
-
-        assertTrue(source.contains("""put("fileStores", fileStores.size)"""))
-        assertTrue(readBackSource.contains(""""fileStore" to "fileStores""""))
+        assertTrue(source.contains("""records.write("fileStore", line)"""))
+        assertTrue(source.contains("for (key in ndjsonTypeToMetaKey.values.toSet())"))
+        assertTrue(source.contains("counts[key] ?: 0"))
+        assertEquals("fileStores", ndjsonTypeToMetaKey["fileStore"])
     }
 }

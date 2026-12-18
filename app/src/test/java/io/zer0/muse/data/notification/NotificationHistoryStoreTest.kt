@@ -26,7 +26,7 @@ class NotificationHistoryStoreTest {
     fun setUp() {
         dir = kotlin.io.path.createTempDirectory("muse-notif").toFile()
         file = File(dir, NotificationHistoryStore.FILE_NAME)
-        store = NotificationHistoryStore(file)
+        store = NotificationHistoryStore(file, clock = { now })
     }
 
     @After
@@ -36,6 +36,46 @@ class NotificationHistoryStoreTest {
 
     private fun entry(at: Long, title: String = "标题", text: String = "正文") =
         NotificationHistoryStore.Entry(atMillis = at, packageName = "com.example.app", title = title, text = text)
+
+    @Test
+    fun deletionIsScopedAndRedactionSurvivesRestart() {
+        store.append(entry(now).copy(sourceKey = "one"))
+        store.append(entry(now).copy(sourceKey = "two"))
+        store.append(entry(now).copy(packageName = "unrelated"))
+        assertTrue(store.removeRecord("com.example.app", "one", now))
+        assertEquals(setOf("two", ""), store.recent().map { it.sourceKey }.toSet())
+        assertTrue(store.redactPackage("com.example.app"))
+        store.close()
+        NotificationHistoryStore(file, clock = { now }).use { restored ->
+            assertTrue(restored.recent().first { it.sourceKey == "two" }.text.isEmpty())
+            assertEquals("正文", restored.recent().first { it.packageName == "unrelated" }.text)
+            assertTrue(restored.clear())
+            assertTrue(restored.recent().isEmpty())
+        }
+    }
+
+    @Test
+    fun limitsApplyOnAppendAndReadEvenWithoutManualPruning() {
+        var current = now
+        NotificationHistoryStore(file, maxEntries = 2, clock = { current }).use { history ->
+            history.append(entry(now - 10 * dayMs))
+            history.append(entry(now - 3))
+            history.append(entry(now - 2))
+            history.append(entry(now))
+            assertEquals(listOf(now, now - 2), history.recent(100).map { it.atMillis })
+            assertEquals(2, file.readLines().size)
+            current += 3 * dayMs + 1
+            assertTrue(history.recent().isEmpty())
+            assertTrue(file.readLines().isEmpty())
+        }
+    }
+
+    @Test
+    fun failedReadsCannotClaimSuccessfulRemoval() {
+        val unreadable = NotificationHistoryStore(dir)
+        assertEquals(false, unreadable.redactPackage("com.example.app"))
+        assertEquals(false, unreadable.removeRecord("com.example.app", "key", now))
+    }
 
     @Test
     fun `the newest entry comes first`() {

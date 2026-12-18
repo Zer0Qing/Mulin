@@ -17,6 +17,11 @@ object MessageMarkers {
     /** 追加时用的分隔,与 [stripInterrupted] 认得的写法保持一致。 */
     val interruptedSuffix: String = "\n\n$INTERRUPTED"
 
+    internal fun markInterrupted(content: String): String {
+        val tail = content.trimEnd()
+        return if (tail.endsWith(INTERRUPTED) || tail.endsWith(LEGACY_INTERRUPTED)) content else content + interruptedSuffix
+    }
+
     /** 这条正文是否被标成中断过（含旧的中文写法）。 */
     fun isInterrupted(content: String): Boolean = content.contains(INTERRUPTED) || content.contains(LEGACY_INTERRUPTED)
 
@@ -41,6 +46,41 @@ object MessageMarkers {
     const val TRUNCATED: String = "[msg:truncated]"
 
     val truncatedSuffix: String = "\n\n$TRUNCATED"
+
+    const val NO_VISIBLE_REPLY: String = "[msg:no_visible_reply]"
+
+    fun isMissingVisibleReply(content: String): Boolean = content.trim() == NO_VISIBLE_REPLY
+
+    // 旧库把截断发生时的界面文案写进正文。语言切换后仍需识别旧值。
+    private val continuationMarkers = listOf(
+        INTERRUPTED,
+        LEGACY_INTERRUPTED,
+        TRUNCATED,
+        NO_VISIBLE_REPLY,
+        "（回复因长度限制被截断）",
+        "(Reply truncated due to length limit)",
+        "（長さ制限により返信が切り詰められました）",
+        "(Resposta truncada pelo limite de tamanho)",
+        "(Respuesta truncada por el límite de longitud)",
+        "(Ответ обрезан из-за ограничения длины)",
+        "(길이 제한으로 응답이 잘렸습니다)",
+    )
+
+    /** 只有尾部记号表示生成未结束。保留记号前的正文及原有空白供续写。 */
+    internal fun continuationPrefix(content: String): String? {
+        var prefix = content
+        while (true) {
+            val tail = prefix.trimEnd()
+            val marker = continuationMarkers.firstOrNull { tail.endsWith(it) } ?: break
+            val beforeMarker = tail.removeSuffix(marker)
+            prefix = if (beforeMarker.endsWith("\r\n\r\n")) {
+                beforeMarker.removeSuffix("\r\n\r\n")
+            } else {
+                beforeMarker.removeSuffix("\n\n")
+            }
+        }
+        return prefix.takeIf { it != content }
+    }
 
     /**
      * 这条正文是否被标成截断过。
@@ -81,6 +121,9 @@ object MessageMarkers {
         .replace(INTERRUPTED, interruptedText)
         .replace(LEGACY_INTERRUPTED, interruptedText)
         .replace(TRUNCATED, truncatedText)
+
+    fun localize(content: String, interruptedText: String, truncatedText: String, missingReplyText: String): String =
+        localize(content, interruptedText, truncatedText).replace(NO_VISIBLE_REPLY, missingReplyText)
 
     /**
      * 把正文里的记号统一成与语言无关的写法，供**落库**用。

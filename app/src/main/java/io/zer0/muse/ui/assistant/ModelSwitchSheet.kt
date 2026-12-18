@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -28,13 +27,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.ai.core.BuiltInTool
-import io.zer0.ai.core.FreeModelConfig
 import io.zer0.ai.core.Model
+import io.zer0.ai.core.ModelReference
 import io.zer0.ai.core.ModelVerification
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderType
@@ -47,11 +46,41 @@ import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MuseCardPress
+import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.settings.ProviderLogo
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.bodyLargeEmphasis
+import io.zer0.muse.ui.theme.bodyMediumEmphasis
+import io.zer0.muse.ui.theme.labelSmallStrong
 import io.zer0.muse.ui.theme.pill
+import io.zer0.muse.ui.theme.titleSmallStrong
+
+internal data class ChatModelPickerSelection(
+    val globalDefault: ModelReference?,
+    val current: ModelReference?,
+    val hasSessionOverride: Boolean,
+    val assistantDefault: ModelReference? = null,
+    /** 最近一次真实回复所用模型；与 [current] 不同时，[current] 只是已保存、下一条消息才生效的待用模型。 */
+    val actual: ModelReference? = null,
+) {
+    fun isCurrent(providerId: String, modelId: String): Boolean = current?.providerId == providerId && current.modelId == modelId
+
+    fun labels(providerId: String, modelId: String): List<Int> = buildList {
+        if (globalDefault?.providerId == providerId && globalDefault.modelId == modelId) {
+            add(R.string.model_switch_global_default)
+        }
+        if (hasSessionOverride && isCurrent(providerId, modelId)) add(R.string.model_switch_chat_override)
+        if (actual != null && actual.providerId == providerId && actual.modelId == modelId) {
+            add(R.string.audit11_model_current_actual_label)
+        }
+        if (actual != null && current != null && actual != current && isCurrent(providerId, modelId)) {
+            add(R.string.audit11_model_pending_label)
+        }
+    }
+}
 
 /**
  * 阶段 5: 模型切换底部面板。
@@ -74,8 +103,8 @@ import io.zer0.muse.ui.theme.pill
  * @param activeProviderId 当前激活 Provider id
  * @param selectedModelId 当前选中模型 id(null 表示回退到 Provider 首个模型)
  * @param onPickProvider 切换激活 Provider(内部会清空 selectedModelId)
- * @param onPickModel 选择模型(传 null 回退到 Provider 首个模型)
- * @param onPickDefaultModel 可选：把 Provider 首个模型作为显式绑定项；为空时保持旧的“清除绑定”语义
+ * @param onPickModel 首项与搜索结果都传实际模型标识
+ * @param onPickDefaultModel 兼容需要单独处理首项的调用方
  * @param onRefreshModels 手动刷新当前 Provider 的模型列表(传 provider id)
  * @param isFetchingModels 是否正在拉取模型(显示加载态)
  * @param fetchModelsError 拉取模型错误信息
@@ -90,18 +119,73 @@ internal fun ModelSwitchSheet(
     onPickProvider: (String) -> Unit,
     onPickModel: (String?) -> Unit,
     onPickDefaultModel: (() -> Unit)? = null,
-    onRefreshModels: (String) -> Unit,
+    onRefreshModels: ((String) -> Unit)?,
     isFetchingModels: Boolean,
     fetchModelsError: String?,
     onDismiss: () -> Unit,
+    contentHeader: @Composable () -> Unit = {},
+    markDefaultWhenUnspecified: Boolean = true,
+    dismissOnSelection: Boolean = true,
+    chatSelection: ChatModelPickerSelection? = null,
+    onInheritAssistantModel: (() -> Unit)? = null,
+    onPickExactModel: ((providerId: String, modelId: String) -> Unit)? = null,
+    hasDraftImages: Boolean = false,
+    scopedActions: ChatModelScopeActions? = null,
 ) {
+    if (chatSelection != null && onPickExactModel != null) {
+        Ui106ModelPicker(
+            providers = providers,
+            title = stringResource(R.string.ui106_models_switch),
+            selection = chatSelection,
+            onPick = { providerId, modelId ->
+                onPickExactModel(providerId, modelId)
+                if (dismissOnSelection) onDismiss()
+            },
+            onDismiss = onDismiss,
+            sessionScope = true,
+            hasDraftImages = hasDraftImages,
+            scopedActions = scopedActions,
+            refresh = onRefreshModels?.let {
+                Ui106ModelRefresh(activeProviderId, onPickProvider, it, isFetchingModels, fetchModelsError)
+            },
+            header = {
+                contentHeader()
+                if (onInheritAssistantModel != null) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.home_inherit_assistant_model),
+                        onClick = {
+                            onInheritAssistantModel()
+                            if (dismissOnSelection) onDismiss()
+                        },
+                        variant = IosCapsuleButtonVariant.Text,
+                        fillWidth = false,
+                        labelMaxLines = 2,
+                    )
+                }
+            },
+        )
+        return
+    }
+
+    val screenResources = LocalResources.current
     // 激活 id 可能指向已被删掉的供应商（例如刚删完卡就点进来，或设置里换了 id）。
     // 此时不能既列出一张带「免费」徽章的卡、又在下面写「未选择模型供应商」——
     // 两句话互相矛盾。列表非空时一律拿第一个可用供应商作为实际生效项。
-    val activeProvider = providers.firstOrNull { it.id == activeProviderId } ?: providers.firstOrNull()
+    val enabledProviders = providers.filter { it.enabled }
+    val activeProvider = enabledProviders.firstOrNull { it.id == activeProviderId } ?: enabledProviders.firstOrNull()
     val resolvedActiveProviderId = activeProvider?.id
+    var refreshingProvider by rememberSaveable { mutableStateOf(resolvedActiveProviderId) }
+    val refreshError = fetchModelsError?.takeIf { refreshingProvider == resolvedActiveProviderId }
+    fun refresh(id: String) {
+        if (isFetchingModels || onRefreshModels == null) return
+        refreshingProvider = id
+        onRefreshModels(id)
+    }
     // 当前生效模型:显式选中优先,否则回退到 Provider 首个模型
-    val effectiveModelId = selectedModelId ?: activeProvider?.models?.firstOrNull()?.id
+    val effectiveModelId = selectedModelId?.takeIf { activeProviderId == resolvedActiveProviderId }
+        ?: activeProvider?.models?.firstOrNull()?.id?.takeIf {
+            markDefaultWhenUnspecified && (activeProviderId == null || activeProviderId == resolvedActiveProviderId)
+        }
 
     // 搜索框状态(rememberSaveable 持久化,避免旋转屏清空)
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -109,10 +193,15 @@ internal fun ModelSwitchSheet(
     // 各组折叠状态:组名 → 是否折叠(true=折叠,false=展开);未在 Map 中的组默认折叠(true)
     // 选用父级 SnapshotStateMap 而非子级 rememberSaveable(组名),是因为"全部展开/折叠"按钮
     // 需一次性修改所有组状态,父级管理更直接;通过自定义 Saver 持久化到 Bundle,配置变更后状态保留。
-    val collapsedMap = rememberSaveable(saver = CollapsedMapSaver) {
+    val browseCollapsed = rememberSaveable(saver = CollapsedMapSaver) {
         mutableStateMapOf<String, Boolean>()
     }
-    val isGroupCollapsed: (String) -> Boolean = { name -> collapsedMap[name] ?: true }
+    val searching = searchQuery.isNotBlank()
+    val searchCollapsed = rememberSaveable(searchQuery, resolvedActiveProviderId, saver = CollapsedMapSaver) {
+        mutableStateMapOf<String, Boolean>()
+    }
+    val collapsedMap = if (searching) searchCollapsed else browseCollapsed
+    val isGroupCollapsed: (String) -> Boolean = { name -> modelGroupCollapsed(searching, collapsedMap[name]) }
 
     // MuseDialog 替代原 ModalBottomSheet,避免真机 scrim 卡死
     MuseDialog(
@@ -122,12 +211,24 @@ internal fun ModelSwitchSheet(
             Column(
                 modifier = Modifier.fillMaxWidth(),
             ) {
+                contentHeader()
+                if (onInheritAssistantModel != null) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.home_inherit_assistant_model),
+                        onClick = {
+                            onInheritAssistantModel()
+                            if (dismissOnSelection) onDismiss()
+                        },
+                        variant = IosCapsuleButtonVariant.Text,
+                        fillWidth = false,
+                    )
+                }
                 if (providers.isEmpty()) {
                     // 空状态:无任何 Provider 配置
                     Text(
                         text = stringResource(R.string.model_switch_no_provider),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = MusePaddings.largeGap),
                     )
                     return@Column
@@ -138,7 +239,7 @@ internal fun ModelSwitchSheet(
                 Text(
                     text = stringResource(R.string.common_provider),
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = MusePaddings.tightGap),
                 )
                 Column(
@@ -147,14 +248,15 @@ internal fun ModelSwitchSheet(
                         .padding(vertical = MusePaddings.tightGap),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    providers.forEach { provider ->
+                    enabledProviders.forEach { provider ->
                         val isSelected = provider.id == resolvedActiveProviderId
+                        val containerColor = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        }
                         Surface(
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
+                            color = containerColor,
                             shape = MuseShapes.large,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -167,15 +269,14 @@ internal fun ModelSwitchSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                // L-MSw1: Provider 类型单字母标识(项目无专属图标资源,用首字母替代 Emoji)
-                                Text(
-                                    text = providerEmoji(provider.type),
-                                    style = MaterialTheme.typography.bodyMedium,
+                                ProviderLogo(
+                                    provider = provider,
+                                    size = MuseIconSizes.iconMedium,
+                                    containerColor = containerColor,
                                 )
                                 Text(
                                     text = provider.displayName.ifBlank { provider.id },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    style = if (isSelected) MaterialTheme.typography.bodyMediumEmphasis else MaterialTheme.typography.bodyMedium,
                                     color = if (isSelected) {
                                         MaterialTheme.colorScheme.onPrimaryContainer
                                     } else {
@@ -183,49 +284,13 @@ internal fun ModelSwitchSheet(
                                     },
                                     modifier = Modifier.weight(1f),
                                 )
-                                // v1.0.18: SiliconFlow 免费供应商(未填 key)追加「免费」徽章
-                                if (FreeModelConfig.isFreeProvider(
-                                        provider.id,
-                                        provider.baseUrl,
-                                        provider.apiKey,
-                                        provider.hiddenFromSettings,
-                                    )
-                                ) {
-                                    FreeBadge()
-                                }
                             }
                         }
                     }
                 }
 
-                // v1.0.18 / R-SEC-07: 当前激活供应商为 SiliconFlow 免费供应商时,展示免登录提示;
-                // fallback key 为占位符/空时改为可见的不可用提示。
-                if (activeProvider != null &&
-                    FreeModelConfig.isFreeProvider(
-                        activeProvider.id,
-                        activeProvider.baseUrl,
-                        activeProvider.apiKey,
-                        activeProvider.hiddenFromSettings,
-                    )
-                ) {
-                    val freeHint = if (FreeModelConfig.isFallbackKeyAvailable()) {
-                        stringResource(R.string.model_switch_free_provider_hint)
-                    } else {
-                        stringResource(R.string.free_model_service_unavailable)
-                    }
-                    Text(
-                        text = freeHint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (FreeModelConfig.isFallbackKeyAvailable()) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.error
-                        },
-                        modifier = Modifier.padding(vertical = MusePaddings.tightGap),
-                    )
-                }
-
-                HorizontalDivider(
+                MuseDivider(
+                    startIndent = 0.dp,
                     modifier = Modifier.padding(vertical = MusePaddings.itemGap),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                 )
@@ -237,7 +302,7 @@ internal fun ModelSwitchSheet(
                     Text(
                         text = stringResource(R.string.model_switch_no_provider_selected),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = MusePaddings.screen),
                     )
                     return@Column
@@ -255,48 +320,56 @@ internal fun ModelSwitchSheet(
                         Text(
                             text = stringResource(R.string.model_switch_models_label, activeProvider.displayName),
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Surface(
-                        onClick = {
-                            if (!isFetchingModels) onRefreshModels(activeProvider.id)
-                        },
-                        enabled = !isFetchingModels,
-                        shape = MuseShapes.pill,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    if (onRefreshModels != null) {
+                        Surface(
+                            onClick = {
+                                refresh(activeProvider.id)
+                            },
+                            enabled = !isFetchingModels,
+                            shape = MuseShapes.pill,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                         ) {
-                            if (isFetchingModels) {
-                                MuseSpinner(
-                                    size = 14.dp,
-                                    color = MaterialTheme.colorScheme.primary,
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (isFetchingModels) {
+                                    MuseSpinner(
+                                        size = 14.dp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                Text(
+                                    text = if (isFetchingModels) {
+                                        stringResource(
+                                            R.string.model_switch_fetching,
+                                        )
+                                    } else {
+                                        stringResource(R.string.model_switch_refresh)
+                                    },
+                                    maxLines = 1,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isFetchingModels) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
                                 )
                             }
-                            Text(
-                                text = if (isFetchingModels) {
-                                    stringResource(
-                                        R.string.model_switch_fetching,
-                                    )
-                                } else {
-                                    stringResource(R.string.model_switch_refresh)
-                                },
-                                maxLines = 1,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (isFetchingModels) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                            )
                         }
                     }
                 }
 
+                if (activeProvider.models.isNotEmpty() && !isFetchingModels && refreshError != null) {
+                    io.zer0.muse.ui.common.state.MuseErrorStateBox(
+                        message = refreshError,
+                        onRetry = onRefreshModels?.let { { refresh(activeProvider.id) } },
+                    )
+                }
                 if (activeProvider.models.isEmpty()) {
                     Column(
                         modifier = Modifier
@@ -309,20 +382,20 @@ internal fun ModelSwitchSheet(
                             text = if (isFetchingModels) {
                                 stringResource(R.string.model_switch_fetching_upstream)
                             } else {
-                                fetchModelsError ?: stringResource(R.string.model_switch_no_models)
+                                refreshError ?: stringResource(R.string.model_switch_no_models)
                             },
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (fetchModelsError != null) {
+                            color = if (refreshError != null) {
                                 MaterialTheme.colorScheme.error
                             } else {
                                 MaterialTheme.colorScheme.outline
                             },
                         )
                         // v1.0.4 (P2): 拉取失败时就近显示"重试"按钮,避免用户还得去找顶部刷新按钮
-                        if (fetchModelsError != null && !isFetchingModels) {
+                        if (refreshError != null && !isFetchingModels && onRefreshModels != null) {
                             MuseCapsuleButton(
                                 text = stringResource(R.string.common_retry),
-                                onClick = { onRefreshModels(activeProvider.id) },
+                                onClick = { refresh(activeProvider.id) },
                                 variant = IosCapsuleButtonVariant.Text,
                                 fillWidth = false,
                             )
@@ -367,16 +440,15 @@ internal fun ModelSwitchSheet(
                         .padding(vertical = MusePaddings.contentGap),
                 )
 
-                // === 计算展示的模型 ===
-                // 搜索为空时,首个模型作为"默认"项单独显示(调用 onPickModel(null) 回退到 Provider 默认),
-                // 其余模型按分组折叠展示;搜索时显示全部过滤后模型,不单独显示默认项。
-                val firstModel = activeProvider.models.first()
-                val showDefault = searchQuery.isBlank()
-                val displayModels = if (showDefault) {
-                    activeProvider.models.drop(1)
-                } else {
-                    activeProvider.models
+                val promotedModels = when {
+                    searchQuery.isNotBlank() -> emptyList()
+                    chatSelection == null -> activeProvider.models.take(1)
+                    else -> activeProvider.models.filter { model ->
+                        chatSelection.labels(activeProvider.id, model.id).isNotEmpty() ||
+                            chatSelection.isCurrent(activeProvider.id, model.id)
+                    }
                 }
+                val displayModels = activeProvider.models - promotedModels.toSet()
 
                 val query = searchQuery.lowercase()
                 val filteredModels = if (query.isBlank()) {
@@ -420,17 +492,25 @@ internal fun ModelSwitchSheet(
                     }
                 }
 
-                // === 默认项(回退到 Provider 首个模型) ===
-                // 仅在搜索为空时显示,避免与分组列表中的首个模型重复。
-                if (showDefault) {
+                fun pickModel(model: Model, legacyFallback: Boolean = false) {
+                    when {
+                        onPickExactModel != null -> onPickExactModel(activeProvider.id, model.id)
+                        legacyFallback && onPickDefaultModel != null -> onPickDefaultModel()
+                        else -> onPickModel(model.id)
+                    }
+                    if (dismissOnSelection) onDismiss()
+                }
+                fun isSelected(model: Model): Boolean =
+                    chatSelection?.isCurrent(activeProvider.id, model.id) ?: (model.id == effectiveModelId)
+
+                for (model in promotedModels) {
                     ModelRow(
-                        model = firstModel,
-                        isSelected = effectiveModelId == null || effectiveModelId == firstModel.id,
-                        onClick = {
-                            onPickDefaultModel?.invoke() ?: onPickModel(null)
-                            onDismiss()
-                        },
-                        isDefaultFallback = true,
+                        model = model,
+                        isSelected = isSelected(model),
+                        onClick = { pickModel(model, legacyFallback = chatSelection == null) },
+                        isDefaultFallback = chatSelection == null && markDefaultWhenUnspecified,
+                        labels = chatSelection?.labels(activeProvider.id, model.id).orEmpty()
+                            .map { screenResources.getString(it) },
                         hasNativeWebSearch = providerSupportsNativeWebSearch(activeProvider.type),
                     )
                 }
@@ -439,11 +519,11 @@ internal fun ModelSwitchSheet(
                 // 注:MuseDialog 内容区为 Box + verticalScroll,内部不能用 LazyColumn
                 // (会触发"Vertically scrollable component was measured with an infinity maximum
                 //  height constraints"错误),故用 Column + forEach 等效实现,功能与 LazyColumn 等价。
-                if (filteredModels.isEmpty()) {
+                if (filteredModels.isEmpty() && promotedModels.isEmpty()) {
                     Text(
                         text = stringResource(R.string.model_switch_no_models),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = MusePaddings.largeGap),
@@ -463,11 +543,10 @@ internal fun ModelSwitchSheet(
                                 val model = modelById[modelId] ?: return@forEach
                                 ModelRow(
                                     model = model,
-                                    isSelected = model.id == effectiveModelId,
-                                    onClick = {
-                                        onPickModel(model.id)
-                                        onDismiss()
-                                    },
+                                    isSelected = isSelected(model),
+                                    onClick = { pickModel(model) },
+                                    labels = chatSelection?.labels(activeProvider.id, model.id).orEmpty()
+                                        .map { screenResources.getString(it) },
                                     hasNativeWebSearch = providerSupportsNativeWebSearch(activeProvider.type),
                                 )
                             }
@@ -513,8 +592,7 @@ private fun GroupHeader(groupName: String, modelCount: Int, isCollapsed: Boolean
             // LAYOUT-01: 分组名取剩余宽度（右侧仅一个固定宽折叠箭头），长组名不再逐字换行
             Text(
                 text = stringResource(R.string.model_switch_group_count, groupName, modelCount),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleSmallStrong,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -555,6 +633,7 @@ private fun ModelRow(
     onClick: () -> Unit,
     isDefaultFallback: Boolean = false,
     hasNativeWebSearch: Boolean = false,
+    labels: List<String> = emptyList(),
 ) {
     if (model == null) return
     Row(
@@ -569,19 +648,13 @@ private fun ModelRow(
                 Box(modifier = Modifier.weight(1f, fill = false)) {
                     Text(
                         text = if (isDefaultFallback) stringResource(R.string.model_switch_default, model.name) else model.name,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        style = if (isSelected) MaterialTheme.typography.bodyLargeEmphasis else MaterialTheme.typography.bodyLarge,
                         color = if (isSelected) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurface
                         },
                     )
-                }
-                // 免费档白名单模型追加「免费」徽章(白名单随服务端轮换)
-                if (FreeModelConfig.allowedModelIds().any { it.equals(model.id, ignoreCase = true) }) {
-                    Spacer(Modifier.width(6.dp))
-                    FreeBadge()
                 }
             }
             // 能力标签行:视觉 / 推理 / 工具调用 / 绘图 / 联网
@@ -611,6 +684,13 @@ private fun ModelRow(
                 horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
                 verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
             ) {
+                labels.forEach { label ->
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmallStrong,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
                 abilities.forEach { (label, icon) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
@@ -643,14 +723,14 @@ private fun ModelRow(
                         Text(
                             text = stringResource(R.string.model_switch_context_limit, formatTokenCount(ctxWindow)),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     if (outputLimit != null && outputLimit > 0) {
                         Text(
                             text = stringResource(R.string.model_switch_output_limit, formatTokenCount(outputLimit)),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -659,7 +739,7 @@ private fun ModelRow(
                 ModelVerification.UNVERIFIED -> Text(
                     text = stringResource(R.string.model_switch_metadata_unverified),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp),
                 )
                 ModelVerification.SUSPICIOUS -> Text(
@@ -691,43 +771,13 @@ private fun formatTokenCount(tokens: Int): String = when {
 }
 
 /**
- * 按 ProviderType 返回 Emoji 标识(项目无专属图标资源,采用与 AssistantSection 一致的 Emoji 方案)。
- */
-private fun providerEmoji(type: ProviderType): String = when (type) {
-    ProviderType.OPENAI -> "O"
-    ProviderType.ANTHROPIC -> "A"
-    ProviderType.GEMINI -> "G"
-    ProviderType.OPENAI_RESPONSES -> "R"
-}
-
-/**
- * v1.0.18: 「免费」徽章 — 用于标记 SiliconFlow 免费白名单模型/供应商。
- *
- * 设计:小号 pill 形状胶囊,primary 透明背景 + primary 文字,
- * 与能力标签(视觉/推理/工具)视觉层级一致但颜色更突出(品牌色)。
- */
-@Composable
-private fun FreeBadge() {
-    Surface(
-        shape = MuseShapes.pill,
-        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-    ) {
-        Text(
-            text = stringResource(R.string.model_switch_free_badge),
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-        )
-    }
-}
-
-/**
  * 折叠状态 Map 的 [listSaver] — 将 [SnapshotStateMap] 序列化为扁平 List,
  * 以满足 Bundle 可序列化要求(直接保存 Map<String, Boolean> 不被 Bundle 支持)。
  *
  * 序列化格式:[key1, value1, key2, value2, ...](基础类型 String + Boolean 均可被 Bundle 序列化)。
  */
+internal fun modelGroupCollapsed(searching: Boolean, selection: Boolean?): Boolean = selection ?: !searching
+
 private val CollapsedMapSaver = listSaver<SnapshotStateMap<String, Boolean>, Any>(
     save = { stateMap ->
         // 扁平化为 [k1, v1, k2, v2, ...] 列表,元素均为 Bundle 可序列化基础类型。

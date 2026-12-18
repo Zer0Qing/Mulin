@@ -5,6 +5,15 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import kotlinx.serialization.Serializable
+import java.util.UUID
+
+internal fun taskRetryId(taskId: String): String = UUID.nameUUIDFromBytes("agent-task-retry:$taskId".encodeToByteArray()).toString()
+
+internal const val EXPLICIT_DELEGATION_TASK_PREFIX = "explicit-delegation:"
+
+internal fun explicitDelegationTaskId(messageId: String): String = EXPLICIT_DELEGATION_TASK_PREFIX + messageId
+
+internal val BotTaskEntity.isExplicitDelegation: Boolean get() = taskId.startsWith(EXPLICIT_DELEGATION_TASK_PREFIX)
 
 /**
  * Agent 中枢的任务账本：用户交代的一件事。
@@ -55,7 +64,16 @@ data class BotTaskEntity(
     @ColumnInfo(defaultValue = "0") val createdAt: Long = 0L,
     @ColumnInfo(defaultValue = "0") val updatedAt: Long = 0L,
     @ColumnInfo(name = "scoped_skill_space_id", defaultValue = "''") val scopedSkillSpaceId: String = "",
+    @ColumnInfo(name = "native_live", defaultValue = "0") val nativeLive: Boolean = false,
 )
+
+private const val TASK_SPACE_PREFIX = "space:"
+
+internal fun storedTaskSpace(spaceId: String): String = TASK_SPACE_PREFIX + spaceId.ifBlank { "default" }
+
+internal fun BotTaskEntity.executionSpaceId(): String = scopedSkillSpaceId.removePrefix(TASK_SPACE_PREFIX).ifBlank { "default" }
+
+internal fun BotTaskEntity.hasStoredTaskSpace(): Boolean = scopedSkillSpaceId.startsWith(TASK_SPACE_PREFIX)
 
 /**
  * 任务状态的完整取值。
@@ -115,4 +133,7 @@ object BotTaskStatus {
     /** 非终态。等价于 [ALL] 减去 [TERMINAL]，单独列出便于状态机与测试引用。 */
     val NON_TERMINAL: List<String> = ALL - TERMINAL
     fun isTerminal(status: String): Boolean = status in TERMINAL
+
+    internal fun requiresConversationAttention(status: String): Boolean =
+        status == WAITING_APPROVAL || status == NEEDS_USER || status == WAITING_RESOURCE
 }

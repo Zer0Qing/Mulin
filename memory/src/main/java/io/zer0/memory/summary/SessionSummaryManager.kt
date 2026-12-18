@@ -2,12 +2,14 @@ package io.zer0.memory.summary
 
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.UIMessage
+import io.zer0.common.Hashing
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.memory.format.RollingSummaryFormat
 import io.zer0.memory.llm.MemoryLlmClient
 import io.zer0.memory.pii.PiiGuard
 import io.zer0.memory.prompt.RollingSummaryPrompt
+import io.zer0.memory.runtime.ConversationMemoryAuthorization
 import io.zer0.memory.time.TimeContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -44,7 +46,7 @@ class SessionSummaryManager(
      * v2.6.2（记忆审计）: 按 session 分片的串行锁。
      *
      * rolling summary 是“读旧摘要 → LLM 生成 → 覆盖写入”，不是原子操作。
-     * MemoryTicker 内部虽有 `_summaryInProgress` 重入保护，但背量迁移 / 手动 flush 等
+     * 调度器有重入保护，但存量迁移、手动刷新等
      * 入口直接调用本类，可与 ticker 路径并发。后完成的旧消息快照会覆盖较新的
      * 摘要与 messageCount。这里在管理器层按 sessionId 串行化 read-modify-write。
      *
@@ -52,6 +54,7 @@ class SessionSummaryManager(
      * 导致锁表泄漏。
      */
     private val summaryLocks = Array(SUMMARY_LOCK_STRIPES) { Mutex() }
+    private val rollingCoverage = LinkedHashMap<String, RollingCoverage>(16, 0.75f, true)
 
     private fun lockFor(sessionId: String): Mutex = summaryLocks[(sessionId.hashCode() and 0x7fffffff) % SUMMARY_LOCK_STRIPES]
 
@@ -118,9 +121,14 @@ class SessionSummaryManager(
         )
     }
 
-    suspend fun isRevisionCurrent(sessionId: String, revision: Long): Boolean = withContext(Dispatchers.IO) {
-        dao.revisionOf(sessionId) == revision
-    }
+    suspend fun isRevisionCurrent(sessionId: String, revision: Long, sourceFingerprint: String? = null): Boolean =
+        withContext(Dispatchers.IO) {
+            if (sourceFingerprint == null) {
+                dao.revisionOf(sessionId) == revision
+            } else {
+                dao.get(sessionId)?.let { it.summaryRevision == revision && it.sourceFingerprint == sourceFingerprint } == true
+            }
+        }
 
     /**
      * 写入摘要(覆盖式)。备份恢复期间不写 —— 恢复后这份摘要是旧库的产物。
@@ -132,8 +140,16 @@ class SessionSummaryManager(
             Logger.d("SessionSummaryManager", "saveSummary: 备份恢复进行中,跳过 (${sessionId.take(8)}…)")
             return@withContext false
         }
-        dao.upsert(data.toEntity(sessionId))
-        true
+        lockFor(sessionId).withLock {
+            val current = dao.get(sessionId)
+            if (current != null && current.summaryRevision != data.summaryRevision) return@withLock false
+            synchronized(rollingCoverage) { rollingCoverage.remove(sessionId) }
+            val entity = data.copy(
+                sourceFingerprint = io.zer0.common.Hashing.sha256Hex(data.summary),
+                factReplacementRequired = current != null,
+            ).toEntity(sessionId)
+            dao.saveDraftIfCurrent(entity, current?.summaryRevision, keepSnapshot = true)
+        }
     }
 
     /** 获取所有"脏" session(summary !== snapshot),供深度记忆用。 */
@@ -153,12 +169,26 @@ class SessionSummaryManager(
     }
 
     /** 仅当 revision 仍为 [expectedRevision] 时标记已处理；否则 false。 */
-    suspend fun markProcessedIfCurrent(sessionId: String, expectedRevision: Long): Boolean = withContext(Dispatchers.IO) {
-        if (writeGate?.isBlocked(processGateScope) == true) {
-            Logger.d("SessionSummaryManager", "markProcessedIfCurrent: 备份恢复进行中,跳过 (${sessionId.take(8)}…)")
-            return@withContext false
+    suspend fun markProcessedIfCurrent(sessionId: String, expectedRevision: Long, sourceFingerprint: String? = null): Boolean =
+        withContext(Dispatchers.IO) {
+            if (writeGate?.isBlocked(processGateScope) == true) {
+                Logger.d("SessionSummaryManager", "markProcessedIfCurrent: 备份恢复进行中,跳过 (${sessionId.take(8)}…)")
+                return@withContext false
+            }
+            val now = Instant.now().toString()
+            if (sourceFingerprint == null) {
+                dao.markProcessedIfCurrent(sessionId, expectedRevision, now) > 0
+            } else {
+                dao.markProcessedIfSourceCurrent(sessionId, expectedRevision, sourceFingerprint, now) > 0
+            }
         }
-        dao.markProcessedIfCurrent(sessionId, expectedRevision, Instant.now().toString()) > 0
+
+    internal suspend fun markProcessedIfCurrent(summary: SummaryData): Boolean = withContext(Dispatchers.IO) {
+        if (writeGate?.isBlocked(processGateScope) == true) return@withContext false
+        dao.markProcessedIfSourceCurrent(
+            summary.sessionId, summary.summaryRevision, summary.sourceFingerprint, Instant.now().toString(),
+            expectedAssistantId = summary.assistantId, expectedSpaceId = summary.spaceId,
+        ) > 0
     }
 
     /** 获取所有摘要(按 updated_at 降序)。 */
@@ -231,7 +261,10 @@ class SessionSummaryManager(
     }
 
     /** 清空所有摘要。 */
-    suspend fun clearAll() = withContext(Dispatchers.IO) { dao.deleteAll() }
+    suspend fun clearAll() = withContext(Dispatchers.IO) {
+        dao.deleteAll()
+        synchronized(rollingCoverage) { rollingCoverage.clear() }
+    }
 
     /**
      * P2: 删除指定 session 的摘要(用于记忆页 UI 删除 Summary 层单条)。
@@ -241,6 +274,7 @@ class SessionSummaryManager(
         // v1.78 (M1): 包装 suspend DAO 调用必须用 resultOf,避免吞 CancellationException
         resultOf {
             dao.deleteById(sessionId)
+            synchronized(rollingCoverage) { rollingCoverage.remove(sessionId) }
             true
         }.onError { msg, t ->
             // v1.78 (M5): 记录删除失败原因
@@ -266,42 +300,154 @@ class SessionSummaryManager(
         locale: String = "zh-CN",
         timeZone: String = TimeContext.DEFAULT_TIMEZONE,
         ownership: SummaryOwnership = SummaryOwnership(),
+        isAuthorized: () -> Boolean = { true },
+        resetBefore: Instant? = null,
+    ): RollingResult = rollingSummary(sessionId, messages, model, locale, timeZone, ownership, isAuthorized, resetBefore, null)
+
+    internal suspend fun rollingSummary(
+        sessionId: String,
+        messages: List<UIMessage>,
+        model: Model?,
+        locale: String,
+        timeZone: String,
+        ownership: SummaryOwnership,
+        isAuthorized: () -> Boolean,
+        resetBefore: Instant?,
+        sourceCheck: RollingSummarySourceCheck?,
     ): RollingResult = withContext(Dispatchers.IO) {
         // 恢复栅栏:入口取一次,模型返回后真正写摘要前再判一次(窗口可能已开合完)。
         val fence = writeGate?.fence()
         // v2.6.2（记忆审计）: 整个 read-modify-write 按 session 串行，避免并发覆盖。
         lockFor(sessionId).withLock {
-            val current = readRevisionToken(sessionId)
-            val draft = createRollingSummaryDraft(sessionId, messages, model, locale, timeZone, ownership)
-                ?: return@withLock RollingResult(summary = "", changed = false)
+            if (!isAuthorized()) return@withLock RollingResult(summary = "", changed = false)
+            val completeSource = sourceCheck?.takeIf { it.matches(sessionId, ownership) }
+            if (completeSource == null && sourceCheck?.waitedForSummary == true) {
+                return@withLock RollingResult(summary = "", changed = false)
+            }
+            val context = completeSource?.let { source ->
+                val identity = readRollingModelIdentity(model) ?: return@let null
+                CoverageContext(source.source.authorization, ownership, source.mutationVersion, resetBefore, locale, timeZone, identity)
+            }
+            if (!isAuthorized() || (sourceCheck != null && writeGate?.blocksWrite(ownership.toGateScope(), fence) == true)) {
+                return@withLock RollingResult(summary = "", changed = false)
+            }
+            val current = dao.get(sessionId)
+            if (current != null &&
+                (
+                    hasOwnershipMismatch(current.assistantId, ownership.assistantId) ||
+                        hasOwnershipMismatch(current.spaceId, ownership.spaceId)
+                    )
+            ) {
+                return@withLock RollingResult(summary = "", changed = false)
+            }
+            val previous = synchronized(rollingCoverage) { rollingCoverage[sessionId] }
+            val effectivePrevious = current?.toSummaryData()?.takeIf {
+                resetBefore == null || Instant.parse(it.updatedAt).isAfter(resetBefore)
+            }
+            val input = context?.let { rollingSourceFingerprint(messages) }
+            val fullInput = completeSource?.fullFingerprint
+            val currentCoverage = previous?.takeIf {
+                context != null && context == it.context && effectivePrevious != null && current?.commitIdentity() == it.committed
+            }
+            if (input != null && context != null && currentCoverage != null &&
+                currentCoverage.input == input && currentCoverage.fullInput == fullInput
+            ) {
+                val stillComplete = completeSource?.matches(sessionId, ownership) == true
+                val sameRoute = stillComplete && readRollingModelIdentity(model) == context.modelIdentity
+                val latest = dao.get(sessionId)
+                if (sameRoute && latest != null && latest.commitIdentity() == currentCoverage.committed &&
+                    isAuthorized() && context.authorization.isCurrent() &&
+                    writeGate?.blocksWrite(ownership.toGateScope(), fence) != true
+                ) {
+                    return@withLock RollingResult(
+                        summary = latest.summary,
+                        changed = false,
+                        reusedDirty = latest.summary != latest.snapshot || latest.factReplacementRequired,
+                    )
+                }
+                if (!stillComplete && sourceCheck?.waitedForSummary == true) {
+                    return@withLock RollingResult(summary = "", changed = false)
+                }
+            }
+            if (!isAuthorized() || (sourceCheck != null && writeGate?.blocksWrite(ownership.toGateScope(), fence) == true)) {
+                return@withLock RollingResult(summary = "", changed = false)
+            }
+            // A new attempt can replace the row or fail. Only its own successful commit can establish coverage.
+            synchronized(rollingCoverage) { rollingCoverage.remove(sessionId) }
+            val previousCount = effectivePrevious?.messageCount ?: 0
+            val coversWholeHistory = previousCount !in 1 until messages.size ||
+                (currentCoverage != null && rollingSourceFingerprint(messages.subList(0, previousCount)) == currentCoverage.input)
+            val capture = context?.takeIf { coversWholeHistory }?.let { RollingSummaryRouteCapture(it.modelIdentity) }
+            val draft = withContext(capture ?: kotlin.coroutines.EmptyCoroutineContext) {
+                createDraft(sessionId, messages, model, locale, timeZone, ownership, effectivePrevious)
+            }
             if (draft.changed && draft.data != null) {
-                if (writeGate?.blocksWrite(ownership.toGateScope(), fence) == true) {
+                if (!isAuthorized() || writeGate?.blocksWrite(ownership.toGateScope(), fence) == true) {
                     // 不写库、不确认成功指纹:调用方看到 changed=false 不会向下游宣告成功。
                     Logger.d("SessionSummaryManager", "rollingSummary: 恢复窗口内跳过摘要写入 (${sessionId.take(8)}…)")
                     return@withLock RollingResult(summary = draft.summary, changed = false)
                 }
-                val data = draft.data
-                val expectedRevision = current?.revision
-                if (expectedRevision != null && !isRevisionCurrent(sessionId, expectedRevision)) {
-                    Logger.w("SessionSummaryManager", "rollingSummary CAS superseded for ${sessionId.take(8)}")
+                val keepSnapshot = resetBefore == null || effectivePrevious != null
+                val entity = draft.data.toEntity(sessionId)
+                if (!dao.saveDraftIfCurrent(entity, current?.summaryRevision, keepSnapshot)) {
                     return@withLock RollingResult(summary = draft.summary, changed = false)
                 }
-                if (!saveSummary(sessionId, data)) {
-                    // 写入被闸跳过:不推算成功,也不 bump revision。
-                    return@withLock RollingResult(summary = draft.summary, changed = false)
-                }
-                if (expectedRevision != null) {
-                    dao.bumpRevisionIfCurrent(sessionId, expectedRevision, data.sourceFingerprint)
+                if (input != null && fullInput != null && context != null && capture?.confirmed == true &&
+                    completeSource?.matches(sessionId, ownership) == true &&
+                    writeGate?.blocksWrite(ownership.toGateScope(), fence) != true
+                ) {
+                    val committed = entity.copy(summaryRevision = (current?.summaryRevision ?: -1L) + 1L).commitIdentity()
+                    synchronized(rollingCoverage) {
+                        rollingCoverage[sessionId] = RollingCoverage(context, fullInput, input, committed)
+                        if (rollingCoverage.size > MAX_ROLLING_COVERAGE) rollingCoverage.remove(rollingCoverage.keys.first())
+                    }
                 }
             }
             RollingResult(summary = draft.summary, changed = draft.changed)
         }
     }
 
+    private fun hasOwnershipMismatch(existing: String, requested: String): Boolean =
+        existing.isNotBlank() && requested.isNotBlank() && existing != requested
+
+    private suspend fun readRollingModelIdentity(model: Model?): String? {
+        val route = llmClient as? RollingSummaryModelRoute ?: return null
+        return resultOf { route.rollingSummaryModelIdentity(model) }
+            .onError { _, _ -> Logger.w("SessionSummaryManager", "摘要模型配置无法核验，本次继续生成") }
+            .getOrNull()
+    }
+
     /** rollingSummary 的返回结果。v1.0.50: 增加 changed 字段,让调用方区分"真变化"与"LLM 返回空"。 */
     data class RollingResult(
         val summary: String,
         val changed: Boolean,
+        internal val reusedDirty: Boolean = false,
+    )
+
+    private data class CoverageContext(
+        val authorization: ConversationMemoryAuthorization.Ticket,
+        val ownership: SummaryOwnership,
+        val mutationVersion: Long?,
+        val resetBefore: Instant?,
+        val locale: String,
+        val timeZone: String,
+        val modelIdentity: String,
+    )
+
+    private data class RollingCoverage(
+        val context: CoverageContext,
+        val fullInput: String,
+        val input: String,
+        val committed: String,
+    )
+
+    // Deep processing updates the snapshot independently of the committed summary.
+    private fun SessionSummaryEntity.commitIdentity(): String = Hashing.sha256Hex(
+        listOf(
+            assistantId, spaceId, createdAt, updatedAt, summaryRevision.toString(), messageCount.toString(),
+            sourceFingerprint, sourceTimeRange.orEmpty(), summary,
+        )
+            .joinToString(separator = "") { "${it.length}:$it" },
     )
 
     /** 生成草稿(不落盘)。null 表示空对话直接跳过。 */
@@ -312,8 +458,21 @@ class SessionSummaryManager(
         locale: String = "zh-CN",
         timeZone: String = TimeContext.DEFAULT_TIMEZONE,
         ownership: SummaryOwnership = SummaryOwnership(),
+        resetBefore: Instant? = null,
     ): Draft? = withContext(Dispatchers.IO) {
-        val existing = getSummary(sessionId)
+        val existing = getSummary(sessionId)?.takeIf { resetBefore == null || Instant.parse(it.updatedAt).isAfter(resetBefore) }
+        createDraft(sessionId, messages, model, locale, timeZone, ownership, existing)
+    }
+
+    private suspend fun createDraft(
+        sessionId: String,
+        messages: List<UIMessage>,
+        model: Model?,
+        locale: String,
+        timeZone: String,
+        ownership: SummaryOwnership,
+        existing: SummaryData?,
+    ): Draft = withContext(Dispatchers.IO) {
         val prevSummary = existing?.summary ?: ""
 
         // 增量: 只取上次摘要之后的新消息,避免长 session 上下文爆炸
@@ -435,6 +594,9 @@ class SessionSummaryManager(
             snapshotAt = existing?.snapshotAt,
             assistantId = ownership.assistantId,
             spaceId = ownership.spaceId,
+            sourceFingerprint = io.zer0.common.Hashing.sha256Hex(
+                newSummary + messages.joinToString(separator = "|", prefix = "\n") { it.id.toString() },
+            ),
         )
         Draft(newSummary, changed = true, data)
     }
@@ -552,6 +714,8 @@ class SessionSummaryManager(
     }
 
     private companion object {
+        const val MAX_ROLLING_COVERAGE = 128
+
         /** v2.6.2: 摘要串行锁分片数（足够大以降低不同 session 碰撞概率）。 */
         const val SUMMARY_LOCK_STRIPES = 64
     }

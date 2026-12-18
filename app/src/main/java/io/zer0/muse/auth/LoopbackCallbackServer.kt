@@ -31,14 +31,14 @@ internal object LoopbackCallbackServer {
     private const val TAG = "LoopbackCallbackServer"
 
     private val SUCCESS_HTML =
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Muse OAuth</title></head>" +
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Mulin OAuth</title></head>" +
             "<body style=\"font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\">" +
-            "<div style=\"text-align:center\"><h2>&#10003; 授权成功</h2><p>可以关闭此页面，回到 Muse 继续。</p></div></body></html>"
+            "<div style=\"text-align:center\"><h2>&#10003; 授权成功</h2><p>可以关闭此页面，回到沐聆继续。</p></div></body></html>"
 
     private val FAILURE_HTML =
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Muse OAuth</title></head>" +
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Mulin OAuth</title></head>" +
             "<body style=\"font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\">" +
-            "<div style=\"text-align:center\"><h2>&#10007; 授权失败</h2><p>请回到 Muse 查看错误信息后重试。</p></div></body></html>"
+            "<div style=\"text-align:center\"><h2>&#10007; 授权失败</h2><p>请回到沐聆查看错误信息后重试。</p></div></body></html>"
 
     /**
      * 在 redirectUri 指定的端口启动 loopback 服务器。
@@ -60,8 +60,9 @@ internal object LoopbackCallbackServer {
                 // 单请求：授权回调只发生一次；accept 阻塞由 stop() close socket 打断
                 val socket: Socket = serverSocket.accept()
                 socket.use { handle(it) }
-            } catch (_: java.net.SocketException) {
-                // stop() 关闭 socket 的正常打断
+            } catch (e: java.net.SocketException) {
+                // stop() 关闭 socket 的正常打断；只记异常类型
+                Logger.d(TAG, "loopback 回调 accept 被打断 (${e.javaClass.simpleName})")
             } catch (t: Throwable) {
                 Logger.e(TAG, "loopback 回调服务器异常", t)
             }

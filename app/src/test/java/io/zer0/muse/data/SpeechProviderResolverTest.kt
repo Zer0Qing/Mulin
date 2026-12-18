@@ -5,6 +5,7 @@ import io.zer0.ai.core.ProviderConfig
 import io.zer0.muse.asr.AsrConfig
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -49,6 +50,21 @@ class SpeechProviderResolverTest {
     )
 
     @Test
+    fun streamingCallRequiresAtLeastOneStreamingModel() {
+        val streaming = ProviderConfig(
+            id = "p2",
+            displayName = "OpenAI",
+            models = listOf(Model(id = "gpt-4o", providerId = "p2", supportsStreaming = true)),
+        )
+        val nonStreaming = streaming.copy(models = listOf(Model(id = "legacy", providerId = "p2", supportsStreaming = false)))
+        assertTrue(SpeechProviderResolver.supportsStreamingCall(streaming))
+        assertFalse(SpeechProviderResolver.supportsStreamingCall(nonStreaming))
+        // 列表未拉取时不据此拦截。
+        assertTrue(SpeechProviderResolver.supportsStreamingCall(streaming.copy(models = emptyList())))
+        assertTrue(SpeechProviderResolver.supportsStreamingCall(null))
+    }
+
+    @Test
     fun followOffWithCompleteManualConfigUsesManual() {
         val resolved = SpeechProviderResolver.resolveMedia(media(follow = false), listOf(provider))
 
@@ -71,34 +87,37 @@ class SpeechProviderResolverTest {
     }
 
     @Test
-    fun followOnWithDeletedProviderFallsBackToManual() {
+    fun followOnWithDeletedProviderRequiresReplacement() {
         val resolved = SpeechProviderResolver.resolveMedia(media(follow = true, providerId = "gone"), listOf(provider))
 
         assertEquals(SpeechEndpointSource.MANUAL, resolved.source)
         assertEquals(SpeechProviderResolver.REASON_PROVIDER_MISSING, resolved.fallbackReason)
-        assertEquals("https://manual.example.com/v1", resolved.baseUrl)
-        assertEquals("sk-manual", resolved.apiKey)
-        assertEquals("manual-model", resolved.model)
+        assertEquals(true, resolved.requiresReplacement)
+        assertEquals("", resolved.baseUrl)
+        assertEquals("", resolved.apiKey)
+        assertEquals("", resolved.model)
     }
 
     @Test
-    fun followOnWithDisabledProviderFallsBackToManual() {
+    fun followOnWithDisabledProviderRequiresReplacement() {
         val disabled = provider.copy(enabled = false)
         val resolved = SpeechProviderResolver.resolveMedia(media(follow = true), listOf(disabled))
 
         assertEquals(SpeechEndpointSource.MANUAL, resolved.source)
         assertEquals(SpeechProviderResolver.REASON_PROVIDER_DISABLED, resolved.fallbackReason)
-        assertEquals("sk-manual", resolved.apiKey)
-        assertEquals("manual-model", resolved.model)
+        assertEquals(true, resolved.requiresReplacement)
+        assertEquals("", resolved.apiKey)
+        assertEquals("", resolved.model)
     }
 
     @Test
-    fun followOnWithoutModelFallsBackToManual() {
+    fun followOnWithoutModelRequiresReplacement() {
         val resolved = SpeechProviderResolver.resolveMedia(media(follow = true, modelId = "  "), listOf(provider))
 
         assertEquals(SpeechEndpointSource.MANUAL, resolved.source)
         assertEquals(SpeechProviderResolver.REASON_MODEL_MISSING, resolved.fallbackReason)
-        assertEquals("manual-model", resolved.model)
+        assertEquals(true, resolved.requiresReplacement)
+        assertEquals("", resolved.model)
     }
 
     @Test
@@ -126,13 +145,13 @@ class SpeechProviderResolverTest {
     }
 
     @Test
-    fun asrFallbackKeepsManualValuesUntouched() {
+    fun asrUnusableBindingDoesNotExposeManualCredentialsToRuntime() {
         val config = asr(follow = true, providerId = "gone")
         val resolved = SpeechProviderResolver.resolveAsr(config, listOf(provider))
         val applied = config.withResolvedEndpoint(resolved)
 
         assertEquals(SpeechProviderResolver.REASON_PROVIDER_MISSING, resolved.fallbackReason)
-        assertEquals("沿用原配置对象,手填值不被覆盖", config, applied)
+        assertEquals(config.copy(apiKey = "", baseUrl = "", model = ""), applied)
     }
 
     @Test
@@ -165,13 +184,13 @@ class SpeechProviderResolverTest {
     }
 
     @Test
-    fun missingRequiredCloudCredentialsFallBackToTheManualConnection() {
+    fun missingRequiredCloudCredentialsDoNotUseTheManualConnection() {
         val keyless = provider.copy(apiKey = "", allowMissingApiKey = true)
         val resolved = SpeechProviderResolver.resolveMedia(media(follow = true), listOf(keyless))
 
         assertEquals(SpeechEndpointSource.MANUAL, resolved.source)
         assertEquals(SpeechProviderResolver.REASON_CREDENTIALS_MISSING, resolved.fallbackReason)
-        assertEquals("sk-manual", resolved.apiKey)
+        assertEquals("", resolved.apiKey)
         val edge = SpeechProviderResolver.resolveMedia(media(follow = true).copy(ttsEngine = "edge"), listOf(keyless))
         assertEquals(SpeechEndpointSource.PROVIDER, edge.source)
     }
@@ -186,8 +205,14 @@ class SpeechProviderResolverTest {
         assertEquals(SpeechProviderResolver.REASON_MODEL_CAPABILITY, incorrectPlayback.fallbackReason)
         val incorrectAsr = SpeechProviderResolver.resolveAsr(asr(follow = true, modelId = "tts"), listOf(withSpeech))
         assertEquals(SpeechProviderResolver.REASON_MODEL_CAPABILITY, incorrectAsr.fallbackReason)
-        assertEquals(SpeechEndpointSource.PROVIDER, SpeechProviderResolver.resolveAsr(asr(true, modelId = "asr"), listOf(withSpeech)).source)
-        assertEquals(SpeechEndpointSource.PROVIDER, SpeechProviderResolver.resolveMedia(media(true, modelId = "tts"), listOf(withSpeech)).source)
+        assertEquals(
+            SpeechEndpointSource.PROVIDER,
+            SpeechProviderResolver.resolveAsr(asr(true, modelId = "asr"), listOf(withSpeech)).source,
+        )
+        assertEquals(
+            SpeechEndpointSource.PROVIDER,
+            SpeechProviderResolver.resolveMedia(media(true, modelId = "tts"), listOf(withSpeech)).source,
+        )
     }
 
     @Test

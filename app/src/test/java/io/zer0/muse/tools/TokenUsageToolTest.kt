@@ -42,6 +42,8 @@ class TokenUsageToolTest {
 
         override suspend fun insertAll(records: List<UsageRecordEntity>) = Unit
 
+        override suspend fun recentBackground(limit: Int): List<UsageRecordEntity> = emptyList()
+
         override suspend fun totalsSince(sinceMs: Long): UsageTotals? {
             lastSinceMs = sinceMs
             return totals

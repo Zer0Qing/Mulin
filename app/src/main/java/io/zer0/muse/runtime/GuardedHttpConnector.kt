@@ -26,6 +26,7 @@ internal object GuardedHttpConnector {
     fun checkShape(raw: String) {
         val uri = runCatching { URI(raw) }.getOrNull() ?: throw RejectedUrlException(raw)
         if (!uri.scheme.equals("https", ignoreCase = true)) throw RejectedUrlException(raw)
+        if (uri.rawUserInfo != null) throw RejectedUrlException("URL user information")
         val host = uri.host?.takeIf { it.isNotBlank() } ?: throw RejectedUrlException(raw)
         val normalized = host.lowercase().removePrefix("[").removeSuffix("]")
         if (normalized == "localhost" || normalized == "::1" || normalized == "0.0.0.0" || normalized.endsWith(".local")) {
@@ -41,11 +42,7 @@ internal object GuardedHttpConnector {
     }
 
     /** 手动跟随重定向：每一跳先校验 Location，再打开连接。 */
-    fun openGuarded(
-        initialUrl: String,
-        maxRedirects: Int = 5,
-        configure: (HttpURLConnection) -> Unit = {},
-    ): HttpURLConnection {
+    fun openGuarded(initialUrl: String, maxRedirects: Int = 5, configure: (HttpURLConnection) -> Unit = {}): HttpURLConnection {
         var current = initialUrl
         repeat(maxRedirects + 1) { attempt ->
             checkShape(current)

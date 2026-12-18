@@ -249,7 +249,7 @@ class StepAsrController(
      * 调用 Step OpenAI Whisper 兼容端点识别一段 WAV 音频。
      * 复用原 StepAsrClient 的 multipart 逻辑。
      */
-    private suspend fun recognizeSegment(wavBytes: ByteArray): String? = withContext(Dispatchers.IO) {
+    internal suspend fun recognizeSegment(wavBytes: ByteArray): String? = withContext(Dispatchers.IO) {
         val wavBody = wavBytes.toRequestBody("audio/wav".toMediaType())
         val multipart = MultipartBody.Builder()
             .setType(MultipartBody.FORM)

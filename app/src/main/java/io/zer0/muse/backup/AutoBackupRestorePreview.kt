@@ -1,6 +1,7 @@
 package io.zer0.muse.backup
 
 import io.zer0.muse.data.stats.AutoBackupHelper
+import io.zer0.muse.data.stats.AutoBackupLogEntity
 import java.io.File
 import java.util.zip.ZipFile
 
@@ -54,9 +55,11 @@ private fun inspectAutoBackupEntries(file: File): Set<String> = ZipFile(file).us
         check(names.add(name)) { "The snapshot contains duplicate entries" }
         if (name == AutoBackupHelper.ENTITY_FORMAT) {
             val expected = AutoBackupHelper.FORMAT_COMPLETE.encodeToByteArray()
-            check(zip.getInputStream(entry).use { input ->
-                expected.all { byte -> input.read() == (byte.toInt() and 0xFF) } && input.read() == -1
-            }) { "Unsupported snapshot format" }
+            check(
+                zip.getInputStream(entry).use { input ->
+                    expected.all { byte -> input.read() == (byte.toInt() and 0xFF) } && input.read() == -1
+                },
+            ) { "Unsupported snapshot format" }
         }
     }
     check(AutoBackupHelper.ENTITY_MUSE_DB in names) { "The snapshot is missing the main database" }
@@ -65,3 +68,21 @@ private fun inspectAutoBackupEntries(file: File): Set<String> = ZipFile(file).us
     }
     names
 }
+
+internal fun localSnapshotHistory(directory: File, logs: List<AutoBackupLogEntity>): List<AutoBackupLogEntity> {
+    // 恢复旧库时库内日志也会倒退，发布目录才是仍可选择的快照集合。
+    val local = logs.filter { it.backupPath != "cloud" }
+    val snapshots = directory.listFiles().orEmpty().filter {
+        it.isFile && it.name.startsWith("muse_backup_") && it.extension in setOf("zip", "db") &&
+            !java.nio.file.Files.isSymbolicLink(it.toPath())
+    }.mapNotNull { file ->
+        runCatching { inspectAutoBackup(file) }.getOrNull() ?: return@mapNotNull null
+        local.firstOrNull { it.status == "success" && it.backupPath == file.absolutePath }
+            ?: AutoBackupLogEntity(
+                backupPath = file.absolutePath, fileSizeBytes = file.length(), createdAt = file.lastModified(),
+            )
+    }
+    return (snapshots + local.filter { it.status != "success" }).sortedByDescending { it.createdAt }
+}
+
+internal class SnapshotRolledBack(cause: Exception) : IllegalStateException("Snapshot rolled back", cause)

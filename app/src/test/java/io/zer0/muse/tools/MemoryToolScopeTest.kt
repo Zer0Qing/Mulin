@@ -43,6 +43,9 @@ class MemoryToolScopeTest {
 
         override suspend fun search(request: MemorySearchRequest): MemorySearchResult {
             searches += request
+            if (request.query == "shared only" && request.scope.assistantId == "default") {
+                return MemorySearchResult.Found(listOf(io.zer0.memory.fact.FactStore.Fact(id = 42, fact = "shared text")))
+            }
             return MemorySearchResult.Empty
         }
 
@@ -74,6 +77,19 @@ class MemoryToolScopeTest {
         }
     }
 
+    @Test
+    fun sharedHitsCannotSupplyALocalDeleteId() = runBlocking {
+        val cases = RecordingUseCases()
+        val ctx = context().copy(globalMemoryShared = true)
+        val output = SearchMemoryTool.executeWithUseCases(mapOf("query" to "shared only"), cases, ctx)
+        assertTrue(output.contains("shared text") && output.contains("read-only"))
+        assertTrue(!output.contains("42") && !output.contains("ID:"))
+        val rejected = deleteMemoryViaUseCases(cases, ctx, mapOf("id" to "shared:42", "match" to "shared only"))
+        assertTrue(rejected.startsWith("Error:"))
+        assertTrue(cases.deletes.isEmpty())
+        assertEquals(2, cases.searches.size)
+    }
+
     private fun context(subagent: Boolean = false) = ToolExecutionContext(
         scope = "chat",
         spaceId = "space-b",
@@ -101,6 +117,20 @@ class MemoryToolScopeTest {
             assertTrue("显式 search_memory 应允许按需查回已被移出自动召回的事实", request.includeSuppressed)
             assertTrue(output.isNotEmpty())
         }
+    }
+
+    @Test
+    fun sharedReadUsesTheSameSpaceAndRevokedAuthorizationSkipsReads() = runBlocking {
+        val cases = RecordingUseCases()
+        val args = mapOf("query" to "preference")
+        SearchMemoryTool.executeWithUseCases(args, cases, context().copy(globalMemoryShared = true))
+        assertEquals(
+            listOf(MemoryScopeKey("assistant-a", "chat", "space-b"), MemoryScopeKey("default", "main", "space-b")),
+            cases.searches.map { it.scope },
+        )
+
+        SearchMemoryTool.executeWithUseCases(args, cases, context().copy(globalMemoryShared = true, mayUseMemory = { false }))
+        assertEquals(2, cases.searches.size)
     }
 
     @Test

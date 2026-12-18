@@ -1,12 +1,15 @@
 package io.zer0.muse.data.session
 
 import android.app.Application
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -58,5 +61,34 @@ class SessionRepositoryConversationLookupTest {
     fun getSessionsByIdsReturnsImmediatelyForEmptyInput() = runTest {
         assertEquals(emptyList<SessionEntity>(), repository.getSessionsByIds(emptyList()))
         coVerify(exactly = 0) { sessionDao.getByIds(any()) }
+    }
+
+    @Test
+    fun memoryPreferencePersistsForLiveRowsAndRejectsMissingOrDeletedRows() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val database = Room.inMemoryDatabaseBuilder(context, MuseDb::class.java).build()
+        try {
+            val dao = database.sessionDao()
+            val repository = SessionRepository(
+                sessionDao = dao,
+                messageDao = database.messageDao(),
+                database = database,
+                context = context,
+                messageImageStore = mockk(relaxed = true),
+            )
+            val archived = SessionEntity("archived", "Archived", 1L, 1L, archived = true)
+            val deleted = SessionEntity("deleted", "Deleted", 1L, 1L, deletedAt = 2L)
+            dao.insert(archived)
+            dao.insert(deleted)
+
+            assertTrue(repository.setSessionIgnoreMemory(archived.id, true))
+            assertEquals(true, repository.getSessionById(archived.id)?.ignoreMemory)
+            assertTrue(repository.setSessionIgnoreMemory(archived.id, false))
+            assertEquals(false, repository.getSessionById(archived.id)?.ignoreMemory)
+            assertFalse(repository.setSessionIgnoreMemory(deleted.id, true))
+            assertFalse(repository.setSessionIgnoreMemory("missing", true))
+        } finally {
+            database.close()
+        }
     }
 }

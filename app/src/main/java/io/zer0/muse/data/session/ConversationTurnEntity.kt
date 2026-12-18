@@ -48,6 +48,12 @@ data class ConversationTurnEntity(
 @Dao
 interface ConversationTurnDao {
 
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM conversation_turns WHERE sessionId = :sessionId " +
+            "AND assistantMessageId = :assistantId AND phase = 'COMPLETED' AND finishedAt >= :since)",
+    )
+    suspend fun hasCompletedReplySince(sessionId: String, assistantId: String, since: Long): Boolean
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(turn: ConversationTurnEntity)
 

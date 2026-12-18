@@ -6,17 +6,19 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
-import android.util.Base64
+import io.zer0.muse.data.AtomicFileStore
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
 
 /**
- * 将参考图按最大边长与体积上限压缩并编码为 JPEG Data URI。
+ * 将参考图压缩到本机暂存文件，页面恢复时只需保存地址。
  *
  * 1. 先仅解码边界获取原始宽高；
  * 2. 以 2 的幂次降采样，再用 Matrix 精确缩放到 [maxSide] 以内；
  * 3. 若 Base64 体积仍超出 [maxBase64Bytes]，依次降低 JPEG 质量与边长直至满足约束。
  */
-internal fun compressMediaReferenceImage(
+internal fun stageMediaReferenceImage(
     uri: Uri,
     context: Context,
     maxSide: Int = 1024,
@@ -77,8 +79,10 @@ internal fun compressMediaReferenceImage(
         error("image still too large after compression (${width}x$height, ${bytes.size / 1024}KB)")
     }
 
-    val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-    return "data:image/jpeg;base64,$base64"
+    val directory = File(context.cacheDir, "media-reference-drafts").apply { mkdirs() }
+    val file = File(directory, "${UUID.randomUUID()}.jpg")
+    AtomicFileStore.writeBytes(file, bytes)
+    return Uri.fromFile(file).toString()
 }
 
 private fun decodeImageBounds(resolver: ContentResolver, uri: Uri): Pair<Int, Int> {
@@ -113,3 +117,30 @@ private fun compressJpeg(bmp: Bitmap, quality: Int): ByteArray {
 }
 
 private fun estimateBase64Length(byteCount: Int): Int = ((byteCount + 2) / 3) * 4
+
+private const val REFERENCE_DRAFT_AGE = 7L * 24 * 60 * 60 * 1000
+private val stagedName = Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}[.]jpg")
+
+internal fun cleanReferenceDrafts(
+    context: Context,
+    released: String? = null,
+    now: Long = System.currentTimeMillis(),
+    retained: Set<String> = emptySet(),
+) {
+    runCatching {
+        val root = File(context.cacheDir, "media-reference-drafts").canonicalFile
+        if (root.parentFile != context.cacheDir.canonicalFile) return
+        val files = if (released == null) {
+            root.listFiles().orEmpty().asList()
+        } else {
+            val staged = io.zer0.muse.data.managedFileFromUri(root, released) ?: return
+            listOf(staged)
+        }
+        for (file in files) {
+            if (!stagedName.matches(file.name) || file.canonicalFile.parentFile != root || !file.isFile) continue
+            if (Uri.fromFile(file).toString() in retained) continue
+            if (released == null && file.lastModified() >= now - REFERENCE_DRAFT_AGE) continue
+            if (!file.delete()) io.zer0.common.Logger.w("MediaStudio", "Could not remove unused image draft")
+        }
+    }.onFailure { io.zer0.common.Logger.w("MediaStudio", "Image draft cleanup deferred", it) }
+}

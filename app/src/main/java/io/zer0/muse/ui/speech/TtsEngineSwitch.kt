@@ -1,6 +1,7 @@
 package io.zer0.muse.ui.speech
 
 import io.zer0.muse.data.MediaConfig
+import io.zer0.muse.data.SpeechConnection
 
 /**
  * 一次引擎切换的产物。
@@ -26,19 +27,27 @@ object TtsEngineSwitch {
     private const val SYSTEM_ENGINE = "system"
 
     fun apply(config: MediaConfig, newEngine: String): TtsEngineSwitchResult {
-        // 同一引擎不算切换；切到 system 也不动 ttsVoice —— 系统音色走 ttsVoiceName，
-        // ttsVoice 在系统引擎下根本不参与合成，清空只会让用户切回云端后白重选一次。
-        if (newEngine == config.ttsEngine || newEngine == SYSTEM_ENGINE) {
-            return TtsEngineSwitchResult(config.copy(ttsEngine = newEngine), voiceReset = false)
+        if (newEngine == config.ttsEngine) return TtsEngineSwitchResult(config, false)
+        val profiles = config.savedConnections + (
+            config.ttsEngine to SpeechConnection(
+                config.ttsApiKey, config.ttsEndpoint, config.ttsModel, config.ttsFollowProvider,
+                config.ttsProviderId, config.ttsModelId, config.ttsVoice,
+            )
+            )
+        val next = profiles[newEngine]
+        val voice = when {
+            newEngine == SYSTEM_ENGINE -> config.ttsVoice
+            next != null -> next.voice
+            else -> config.ttsVoice.takeIf { CloudTtsService.builtInVoiceIds(newEngine)?.contains(it) == true }.orEmpty()
         }
-        val voice = config.ttsVoice
-        // 拿不到新引擎的音色集合（要联网拉取的 ElevenLabs / MiniMax、克隆音色）时无法校验，
-        // 按「不属于」处理：宁可让用户重选一次，也不把一个必然 4xx 的 id 送上去。
-        val newVoiceIds = CloudTtsService.builtInVoiceIds(newEngine)
-        val reset = voice.isNotBlank() && (newVoiceIds == null || voice !in newVoiceIds)
         return TtsEngineSwitchResult(
-            config = config.copy(ttsEngine = newEngine, ttsVoice = if (reset) "" else voice),
-            voiceReset = reset,
+            config.copy(
+                ttsEngine = newEngine, ttsVoice = voice, ttsApiKey = next?.key.orEmpty(),
+                ttsEndpoint = next?.url.orEmpty(), ttsModel = next?.model.orEmpty(),
+                ttsFollowProvider = next?.follow ?: false, ttsProviderId = next?.providerId.orEmpty(),
+                ttsModelId = next?.modelId.orEmpty(), savedConnections = profiles - newEngine,
+            ),
+            voiceReset = config.ttsVoice.isNotBlank() && voice.isBlank(),
         )
     }
 }

@@ -67,7 +67,40 @@ class PluginMarketSettings(private val context: Context) {
      * 公钥在写入前先规范化校验；非法输入返回 failure 且不修改设置。
      * keyId 与内置官方信任根同名时拒绝写入，防止覆盖内置信任根。
      */
-    suspend fun saveCatalogRootKey(keyId: String, publicKeyBase64: String): Result<String> {
+    suspend fun saveCatalogRootKey(keyId: String, publicKeyBase64: String): Result<String> = saveSettings(null, keyId, publicKeyBase64)
+
+    suspend fun saveSettings(url: String?, keyId: String, publicKeyBase64: String): Result<String> {
+        val address = url?.trim()
+        if (!address.isNullOrEmpty()) {
+            val uri = runCatching { java.net.URI(address) }.getOrNull()
+            if (uri?.scheme != "https" || uri.host.isNullOrBlank() || uri.userInfo != null) {
+                return Result.failure(IllegalArgumentException(context.getString(io.zer0.muse.R.string.muse_plugins_market_invalid_url)))
+            }
+        }
+        val normalized = if (url != null && publicKeyBase64.isBlank()) {
+            ""
+        } else {
+            validateKey(keyId, publicKeyBase64).getOrElse { return Result.failure(it) }
+        }
+        try {
+            store.edit { prefs ->
+                if (address != null) {
+                    if (address.isEmpty()) prefs.remove(KEY_CATALOG_URL) else prefs[KEY_CATALOG_URL] = address
+                }
+                if (normalized.isNotEmpty()) {
+                    val next = editableKeys(prefs) + (keyId.trim() to normalized)
+                    prefs[KEY_CATALOG_ROOT_KEYS] = encodeRootKeys(next)
+                }
+            }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            return Result.failure(error)
+        }
+        return Result.success(normalized)
+    }
+
+    private fun validateKey(keyId: String, publicKeyBase64: String): Result<String> {
         val id = keyId.trim()
         if (id.isEmpty()) return Result.failure(IllegalArgumentException("keyId 不能为空"))
         if (id in PluginMarketDefaults.catalogRootKeys) {
@@ -76,10 +109,6 @@ class PluginMarketSettings(private val context: Context) {
         val normalized = PluginSecurityGate.canonicalPublicKey(publicKeyBase64.trim())
             .getOrElse { return Result.failure(IllegalArgumentException("公钥不是合法的 Base64 X.509 公钥")) }
         // 只持久化用户自己追加的信任根：内置项始终由安装包提供，不写进设置。
-        val next = userRootKeys() + (id to normalized)
-        store.edit { prefs ->
-            prefs[KEY_CATALOG_ROOT_KEYS] = encodeRootKeys(next)
-        }
         return Result.success(normalized)
     }
 
@@ -87,14 +116,16 @@ class PluginMarketSettings(private val context: Context) {
     suspend fun removeCatalogRootKey(keyId: String) {
         val id = keyId.trim()
         if (id in PluginMarketDefaults.catalogRootKeys) return
-        val next = userRootKeys() - id
         store.edit { prefs ->
+            val next = editableKeys(prefs) - id
             if (next.isEmpty()) prefs.remove(KEY_CATALOG_ROOT_KEYS) else prefs[KEY_CATALOG_ROOT_KEYS] = encodeRootKeys(next)
         }
     }
 
     /** 用户显式追加的信任根（不含内置项）。 */
-    private suspend fun userRootKeys(): Map<String, String> = decodeRootKeys(store.data.first()[KEY_CATALOG_ROOT_KEYS])
+    private fun editableKeys(prefs: Preferences): Map<String, String> =
+        prefs[KEY_CATALOG_ROOT_KEYS]?.takeIf { it.isNotBlank() }?.let { AppJson.decodeFromString(ROOT_KEYS_SERIALIZER, it) }
+            ?: emptyMap()
 
     /** 生效信任根 = 用户追加项与内置项合并；同名时以内置项为准。 */
     private fun effectiveRootKeys(configured: Map<String, String>): Map<String, String> = configured + PluginMarketDefaults.catalogRootKeys

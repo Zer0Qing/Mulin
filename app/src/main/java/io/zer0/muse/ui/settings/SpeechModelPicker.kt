@@ -4,40 +4,37 @@ package io.zer0.muse.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.muse.R
 import io.zer0.muse.asr.AsrConfig
+import io.zer0.muse.data.MediaConfig
 import io.zer0.muse.data.SpeechModelPurpose
 import io.zer0.muse.data.SpeechProviderResolver
-import io.zer0.muse.data.MediaConfig
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MuseChoiceRow
 import io.zer0.muse.ui.common.form.MuseSelectionSheet
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.surface.MuseListItem
-import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
 
@@ -124,7 +121,7 @@ internal fun speechModelLabel(selection: SpeechModelSelection, emptyLabel: Strin
 }
 
 /**
- * 模型设置块：模型行 + 说明 + （按需）自定义输入区 + 选择面板。
+ * 模型设置块：当前值、选择面板和按需展开的自定义输入区。
  *
  * TTS 与 ASR 的唯一差别是「选中后写到哪」，由 [onPick] 决定，页面不重复搭这套控。
  *
@@ -146,15 +143,15 @@ internal fun SpeechModelSection(
 ) {
     val options = remember(provider, purpose) { SpeechModelPicker.options(provider, purpose) }
     val selection = remember(currentModelId, options) { SpeechModelPicker.selection(currentModelId, options) }
-    var pickerOpen by remember { mutableStateOf(false) }
-    var customOpen by remember { mutableStateOf(false) }
-    var customValue by remember(currentModelId) { mutableStateOf(currentModelId) }
+    var pickerOpen by rememberSaveable { mutableStateOf(false) }
+    var customOpen by rememberSaveable { mutableStateOf(false) }
+    var customValue by rememberSaveable(currentModelId) { mutableStateOf(currentModelId) }
 
-    SpeechModelRow(
-        title = title,
-        selection = selection,
-        emptyLabel = emptyLabel,
-        onOpenPicker = { pickerOpen = true },
+    MuseListItem(
+        onClick = { pickerOpen = true },
+        headlineContent = { Text(title) },
+        supportingContent = { Text(speechModelLabel(selection, emptyLabel)) },
+        trailingContent = { ChevronRight() },
     )
     if (customOpen) {
         SpeechModelCustomField(
@@ -189,41 +186,6 @@ internal fun SpeechModelSection(
 }
 
 /**
- * 模型行：点开选择面板，下面跟一句「模型由供应商统一管理」的说明。
- *
- * @param title 行标题（TTS 与 ASR 各自的「模型」文案）
- * @param selection 当前选中态
- * @param emptyLabel 未选模型时的副标题
- */
-@Composable
-internal fun SpeechModelRow(title: String, selection: SpeechModelSelection, emptyLabel: String, onOpenPicker: () -> Unit) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        MuseListItem(
-            onClick = onOpenPicker,
-            leadingContent = {
-                Icon(
-                    imageVector = MuseIcons.robot,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(MuseIconSizes.iconMedium),
-                )
-            },
-            headlineContent = { Text(title) },
-            supportingContent = { Text(speechModelLabel(selection, emptyLabel)) },
-            trailingContent = { ChevronRight() },
-        )
-        Text(
-            text = stringResource(R.string.settings_speech_model_hint),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = MusePaddings.screen, end = MusePaddings.screen, bottom = MuseSpacing.sm),
-        )
-    }
-}
-
-/**
  * 模型选择面板。
  *
  * 候选来自供应商；列表为空时给引导文案与「前往供应商设置」入口，
@@ -242,67 +204,48 @@ internal fun SpeechModelSheet(
     MuseSelectionSheet(
         title = title,
         onDismissRequest = onDismiss,
+        scrollContent = false,
     ) {
-        if (options.isEmpty()) {
-            Text(
-                text = stringResource(R.string.settings_speech_model_empty),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (onOpenProviders != null) {
-                MuseListItem(
-                    onClick = {
-                        onDismiss()
-                        onOpenProviders()
-                    },
-                    leadingContent = { Icon(MuseIcons.server, contentDescription = null) },
-                    headlineContent = { Text(stringResource(R.string.settings_speech_model_open_providers)) },
-                    trailingContent = { ChevronRight() },
-                )
-            }
-        } else {
-            val selectedId = (selection as? SpeechModelSelection.FromProvider)?.model?.id
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 360.dp),
-            ) {
-                items(options, key = { it.id }) { option ->
-                    MuseListItem(
-                        onClick = { onSelect(option.id) },
-                        headlineContent = {
-                            Text(
-                                text = option.name,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        supportingContent = if (option.id == option.name) {
-                            null
-                        } else {
-                            { Text(option.id) }
-                        },
-                        trailingContent = if (option.id == selectedId) {
-                            {
-                                Icon(
-                                    imageVector = MuseIcons.check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                    )
+        val selectedId = (selection as? SpeechModelSelection.FromProvider)?.model?.id
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+        ) {
+            if (options.isEmpty()) {
+                item(key = "empty") {
+                    Ui106SearchModelNote(stringResource(R.string.settings_speech_model_empty))
+                }
+                if (onOpenProviders != null) {
+                    item(key = "open_providers") {
+                        MuseListItem(
+                            onClick = {
+                                onDismiss()
+                                onOpenProviders()
+                            },
+                            leadingContent = { Icon(MuseIcons.server, contentDescription = null) },
+                            headlineContent = { Text(stringResource(R.string.settings_speech_model_open_providers)) },
+                            trailingContent = { ChevronRight() },
+                        )
+                    }
                 }
             }
+            items(options, key = { "model_${it.id}" }) { option ->
+                MuseChoiceRow(
+                    title = option.name,
+                    supportingText = option.id.takeUnless { it == option.name },
+                    selected = option.id == selectedId,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onSelect(option.id) },
+                )
+            }
+            item(key = "custom_model") {
+                MuseListItem(
+                    onClick = onUseCustom,
+                    leadingContent = { Icon(MuseIcons.edit, contentDescription = null) },
+                    headlineContent = { Text(stringResource(R.string.settings_speech_model_custom_entry)) },
+                )
+            }
         }
-        MuseListItem(
-            onClick = { onUseCustom() },
-            leadingContent = { Icon(MuseIcons.edit, contentDescription = null) },
-            headlineContent = { Text(stringResource(R.string.settings_speech_model_custom_entry)) },
-        )
     }
 }
 
@@ -311,6 +254,7 @@ internal fun SpeechModelSheet(
  *
  * 旧版直接摆在页面上的文本框由它接手：能力不删，只是藏到一个明确的入口后面。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SpeechModelCustomField(
     value: String,
@@ -332,10 +276,10 @@ internal fun SpeechModelCustomField(
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
+            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
         ) {
             MuseCapsuleButton(
                 text = stringResource(R.string.common_save),

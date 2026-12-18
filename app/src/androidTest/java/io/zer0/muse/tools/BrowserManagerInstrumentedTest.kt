@@ -35,10 +35,10 @@ class BrowserManagerInstrumentedTest {
                 var html = ""
                 repeat(25) {
                     html = manager.currentHtml.value
-                    if (html.contains("Muse Local Test")) return@repeat
+                    if (html.contains("Mulin Local Test")) return@repeat
                     delay(200)
                 }
-                assertTrue("本地测试页 HTML 缺失: $html", html.contains("Muse Local Test"))
+                assertTrue("本地测试页 HTML 缺失: $html", html.contains("Mulin Local Test"))
             }
         } finally {
             manager.close()
@@ -74,7 +74,9 @@ class BrowserManagerInstrumentedTest {
     @Test
     fun browserToolsWorkThroughToolRegistry() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val registry = ToolRegistry(context)
+        val browsers = BrowserManagerRegistry(context)
+        val registry = ToolRegistry(context, browserRegistry = browsers)
+        val execution = ToolExecutionContext("main", "default", sessionId = "browser-one")
         val names = registry.listTools().map { it.name }
         for (name in listOf(
             "browser_navigate",
@@ -87,18 +89,27 @@ class BrowserManagerInstrumentedTest {
             assertTrue("ToolRegistry 缺少 $name", name in names)
         }
 
-        val nav = registry.executeFromJson(
-            "browser_navigate",
-            """{"url": "file:///android_asset/test_browser_page.html"}""",
-        )
-        assertTrue("browser_navigate 结果异常: $nav", nav.contains("\"success\":true"))
-
-        var htmlResult = ""
-        repeat(25) {
-            htmlResult = registry.executeFromJson("browser_get_html", "{}")
-            if (htmlResult.contains("Muse Local Test")) return@repeat
-            delay(200)
+        try {
+            val nav = registry.executeFromJson(
+                "browser_navigate",
+                """{"url": "file:///android_asset/test_browser_page.html"}""",
+                execution,
+            )
+            assertTrue("browser_navigate 结果异常: $nav", nav.contains("\"success\":true"))
+            val htmlResult = withTimeout(10_000) {
+                var html = registry.executeFromJson("browser_get_html", "{}", execution)
+                while (!html.contains("Mulin Local Test")) {
+                    delay(200)
+                    html = registry.executeFromJson("browser_get_html", "{}", execution)
+                }
+                html
+            }
+            assertTrue("browser_get_html 结果异常: $htmlResult", htmlResult.contains("Mulin Local Test"))
+            val another = execution.copy(sessionId = "browser-two")
+            assertTrue(!registry.executeFromJson("browser_get_html", "{}", another).contains("Mulin Local Test"))
+            assertTrue(!registry.executeFromJson("browser_get_html", "{}").contains("Mulin Local Test"))
+        } finally {
+            browsers.closeAll()
         }
-        assertTrue("browser_get_html 结果异常: $htmlResult", htmlResult.contains("Muse Local Test"))
     }
 }

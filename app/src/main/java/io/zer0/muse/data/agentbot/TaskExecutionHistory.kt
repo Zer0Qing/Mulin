@@ -7,9 +7,15 @@ data class TaskHistoryEntry(val at: Long, val event: TaskHistoryEvent)
 sealed interface TaskHistoryEvent {
     data object Planned : TaskHistoryEvent
     data object InstructionsUpdated : TaskHistoryEvent
+    data object InstructionSubmissionRecorded : TaskHistoryEvent
+    data object InstructionsReceived : TaskHistoryEvent
     data class RunStarted(val attempt: Int, val usage: TaskRunModelUsage?) : TaskHistoryEvent
     data class RunFinished(val attempt: Int, val status: String, val durationMs: Long?, val usage: TaskRunModelUsage) : TaskHistoryEvent
-    data class Approval(val source: TaskHistorySource, val status: String) : TaskHistoryEvent
+    data class Approval(
+        val source: TaskHistorySource,
+        val status: String,
+        val selectedDevice: TaskDeviceChoice? = null,
+    ) : TaskHistoryEvent
     data class Step(
         val attempt: Int,
         val stepNumber: Int,
@@ -18,17 +24,19 @@ sealed interface TaskHistoryEvent {
         val durationMs: Long?,
     ) : TaskHistoryEvent
     data class Review(val status: String) : TaskHistoryEvent
+    data class Device(val attempt: Int, val receipt: TaskDeviceReceipt) : TaskHistoryEvent
 }
 
 enum class TaskHistorySource { WORKSPACE, KNOWLEDGE, MEMORY, NETWORK, PHONE, MCP, OTHER }
 
-enum class TaskHistoryStepStatus { RUNNING, WAITING_APPROVAL, SUCCEEDED, FAILED, UNCONFIRMED }
+enum class TaskHistoryStepStatus { RUNNING, WAITING_APPROVAL, SUCCEEDED, FAILED, CANCELLED, SKIPPED, UNCONFIRMED }
 
 internal data class TaskHistorySnapshot(
     val task: BotTaskEntity,
     val latestRun: TaskRunEntity?,
     val latestReview: ReviewDecision?,
     val entries: List<TaskHistoryEntry>,
+    val verifiedChecks: List<String> = emptyList(),
 )
 
 internal fun buildTaskHistory(
@@ -62,11 +70,23 @@ internal fun buildTaskHistory(
         for (run in runIndex.values.sortedBy { it.attempt }) {
             append(run.startedAt, TaskHistoryEvent.RunStarted(run.attempt, run.modelUsage.takeIf { run.finishedAt == 0L }))
         }
+        val selection = orderedEvents.singleOrNull { it.kind == BotEventKind.TASK_DEVICE_SELECTION && it.runId.isBlank() }
+            ?.let { event ->
+                runCatching {
+                    io.zer0.common.AppJson.decodeFromString(TaskDeviceChoice.serializer(), event.payloadRef)
+                }.getOrNull()
+            }
         for (approval in ownedApprovals) {
             val source = historySource(approval.toolName)
-            append(approval.readyAt.takeIf { it > 0L } ?: approval.createdAt, TaskHistoryEvent.Approval(source, ApprovalStatus.PENDING))
+            val selected = selection?.takeIf {
+                DeviceOperation.tool(approval.toolName) != null && runIndex[approval.runId]?.taskRevision == approval.taskRevision
+            }
+            append(
+                approval.readyAt.takeIf { it > 0L } ?: approval.createdAt,
+                TaskHistoryEvent.Approval(source, ApprovalStatus.PENDING, selected),
+            )
             if (ApprovalStatus.isSettled(approval.status)) {
-                append(approval.resolvedAt, TaskHistoryEvent.Approval(source, approval.status))
+                append(approval.resolvedAt, TaskHistoryEvent.Approval(source, approval.status, selected))
             }
         }
         for (step in steps.sortedBy { it.stepIndex }) {
@@ -74,6 +94,8 @@ internal fun buildTaskHistory(
             val status = when (step.status) {
                 StepExecutionStatus.SUCCEEDED -> TaskHistoryStepStatus.SUCCEEDED
                 StepExecutionStatus.FAILED -> TaskHistoryStepStatus.FAILED
+                StepExecutionStatus.CANCELLED -> TaskHistoryStepStatus.CANCELLED
+                StepExecutionStatus.SKIPPED -> TaskHistoryStepStatus.SKIPPED
                 StepExecutionStatus.RUNNING -> when {
                     step.stepId in waitingSteps -> TaskHistoryStepStatus.WAITING_APPROVAL
                     run.finishedAt > 0L -> TaskHistoryStepStatus.UNCONFIRMED
@@ -81,18 +103,51 @@ internal fun buildTaskHistory(
                 }
                 else -> TaskHistoryStepStatus.UNCONFIRMED
             }
-            append(step.startedAt, TaskHistoryEvent.Step(
-                run.attempt, step.stepIndex + 1, historySource(step.toolName), status, elapsed(step.startedAt, step.finishedAt),
-            ))
+            val recordedAt = step.startedAt.takeIf { it > 0L } ?: step.finishedAt
+            append(
+                recordedAt,
+                TaskHistoryEvent.Step(
+                    run.attempt,
+                    step.stepIndex + 1,
+                    historySource(step.toolName),
+                    status,
+                    elapsed(step.startedAt, step.finishedAt),
+                ),
+            )
         }
         for (run in runIndex.values) {
-            append(run.finishedAt, TaskHistoryEvent.RunFinished(
-                run.attempt, run.status, elapsed(run.startedAt, run.finishedAt), run.modelUsage,
-            ))
+            append(
+                run.finishedAt,
+                TaskHistoryEvent.RunFinished(
+                    run.attempt,
+                    run.status,
+                    elapsed(run.startedAt, run.finishedAt),
+                    run.modelUsage,
+                ),
+            )
         }
+        val deviceRows = linkedMapOf<Pair<String, String>, TaskHistoryEntry>()
         for (event in orderedEvents) {
-            if (event.kind == BotEventKind.TASK_STEERED || event.kind == BotEventKind.TASK_USER_DECISION) {
-                append(event.createdAt, TaskHistoryEvent.InstructionsUpdated)
+            if (event.kind != BotEventKind.TASK_DEVICE_RECEIPT) continue
+            val run = runIndex[event.runId] ?: continue
+            val receipt = TaskDeviceReceipt.read(event.payloadRef) ?: continue
+            if (receipt.revision != run.taskRevision || run.taskId != task.taskId) continue
+            val key = run.runId to receipt.operationId
+            val previous = (deviceRows[key]?.event as? TaskHistoryEvent.Device)?.receipt
+            if (previous != null && (previous.selected != receipt.selected || previous.kind != receipt.kind ||
+                    previous.phase == DeviceReceiptPhase.ENDED)
+            ) continue
+            deviceRows[key] = TaskHistoryEntry(
+                event.createdAt,
+                TaskHistoryEvent.Device(run.attempt, receipt.forHistory(run)),
+            )
+        }
+        addAll(deviceRows.values)
+        for (event in orderedEvents) {
+            when (event.kind) {
+                BotEventKind.TASK_STEERED -> append(event.createdAt, TaskHistoryEvent.InstructionSubmissionRecorded)
+                BotEventKind.TASK_STEERING_RECEIVED -> append(event.createdAt, TaskHistoryEvent.InstructionsReceived)
+                BotEventKind.TASK_USER_DECISION -> append(event.createdAt, TaskHistoryEvent.InstructionsUpdated)
             }
         }
         for ((event, decision) in reviews) append(event.createdAt, TaskHistoryEvent.Review(decision.finalState))
@@ -115,7 +170,8 @@ private fun historySource(tool: String): TaskHistorySource = when {
     else -> TaskHistorySource.OTHER
 }
 
-private val workspaceTools = setOf(WorkspaceTool.NAME_READ, WorkspaceTool.NAME_WRITE, WorkspaceTool.NAME_EDIT, WorkspaceTool.NAME_LIST, WorkspaceTool.NAME_GREP, WorkspaceTool.NAME_DELETE, WorkspaceTool.NAME_MKDIR, WorkspaceTool.NAME_MOVE, WorkspaceTool.NAME_COPY, WorkspaceTool.NAME_MOUNTS)
+private val workspaceTools =
+    setOf(WorkspaceTool.NAME_READ, WorkspaceTool.NAME_WRITE, WorkspaceTool.NAME_EDIT, WorkspaceTool.NAME_LIST, WorkspaceTool.NAME_GREP, WorkspaceTool.NAME_DELETE, WorkspaceTool.NAME_MKDIR, WorkspaceTool.NAME_MOVE, WorkspaceTool.NAME_COPY, WorkspaceTool.NAME_MOUNTS)
 private val knowledgeTools = setOf("knowledge_search", "knowledge_list", "knowledge_read", "knowledge_read_chunk")
 private val networkTools = setOf("web_search", "web_fetch", "fetch_url", "web_read")
 private val phoneTools = setOf("app_launch", "ui_agent", "automation_workflow")

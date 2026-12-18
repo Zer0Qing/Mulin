@@ -24,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,8 +50,14 @@ import io.zer0.muse.R
 import io.zer0.muse.automation.AutomationRuntime
 import io.zer0.muse.automation.appcontrol.AndroidAppController
 import io.zer0.muse.automation.appcontrol.InstalledAppInfo
+import io.zer0.muse.automation.capability.AutomationReadiness
+import io.zer0.muse.automation.capability.accessibilityReadiness
+import io.zer0.muse.automation.capability.readiness
+import io.zer0.muse.automation.capability.shellReadiness
+import io.zer0.muse.automation.capability.virtualDisplayReadiness
 import io.zer0.muse.automation.core.AutomationManager
 import io.zer0.muse.automation.core.AutonomousAccessibilityGrant
+import io.zer0.muse.automation.vdisplay.VirtualDisplayBinderRegistry
 import io.zer0.muse.automation.vdisplay.VirtualDisplayHandoffRegistry
 import io.zer0.muse.data.AutomationSettingsStore
 import io.zer0.muse.data.SettingsRepository
@@ -71,6 +78,7 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.largeCard
 import io.zer0.muse.ui.theme.titleMediumStrong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.java.KoinJavaComponent
@@ -119,7 +127,7 @@ fun AutomationSettingsPage(
     val visionRoute = AgentModelRouter.inspect(AgentModelRouter.Role.VISION, visionBinding, providers)
     val visionModelId = (visionRoute as? AgentModelRouter.Route.Selected)?.model?.name
 
-    var handoffExpanded by remember { mutableStateOf<Int?>(null) }
+    var handoffExpanded by remember { mutableStateOf<VirtualDisplayHandoffRegistry.Handoff?>(null) }
     val permissionState by manager.permissionState.collectAsStateWithLifecycle()
     val coordSnapshotState = resolvedCoordinator?.snapshot?.collectAsStateWithLifecycle()
     val a11yDead = coordSnapshotState?.value?.accessibilityServiceDead == true
@@ -132,7 +140,10 @@ fun AutomationSettingsPage(
     var packageEditor by remember { mutableStateOf(AutonomousAccessibilityDraftState().allowedPackages.joinToString("\n")) }
     var autonomousLoaded by remember { mutableStateOf(false) }
     var taskPreview by remember { mutableStateOf<ChatViewModel.AutonomousAccessibilityTaskPreview?>(null) }
-    var taskGrant by remember { mutableStateOf<AutonomousAccessibilityGrant?>(null) }
+    val taskGrant by automationSettingsStore.autonomousAccessibilityGrantFlow.collectAsStateWithLifecycle(initialValue = null)
+    val savedWindow by automationSettingsStore.autonomousAccessibilityWindowFlow.collectAsStateWithLifecycle(initialValue = null)
+    val ledger by automationSettingsStore.autonomousAccessibilityLedgerFlow.collectAsStateWithLifecycle(initialValue = null)
+    var refreshId by remember { mutableStateOf(0) }
     var installedApps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
 
     var subPage by remember { mutableStateOf(AutomationSubPage.LANDING) }
@@ -141,9 +152,16 @@ fun AutomationSettingsPage(
     DisposableEffect(lifecycleOwner, manager, resolvedCoordinator) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                refreshId++
                 scope.launch {
-                    runCatching { manager.refreshPermissions() }
-                    runCatching { resolvedCoordinator?.refresh() }
+                    try {
+                        manager.refreshPermissions()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Logger.w("AutomationSettings", "Unable to refresh permissions", error)
+                    }
+                    testResult = null
                 }
             }
         }
@@ -157,9 +175,21 @@ fun AutomationSettingsPage(
                 automationSettingsStore.autonomousAccessibilityWindowFlow.first(),
             )
         packageEditor = autonomousDraft.allowedPackages.joinToString("\n")
-        taskPreview = runCatching { chatViewModel?.autonomousAccessibilityTaskPreview() }.getOrNull()
-        taskGrant = automationSettingsStore.autonomousAccessibilityGrantFlow.first()
         autonomousLoaded = true
+    }
+
+    LaunchedEffect(refreshId, subPage, chatViewModel) {
+        if (subPage == AutomationSubPage.AUTONOMOUS) {
+            taskPreview = null
+            taskPreview = try {
+                chatViewModel?.autonomousAccessibilityTaskPreview()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w("AutomationSettings", "Cannot load task preview", error)
+                null
+            }
+        }
     }
 
     LaunchedEffect(subPage, manager) {
@@ -193,6 +223,11 @@ fun AutomationSettingsPage(
                         a11yDead = a11yDead,
                         visionModelId = visionModelId,
                         scope = scope,
+                        openAccessibility = {
+                            if (!manager.openSystemSettings(AutomationManager.SystemSettingsTarget.ACCESSIBILITY)) {
+                                MuseToast.show(context.getString(R.string.automation_guard_settings_failed))
+                            }
+                        },
                         onOpenPermissionWizard = onOpenPermissionWizard,
                         onNavigate = { subPage = it },
                     )
@@ -215,12 +250,14 @@ fun AutomationSettingsPage(
                         item(key = "vdisplay-handoff") {
                             VirtualDisplayHandoffSection(
                                 handoffs = liveHandoffs,
-                                expandedId = handoffExpanded,
-                                onExpand = { id -> handoffExpanded = id },
-                                onClose = { id ->
-                                    VirtualDisplayHandoffRegistry.release(id)
+                                selected = handoffExpanded,
+                                onExpand = { handoffExpanded = it },
+                                onClose = { display ->
                                     handoffExpanded = null
-                                    scope.launch { AutomationRuntime.destroy(id) }
+                                    scope.launch {
+                                        val removed = VirtualDisplayHandoffRegistry.takeMatching(display, System.currentTimeMillis())
+                                        if (removed != null) AutomationRuntime.destroy(removed.displayId)
+                                    }
                                 },
                             )
                         }
@@ -239,7 +276,10 @@ fun AutomationSettingsPage(
                             store = automationSettingsStore,
                             onDraftChange = { autonomousDraft = it },
                             onPackageEditorChange = { packageEditor = it },
-                            onGrantChange = { taskGrant = it },
+                            savedWindow = savedWindow,
+                            ledgerUnavailable = ledger?.unavailable != false,
+                            readPreview = { chatViewModel?.autonomousAccessibilityTaskPreview() },
+                            onRefresh = { refreshId++ },
                         )
                     }
                 }
@@ -250,6 +290,7 @@ fun AutomationSettingsPage(
 
                 AutomationSubPage.ORCHESTRATION -> {
                     item(key = "workflow-recovery") { DeviceWorkflowRecoverySection() }
+                    item(key = "home-assistant-scenes") { HomeAssistantScenesSection() }
                     orchestrationSubPage(
                         testing = testing,
                         testResult = testResult,
@@ -257,8 +298,11 @@ fun AutomationSettingsPage(
                             scope.launch {
                                 testing = true
                                 testResult = null
-                                testResult = runFourPointSelfTest(manager, context, a11yDead)
-                                testing = false
+                                try {
+                                    testResult = runFourPointSelfTest(manager, context, a11yDead)
+                                } finally {
+                                    testing = false
+                                }
                             }
                         },
                         onOpenScheduledTasks = onOpenScheduledTasks,
@@ -279,18 +323,9 @@ private fun LazyListScope.landingSubPage(
     visionModelId: String?,
     scope: kotlinx.coroutines.CoroutineScope,
     onOpenPermissionWizard: () -> Unit,
+    openAccessibility: () -> Unit,
     onNavigate: (AutomationSubPage) -> Unit,
 ) {
-    item(key = "intro") {
-        AutomationNoticeCard(
-            icon = MuseIcons.computer,
-            text = stringResource(R.string.automation_settings_intro),
-            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = MuseAlpha.mutedSurface),
-            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            iconTint = MaterialTheme.colorScheme.primary,
-        )
-    }
-
     val bannerKind = automationBannerKind(
         automationEnabled = automationEnabled,
         accessibilityEnabled = permissionState.accessibilityEnabled,
@@ -316,23 +351,28 @@ private fun LazyListScope.landingSubPage(
                 contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                 iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                 action = {
-                    Text(
-                        text = stringResource(R.string.automation_a11y_off_action),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .padding(top = MuseSpacing.smTight)
-                            .clip(MuseShapes.small)
-                            .clickable {
-                                manager.openSystemSettings(
-                                    AutomationManager.SystemSettingsTarget.ACCESSIBILITY,
-                                )
-                            }
-                            .padding(horizontal = MuseSpacing.xs, vertical = MuseSpacing.xs),
-                    )
+                    TextButton(onClick = {
+                        openAccessibility()
+                    }) { Text(stringResource(R.string.automation_a11y_off_action)) }
                 },
+            )
+        }
+    }
+
+    val switchEnabled = settings != null
+    item(key = "automation-master") {
+        CardGroup {
+            switchItem(
+                key = "automation_master",
+                title = stringResource(R.string.automation_master_title),
+                titleMaxLines = Int.MAX_VALUE,
+                subtitle = stringResource(R.string.automation_master_desc),
+                checked = automationEnabled,
+                onCheckedChange = { enabled ->
+                    settings?.let { repository -> scope.launch { repository.saveAutomationEnabled(enabled) } }
+                },
+                enabled = switchEnabled,
+                leadingContent = { SettingsRowIcon(MuseIcons.switch) },
             )
         }
     }
@@ -343,26 +383,14 @@ private fun LazyListScope.landingSubPage(
             a11yDead = a11yDead,
             visionModelId = visionModelId,
             onOpenAccessibility = {
-                manager.openSystemSettings(AutomationManager.SystemSettingsTarget.ACCESSIBILITY)
+                openAccessibility()
             },
             onOpenPermissionWizard = onOpenPermissionWizard,
         )
     }
 
-    val switchEnabled = settings != null
-    item(key = "automation-master") {
+    item(key = "automation-tasker") {
         CardGroup {
-            switchItem(
-                key = "automation_master",
-                title = stringResource(R.string.automation_master_title),
-                subtitle = stringResource(R.string.automation_master_desc),
-                checked = automationEnabled,
-                onCheckedChange = { enabled ->
-                    settings?.let { repository -> scope.launch { repository.saveAutomationEnabled(enabled) } }
-                },
-                enabled = switchEnabled,
-                leadingContent = { SettingsRowIcon(MuseIcons.switch) },
-            )
             switchItem(
                 key = "automation_tasker",
                 title = stringResource(R.string.automation_tasker_title),
@@ -376,6 +404,7 @@ private fun LazyListScope.landingSubPage(
                 enabled = switchEnabled,
                 leadingContent = { SettingsRowIcon(MuseIcons.link) },
             )
+            if (settings != null && taskerEnabled) TaskerTestItem(settings)
         }
     }
 
@@ -422,21 +451,9 @@ private fun CapabilityReadinessDashboard(
     onOpenAccessibility: () -> Unit,
     onOpenPermissionWizard: () -> Unit,
 ) {
-    val a11yStatus = when {
-        permissionState.accessibilityEnabled && !a11yDead -> CheckState.PASS
-        a11yDead -> CheckState.WARN
-        else -> CheckState.FAIL
-    }
-    val shellStatus = if (permissionState.shellEnabled || permissionState.rootEnabled) {
-        CheckState.PASS
-    } else {
-        CheckState.FAIL
-    }
-    val vdStatus = if (AutomationRuntime.isReady && (permissionState.shellEnabled || permissionState.rootEnabled)) {
-        CheckState.PASS
-    } else {
-        CheckState.FAIL
-    }
+    val a11yStatus = accessibilityReadiness(permissionState, a11yDead)
+    val shellStatus = shellReadiness(permissionState)
+    val vdStatus = virtualDisplayReadiness(permissionState, AutomationRuntime.isReady, VirtualDisplayBinderRegistry.current() != null)
     val visionStatus = if (!visionModelId.isNullOrBlank()) CheckState.PASS else CheckState.WARN
 
     CardGroup(title = { Text(stringResource(R.string.automation_readiness_title)) }) {
@@ -495,7 +512,7 @@ private fun CapabilityReadinessDashboard(
             },
             trailingContent = {
                 if (visionStatus == CheckState.PASS) {
-                    ReadinessPill(visionStatus)
+                    StatusPill(stringResource(R.string.automation_readiness_ready), visionStatus)
                 } else {
                     StatusPill(stringResource(R.string.automation_vision_needs_setup), visionStatus)
                 }
@@ -505,13 +522,28 @@ private fun CapabilityReadinessDashboard(
 }
 
 @Composable
-private fun ReadinessPill(state: CheckState) {
-    val labelRes = when (state) {
-        CheckState.PASS -> R.string.automation_readiness_ready
-        CheckState.WARN -> R.string.automation_readiness_dead
-        CheckState.FAIL -> R.string.automation_readiness_off
-    }
-    StatusPill(label = stringResource(labelRes), state = state)
+private fun ReadinessPill(state: AutomationReadiness) {
+    StatusPill(label = stringResource(state.labelRes()), state = state.checkState())
+}
+
+private fun AutomationReadiness.labelRes(): Int = when (this) {
+    AutomationReadiness.INACTIVE -> R.string.automation_readiness_off
+    AutomationReadiness.DISCONNECTED -> R.string.automation_readiness_dead
+    AutomationReadiness.STARTS_ON_DEMAND -> R.string.automation_readiness_can_start
+    AutomationReadiness.CONNECTED -> R.string.automation_vdisplay_online
+    AutomationReadiness.ACTION_READY -> R.string.automation_readiness_can_operate
+    AutomationReadiness.READABLE -> R.string.automation_screen_readable
+    AutomationReadiness.PARTIAL -> R.string.automation_screen_incomplete
+    AutomationReadiness.PROTECTED -> R.string.automation_screen_protected
+    AutomationReadiness.FAILED -> R.string.automation_selftest_fail
+}
+
+private fun AutomationReadiness.checkState(): CheckState = when (this) {
+    AutomationReadiness.ACTION_READY, AutomationReadiness.CONNECTED, AutomationReadiness.READABLE -> CheckState.PASS
+    AutomationReadiness.DISCONNECTED, AutomationReadiness.STARTS_ON_DEMAND, AutomationReadiness.PARTIAL,
+    AutomationReadiness.PROTECTED,
+    -> CheckState.WARN
+    AutomationReadiness.INACTIVE, AutomationReadiness.FAILED -> CheckState.FAIL
 }
 
 @Composable
@@ -657,7 +689,7 @@ private fun FourPointSelfTestCard(result: FourPointSelfTestResult) {
                 headlineContent = { Text(entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 supportingContent = { Text(entry.detail) },
                 trailingContent = {
-                    val labelRes = when (entry.state) {
+                    val labelRes = entry.readiness?.labelRes() ?: when (entry.state) {
                         CheckState.PASS -> R.string.automation_selftest_pass
                         CheckState.WARN -> R.string.automation_selftest_warn
                         CheckState.FAIL -> R.string.automation_selftest_fail
@@ -715,6 +747,7 @@ private data class SelfTestItem(
     val title: String,
     val detail: String,
     val state: CheckState,
+    val readiness: AutomationReadiness? = null,
 )
 
 private data class FourPointSelfTestResult(
@@ -732,7 +765,14 @@ private fun automationSubPageTitleRes(subPage: AutomationSubPage): Int = when (s
 }
 
 private suspend fun runFourPointSelfTest(manager: AutomationManager, context: Context, a11yDead: Boolean): FourPointSelfTestResult {
-    val perms = runCatching { manager.refreshPermissions() }.getOrElse { manager.permissionState.value }
+    val perms = try {
+        manager.refreshPermissions()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Logger.w("AutomationSettings", "Unable to refresh permissions for self-test", error)
+        manager.liveSnapshot()
+    }
     val a11yItem = when {
         perms.accessibilityEnabled && !a11yDead -> SelfTestItem(
             title = context.getString(R.string.automation_selftest_check_a11y),
@@ -769,33 +809,32 @@ private suspend fun runFourPointSelfTest(manager: AutomationManager, context: Co
         )
     }
 
-    val vdItem = if (AutomationRuntime.isReady && shellChannels.isNotEmpty()) {
-        SelfTestItem(
-            title = context.getString(R.string.automation_selftest_check_vdisplay),
-            detail = context.getString(R.string.automation_selftest_vd_ok, shellChannels.first()),
-            state = CheckState.PASS,
-        )
-    } else {
-        val reason = if (shellChannels.isEmpty()) {
-            context.getString(R.string.automation_selftest_shell_off)
-        } else {
-            context.getString(R.string.automation_readiness_off)
-        }
-        SelfTestItem(
-            title = context.getString(R.string.automation_selftest_check_vdisplay),
-            detail = context.getString(R.string.automation_selftest_vd_off, reason),
-            state = CheckState.FAIL,
-        )
-    }
+    val vdReadiness = virtualDisplayReadiness(perms, AutomationRuntime.isReady, VirtualDisplayBinderRegistry.current() != null)
+    val vdItem = SelfTestItem(
+        title = context.getString(R.string.automation_selftest_check_vdisplay),
+        detail = context.getString(
+            when (vdReadiness) {
+                AutomationReadiness.FAILED -> R.string.automation_vdisplay_requires_setup
+                AutomationReadiness.INACTIVE, AutomationReadiness.DISCONNECTED -> R.string.automation_selftest_shell_off
+                else -> vdReadiness.labelRes()
+            },
+        ),
+        state = vdReadiness.checkState(),
+        readiness = vdReadiness,
+    )
 
     var devInfo: String? = null
     val screenItem = runCatching {
         val screen = manager.readScreen()
-        if (screen.source == "unavailable") {
+        val readiness = screen.readiness()
+        if (readiness != AutomationReadiness.READABLE) {
             SelfTestItem(
                 title = context.getString(R.string.automation_selftest_check_screen),
-                detail = context.getString(R.string.automation_test_no_channel),
-                state = CheckState.FAIL,
+                detail = context.getString(
+                    if (readiness == AutomationReadiness.FAILED) R.string.automation_screen_unreadable else readiness.labelRes(),
+                ),
+                state = readiness.checkState(),
+                readiness = readiness,
             )
         } else {
             val unknown = context.getString(R.string.automation_test_unknown)
@@ -812,14 +851,17 @@ private suspend fun runFourPointSelfTest(manager: AutomationManager, context: Co
                     screen.screenHeight,
                 ),
                 state = CheckState.PASS,
+                readiness = readiness,
             )
         }
     }.getOrElse {
+        if (it is CancellationException) throw it
+        Logger.w("AutomationSettings", "Unable to read screen for self-test", it)
         SelfTestItem(
             title = context.getString(R.string.automation_selftest_check_screen),
             detail = context.getString(
                 R.string.automation_test_failed,
-                it.message ?: context.getString(R.string.automation_test_unknown),
+                context.getString(R.string.automation_screen_unreadable),
             ),
             state = CheckState.FAIL,
         )
@@ -832,32 +874,38 @@ private suspend fun runFourPointSelfTest(manager: AutomationManager, context: Co
 }
 
 @Composable
-private fun VirtualDisplayHandoffSection(
+internal fun VirtualDisplayHandoffSection(
     handoffs: List<VirtualDisplayHandoffRegistry.Handoff>,
-    expandedId: Int?,
-    onExpand: (Int?) -> Unit,
-    onClose: (Int) -> Unit,
+    selected: VirtualDisplayHandoffRegistry.Handoff?,
+    onExpand: (VirtualDisplayHandoffRegistry.Handoff?) -> Unit,
+    onClose: (VirtualDisplayHandoffRegistry.Handoff) -> Unit,
 ) {
     if (!AutomationRuntime.isReady) return
-    val first = handoffs.firstOrNull() ?: return
-    val expanded = expandedId == first.displayId
     CardGroup {
-        navigationItem(
-            key = "handoff_entry",
-            title = stringResource(R.string.automation_handoff_title),
-            subtitle = stringResource(R.string.automation_handoff_desc, handoffs.size),
-            onClick = { onExpand(if (expanded) null else first.displayId) },
-            leadingContent = { SettingsRowIcon(MuseIcons.bolt) },
-        )
+        handoffs.forEach { display ->
+            navigationItem(
+                key = display.displayId,
+                title = stringResource(R.string.automation_vdisplay_title_with_pkg, display.displayId, display.packageName),
+                subtitle = stringResource(R.string.automation_handoff_title),
+                onClick = { onExpand(display.takeUnless { it == selected }) },
+                leadingContent = { SettingsRowIcon(MuseIcons.bolt) },
+            )
+        }
     }
-    if (expanded) {
+    val display = selected?.takeIf { it in handoffs } ?: return
+    val id = display.displayId
+    fun current() = !display.isExpired(System.currentTimeMillis()) && display in VirtualDisplayHandoffRegistry.handoffsFlow.value
+    androidx.compose.runtime.key(display) {
         VirtualDisplayHandoffPanel(
-            displayId = first.displayId,
-            packageName = first.packageName,
-            screenshot = { AutomationRuntime.screenshot(first.displayId) },
-            tap = { x, y -> AutomationRuntime.tap(first.displayId, x, y) },
-            bringToMain = { AutomationRuntime.launchOnMain(first.packageName) },
-            onClose = { onClose(first.displayId) },
+            displayId = id,
+            packageName = display.packageName,
+            screenshot = { if (current()) AutomationRuntime.screenshot(id) else null },
+            tap = { x, y -> current() && AutomationRuntime.tap(id, x, y) },
+            swipe = { x1, y1, x2, y2 -> current() && AutomationRuntime.swipe(id, x1, y1, x2, y2) },
+            inputText = { current() && AutomationRuntime.inputText(id, it) },
+            keyEvent = { current() && AutomationRuntime.keyEvent(id, it) },
+            bringToMain = { current() && AutomationRuntime.launchOnMain(display.packageName) },
+            onClose = { onClose(display) },
         )
     }
 }
@@ -873,13 +921,38 @@ private fun AutonomousAccessibilityItem(
     store: AutomationSettingsStore,
     onDraftChange: (AutonomousAccessibilityDraftState) -> Unit,
     onPackageEditorChange: (String) -> Unit,
-    onGrantChange: (AutonomousAccessibilityGrant?) -> Unit,
+    savedWindow: io.zer0.muse.automation.core.AutonomousAccessibilityWindow?,
+    ledgerUnavailable: Boolean,
+    readPreview: suspend () -> ChatViewModel.AutonomousAccessibilityTaskPreview?,
+    onRefresh: () -> Unit,
 ) {
     if (!loaded) return
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
+    var busy by remember { mutableStateOf(false) }
+    val window = draft.copy(allowedPackages = parseAutonomousPackages(packageEditor)).toWindow()
+    fun update(block: suspend () -> Int) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                MuseToast.show(context.getString(block()))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w("AutomationSettings", "Cannot update autonomous settings", error)
+                MuseToast.show(context.getString(R.string.automation_guard_update_failed))
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     AutonomousAccessibilitySettingsCard(
+        busy = busy,
+        unsaved = window != savedWindow,
+        ledgerUnavailable = ledgerUnavailable,
         draft = draft,
         packageEditor = packageEditor,
         taskPreview = taskPreview,
@@ -888,51 +961,37 @@ private fun AutonomousAccessibilityItem(
         onDraftChange = onDraftChange,
         onPackageEditorChange = onPackageEditorChange,
         onSave = {
-            val next = draft.copy(allowedPackages = parseAutonomousPackages(packageEditor))
-            onDraftChange(next)
-            scope.launch {
-                runCatching { store.saveAutonomousAccessibilityWindow(next.toWindow()) }
-                    .onSuccess { MuseToast.show(context.getString(R.string.automation_autonomous_saved)) }
-                    .onFailure { Logger.w("AutomationSettings", "save autonomous plan failed: ${it.message}") }
+            update {
+                store.saveAutonomousAccessibilityWindow(window)
+                R.string.automation_autonomous_saved
             }
         },
-        onConfirmTask = {
-            val preview = taskPreview
-            val editedPackages = parseAutonomousPackages(packageEditor)
-            val resolvedPackages = editedPackages.ifEmpty { draft.allowedPackages }
-            val targetPackage = resolvedPackages.firstOrNull()
-            if (preview == null || targetPackage == null) {
-                MuseToast.show(context.getString(R.string.automation_autonomous_confirm_required))
-            } else {
-                scope.launch {
-                    if (editedPackages.isNotEmpty() && editedPackages != draft.allowedPackages) {
-                        val updatedDraft = draft.copy(allowedPackages = editedPackages)
-                        onDraftChange(updatedDraft)
-                        runCatching { store.saveAutonomousAccessibilityWindow(updatedDraft.toWindow()) }
-                    }
-                    val newGrant = buildAutonomousGrant(
-                        sessionId = preview.sessionId,
-                        latestUserMessage = preview.message,
-                        packageName = targetPackage,
-                        nowMillis = System.currentTimeMillis(),
-                    )
-                    if (newGrant == null) {
-                        MuseToast.show(context.getString(R.string.automation_autonomous_confirm_required))
-                    } else {
-                        store.saveAutonomousAccessibilityGrant(newGrant)
-                        onGrantChange(newGrant)
-                        MuseToast.show(context.getString(R.string.automation_autonomous_task_confirmed))
-                    }
+        onConfirmTask = { target ->
+            update {
+                val preview = readPreview()
+                if (preview == null || preview != taskPreview || target !in window.allowedPackages) {
+                    onRefresh()
+                    return@update R.string.automation_autonomous_confirm_required
+                }
+                val newGrant = buildAutonomousGrant(
+                    sessionId = preview.sessionId,
+                    latestUserMessage = preview.message,
+                    packageName = target,
+                    nowMillis = System.currentTimeMillis(),
+                ) ?: return@update R.string.automation_autonomous_confirm_required
+                if (store.confirmTask(newGrant, window, grant)) {
+                    R.string.automation_autonomous_task_confirmed
+                } else {
+                    R.string.automation_guard_changed
                 }
             }
         },
         onClearTask = {
-            val current = grant
-            if (current != null) {
-                scope.launch {
-                    store.clearAutonomousAccessibilityGrant(expected = current)
-                    onGrantChange(null)
-                    MuseToast.show(context.getString(R.string.automation_autonomous_task_cleared))
+            update {
+                if (grant != null && store.clearAutonomousAccessibilityGrant(expected = grant)) {
+                    R.string.automation_autonomous_task_cleared
+                } else {
+                    R.string.automation_guard_changed
                 }
             }
         },

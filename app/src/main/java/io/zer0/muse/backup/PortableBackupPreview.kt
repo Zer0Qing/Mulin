@@ -14,6 +14,9 @@ internal data class PortableBackupPreview(
     val counts: BackupImportSummary,
     val isLegacy: Boolean,
     val hasSettings: Boolean,
+    val settingsOnly: Boolean = false,
+    val selectiveOnly: Boolean = false,
+    val archiveBytes: Long? = null,
 )
 
 internal class BackupPasswordRequired(message: String) : IllegalArgumentException(message)
@@ -37,8 +40,11 @@ internal class PreparedBackupImport(
     file: File,
     val preview: PortableBackupPreview,
     internal val password: String?,
+    internal val validateAccess: suspend () -> Unit = {},
 ) : Closeable {
     private val pendingFile = AtomicReference<File?>(file)
+
+    fun previewFile(): File = checkNotNull(pendingFile.get())
 
     fun claimFile(): File = checkNotNull(pendingFile.getAndSet(null))
 
@@ -53,24 +59,25 @@ internal fun deletePreparedBackupFile(file: File) {
     }
 }
 
-internal fun backupDeclaredCounts(meta: JsonObject, countKeys: Collection<String>): Map<String, Int> =
-    buildMap {
-        countKeys.forEach { key ->
-            val value = meta[key] ?: return@forEach
-            val count = (value as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
-                ?: error("备份 meta 计数非法: $key")
-            require(count >= 0) { "备份 meta 计数不能为负数: $key" }
-            put(key, count)
-        }
+internal fun backupDeclaredCounts(meta: JsonObject, countKeys: Collection<String>): Map<String, Int> = buildMap {
+    countKeys.forEach { key ->
+        val value = meta[key] ?: return@forEach
+        val count = (value as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+            ?: error("备份 meta 计数非法: $key")
+        require(count >= 0) { "备份 meta 计数不能为负数: $key" }
+        put(key, count)
     }
+}
 
-internal fun Map<String, Int>.toBackupImportSummary(): BackupImportSummary =
-    BackupImportSummary(
-        sessions = get("sessions") ?: 0,
-        messages = get("messages") ?: 0,
-        assistants = get("assistants") ?: 0,
-        knowledgeDocs = get("knowledgeDocs") ?: 0,
-        scheduledTasks = get("scheduledTasks") ?: 0,
-        quickNotes = get("quickNotes") ?: 0,
-        groupChats = get("groupChats") ?: 0,
-    )
+internal fun Map<String, Int>.toBackupImportSummary(): BackupImportSummary = BackupImportSummary(
+    sessions = get("sessions") ?: 0,
+    messages = get("messages") ?: 0,
+    assistants = get("assistants") ?: 0,
+    knowledgeDocs = get("knowledgeDocs") ?: 0,
+    scheduledTasks = get("scheduledTasks") ?: 0,
+    quickNotes = get("quickNotes") ?: 0,
+    groupChats = get("groupChats") ?: 0,
+    quickTaskReceipts = get("quickTaskReceipts") ?: 0,
+    quickTaskTemplates = get("quickTaskTemplates") ?: 0,
+    quickTaskMaterials = get("quickTaskMaterials") ?: 0,
+)

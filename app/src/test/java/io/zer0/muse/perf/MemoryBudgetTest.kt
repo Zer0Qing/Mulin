@@ -45,12 +45,13 @@ class MemoryBudgetTest {
         )
     }
 
-    /** 总预算必须有上限，否则超大堆设备上会占用过多内存。 */
+    /** 总预算按堆空间的 35% 计算，不能超过安全比例。 */
     @Test
-    fun `image budget respects ceiling`() {
+    fun `image budget respects heap fraction`() {
+        val safeLimit = (Runtime.getRuntime().maxMemory() * 0.35).toLong()
         assertTrue(
-            "图片预算 ${MemoryBudget.imageCacheBytes} 不应超过 64MB 上限",
-            MemoryBudget.imageCacheBytes <= 64L * 1024 * 1024,
+            "图片预算 ${MemoryBudget.imageCacheBytes} 不应超过堆空间的 35%",
+            MemoryBudget.imageCacheBytes <= safeLimit || safeLimit < 8L * 1024 * 1024,
         )
     }
 
@@ -73,13 +74,9 @@ class MemoryBudgetTest {
         assertTrue("堆上限应为正数，实际 ${MemoryBudget.heapMaxMb}MB", MemoryBudget.heapMaxMb > 0)
     }
 
-    /** 低堆判定与阈值一致：< 384MB 为低内存设备。 */
+    /** 产品规则关闭低内存降级模式。 */
     @Test
-    fun `low heap flag matches threshold`() {
-        assertEquals(
-            "isLowHeap 应与 heapMaxMb < 384 一致",
-            MemoryBudget.heapMaxMb < 384,
-            MemoryBudget.isLowHeap,
-        )
+    fun `low heap downgrade is disabled`() {
+        assertEquals(false, MemoryBudget.isLowHeap)
     }
 }

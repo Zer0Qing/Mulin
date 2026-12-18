@@ -36,6 +36,23 @@ class ProviderPluginRegistryTest {
     )
 
     @Test
+    fun failedDeleteRetainsImportedPluginUntilRetry() {
+        val dir = java.nio.file.Files.createTempDirectory("provider-delete").toFile()
+        val registry = ProviderPluginRegistry(dir)
+        registry.register(samplePlugin)
+        val file = java.io.File(dir, "relay.json")
+        val original = file.readBytes()
+        assertTrue(file.delete() && file.mkdir())
+        assertTrue(runCatching { registry.unregister("relay") }.isFailure)
+        assertTrue(registry.isImported("relay"))
+        assertTrue(file.delete())
+        file.writeBytes(original)
+        registry.unregister("relay")
+        assertTrue(ProviderPluginRegistry(dir).listImported().isEmpty())
+        assertTrue(dir.delete())
+    }
+
+    @Test
     fun `toProviderConfig maps plugin fields`() {
         val config = ProviderPluginRegistry().toProviderConfig(samplePlugin)
 

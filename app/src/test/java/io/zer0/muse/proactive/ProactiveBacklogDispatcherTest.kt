@@ -21,6 +21,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProactiveBacklogDispatcherTest {
@@ -61,6 +64,42 @@ class ProactiveBacklogDispatcherTest {
     }
 
     @Test
+    fun staleImmediateThoughtIsNoLongerReplayedAfterGrace() {
+        val due = 1_000_000L
+        val fresh = io.zer0.muse.data.proactive.PendingThoughtEntity(
+            id = "t1",
+            triggerAt = due,
+            urgency = io.zer0.muse.data.proactive.ThoughtUrgency.IMMEDIATE.name,
+        )
+        assertFalse(isStaleImmediateThought(fresh, due + STALE_IMMEDIATE_GRACE_MS))
+        assertTrue(isStaleImmediateThought(fresh, due + STALE_IMMEDIATE_GRACE_MS + 1))
+        val window = fresh.copy(urgency = io.zer0.muse.data.proactive.ThoughtUrgency.WINDOW.name)
+        assertFalse(isStaleImmediateThought(window, due + STALE_IMMEDIATE_GRACE_MS + 1))
+        assertFalse(isStaleImmediateThought(fresh.copy(triggerAt = null), due + STALE_IMMEDIATE_GRACE_MS + 1))
+    }
+
+    @Test
+    fun sameTopicOlderThoughtMergesIntoNewerOne() {
+        val older = io.zer0.muse.data.proactive.PendingThoughtEntity(
+            id = "old",
+            seed = "火车 15:20 班次",
+            createdAt = 100L,
+        )
+        val newer = older.copy(id = "new", createdAt = 200L)
+        val otherTopic = io.zer0.muse.data.proactive.PendingThoughtEntity(
+            id = "other",
+            seed = "晚饭吃什么",
+            createdAt = 300L,
+        )
+        val closed = newer.copy(id = "done", status = io.zer0.muse.data.proactive.ThoughtStatus.DONE.name)
+        assertEquals(newer, backlogTopicMergedInto(older, listOf(older, newer, otherTopic)))
+        assertNull(backlogTopicMergedInto(older, listOf(older, otherTopic)))
+        assertNull(backlogTopicMergedInto(older, listOf(older, closed)))
+        val blankSeed = io.zer0.muse.data.proactive.PendingThoughtEntity(id = "blank", seed = " ")
+        assertNull(backlogTopicMergedInto(blankSeed, listOf(blankSeed, newer)))
+    }
+
+    @Test
     fun workDelayUsesThePersistedAllowedTime() {
         assertEquals(330_000L, ProactiveBacklogWorkScheduler.initialDelayMs(10L, 330_010L))
         assertEquals(0L, ProactiveBacklogWorkScheduler.initialDelayMs(20L, 10L))
@@ -84,7 +123,7 @@ class ProactiveBacklogDispatcherTest {
         )
 
         scheduler.onSessionOpened("session-1")
-        scheduler.onProactiveOpened("outcome-1")
+        scheduler.onProactiveDismissed("outcome-1")
         scheduler.onUserSpoke("session-1")
 
         coVerify(exactly = 0) { cycle.execute(any(), any()) }

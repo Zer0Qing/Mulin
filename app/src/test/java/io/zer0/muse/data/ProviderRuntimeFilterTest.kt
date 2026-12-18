@@ -23,8 +23,7 @@ import org.robolectric.annotation.Config
  *
  * 覆盖:
  *  - 停用供应商不参与 `get()` 的选择;全部停用时返回 null(不硬取第一个)
- *  - 删供应商后 RAG 的云端 embedding 引用被清(不再永久悬空)
- *  - 删单个模型后,指向它的 imageGenConfig / ragConfig / 辅助模型绑定被清
+ *  - 删除供应商或模型后保存绑定身份，方便在原位置替换
  *
  * 注:同一测试类的多个用例共享 DataStore 文件,每个用例使用各自的 provider id 前缀,
  * 并把被断言的全局配置写成该用例自己的基线,避免互相污染。
@@ -81,7 +80,7 @@ class ProviderRuntimeFilterTest {
     // ── 删供应商后 RAG 引用清理 ────────────────────────────
 
     @Test
-    fun deleteProvider_clearsRagEmbeddingReference() = runBlocking {
+    fun deleteProvider_preservesRagBindingForReplacement() = runBlocking {
         val repo = newRepository()
         repo.addProvider(provider(id = "del-emb", enabled = true, modelIds = listOf("del-emb-model")))
         repo.addProvider(provider(id = "del-chat", enabled = true, modelIds = listOf("del-chat-model")))
@@ -96,14 +95,15 @@ class ProviderRuntimeFilterTest {
         repo.deleteProvider("del-emb")
 
         val rag = repo.getRagConfig()
-        assertEquals("删供应商后 cloudProviderId 必须清空", "", rag.cloudProviderId)
-        assertEquals("随供应商生效的模型名也要一并清空", "", rag.cloudModel)
+        assertEquals("del-emb", rag.cloudProviderId)
+        assertEquals("del-emb-model", rag.cloudModel)
+        assertNull(repo.getProviderById("del-emb"))
     }
 
     // ── 删单个模型 ─────────────────────────────────────────
 
     @Test
-    fun updateProvider_clearsReferencesToRemovedModel() = runBlocking {
+    fun updateProvider_preservesReferencesToRemovedModel() = runBlocking {
         val repo = newRepository()
         repo.addProvider(
             provider(
@@ -126,10 +126,10 @@ class ProviderRuntimeFilterTest {
 
         repo.updateProvider(provider(id = "upd-model", enabled = true, modelIds = listOf("upd-text")))
 
-        assertEquals("图片模型被删后 modelId 必须清空", "", repo.imageGenConfigFlow.first().modelId)
+        assertEquals("upd-image", repo.imageGenConfigFlow.first().modelId)
         assertEquals("upd-model", repo.imageGenConfigFlow.first().providerId)
-        assertNull("辅助模型绑定指向被删模型时必须置空", repo.utilityModelBindingFlow.first())
-        assertEquals("RAG 的云端 embedding 模型被删后必须清空", "", repo.getRagConfig().cloudModel)
+        assertEquals(UtilityModelBinding("upd-model", "upd-image"), repo.utilityModelBindingFlow.first())
+        assertEquals("upd-image", repo.getRagConfig().cloudModel)
     }
 
     @Test

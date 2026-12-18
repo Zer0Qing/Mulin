@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_memo_personal">Personal memos</string>
+    <string name="mp_memo_missing_character">Removed character</string>
+    <string name="mp_memo_share">Share these memos</string>
+    <string name="mp_memo_save_failed">Couldn’t save. Your memo is still here.</string>
+    <string name="mp_memo_share_failed">No app can receive the memos.</string>
+    <string name="mp_memo_edit">Edit</string>
+    <string name="mp_memo_delete_failed">Couldn’t delete. Try again.</string>
+    <string name="mp_inner_voice_open_chat">Open original chat</string>
+    <string name="mp_inner_voice_chat_unavailable">Original chat unavailable</string>
+    <string name="mp_holiday_local_dates">Dates use this device’s time zone.</string>
+    <string name="mp_holiday_invalid_date">Enter a valid date.</string>
+    <string name="mp_roam_generating">Generating a character…</string>
+    <string name="mp_roam_encounter_failed">Couldn’t generate a character. Check the model or connection and try again.</string>
+    <string name="mp_roam_model_required">Meeting a character requires a working model connection.</string>
+    <string name="mp_redpacket_send_failed">Couldn’t send the red packet. Try again.</string>
+    <string name="mp_redpacket_already_claimed">Claimed</string>
+    <string name="mp_redpacket_withdraw">Withdraw</string>
+    <string name="mp_redpacket_state_withdrawn">Withdrawn</string>
+    <string name="mp_ringtone_choose_file">Choose audio</string>
+    <string name="mp_ringtone_preview">Preview</string>
+</resources>

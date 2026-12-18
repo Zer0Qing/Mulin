@@ -26,10 +26,11 @@ class BackupImportReconcileTest {
     @Test
     fun `import reconciles inserted row counts after flush`() {
         val src = source()
-        assertTrue(
-            "flush 之后必须调用入库对账",
-            src.contains("verifyInsertedCounts(expectedCounts, skippedSessionCount = importer.skippedMiniPhoneSessions)"),
-        )
+        val flush = src.indexOf("importer.flushAllRemaining()")
+        val retained = src.indexOf("val retainedCounts = expectedCounts.mapValues", flush)
+        val reconcile = src.indexOf("verifyInsertedCounts(retainedCounts, skippedSessionCount = importer.skippedMiniPhoneSessions)", retained)
+        assertTrue("flush 之后必须按实际应写入的记录数对账", flush >= 0 && retained > flush && reconcile > retained)
+        assertTrue("仅扣除明确跳过的上下文记录", src.substring(retained, reconcile).contains("count - skippedContextCounts.getOrDefault(key, 0)"))
     }
 
     @Test

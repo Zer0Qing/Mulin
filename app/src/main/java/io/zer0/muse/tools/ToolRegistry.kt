@@ -6,7 +6,14 @@ import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
-import io.zer0.muse.ui.theme.MuseDateFormats
+import io.zer0.muse.automation.core.AutomationAction
+import io.zer0.muse.automation.core.AutonomousAccessibilityApproval
+import io.zer0.muse.automation.core.DeviceAutomationDispatch
+import io.zer0.muse.automation.core.DeviceDispatchBlock
+import io.zer0.muse.automation.core.DeviceDispatchDenied
+import io.zer0.muse.automation.core.ScreenAutomationAuthorization
+import io.zer0.muse.automation.core.checkDeviceAutomationDispatch
+import io.zer0.muse.automation.core.isScreenAutomationTool
 import io.zer0.muse.workspace.WorkspaceSessionBindingStore
 import io.zer0.muse.workspace.WorkspaceToolScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,9 +75,18 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class ToolRegistry(
     private val context: Context,
-    private val browserManager: BrowserManager = BrowserManager(context),
+    private val browserManager: BrowserManager? = null,
+    private val screenAutomationEnabled: suspend () -> Boolean = { true },
+    private val screenAutomationAuthorization: (suspend () -> ScreenAutomationAuthorization)? = null,
+    private val browserRegistry: BrowserManagerRegistry = BrowserManagerRegistry(context),
 ) {
     private val workspaceBindings by lazy { WorkspaceSessionBindingStore(context.applicationContext) }
+
+    internal suspend fun hasDirectoryBinding(sessionId: String?): Boolean =
+        !sessionId.isNullOrBlank() && workspaceBindings.allowedMountIds(sessionId) != null
+
+    data class McpToolOrigin(val serverId: String, val toolName: String, val description: String)
+
     /** 工具定义(UI 展示用,parameters 是参数名 → 描述)。
      *
      * v1.???: 新增 [parameterTypes] 支持为每个参数指定 JSON Schema type,解决
@@ -97,6 +113,7 @@ class ToolRegistry(
         val parameterSchemas: Map<String, JsonObject> = emptyMap(),
         /** 为 true 时仅保留执行兼容，不暴露给模型 tools schema 或设置清单。 */
         val hiddenFromSchema: Boolean = false,
+        val mcpOrigin: McpToolOrigin? = null,
     )
 
     /**
@@ -123,6 +140,7 @@ class ToolRegistry(
 
     /** MCP/JSON 工具执行函数,保留数字、布尔、数组和对象参数的原始类型。 */
     internal typealias JsonToolFn = suspend (JsonObject) -> String
+    private typealias ScopedJsonToolFn = suspend (JsonObject, ToolExecutionContext?) -> String
 
     // M-TR2: 改用 ConcurrentHashMap,保证 register/unregister/execute 并发安全
     private val tools = ConcurrentHashMap<String, ToolFn>()
@@ -131,8 +149,15 @@ class ToolRegistry(
 
     // v1.0.53: 结构化结果工具通道(优先于 [tools] 查找)
     private val outcomeTools = ConcurrentHashMap<String, ToolOutcomeFn>()
-    private val jsonTools = ConcurrentHashMap<String, JsonToolFn>()
+    private val jsonTools = ConcurrentHashMap<String, ScopedJsonToolFn>()
     private val toolDefs = ConcurrentHashMap<String, ToolDef>()
+
+    private class Handlers(
+        val context: ContextToolFn?,
+        val outcomeContext: OutcomeContextFn?,
+        val outcome: ToolOutcomeFn?,
+        val plain: ToolFn?,
+    )
 
     /** A full device task must not interleave with another screen/device action from another session. */
     private val deviceInteractionMutex = Mutex()
@@ -151,11 +176,42 @@ class ToolRegistry(
         _revision.value = _revision.value + 1
     }
 
-    // 见 [listToolsAsToolDefinitions]：定义列表按注册表版本缓存。
-    private val definitionsLock = Any()
+    class Registration internal constructor(internal val definition: ToolDef)
+
+    private val registrations = ConcurrentHashMap<String, Registration>()
+
+    private fun installDefinition(def: ToolDef) {
+        toolDefs[def.name] = def
+        synchronized(visibilityLock) {
+            if (registrations.put(def.name, Registration(def)) != null) {
+                SessionToolLoadRegistry.unregisterTool(def.name)
+            }
+        }
+        bumpRevision()
+    }
+
+    internal data class RegisteredDefinitions(
+        val definitions: List<ToolDefinition>,
+        val registrations: Map<String, Registration>,
+    )
+
+    internal fun captureDefinitions(includeAppUiVisibility: Boolean = false): RegisteredDefinitions = synchronized(registerLock) {
+        val definitions = listToolsAsToolDefinitions(includeAppUiVisibility = includeAppUiVisibility)
+        RegisteredDefinitions(definitions, registrations.toMap())
+    }
+
+    internal fun registrationIsCurrent(name: String, expected: Registration): Boolean = registrations[name] === expected
+
+    @Volatile
+    internal var catalogPolicy: (suspend (String?) -> ToolSchemaRules.Criteria)? = null
+    // 定义缓存与注册表共用锁，避免在换路由时捕获混合快照。
     private var definitionsRevision = Long.MIN_VALUE
     private var definitionsAll: List<ToolDefinition> = emptyList()
-    private val definitionsByFilter = LinkedHashMap<List<String>, List<ToolDefinition>>()
+    private var definitionsPublic: List<ToolDefinition> = emptyList()
+    private val definitionsByFilter = LinkedHashMap<DefinitionFilter, List<ToolDefinition>>()
+
+    /** 过滤缓存键：名称列表相同但界面工具可见性不同时必须分开缓存。 */
+    private data class DefinitionFilter(val enabledToolIds: List<String>, val includeAppUiVisibility: Boolean)
 
     /** 动态工具注册/注销版本，供工具页和请求组装器订阅刷新。 */
     val revision: StateFlow<Long> = _revision.asStateFlow()
@@ -190,7 +246,10 @@ class ToolRegistry(
 
     /** 清除某会话的技能目录（会话结束时调用，防残留）。 */
     fun clearSearchableSkills(sessionId: String?) {
-        sessionId?.let { searchableSkillsBySession.remove(it) }
+        val key = sessionId?.takeIf { it.isNotBlank() } ?: return
+        searchableSkillsBySession.keys
+            .filter { it == key || it.startsWith("$key${TOOL_SCOPE_SEPARATOR}") }
+            .forEach { searchableSkillsBySession.remove(it) }
     }
 
     /**
@@ -207,21 +266,209 @@ class ToolRegistry(
      *
      * null（未登记，例如子代理等旧路径）= 不作限制，保持向后兼容。
      */
-    private val visibleToolNamesBySession =
-        java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
+    private data class Visibility(
+        val names: Set<String>,
+        val criteria: ToolSchemaRules.Criteria,
+        val registrations: Map<String, Registration>,
+        val skills: Map<String, io.zer0.muse.data.skill.SkillEntity>,
+        val searchableSkills: List<ToolDef>?,
+        val sessionSelections: Map<String, Long>,
+    )
+    private var selectionRevision = 0L
+    private val visibleToolsBySession = ConcurrentHashMap<String, Visibility>()
+    private val visibilityLock = Any()
 
-    /** 登记某会话助手工具配置内的本地工具名（组装层在每轮开始时调用）。 */
-    fun setVisibleTools(sessionId: String?, names: Set<String>) {
+    fun setVisibleTools(
+        sessionId: String?,
+        names: Set<String>,
+        criteria: ToolSchemaRules.Criteria = ToolSchemaRules.Criteria(),
+        snapshot: ToolRouteSnapshot? = null,
+    ) {
         val key = sessionId?.takeIf { it.isNotBlank() } ?: return
-        if (names.isEmpty()) visibleToolNamesBySession.remove(key) else visibleToolNamesBySession[key] = names
+        val bindings = snapshot?.registrations ?: registrations.filterKeys { it in names }
+        val skills = snapshot?.routes.orEmpty().mapNotNull { (name, route) ->
+            (route as? ToolRouteSnapshot.Route.Skill)?.let { name to it.skill }
+        }.toMap()
+        val searchable = snapshot?.let {
+            skills.values.map { skill ->
+                ToolDef(skill.id, skill.description, emptyMap(), category = "skill", riskLevel = ToolRiskLevel.NORMAL)
+            }
+        }
+        synchronized(visibilityLock) {
+            val previous = visibleToolsBySession[key]
+            val retained = when {
+                previous == null -> if (snapshot == null && criteria.assistantId == null) names else emptySet()
+                previous.criteria.assistantId != criteria.assistantId ||
+                    previous.criteria.assistantCreatedAt != criteria.assistantCreatedAt -> emptySet()
+                else -> names.filterTo(mutableSetOf()) { name ->
+                    name in previous.names && previous.registrations[name] === bindings[name] &&
+                        previous.skills[name] == skills[name]
+                }
+            }
+            val selections = names.filter { bindings[it]?.definition?.mcpOrigin != null }.associateWith { name ->
+                previous?.sessionSelections?.get(name)?.takeIf { name in retained } ?: ++selectionRevision
+            }
+            visibleToolsBySession[key] = Visibility(names.toSet(), criteria, bindings, skills, searchable, selections)
+            SessionToolLoadRegistry.retain(key, retained)
+        }
     }
 
-    /** 读取某会话助手工具配置内的工具名；null 表示未登记（不限制）。 */
-    fun visibleTools(sessionId: String?): Set<String>? = sessionId?.let { visibleToolNamesBySession[it] }
+    fun visibleTools(sessionId: String?): Set<String>? = sessionId?.let { visibleToolsBySession[it]?.names }
 
-    /** 清除某会话的工具可见集（会话结束时调用，防残留）。 */
+    internal fun visibilityCriteria(sessionId: String?): ToolSchemaRules.Criteria? = sessionId?.let { visibleToolsBySession[it]?.criteria }
+
+    internal data class ToolCatalog(
+        val definitions: List<ToolDef>,
+        val criteria: ToolSchemaRules.Criteria?,
+        val loaded: Set<String>,
+        private val load: (Collection<ToolDef>) -> Set<String>,
+    ) {
+        fun loadMatches(definitions: Collection<ToolDef>): Set<String> = load(definitions)
+    }
+
+    internal suspend fun toolCatalog(execution: ToolExecutionContext): ToolCatalog? {
+        val key = toolScopeKey(execution.sessionId, execution)
+        val visibility = key?.let { visibleToolsBySession[it] }
+        val task = !execution.taskId.isNullOrBlank()
+        if ((task && visibility == null) || (!task && execution.isSubagentContext)) return null
+        if (visibility?.criteria?.assistantId?.let { it != execution.assistantId } == true) return null
+        val current = catalogPolicy?.invoke(execution.assistantId)
+        if (visibility != null && !sameAssistant(visibility.criteria, current)) return null
+        val criteria = visibility?.criteria?.let { saved ->
+            saved.copy(deniedToolNames = saved.deniedToolNames + current?.deniedToolNames.orEmpty())
+        }
+        val names = visibility?.names
+        // 执行端以当前助手策略为准，同时保留登记时的会话技能收窄（只收窄，不扩大）。
+        val skillCriteria = ToolSchemaRules.applySavedSessionSkills(current ?: ToolSchemaRules.Criteria(), visibility?.criteria)
+        val skills = (visibility?.searchableSkills ?: searchableSkills(key)).filter { skill ->
+            (names == null || skill.name in names) &&
+                ToolSchemaRules.skillSelected(skill.name, registrations.keys, skillCriteria)
+        }
+        val sources = registrations.toMap()
+        val locals = listTools().filter { def ->
+            val name = def.name
+            !def.hiddenFromSchema && sources[name]?.definition === def && (visibility == null ||
+                (name in visibility.names && visibility.registrations[name] === sources[name])) &&
+                (current == null || ToolSchemaRules.localSelected(name, current.copy(allowsAppUiVisibility = true)))
+        }
+        val definitions = (locals + skills).distinctBy { it.name }
+        val liveNames = definitions.mapTo(mutableSetOf()) { it.name }
+        val loaded = synchronized(visibilityLock) {
+            if (key == null) return@synchronized emptySet()
+            if (visibleToolsBySession[key] !== visibility) return null
+            SessionToolLoadRegistry.retain(key, liveNames)
+            SessionToolLoadRegistry.loadedFor(key)
+        }
+        return ToolCatalog(definitions, criteria, loaded) { matches ->
+            synchronized(visibilityLock) {
+                if (key == null || visibleToolsBySession[key] !== visibility) return@synchronized emptySet()
+                val matchingNames = matches.filter { candidate ->
+                    candidate.name in liveNames &&
+                        if (candidate.category == "skill") (visibility?.searchableSkills ?: searchableSkills(key))
+                            .any { it === candidate }
+                        else findCatalogTool(candidate.name) === candidate &&
+                            registrations[candidate.name] === sources[candidate.name]
+                }.map { it.name }
+                SessionToolLoadRegistry.markLoaded(key, matchingNames)
+                SessionToolLoadRegistry.loadedFor(key).intersect(matchingNames.toSet())
+            }
+        }
+    }
+
+    private fun sameAssistant(previous: ToolSchemaRules.Criteria, current: ToolSchemaRules.Criteria?): Boolean =
+        previous.assistantCreatedAt == null || current == null || previous.assistantCreatedAt == current.assistantCreatedAt
+
+    internal suspend fun activeRequestTools(
+        snapshot: ToolRouteSnapshot,
+        definitions: List<ToolDefinition>,
+        execution: ToolExecutionContext?,
+    ): List<ToolDefinition> {
+        val access = execution?.let { catalogPolicy?.invoke(it.assistantId) }
+        val key = toolScopeKey(execution?.sessionId, execution)
+        val directoryRestricted = hasDirectoryBinding(execution?.sessionId)
+        return synchronized(visibilityLock) {
+            val active = definitions.filter {
+                currentSnapshotRoute(snapshot, it.name, execution, access) &&
+                    WorkspaceToolScope.refusalForBoundDirectory(it.name, directoryRestricted) == null
+            }
+            val selected = key?.let { visibleToolsBySession[it] }
+            if (key != null && selected != null && selected.criteria.assistantId == execution?.assistantId) {
+                SessionToolLoadRegistry.retain(key, active.mapTo(mutableSetOf()) { it.name })
+                if (access != null) {
+                    val stillSelected = selected.sessionSelections.filterKeys { ToolSchemaRules.localSelected(it, access) }
+                    if (stillSelected.size != selected.sessionSelections.size) {
+                        visibleToolsBySession[key] = selected.copy(sessionSelections = stillSelected)
+                    }
+                }
+            }
+            active
+        }
+    }
+
+    internal suspend fun currentSnapshotRoute(snapshot: ToolRouteSnapshot, name: String, execution: ToolExecutionContext?): Boolean =
+        currentSnapshotRoute(snapshot, name, execution, execution?.let { catalogPolicy?.invoke(it.assistantId) })
+
+    private fun currentSnapshotRoute(
+        snapshot: ToolRouteSnapshot,
+        name: String,
+        execution: ToolExecutionContext?,
+        access: ToolSchemaRules.Criteria?,
+    ): Boolean {
+        val route = snapshot.routeFor(name) ?: return false
+        val key = toolScopeKey(execution?.sessionId, execution)
+        val visible = key?.let { visibleToolsBySession[it] }
+        if (visible == null && !execution?.taskId.isNullOrBlank()) return false
+        if (visible != null && (name !in visible.names ||
+                visible.criteria.assistantId?.let { it != execution?.assistantId } == true ||
+                !sameAssistant(visible.criteria, access))) return false
+        return when (route) {
+            ToolRouteSnapshot.Route.Local -> {
+                val registration = snapshot.registrations[name]
+                (registration == null || registrationIsCurrent(name, registration)) &&
+                    (visible == null || registration == null || visible.registrations[name] === registration) &&
+                    (access == null || ToolSchemaRules.localSelected(name, access.copy(allowsAppUiVisibility = true)))
+            }
+            is ToolRouteSnapshot.Route.Skill -> (visible == null || visible.skills[name] == route.skill) &&
+                (access == null || ToolSchemaRules.skillSelected(
+                    name,
+                    registrations.keys,
+                    ToolSchemaRules.applySavedSessionSkills(access, visible?.criteria),
+                ))
+        }
+    }
+
     fun clearVisibleTools(sessionId: String?) {
-        sessionId?.let { visibleToolNamesBySession.remove(it) }
+        val key = sessionId?.takeIf { it.isNotBlank() } ?: return
+        synchronized(visibilityLock) {
+            visibleToolsBySession.keys
+                .filter { it == key || it.startsWith("$key${TOOL_SCOPE_SEPARATOR}") }
+                .forEach { visibleToolsBySession.remove(it) }
+            SessionToolLoadRegistry.clear(key)
+        }
+    }
+
+    internal data class SessionGrant(
+        val assistantId: String?,
+        val assistantCreatedAt: Long?,
+        val registration: Registration,
+        val selectionRevision: Long,
+    )
+
+    internal fun sessionGrant(sessionId: String, toolName: String): SessionGrant? {
+        val visibility = visibleToolsBySession[sessionId] ?: return null
+        val registration = visibility.registrations[toolName] ?: return null
+        if (toolName !in visibility.names || !registrationIsCurrent(toolName, registration)) return null
+        val selection = visibility.sessionSelections[toolName] ?: return null
+        return SessionGrant(visibility.criteria.assistantId, visibility.criteria.assistantCreatedAt, registration, selection)
+    }
+
+    internal fun requestLoadedTools(snapshot: ToolRouteSnapshot, execution: ToolExecutionContext?): Set<String> {
+        val key = toolScopeKey(execution?.sessionId, execution) ?: return emptySet()
+        return synchronized(visibilityLock) {
+            SessionToolLoadRegistry.loadedFor(key).filterTo(mutableSetOf()) {
+                currentSnapshotRoute(snapshot, it, execution, null)
+            }
+        }
     }
 
     /**
@@ -252,21 +499,35 @@ class ToolRegistry(
         // 注册内置 7 件套
         // JS 沙盒:让 AI 能执行 JavaScript 代码(数学计算/数据处理/简单算法)
         // 底层用 WebView 的 V8 引擎,不新增大型依赖
-        register(CodeExecutionTool.toolDef()) { args ->
-            CodeExecutionTool.executeFromArgs(args, context)
+        registerOutcome(CodeExecutionTool.toolDef()) { args ->
+            scriptToolOutcome(CodeExecutionTool.executeFromArgs(args, context))
         }
 
         // P1-C: Node 脚本执行(内置 Node 运行时,完整能力;高风险同 execute_javascript)
         registerOutcomeWithContext(NodeScriptTool.toolDef()) { args, executionContext ->
-            scriptToolOutcome(NodeScriptTool.execute(context, args, executionContext?.onRemoteExecStarted, executionContext?.sessionId))
+            scriptToolOutcome(
+                NodeScriptTool.execute(
+                    context,
+                    args,
+                    executionContext?.onRemoteExecStarted,
+                    executionContext?.sessionId,
+                    executionContext?.executionTarget,
+                    executionContext?.taskId,
+                    executionContext?.resourceScope,
+                ),
+            )
         }
 
-        // P2-6: 浏览器自动化工具集(navigate/click/type/extract/scroll_bottom/get_html)
-        // 与 Koin 注册的 BrowserManager 单例共享同一实例(由 AppToolModule 注入),
-        // 保证 AI 工具操作与 UI 状态胶囊实时同步。
         BrowserAutomationTool.toolDefs().forEach { def ->
-            register(def) { args ->
-                BrowserAutomationTool.executeFromArgs(def.name, args, browserManager)
+            registerOutcomeWithContext(def) { args, execution ->
+                val id = execution?.sessionId?.takeIf { it.isNotBlank() }
+                // 无宿主会话的单次任务不能继承其他任务的页面。
+                val manager = id?.let(browserRegistry::getForSession) ?: browserManager ?: BrowserManager(context)
+                try {
+                    ToolOutcome.ok(BrowserAutomationTool.executeFromArgs(def.name, args, manager))
+                } finally {
+                    if (id == null && browserManager == null) manager.close()
+                }
             }
         }
     }
@@ -283,8 +544,7 @@ class ToolRegistry(
             outcomeContextTools.remove(def.name)
             outcomeTools.remove(def.name)
             jsonTools.remove(def.name)
-            toolDefs[def.name] = def
-            bumpRevision()
+            installDefinition(def)
         }
     }
 
@@ -296,8 +556,7 @@ class ToolRegistry(
             contextTools.remove(def.name)
             outcomeTools.remove(def.name)
             jsonTools.remove(def.name)
-            toolDefs[def.name] = def
-            bumpRevision()
+            installDefinition(def)
         }
     }
 
@@ -309,8 +568,7 @@ class ToolRegistry(
             outcomeContextTools.remove(def.name)
             outcomeTools.remove(def.name)
             jsonTools.remove(def.name)
-            toolDefs[def.name] = def
-            bumpRevision()
+            installDefinition(def)
         }
     }
 
@@ -325,8 +583,7 @@ class ToolRegistry(
             contextTools.remove(def.name)
             outcomeContextTools.remove(def.name)
             jsonTools.remove(def.name)
-            toolDefs[def.name] = def
-            bumpRevision()
+            installDefinition(def)
         }
     }
 
@@ -336,16 +593,32 @@ class ToolRegistry(
      * MCP 的 inputSchema 允许 number / boolean / array / object 参数;
      * 普通 [ToolFn] 为兼容内置工具会把参数压成 String,因此 MCP 工具必须走此通道。
      */
-    internal fun registerJson(def: ToolDef, fn: JsonToolFn) {
+    internal fun registerJson(def: ToolDef, fn: JsonToolFn): Boolean = registerScopedJson(def) { args, _ -> fn(args) }
+
+    internal fun registerScopedJson(def: ToolDef, fn: suspend (JsonObject, ToolExecutionContext?) -> String): Boolean {
         synchronized(registerLock) {
+            val previous = toolDefs[def.name]
+            if (def.mcpOrigin != null && previous != null &&
+                (
+                    previous.mcpOrigin?.serverId != def.mcpOrigin.serverId ||
+                        previous.mcpOrigin?.toolName != def.mcpOrigin.toolName
+                    )
+            ) {
+                return false
+            }
             jsonTools[def.name] = fn
             tools.remove(def.name)
             contextTools.remove(def.name)
             outcomeContextTools.remove(def.name)
             outcomeTools.remove(def.name)
-            toolDefs[def.name] = def
-            bumpRevision()
+            installDefinition(def)
+            return true
         }
+    }
+
+    internal fun unregisterMcpTools(serverId: String) = synchronized(registerLock) {
+        toolDefs.values.filter { it.mcpOrigin?.serverId == serverId }
+            .forEach { unregister(it.name) }
     }
 
     /** 注销工具。 */
@@ -357,6 +630,10 @@ class ToolRegistry(
             outcomeTools.remove(name)
             jsonTools.remove(name)
             toolDefs.remove(name)
+            synchronized(visibilityLock) {
+                registrations.remove(name)
+                SessionToolLoadRegistry.unregisterTool(name)
+            }
             bumpRevision()
         }
     }
@@ -381,6 +658,16 @@ class ToolRegistry(
 
     /** 列出所有已注册工具(对标 MCP tools/list；包含仅兼容执行的隐藏别名)。 */
     fun listTools(): List<ToolDef> = toolDefs.values.toList()
+
+    internal fun defaultAssistantToolIds(): List<String> = listTools()
+        .filter { it.category == "built-in" && !it.hiddenFromSchema }
+        .map { it.name }
+        .sorted()
+
+    internal fun appUiApprovalText(change: AppUiVisibilityTool.Change): String? =
+        AppUiVisibilityTool.approvalText(context, change)
+
+    internal fun findCatalogTool(name: String): ToolDef? = toolDefs[name]?.takeUnless { it.hiddenFromSchema }
 
     /**
      * 获取指定工具的风险等级,未注册时返回 null。
@@ -413,26 +700,29 @@ class ToolRegistry(
      * 组装（两次）、定时任务、渠道自动回复、提示词里的工具计数都会调它 ——
      * 等于「每调一次工具就付一遍全量 100+ 工具的定义重建代价」。
      *
-     * 缓存键是注册表版本号（每次 register/unregister 都会 bump）+ 过滤用的名称列表。
+     * 缓存按注册表版本号失效；过滤结果按工具名称列表和界面工具可见性缓存。
      * 版本号变了才重建，过滤结果另存一份并按数量上限淘汰。
      *
      * @param enabledToolIds 启用的工具 id 列表;null 或空列表表示全部启用
      */
-    fun listToolsAsToolDefinitions(enabledToolIds: List<String>? = null): List<ToolDefinition> = synchronized(definitionsLock) {
+    fun listToolsAsToolDefinitions(
+        enabledToolIds: List<String>? = null,
+        includeAppUiVisibility: Boolean = false,
+    ): List<ToolDefinition> = synchronized(registerLock) {
         val revision = _revision.value
         if (definitionsRevision != revision) {
             definitionsAll = buildToolDefinitions()
+            definitionsPublic = definitionsAll.filterNot { it.name == AppUiVisibilityTool.NAME }
             definitionsRevision = revision
             definitionsByFilter.clear()
         }
-        val all = definitionsAll
-        if (enabledToolIds.isNullOrEmpty()) {
-            all
-        } else {
-            definitionsByFilter.getOrPut(enabledToolIds.toList()) {
-                if (definitionsByFilter.size >= MAX_FILTERED_DEFINITIONS) definitionsByFilter.clear()
-                all.filter { it.name in enabledToolIds }
-            }
+        val available = if (includeAppUiVisibility) definitionsAll else definitionsPublic
+        if (enabledToolIds.isNullOrEmpty()) return@synchronized available
+
+        val filter = DefinitionFilter(enabledToolIds.toList(), includeAppUiVisibility)
+        definitionsByFilter.getOrPut(filter) {
+            if (definitionsByFilter.size >= MAX_FILTERED_DEFINITIONS) definitionsByFilter.clear()
+            available.filter { it.name in filter.enabledToolIds }
         }
     }
 
@@ -520,12 +810,55 @@ class ToolRegistry(
         block()
     }
 
+    internal suspend fun isScreenAutomationEnabled(): Boolean = screenAuthorization().enabled
+
+    private suspend fun screenAuthorization(): ScreenAutomationAuthorization =
+        screenAutomationAuthorization?.invoke() ?: ScreenAutomationAuthorization(screenAutomationEnabled(), 0L)
+
+    internal suspend fun screenAutomationBlock(name: String): DeviceDispatchBlock? =
+        DeviceDispatchBlock.SWITCH_OFF.takeIf { isScreenAutomationTool(name) && !isScreenAutomationEnabled() }
+
+    private suspend fun withDeviceDispatch(
+        name: String,
+        executionContext: ToolExecutionContext?,
+        block: suspend () -> ToolOutcome,
+    ): ToolOutcome {
+        if (!isScreenAutomationTool(name)) return withDeviceInteractionLock(name, block)
+        val admitted = screenAuthorization()
+        if (!admitted.enabled) return DeviceDispatchDenied(DeviceDispatchBlock.SWITCH_OFF, 0).outcome()
+        return withDeviceInteractionLock(name) {
+            val autonomous = executionContext?.autonomousAccessibility
+            val dispatch = DeviceAutomationDispatch(
+                authorization = ::screenAuthorization,
+                admittedRevocation = admitted.revocation,
+                authorized = { executionContext?.mayExecute?.invoke() != false && autonomous?.isCurrent?.invoke() != false },
+            )
+            try {
+                kotlinx.coroutines.withContext(dispatch) {
+                    dispatch.check()
+                    val result = block()
+                    val usedDevice = dispatch.actionsStarted > 0 || AutonomousAccessibilityApproval.actionFor(name) == AutomationAction.READ_SCREEN
+                    if (autonomous != null && usedDevice && !result.isError && ToolResultJudge.isSuccess(result.content)) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            resultOf { autonomous.recordSuccess() }.onError { _, error ->
+                                Logger.w("ToolRegistry", "Unable to record completed autonomous accessibility action", error)
+                            }
+                        }
+                    }
+                    result
+                }
+            } catch (denied: DeviceDispatchDenied) {
+                denied.outcome()
+            }
+        }
+    }
+
     private suspend fun executeInternal(
         name: String,
         args: Map<String, String>,
         executionContext: ToolExecutionContext?,
         cancellationToken: () -> Boolean,
-    ): ToolOutcome = withDeviceInteractionLock(name) {
+    ): ToolOutcome = withDeviceDispatch(name, executionContext) {
         executeInternalUnlocked(name, args, executionContext, cancellationToken)
     }
 
@@ -538,8 +871,13 @@ class ToolRegistry(
         WorkspaceToolScope.refusal(name, executionContext?.sessionId, workspaceBindings)?.let {
             return ToolOutcome.error(it, mapOf("errorType" to "workspace_directory_scope"))
         }
-        jsonTools[name]?.let { fn ->
-            return executeJson(name, stringArgsToJson(args), fn, cancellationToken)
+        synchronized(registerLock) {
+            if (registrationMismatch(name, executionContext)) {
+                return ToolOutcome.error(context.getString(R.string.tools_retry_context_changed))
+            }
+            jsonTools[name]
+        }?.let { fn ->
+            return executeJson(name, stringArgsToJson(args), executionContext, fn, cancellationToken)
         }
         // v1.0.53: 内容级安全规则(执行前硬边界,不受审批模式影响)
         // 传参数表而不是拼好的串：路径类规则只该看 path，不能把正文一起拿去过匹配。
@@ -567,7 +905,7 @@ class ToolRegistry(
         // v2.x: 运行环境权限预检 — 所需通道未就绪时快速失败并给结构化错误,
         // 而不是让工具内部返回"语义上成功、内容是不可用说明"的误导结果。
         val permissionRequirements = ToolCategories.permissionOf(name)
-        if (permissionRequirements.isNotEmpty()) {
+        if (permissionRequirements.isNotEmpty() && !isCompatibilityAccessibilityTool(name)) {
             val status = permissionStatusProvider?.invoke()
             if (status != null && !status.satisfiedAny(permissionRequirements)) {
                 return ToolOutcome.error(
@@ -581,13 +919,26 @@ class ToolRegistry(
                 )
             }
         }
-        contextTools[name]?.let { fn ->
+        checkDeviceAutomationDispatch()
+        // 在同一把注册锁下比对定义并捕获处理器，不能在等待权限后再按名字取另一份实现。
+        if ((executionContext?.expectedRegistration != null || executionContext?.expectedRouteRegistration != null) &&
+            executionContext.mayExecute?.invoke() == false) {
+            return ToolOutcome.error(context.getString(R.string.tools_retry_context_changed))
+        }
+        val handlers = synchronized(registerLock) {
+            if (registrationMismatch(name, executionContext)) {
+                return ToolOutcome.error(context.getString(R.string.tools_retry_context_changed))
+            }
+            Handlers(contextTools[name], outcomeContextTools[name], outcomeTools[name], tools[name])
+        }
+        handlers.context?.let { fn ->
             val executionContext =
                 executionContext
                     ?: return ToolOutcome.error("工具 $name 需要会话执行上下文")
             var sanitizedErr: String? = null
             val okText = resultOf { fn(validArgs, executionContext) }
                 .onError { msg, t ->
+                    if (t is DeviceDispatchDenied) throw t
                     Logger.w("ToolRegistry", "工具 $name 执行异常: $msg")
                     sanitizedErr = sanitizeToolException(t, msg)
                 }
@@ -595,10 +946,11 @@ class ToolRegistry(
             return okText?.let { ToolOutcome.ok(it) } ?: sanitizedOutcome(sanitizedErr)
         }
         // Outcome + 上下文通道（ui_agent 这类需要进度的长任务）
-        outcomeContextTools[name]?.let { fn ->
+        handlers.outcomeContext?.let { fn ->
             var sanitizedErr: String? = null
             val out = resultOf { fn(validArgs, executionContext) }
                 .onError { msg, t ->
+                    if (t is DeviceDispatchDenied) throw t
                     Logger.w("ToolRegistry", "工具 $name 执行异常: $msg")
                     sanitizedErr = sanitizeToolException(t, msg)
                 }
@@ -606,10 +958,11 @@ class ToolRegistry(
             return out ?: sanitizedOutcome(sanitizedErr)
         }
         // v1.0.53: 优先结构化通道
-        outcomeTools[name]?.let { fn ->
+        handlers.outcome?.let { fn ->
             var sanitizedErr: String? = null
             val out = resultOf { fn(validArgs) }
                 .onError { msg, t ->
+                    if (t is DeviceDispatchDenied) throw t
                     Logger.w("ToolRegistry", "工具 $name 执行异常: $msg")
                     sanitizedErr = sanitizeToolException(t, msg)
                 }
@@ -617,12 +970,13 @@ class ToolRegistry(
             return out ?: sanitizedOutcome(sanitizedErr)
         }
         val fn =
-            tools[name]
+            handlers.plain
                 ?: return ToolOutcome.error(context.getString(R.string.tool_not_found, name, tools.keys.joinToString(", ")))
         // M-TR1: 改用 resultOf{}(正确重抛 CancellationException)
         var sanitizedErr: String? = null
         val okText = resultOf { fn(validArgs) }
             .onError { msg, t ->
+                if (t is DeviceDispatchDenied) throw t
                 Logger.w("ToolRegistry", "工具 $name 执行异常: $msg")
                 sanitizedErr = sanitizeToolException(t, msg)
             }
@@ -660,6 +1014,9 @@ class ToolRegistry(
         // v1.0.53: execute 返回 ToolOutcome,取 content 保持 String 语义。
         // 空字符串不能继续向上游传播,否则工具卡片只能显示“执行中”而没有终态。
         val outcome = executeObject(name, obj, executionContext)
+        kotlinx.coroutines.currentCoroutineContext()[ToolProgressCapture]?.takeIf { it.toolName == name }?.let {
+            it.summary = outcome.progressSummary
+        }
         val content =
             outcome.content.ifBlank {
                 context.getString(R.string.tool_exec_empty_result, name)
@@ -672,19 +1029,31 @@ class ToolRegistry(
     }
 
     internal suspend fun executeObject(name: String, arguments: JsonObject, executionContext: ToolExecutionContext?): ToolOutcome {
-        jsonTools[name]?.let { fn ->
+        synchronized(registerLock) {
+            if (registrationMismatch(name, executionContext)) {
+                return ToolOutcome.error(context.getString(R.string.tools_retry_context_changed))
+            }
+            jsonTools[name]
+        }?.let { fn ->
             WorkspaceToolScope.refusal(name, executionContext?.sessionId, workspaceBindings)?.let {
                 return ToolOutcome.error(it, mapOf("errorType" to "workspace_directory_scope"))
             }
-            return withDeviceInteractionLock(name) { executeJson(name, arguments, fn) }
+            return withDeviceDispatch(name, executionContext) {
+                executeJson(name, arguments, executionContext, fn)
+            }
         }
         return executeInternal(name, arguments.mapValues { (_, value) -> jsonArgValue(value) }, executionContext) { false }
     }
 
+    private fun registrationMismatch(name: String, execution: ToolExecutionContext?): Boolean =
+        execution?.expectedRegistration?.let { it !== toolDefs[name] } == true ||
+            execution?.expectedRouteRegistration?.let { it !== registrations[name] } == true
+
     private suspend fun executeJson(
         name: String,
         rawArgs: JsonObject,
-        fn: JsonToolFn,
+        executionContext: ToolExecutionContext?,
+        fn: ScopedJsonToolFn,
         cancellationToken: () -> Boolean = { false },
     ): ToolOutcome {
         val stringArgs = rawArgs.entries.associate { (k, v) -> k to jsonArgValue(v) }
@@ -697,7 +1066,7 @@ class ToolRegistry(
         // 同一工具走 execute(Map) 与 executeFromJson() 会得到不同权限结果，
         // JSON 注册工具可绕过通道就绪检查。
         val permissionRequirements = ToolCategories.permissionOf(name)
-        if (permissionRequirements.isNotEmpty()) {
+        if (permissionRequirements.isNotEmpty() && !isCompatibilityAccessibilityTool(name)) {
             val status = permissionStatusProvider?.invoke()
             if (status != null && !status.satisfiedAny(permissionRequirements)) {
                 return ToolOutcome.error(
@@ -721,10 +1090,21 @@ class ToolRegistry(
                 mapOf("errorType" to ToolArgValidator.ERROR_TYPE, "tool" to name, "errors" to validation.errors),
             )
         }
+        checkDeviceAutomationDispatch()
+        if ((executionContext?.expectedRegistration != null || executionContext?.expectedRouteRegistration != null) &&
+            executionContext.mayExecute?.invoke() == false
+        ) {
+            return ToolOutcome.error(context.getString(R.string.tools_retry_context_changed))
+        }
+        if (synchronized(registerLock) { registrationMismatch(name, executionContext) }) {
+            return ToolOutcome.error(context.getString(R.string.tools_retry_context_changed))
+        }
         return try {
-            ToolOutcome.ok(fn(rawArgs))
+            ToolOutcome.ok(fn(rawArgs, executionContext))
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
+        } catch (denied: DeviceDispatchDenied) {
+            throw denied
         } catch (e: Exception) {
             Logger.w("ToolRegistry", "JSON 工具 $name 执行异常: ${e.message}")
             sanitizedOutcome(sanitizeToolException(e, e.message))
@@ -734,17 +1114,17 @@ class ToolRegistry(
     private fun sanitizedOutcome(detail: String?): ToolOutcome {
         val prefix = context.getString(R.string.tool_exec_exception)
         val message = if (detail.isNullOrBlank()) prefix else "$prefix ($detail)"
-        return ToolOutcome.error(message)
+        return ToolOutcome.error(message).copy(resultUnconfirmed = true)
     }
 
-    private val PRIVATE_PATH = Regex("""/(?:data/user/\d+|storage/emulated/\d+)/[^\s,;)]+""")
-    private val WHITESPACE = Regex("""\s+""")
+    private val privatePath = Regex("""/(?:data/user/\d+|storage/emulated/\d+)/[^\s,;)]+""")
+    private val whitespace = Regex("""\s+""")
 
     private fun sanitizeToolException(throwable: Throwable?, rawMessage: String?): String {
         val type = throwable?.javaClass?.simpleName?.takeIf { it.isNotBlank() } ?: "Error"
         val cleaned = (throwable?.message ?: rawMessage).orEmpty()
-            .replace(PRIVATE_PATH, "<path>")
-            .replace(WHITESPACE, " ")
+            .replace(privatePath, "<path>")
+            .replace(whitespace, " ")
             .trim()
         val redacted = ToolDataPrivacy.redactText(cleaned)
         return if (redacted.isBlank()) {
@@ -768,7 +1148,7 @@ class ToolRegistry(
      * 旧实现用 `toString().trim('"')`：对字符串只剥最外层引号，内层 `\"` 转义无法还原，
      * 导致嵌套对象参数解析失败（如 render_data 报「data 必须是 JSON 对象」）。
      */
-    private fun jsonArgValue(element: JsonElement): String = (element as? JsonPrimitive)?.content ?: element.toString()
+    internal fun jsonArgValue(element: JsonElement): String = (element as? JsonPrimitive)?.content ?: element.toString()
 
     /**
      * v1.x: 容错解析工具参数 JSON。
@@ -780,46 +1160,7 @@ class ToolRegistry(
      * 策略:先标准解析;失败后按最外层花括号配对拆分所有片段,逐个解析并合并
      * (后者覆盖同名键),任一片段解析成功即返回。
      */
-    internal fun parseArgumentsLenient(json: String): JsonObject {
-        // 1. 标准解析
-        runCatching { AppJson.decodeFromString(JsonObject.serializer(), json) }
-            .getOrNull()?.let { return it }
-        // 2. 容错:按最外层 {} 配对拆分
-        val fragments = mutableListOf<String>()
-        var depth = 0
-        var start = -1
-        for (i in json.indices) {
-            when (json[i]) {
-                '{' -> {
-                    if (depth == 0) start = i
-                    depth++
-                }
-                '}' -> {
-                    if (depth > 0) {
-                        depth--
-                        if (depth == 0 && start >= 0) {
-                            fragments += json.substring(start, i + 1)
-                            start = -1
-                        }
-                    }
-                }
-            }
-        }
-        if (fragments.size > 1) {
-            val merged =
-                buildJsonObject {
-                    fragments.forEach { frag ->
-                        runCatching { AppJson.decodeFromString(JsonObject.serializer(), frag) }
-                            .getOrNull()?.forEach { (k, v) -> put(k, v) }
-                    }
-                }
-            if (merged.isNotEmpty()) return merged
-        }
-        // 3. 兜底:把原始内容当作字符串参数(key = 首个声明参数或 "value")
-        return buildJsonObject {
-            put("value", JsonPrimitive(json.trim()))
-        }
-    }
+    internal fun parseArgumentsLenient(json: String): JsonObject = parseToolArguments(json)
 
     // ── 内置工具实现 ──────────────────────────────────────────────────────────
 
@@ -834,6 +1175,8 @@ class ToolRegistry(
     /** TTS 朗读实现(挂起直到初始化完成并加入队列)。 */
 
     companion object {
+        private fun isCompatibilityAccessibilityTool(name: String): Boolean = name.startsWith("ui_") && name != "ui_agent"
+
         /** 见 [listToolsAsToolDefinitions]：过滤结果缓存上限。 */
         private const val MAX_FILTERED_DEFINITIONS = 8
 
@@ -842,7 +1185,7 @@ class ToolRegistry(
          * sessions so screenshot -> decision -> action loops and durable workflows cannot interleave.
          */
         internal fun requiresDeviceInteractionLock(name: String): Boolean =
-            name in DEVICE_INTERACTION_TOOL_NAMES || name.startsWith("screen_") || name.startsWith("ui_")
+            name in DEVICE_INTERACTION_TOOL_NAMES || isScreenAutomationTool(name)
 
         internal val DEVICE_INTERACTION_TOOL_NAMES = setOf(
             "ui_agent", "automation_workflow", "device_shell",
@@ -963,21 +1306,13 @@ class ToolRegistry(
                 // v2.0: Root-level system tools
                 "settings_get", "settings_put", "am_start", "list_packages", "logcat_tail", "input_inject",
                 // v2.x 扩展运行时(P0):内置 Node 沙盒自检(只读,验证入口)
-                "runtime_selfcheck",
+                "runtime_selfcheck", "platform_selfcheck",
                 // v2.7 扩展运行时(Python):Python 脚本执行。
                 // 此前漏登记，默认助手的 toolIdsJson 白名单里没有它，
                 // 在 resolveToolsAndModel 阶段就被过滤掉，模型完全看不到这个工具,
                 // 只能去 shell/Node 里找解释器（用户实测反复空转）。
                 "execute_python_script",
             )
-
-        /**
-         * v1.131: Tool 内常用日期格式器 — ThreadLocal 缓存,避免每次 LLM 工具调用都新建 SimpleDateFormat。
-         * LLM 高频调用工具(getCalendarEvents / parseDateTime / getNotifications 等),
-         * 旧实现每次都 `SimpleDateFormat(pattern, Locale).format(...)` 造成 GC 压力。
-         * SimpleDateFormat 非线程安全,用 ThreadLocal 保证每线程独立实例。
-         */
-        private val FMT_DATE = ThreadLocal.withInitial { SimpleDateFormat(MuseDateFormats.DATE_ONLY, Locale.getDefault()) }
 
         /** parseDateTime 尝试的所有格式(线程安全列表,内部 SimpleDateFormat 通过 ThreadLocal 隔离)。 */
         private val PARSE_FORMATS_PATTERNS =
@@ -991,5 +1326,46 @@ class ToolRegistry(
             ThreadLocal.withInitial {
                 PARSE_FORMATS_PATTERNS.map { SimpleDateFormat(it, Locale.getDefault()) }
             }
+    }
+}
+
+internal fun parseToolArguments(json: String): JsonObject {
+    // 1. 标准解析
+    runCatching { AppJson.decodeFromString(JsonObject.serializer(), json) }
+        .getOrNull()?.let { return it }
+    // 2. 容错:按最外层 {} 配对拆分
+    val fragments = mutableListOf<String>()
+    var depth = 0
+    var start = -1
+    for (i in json.indices) {
+        when (json[i]) {
+            '{' -> {
+                if (depth == 0) start = i
+                depth++
+            }
+            '}' -> {
+                if (depth > 0) {
+                    depth--
+                    if (depth == 0 && start >= 0) {
+                        fragments += json.substring(start, i + 1)
+                        start = -1
+                    }
+                }
+            }
+        }
+    }
+    if (fragments.size > 1) {
+        val merged =
+            buildJsonObject {
+                fragments.forEach { frag ->
+                    runCatching { AppJson.decodeFromString(JsonObject.serializer(), frag) }
+                        .getOrNull()?.forEach { (k, v) -> put(k, v) }
+                }
+            }
+        if (merged.isNotEmpty()) return merged
+    }
+    // 3. 兜底:把原始内容当作字符串参数(key = 首个声明参数或 "value")
+    return buildJsonObject {
+        put("value", JsonPrimitive(json.trim()))
     }
 }

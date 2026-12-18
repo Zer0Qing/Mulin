@@ -5,6 +5,8 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
+import io.mockk.verify
+import io.mockk.verifyOrder
 import io.zer0.muse.asr.ASRController
 import io.zer0.muse.asr.ASRState
 import io.zer0.muse.asr.ASRStatus
@@ -13,6 +15,7 @@ import io.zer0.muse.asr.AsrConfig
 import io.zer0.muse.asr.AsrProviderType
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.ui.speech.TtsManager
+import io.zer0.muse.ui.speech.VoicePlaybackController
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -72,6 +75,45 @@ class ChatAudioCoordinatorVoiceTest {
             controllerState.value = ASRState(status = ASRStatus.Error, errorMessage = "late event")
             assertEquals(ASRState(), accessor.snapshot.asrState)
         } finally {
+            unmockkObject(AsrClientFactory)
+        }
+    }
+
+    @Test
+    fun `chat recording stops speech and voice messages before opening the microphone`() {
+        val accessor = InMemoryChatStateAccessor(
+            ChatUiState(asrConfig = AsrConfig(provider = AsrProviderType.STEP, apiKey = "fixture")),
+        )
+        val tts = mockk<TtsManager>(relaxed = true)
+        val playback = mockk<VoicePlaybackController>(relaxed = true)
+        val controller = mockk<ASRController>(relaxed = true)
+        every { controller.state } returns MutableStateFlow(ASRState(status = ASRStatus.Listening))
+        mockkObject(AsrClientFactory)
+        every { AsrClientFactory.createController(any(), any()) } returns controller
+        val coordinator = ChatAudioCoordinator(
+            accessor = accessor,
+            ttsManager = tts,
+            settings = mockk(relaxed = true),
+            context = mockk(relaxed = true),
+            voicePlaybackController = playback,
+        )
+        try {
+            assertFalse(coordinator.startStreamingAsr { false })
+            verify(exactly = 0) { tts.stop() }
+            verify(exactly = 0) { playback.stop() }
+
+            assertTrue(coordinator.startStreamingAsr { true })
+            verifyOrder {
+                tts.stop()
+                playback.stop()
+                controller.start(null)
+            }
+
+            assertFalse(coordinator.startStreamingAsr { true })
+            verify(exactly = 1) { tts.stop() }
+            verify(exactly = 1) { playback.stop() }
+        } finally {
+            coordinator.disposeAsr()
             unmockkObject(AsrClientFactory)
         }
     }

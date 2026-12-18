@@ -13,7 +13,8 @@ class StreamFrameDiagnosticsTest {
 
         val event = malformedStreamFrameError("OpenAI", payload, cause)
 
-        assertEquals(cause, event.throwable)
+        assertEquals("Invalid stream frame (IllegalArgumentException)", event.throwable?.message)
+        assertEquals(null, event.throwable?.cause)
         assertTrue(event.message.contains("OpenAI"))
         assertTrue(event.message.contains("frameLength=${payload.length}"))
         assertTrue(event.message.contains("请重试"))

@@ -1,6 +1,7 @@
 package io.zer0.muse.miniphone.api
 
 import io.zer0.muse.miniphone.data.db.MpActorType
+import io.zer0.muse.miniphone.data.chat.MpChatModel
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -89,6 +90,20 @@ data class MpChatTurn(
  * 其余方法失败返回 `null`,调用方按「没有结果」处理即可。
  */
 interface MiniPhoneHost {
+    suspend fun selectedChatModel(): MpChatModel? = null
+
+    fun respondInSegment(
+        characterId: String,
+        history: List<MpChatTurn>,
+        model: MpChatModel,
+        retry: Boolean,
+        verify: suspend () -> Unit,
+    ): Flow<MpReplyEvent> = kotlinx.coroutines.flow.flowOf(MpReplyEvent.Failed)
+
+    fun backgroundSchedulingEnabled(): Boolean = false
+
+    fun primaryCharacterId(): Flow<String?> = kotlinx.coroutines.flow.flowOf(null)
+
     /** 通讯录里的角色列表。宿主侧无数据时返回空列表而不是失败。 */
     fun observeCharacters(): Flow<List<MpCharacter>>
 
@@ -184,3 +199,7 @@ interface MiniPhoneHost {
      */
     suspend fun supportsVoiceTranscription(): Boolean
 }
+
+/** The selected provider and model could not be resolved for this role. */
+class MiniPhoneModelBindingException(cause: Throwable? = null) :
+    IllegalStateException("角色绑定的供应商或模型不可用，请在角色设置中重新选择。", cause)

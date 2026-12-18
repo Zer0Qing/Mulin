@@ -7,13 +7,17 @@ test_engineering_discipline.py — check_engineering_discipline.py 的单元测�
 """
 
 import sys
+import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 # 将 ci/script 加入 path
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / "script"
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from check_engineering_discipline import RULES
+from check_engineering_discipline import PROJECT_ROOT, RULES, diff_line_numbers, scan_file
+import check_engineering_discipline as discipline
+from pr_check import capture_worktree, worktree_git
 
 
 def _matches(rule_name: str, code: str) -> bool:
@@ -58,6 +62,32 @@ def test_empty_catch():
 def test_non_empty_catch_not_triggered():
     """非空 catch 块不应触发。"""
     assert not _matches("empty_catch", "try { foo() } catch (e: Exception) { Logger.w(e) }")
+
+
+def test_diff_uses_full_source_and_actual_lines():
+    source = '''val raw = """
+catch (e: Exception) {}
+"""
+val escaped = "\\\"catch (e: Exception) {}"
+try { read() } catch (e: Exception) {
+    /* Closed by the caller. */
+}
+'''
+    changed = diff_line_numbers("@@ -1,0 +2 @@\n@@ -3,0 +4 @@\n@@ -6 +6,2 @@")
+    findings = scan_file(PROJECT_ROOT / "sample.kt", changed, content=source)
+    assert [(item["rule"], item["line"]) for item in findings] == [("empty_catch", 5)]
+
+
+def test_literals_and_comments_keep_line_annotations():
+    source = '''val message = "https://placeholder" + foo!!
+val other = obj!! // Checked by the caller.
+val choice = user?.name ?: "default"
+val example = "foo as String"
+'''
+    findings = scan_file(PROJECT_ROOT / "sample.kt", content=source)
+    assert {(item["rule"], item["line"]) for item in findings} == {
+        ("non_null_assertion", 1), ("default_fallback", 3),
+    }
 
 
 def test_null_fallback():
@@ -147,6 +177,40 @@ def test_error_rules_block_merge():
     assert "empty_catch" in error_rules, "empty_catch 必须是 error 级别"
 
 
+def test_worktree_scans_current_lines_and_all_untracked_source():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        worktree_git(root, "init", "--quiet", "--template=")
+        tracked = root / "带 空格.kt"
+        obsolete = root / "Obsolete.kt"
+        old = "fun old() { try { read() } catch (e: Exception) {} }\n"
+        tracked.write_bytes((old + "fun current() = read()\n").encode())
+        obsolete.write_bytes(old.encode())
+        worktree_git(root, "add", "--", ".")
+        base = worktree_git(root, "write-tree").decode("ascii").strip()
+        tracked.write_bytes((old + "fun staged() { try { read() } catch (e: Exception) {} }\n").encode())
+        worktree_git(root, "add", "--", tracked.name)
+        tracked.write_bytes((old + "fun current() = write()\n").encode())
+        obsolete.unlink()
+        added = root / "New.kt"
+        added.write_bytes("fun new() { try { read() } catch (e: Exception) {} }\n".encode())
+        with patch.object(discipline, "PROJECT_ROOT", root):
+            fingerprint = capture_worktree(root, base).fingerprint
+            findings = discipline.scan_worktree(base, fingerprint)
+            assert [(issue["file"], issue["line"], issue["rule"]) for issue in findings] == [
+                (added.name, 1, "empty_catch"),
+            ]
+            tracked.write_bytes((old + "fun current() { try { write() } catch (e: Exception) {} }\n").encode())
+            findings = discipline.scan_worktree(base, None)
+            assert {(issue["file"], issue["line"]) for issue in findings} == {(added.name, 1), (tracked.name, 2)}
+            try:
+                discipline.scan_worktree(base, fingerprint)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("discipline accepted different bytes from the routed snapshot")
+
+
 def run_all_tests():
     """运行所有测试并报告结果。"""
     tests = [
@@ -156,6 +220,8 @@ def run_all_tests():
         test_non_null_assertion_with_comment_allowed,
         test_empty_catch,
         test_non_empty_catch_not_triggered,
+        test_diff_uses_full_source_and_actual_lines,
+        test_literals_and_comments_keep_line_annotations,
         test_null_fallback,
         test_null_fallback_with_comment_allowed,
         test_default_fallback,
@@ -170,6 +236,7 @@ def run_all_tests():
         test_nullable_unsafe_cast_not_triggered_on_safe,
         test_all_rules_have_required_fields,
         test_error_rules_block_merge,
+        test_worktree_scans_current_lines_and_all_untracked_source,
     ]
 
     passed = 0

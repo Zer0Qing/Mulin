@@ -21,6 +21,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.FileProvider
 import io.zer0.common.Logger
@@ -82,6 +83,7 @@ internal fun ChannelAttachmentActions(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
     val isCurrentConversation by rememberUpdatedState<(ChannelAttachmentSelection) -> Boolean> {
         val current = manager.channels.value.firstOrNull { config -> config.id == channelId }
@@ -95,14 +97,14 @@ internal fun ChannelAttachmentActions(
         if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val destination = result.data?.data
         if (destination == null) {
-            MuseToast.show(context.getString(R.string.workspace_export_failed))
+            MuseToast.show(localizedResources.getString(R.string.workspace_export_failed))
             return@rememberLauncherForActivityResult
         }
         writing = true
         scope.launch {
             try {
                 val description = exportChannelAttachment(context, destination, request, manager) { isCurrentConversation(it) }
-                MuseToast.show(context.getString(description))
+                MuseToast.show(localizedResources.getString(description))
             } finally {
                 writing = false
             }
@@ -135,7 +137,7 @@ internal fun ChannelAttachmentActions(
                 runCatching { picker.launch(intent) }.onFailure { cause ->
                     exportRequest = null
                     Logger.w("ChannelAttachment", "Unable to launch the file destination picker", cause)
-                    MuseToast.show(context.getString(R.string.workspace_export_failed))
+                    MuseToast.show(localizedResources.getString(R.string.workspace_export_failed))
                 }
             }
         }
@@ -212,10 +214,9 @@ private fun AttachmentPreviewBody(excerpt: ChannelAttachmentExcerpt, mime: Strin
     }
 }
 
-private fun ChannelAttachmentSelection.isCurrent(manager: ChannelManager): Boolean =
-    !ProcessWriteGate.restoring &&
-        manager.channels.value.any { it.id == channelId && it.replyScope == replyScope } &&
-        hasSource(ChannelConversationStore.conversation(replyScope, from), ProcessWriteGate.generation)
+private fun ChannelAttachmentSelection.isCurrent(manager: ChannelManager): Boolean = !ProcessWriteGate.restoring &&
+    manager.channels.value.any { it.id == channelId && it.replyScope == replyScope } &&
+    hasSource(ChannelConversationStore.conversation(replyScope, from), ProcessWriteGate.generation)
 
 private sealed interface AttachmentPreview {
     data object Loading : AttachmentPreview
@@ -223,10 +224,9 @@ private sealed interface AttachmentPreview {
     data class Ready(val excerpt: ChannelAttachmentExcerpt) : AttachmentPreview
 }
 
-private fun currentChannelFile(context: Context, selection: ChannelAttachmentSelection, manager: ChannelManager): File? =
-    resultOf {
-        if (selection.isCurrent(manager)) resolveChannelAttachment(context.filesDir, selection.path) else null
-    }.onError { _, cause -> Logger.w("ChannelAttachment", "Unable to resolve the selected channel file", cause) }.getOrNull()
+private fun currentChannelFile(context: Context, selection: ChannelAttachmentSelection, manager: ChannelManager): File? = resultOf {
+    if (selection.isCurrent(manager)) resolveChannelAttachment(context.filesDir, selection.path) else null
+}.onError { _, cause -> Logger.w("ChannelAttachment", "Unable to resolve the selected channel file", cause) }.getOrNull()
 
 private fun channelFileUri(context: Context, file: File): Uri? =
     resultOf { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file) }

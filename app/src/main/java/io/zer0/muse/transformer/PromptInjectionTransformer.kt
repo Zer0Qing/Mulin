@@ -3,6 +3,7 @@ package io.zer0.muse.transformer
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
+import io.zer0.muse.data.promptinjection.MAX_PROMPT_INJECTION_RULE_LENGTH
 import io.zer0.muse.data.promptinjection.PromptInjectionEntity
 
 /**
@@ -22,7 +23,7 @@ import io.zer0.muse.data.promptinjection.PromptInjectionEntity
  *    - [POSITION_AFTER_SYSTEM]: 插在所有 SYSTEM 消息之后(默认)
  *    - 未知值: 记 Logger.w 后按 after_system 处理
  *  - 单条注入为 SYSTEM 消息,内容前缀 "[ModeInjection: name]"
- *  - 单条 content 超过 [MAX_SINGLE_CONTENT] 字符截断;合计超过 [MAX_TOTAL_CONTENT] 字符
+ *  - 单条 content 超过 [MAX_PROMPT_INJECTION_RULE_LENGTH] 字符截断;合计超过 [MAX_TOTAL_CONTENT] 字符
  *    跳过后续条目,防止注入撑爆 prompt 预算
  *  - name 中的换行 / "]" 会被替换为下划线,避免破坏 "[ModeInjection: ...]" 前缀格式
  *
@@ -40,7 +41,7 @@ class PromptInjectionTransformer : Transformer {
         val injections = (context.extra("prompt_injections") as? List<*>)?.filterIsInstance<PromptInjectionEntity>()
             ?: return messages
         // 防御性过滤:不依赖调用方已过滤 enabled
-        val enabledInjections = injections.filter { it.enabled }
+        val enabledInjections = injections.filter { it.enabled && it.content.isNotBlank() }
         if (enabledInjections.isEmpty()) return messages
 
         val beforeSystem = mutableListOf<UIMessage>()
@@ -49,9 +50,9 @@ class PromptInjectionTransformer : Transformer {
         enabledInjections.sortedByDescending { it.priority }.forEach { inj ->
             // 单条 content 截断,防撑爆 prompt 预算
             val rawContent = inj.content
-            val truncatedContent = if (rawContent.length > MAX_SINGLE_CONTENT) {
-                Logger.w(TAG, "注入条目 '${inj.name}' content 长度 ${rawContent.length} 超过 $MAX_SINGLE_CONTENT,已截断")
-                rawContent.take(MAX_SINGLE_CONTENT)
+            val truncatedContent = if (rawContent.length > MAX_PROMPT_INJECTION_RULE_LENGTH) {
+                Logger.w(TAG, "Prompt rule content exceeded $MAX_PROMPT_INJECTION_RULE_LENGTH characters and was truncated")
+                rawContent.take(MAX_PROMPT_INJECTION_RULE_LENGTH)
             } else {
                 rawContent
             }
@@ -105,9 +106,6 @@ class PromptInjectionTransformer : Transformer {
 
         /** 插入位置常量:插在所有 SYSTEM 消息之后(默认)。 */
         const val POSITION_AFTER_SYSTEM = "after_system"
-
-        /** 单条注入 content 字符上限,超限截断。 */
-        private const val MAX_SINGLE_CONTENT = 4000
 
         /** 所有注入条目 content 合计字符上限,超限跳过后续条目。 */
         private const val MAX_TOTAL_CONTENT = 10000

@@ -6,7 +6,8 @@ import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -18,18 +19,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
-import io.zer0.muse.automation.tools.AutomationWorkflowBindings
+import io.zer0.muse.automation.core.AutomationExecutionState
 import io.zer0.muse.automation.tools.DeviceWorkflowPause
 import io.zer0.muse.automation.tools.DeviceWorkflowRecovery
 import io.zer0.muse.automation.tools.DeviceWorkflowResolution
-import io.zer0.muse.automation.tools.WORKFLOW_MAX_BOUND_TEXT
+import io.zer0.muse.automation.tools.DeviceWorkflowSettlement
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.MuseChoiceRow
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.actionItem
@@ -68,7 +71,9 @@ internal fun DeviceWorkflowRecoverySection() {
             pending.isEmpty() -> item(headlineContent = { Text(stringResource(R.string.workflow_recovery_empty)) })
             else -> for (pause in pending) {
                 val timestamp = DateUtils.formatDateTime(
-                    context, pause.recordedAt, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME,
+                    context,
+                    pause.recordedAt,
+                    DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME,
                 )
                 navigationItem(
                     key = pause.checkpointId,
@@ -90,13 +95,17 @@ internal fun WorkflowResolutionDialog(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
-    var resolution by remember(pause.checkpointId) { mutableStateOf<DeviceWorkflowResolution?>(null) }
+    var resolution by remember(pause.checkpointId, pause.allowedResolutions) {
+        mutableStateOf(pause.allowedResolutions.singleOrNull())
+    }
     var text by remember(pause.checkpointId) { mutableStateOf("") }
     var saving by remember(pause.checkpointId) { mutableStateOf(false) }
+    var invalidInput by remember(pause.checkpointId) { mutableStateOf(false) }
     val chosen = resolution
-    val canSave = chosen != null && !saving &&
-        (chosen != DeviceWorkflowResolution.SUPPLY_TEXT || AutomationWorkflowBindings.validText(text) != null)
+    val canSave = chosen != null && chosen in pause.allowedResolutions && !saving &&
+        (chosen != DeviceWorkflowResolution.SUPPLY_TEXT || text.isNotBlank())
     val clipLabel = stringResource(R.string.workflow_recovery_run_label)
 
     MuseDialog(
@@ -104,25 +113,47 @@ internal fun WorkflowResolutionDialog(
         onDismissRequest = { if (!saving) onClose() },
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-                Text(stringResource(
-                    if (pause.outcomeUnknown) R.string.workflow_recovery_unknown else R.string.workflow_recovery_incomplete,
-                ))
-                CardGroup {
-                    for (option in DeviceWorkflowResolution.entries) {
-                        item(
-                            key = option,
-                            onClick = { if (!saving) resolution = option },
-                            headlineContent = { Text(stringResource(resolutionLabel(option))) },
-                            trailingContent = { RadioButton(selected = chosen == option, onClick = null, enabled = !saving) },
-                        )
+                val state = if (pause.outcomeUnknown) AutomationExecutionState.RESULT_UNKNOWN else AutomationExecutionState.NEEDS_REVIEW
+                Text(stringResource(state.label), style = MaterialTheme.typography.labelMedium)
+                Text(
+                    stringResource(when {
+                        pause.allowedResolutions.size == 1 -> R.string.workflow_recovery_supply_only
+                        pause.outcomeUnknown -> R.string.workflow_recovery_unknown
+                        else -> R.string.workflow_recovery_incomplete
+                    }),
+                )
+                if (pause.allowedResolutions.size > 1) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().selectableGroup(),
+                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                    ) {
+                        for (option in pause.allowedResolutions) {
+                            MuseChoiceRow(
+                                title = stringResource(resolutionLabel(option)),
+                                modifier = Modifier.fillMaxWidth(),
+                                selected = chosen == option,
+                                enabled = !saving,
+                            ) { resolution = option }
+                        }
                     }
                 }
                 if (chosen == DeviceWorkflowResolution.SUPPLY_TEXT) {
                     MuseTextField(
                         value = text,
-                        onValueChange = { text = it.take(WORKFLOW_MAX_BOUND_TEXT) },
+                        onValueChange = {
+                            text = it
+                            invalidInput = false
+                        },
                         label = { Text(stringResource(R.string.workflow_recovery_result_label)) },
-                        supportingText = { Text(stringResource(R.string.workflow_recovery_result_hint)) },
+                        supportingText = {
+                            Text(stringResource(when {
+                                invalidInput && pause.structured -> R.string.workflow_recovery_json_invalid
+                                invalidInput -> R.string.workflow_recovery_result_invalid
+                                pause.structured -> R.string.workflow_recovery_json_hint
+                                else -> R.string.workflow_recovery_result_hint
+                            }))
+                        },
+                        isError = invalidInput,
                         enabled = !saving,
                         maxLines = 5,
                         modifier = Modifier.fillMaxWidth(),
@@ -131,7 +162,7 @@ internal fun WorkflowResolutionDialog(
                 TextButton(onClick = {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
                     clipboard?.setPrimaryClip(ClipData.newPlainText(clipLabel, pause.runId))
-                    if (clipboard != null) MuseToast.show(context.getString(R.string.chat_copied_toast))
+                    if (clipboard != null) MuseToast.show(localizedResources.getString(R.string.chat_copied_toast))
                 }) { Text(stringResource(R.string.workflow_recovery_copy_run)) }
             }
         },
@@ -142,18 +173,25 @@ internal fun WorkflowResolutionDialog(
                 saving = true
                 scope.launch {
                     try {
-                        resultOf { recovery.settle(pause, chosen, text) }
+                        resultOf { recovery.settleWithResult(pause, chosen, text) }
                             .onSuccess { saved ->
-                                if (!saved) {
-                                    MuseToast.show(context.getString(R.string.workflow_recovery_stale))
-                                } else if (!inTaskDetails) {
-                                    MuseToast.show(context.getString(R.string.workflow_recovery_saved))
+                                when (saved) {
+                                    DeviceWorkflowSettlement.INVALID_INPUT -> invalidInput = true
+                                    DeviceWorkflowSettlement.STALE, DeviceWorkflowSettlement.NOT_ALLOWED -> {
+                                        MuseToast.show(localizedResources.getString(R.string.workflow_recovery_stale))
+                                        onClose()
+                                    }
+                                    DeviceWorkflowSettlement.SAVED -> {
+                                        if (!inTaskDetails) {
+                                            MuseToast.show(localizedResources.getString(R.string.workflow_recovery_saved))
+                                        }
+                                        onClose()
+                                    }
                                 }
-                                onClose()
                             }
                             .onError { _, error ->
                                 Logger.w("WorkflowRecovery", "Unable to save workflow decision: ${error?.javaClass?.simpleName}")
-                                MuseToast.show(context.getString(R.string.workflow_recovery_save_failed))
+                                MuseToast.show(localizedResources.getString(R.string.workflow_recovery_save_failed))
                             }
                     } finally {
                         saving = false
@@ -166,16 +204,18 @@ internal fun WorkflowResolutionDialog(
 
 @Composable
 private fun workflowStepTitle(pause: DeviceWorkflowPause): String {
-    val action = stringResource(when (pause.action) {
-        "launch", "virtual_launch" -> R.string.workflow_recovery_action_launch
-        "tap_text", "virtual_tap", "virtual_tap_text" -> R.string.workflow_recovery_action_tap
-        "input_text", "virtual_text" -> R.string.workflow_recovery_action_input
-        "read", "virtual_read" -> R.string.workflow_recovery_action_read
-        "node_script" -> R.string.workflow_recovery_action_script
-        "wait", "virtual_wait" -> R.string.workflow_recovery_action_wait
-        "swipe", "virtual_swipe" -> R.string.workflow_recovery_action_swipe
-        else -> R.string.workflow_recovery_action_device
-    })
+    val action = stringResource(
+        when (pause.action) {
+            "launch", "virtual_launch" -> R.string.workflow_recovery_action_launch
+            "tap_text", "virtual_tap", "virtual_tap_text" -> R.string.workflow_recovery_action_tap
+            "input_text", "virtual_text" -> R.string.workflow_recovery_action_input
+            "read", "virtual_read" -> R.string.workflow_recovery_action_read
+            "node_script" -> R.string.workflow_recovery_action_script
+            "wait", "virtual_wait" -> R.string.workflow_recovery_action_wait
+            "swipe", "virtual_swipe" -> R.string.workflow_recovery_action_swipe
+            else -> R.string.workflow_recovery_action_device
+        },
+    )
     return stringResource(R.string.workflow_recovery_step, pause.stepIndex + 1, action)
 }
 

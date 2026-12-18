@@ -17,6 +17,16 @@ class PluginInstallLinkTest {
     private fun invalid(url: String) = PluginInstallLink.parse(url) as PluginInstallLink.Parsed.Invalid
 
     @Test
+    fun ambiguousOrRelativeRepositoryTargetsAreRejected() {
+        assertTrue(
+            PluginInstallLink.parse(
+                "muse://plugin?url=https://github.com/a/b&url=https://github.com/c/d",
+            ) is PluginInstallLink.Parsed.Invalid,
+        )
+        assertTrue(PluginInstallLink.parse("muse://plugin?url=https://github.com/a/..") is PluginInstallLink.Parsed.Invalid)
+    }
+
+    @Test
     fun `a percent encoded repository url is accepted`() {
         val parsed = target("muse://plugin?url=https%3A%2F%2Fgithub.com%2Fowner%2Frepo")
 

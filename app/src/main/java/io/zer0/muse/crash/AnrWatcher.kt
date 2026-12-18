@@ -251,7 +251,7 @@ class AnrWatcher(
 
         val sw = StringWriter()
         PrintWriter(sw).use { pw ->
-            pw.println("===== muse ANR log =====")
+            pw.println("===== Mulin ANR log =====")
             pw.println("Time: ${Date(anrTime)}")
             pw.println("Silence: ${silenceMs}ms (主线程无响应时长)")
             // v2.3.2: 记录判定口径,便于事后判断报告可信度(旧报告的 5~133s "Silence" 多为

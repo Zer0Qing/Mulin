@@ -28,4 +28,6 @@ data class FolderEntity(
     @ColumnInfo(defaultValue = "1") val expanded: Boolean = true,
     /** v1.107 冗余: 文件夹内会话数(避免列表页 COUNT,Repository 双写维护)。 */
     @ColumnInfo(defaultValue = "0") val sessionCount: Int = 0,
+    /** 父文件夹 id；null = 根目录。旧平面数据全部为 null。 */
+    @ColumnInfo(defaultValue = "NULL") val parentId: String? = null,
 )

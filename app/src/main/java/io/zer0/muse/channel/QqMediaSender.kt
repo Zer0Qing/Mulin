@@ -21,6 +21,7 @@ internal object QqMediaSender {
 
     /** 上传所需的全部参数。 */
     private data class Upload(
+        val baseUrl: String,
         val appId: String,
         val accessToken: String,
         val path: String,
@@ -44,6 +45,7 @@ internal object QqMediaSender {
             val path = if (isGroup) "groups" else "users"
             val fileInfo = upload(
                 Upload(
+                    baseUrl = config.qqApiBase,
                     appId = config.appId,
                     accessToken = info.accessToken,
                     path = path,
@@ -57,7 +59,7 @@ internal object QqMediaSender {
                 putJsonObject("media") { put("file_info", fileInfo) }
             }.toString()
             val req = Request.Builder()
-                .url("${QqClient.API_BASE}/v2/$path/$target/messages")
+                .url("${config.qqApiBase}/v2/$path/$target/messages")
                 .header("Authorization", "QQBot ${info.accessToken}")
                 .header("X-Union-Appid", config.appId)
                 .post(body.toRequestBody(MediaHttp.jsonMediaType))
@@ -86,7 +88,7 @@ internal object QqMediaSender {
             )
             .build()
         val req = Request.Builder()
-            .url("${QqClient.API_BASE}/v2/${spec.path}/${spec.target}/files")
+            .url("${spec.baseUrl}/v2/${spec.path}/${spec.target}/files")
             .header("Authorization", "QQBot ${spec.accessToken}")
             .header("X-Union-Appid", spec.appId)
             .post(body)

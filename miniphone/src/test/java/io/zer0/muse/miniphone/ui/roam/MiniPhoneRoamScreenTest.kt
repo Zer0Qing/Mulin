@@ -3,11 +3,14 @@ package io.zer0.muse.miniphone.ui.roam
 import android.content.Context
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.miniphone.R
@@ -56,13 +59,17 @@ class MiniPhoneRoamScreenTest {
         metAt = 1,
     )
 
-    private fun render(initial: List<MpRoamStateEntity> = emptyList(), npcs: List<MpRoamNpcEntity> = emptyList()) {
+    private fun render(
+        initial: List<MpRoamStateEntity> = emptyList(),
+        npcs: List<MpRoamNpcEntity> = emptyList(),
+        characters: List<MpCharacter> = listOf(MpCharacter(id = "c1", name = "阿离"), MpCharacter(id = "c2", name = "小满")),
+    ) {
         locations.value = initial
         compose.setContent {
             MiniPhoneTheme(darkTheme = false) {
                 MiniPhoneRoamScreen(
                     locations = locations,
-                    characters = listOf(MpCharacter(id = "c1", name = "阿离"), MpCharacter(id = "c2", name = "小满")),
+                    characters = characters,
                     npcsFor = { flowOf(npcs) },
                     onDepart = { characterId, locationName ->
                         departed += characterId to locationName
@@ -70,6 +77,7 @@ class MiniPhoneRoamScreenTest {
                     },
                     onEncounter = { characterId, locationId, locationName ->
                         encountered += Triple(characterId, locationId, locationName)
+                        true
                     },
                     onClearNpcs = { cleared += it },
                     onBack = { backClicks += 1 },
@@ -108,6 +116,21 @@ class MiniPhoneRoamScreenTest {
     }
 
     @Test
+    @Config(qualifiers = "w320dp-h640dp-mdpi")
+    fun lastCharacterRemainsReachableInTheDeparturePicker() {
+        val characters = (1..12).map { MpCharacter(id = "c$it", name = "Character name $it") }
+        render(characters = characters)
+
+        val last = compose.onNodeWithTag(MiniPhoneRoamTags.character("c12"))
+        last.performScrollTo().assertIsDisplayed().assertIsNotSelected().performClick()
+        last.assertIsSelected()
+        compose.onNodeWithTag(MiniPhoneRoamTags.LOCATION_INPUT).performTextInput("Cafe")
+        compose.onNodeWithTag(MiniPhoneRoamTags.DEPART).performClick()
+
+        compose.runOnIdle { assertEquals(listOf("c12" to "Cafe"), departed) }
+    }
+
+    @Test
     fun `没选角色或地点空白都不出发`() {
         render()
         compose.onNodeWithTag(MiniPhoneRoamTags.DEPART).performClick()
@@ -119,11 +142,18 @@ class MiniPhoneRoamScreenTest {
 
     @Test
     fun `遇见与清空回调带上所选位置信息`() {
-        render(initial = listOf(state("c1", "咖啡馆")))
-        compose.onNodeWithTag(MiniPhoneRoamTags.ENCOUNTER).performClick()
-        compose.onNodeWithTag(MiniPhoneRoamTags.CLEAR).performClick()
-        assertEquals(listOf(Triple("c1", "咖啡馆", "咖啡馆")), encountered)
-        assertEquals(listOf("咖啡馆"), cleared)
+        render(initial = listOf(state("c1", "咖啡馆"), state("c2", "公园")), npcs = listOf(npc("n1", "公园", "阿岚", "")))
+        val cafe = compose.onNodeWithTag(MiniPhoneRoamTags.locationRow("c1"))
+        val park = compose.onNodeWithTag(MiniPhoneRoamTags.locationRow("c2"))
+        cafe.assertIsSelected()
+        park.performScrollTo().assertIsNotSelected().performClick()
+        cafe.assertIsNotSelected()
+        park.assertIsSelected()
+        compose.onNodeWithTag(MiniPhoneRoamTags.ENCOUNTER).performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(MiniPhoneRoamTags.CLEAR).performScrollTo().performClick()
+        assertEquals(listOf(Triple("c2", "公园", "公园")), encountered)
+        assertEquals(listOf("公园"), cleared)
     }
 
     @Test

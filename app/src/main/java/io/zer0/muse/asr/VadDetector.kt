@@ -36,15 +36,18 @@ import android.os.SystemClock
  *   语音段短于此值视为噪声脉冲,不重置静音计时(避免短暂噪声打断静音累计)
  */
 class VadDetector(
-    private val threshold: Float = DEFAULT_THRESHOLD,
-    private val silenceDurationMs: Long = DEFAULT_SILENCE_DURATION_MS,
+    threshold: Float = DEFAULT_THRESHOLD,
+    silenceDurationMs: Long = DEFAULT_SILENCE_DURATION_MS,
     private val minSpeechDurationMs: Long = DEFAULT_MIN_SPEECH_DURATION_MS,
 ) {
+    private val threshold = threshold.takeIf { it in 0f..1f } ?: DEFAULT_THRESHOLD
+    private val silenceDurationMs = silenceDurationMs.takeIf { it > 0L } ?: DEFAULT_SILENCE_DURATION_MS
+
     /** 当前是否处于静音状态。 */
     @Volatile private var inSilence: Boolean = true
 
     /** 静音开始的 elapsedRealtime(进入静音时记录)。 */
-    @Volatile private var silenceStartMs: Long = 0L
+    @Volatile private var silenceStartMs: Long = -1L
 
     /** 当前语音段开始的 elapsedRealtime(语音帧首次出现时记录)。 */
     @Volatile private var speechStartMs: Long = 0L
@@ -66,7 +69,7 @@ class VadDetector(
         val isSilent = amplitude < threshold
 
         if (isSilent) {
-            if (!inSilence) {
+            if (!inSilence || silenceStartMs < 0L) {
                 // 语音 -> 静音 转换:记录静音开始
                 inSilence = true
                 silenceStartMs = now
@@ -95,14 +98,14 @@ class VadDetector(
     /** 重置状态(下次 start() 前调用)。 */
     fun reset() {
         inSilence = true
-        silenceStartMs = 0L
+        silenceStartMs = -1L
         speechStartMs = 0L
         triggered = false
     }
 
     /** 当前静音累计时长(毫秒),非静音态返回 0。 */
     fun currentSilenceDurationMs(): Long {
-        if (!inSilence) return 0L
+        if (!inSilence || silenceStartMs < 0L) return 0L
         return SystemClock.elapsedRealtime() - silenceStartMs
     }
 

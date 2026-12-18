@@ -16,6 +16,9 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.UserProfile
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.assistant.AssistantRoleSpeechVoice
+import io.zer0.muse.data.assistant.AssistantRoleVoiceSettings
+import io.zer0.muse.data.assistant.withRoleVoiceSettings
 import io.zer0.muse.data.moment.MiniContextBuilder
 import io.zer0.muse.miniphone.api.MiniPhoneHost
 import io.zer0.muse.miniphone.api.MpActivityKind
@@ -25,10 +28,16 @@ import io.zer0.muse.miniphone.data.db.MpActorType
 import io.zer0.muse.ui.speech.TtsSynthResult
 import io.zer0.muse.ui.speech.VoiceMessageArchiver
 import io.zer0.muse.ui.speech.VoiceSynthesizer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -39,6 +48,7 @@ import org.junit.rules.TemporaryFolder
 import org.koin.dsl.koinApplication
 import org.koin.dsl.module
 import java.io.File
+import java.io.IOException
 
 /**
  * 小手机宿主实现的行为护栏。
@@ -114,6 +124,32 @@ class AppMiniPhoneHostTest {
             listOf(MpReplyEvent.Activity(MpActivityKind.SEARCHING), MpReplyEvent.Text("刚查到了。")),
             events,
         )
+    }
+
+    @Test
+    fun `respond uses the speaking characters provider and voice when archiving audio`() = runBlocking {
+        val repo = defaultRepo()
+        val active = requireNotNull(repo.getById("a1"))
+        coEvery { repo.getById("a1") } returns active.withRoleVoiceSettings(
+            AssistantRoleVoiceSettings(speech = AssistantRoleSpeechVoice("fish", "character-voice")),
+        )
+        val runner = mockk<MiniPhoneToolTurnRunner>()
+        every { runner.reply(any(), any(), any()) } returns flowOf(MpReplyEvent.Text("[语音]晚安[/语音]"))
+        val synth = mockk<VoiceSynthesizer>()
+        coEvery { synth.synthesizeToWithVoice("晚安", any(), null, "character-voice", "fish") } returns TtsSynthResult.Success
+        val archiver = mockk<VoiceMessageArchiver>()
+        coEvery { archiver.persist(any(), "晚安${KEY_SEPARATOR}${KEY_SEPARATOR}fish:character-voice") } returns ARCHIVED_URI
+        every { archiver.probeDurationMs(any()) } returns DURATION_MS
+        val events = host(
+            repo = repo,
+            runner = runner,
+            contextBuilder = conversationBuilder(),
+            voiceSynth = synth,
+            voiceArchive = archiver,
+        ).respond("a1", listOf(MpChatTurn(MpActorType.USER, "明天见"))).toList()
+        assertEquals(listOf(MpReplyEvent.Voice(ARCHIVED_URI, DURATION_MS)), events)
+        coVerify(exactly = 1) { synth.synthesizeToWithVoice("晚安", any(), null, "character-voice", "fish") }
+        coVerify(exactly = 0) { synth.synthesizeTo(any(), any(), any()) }
     }
 
     @Test
@@ -283,7 +319,29 @@ class AppMiniPhoneHostTest {
 
         assertNull(result)
         coVerify(exactly = 0) { store.persist(any(), any()) }
-        assertTrue("临时文件应删干净，残留：${cacheDir.listFiles()?.map { it.name }}", cacheDir.listFiles().isNullOrEmpty())
+        assertEquals("临时目录应为空", emptyList<String>(), cacheDir.list()?.sorted())
+    }
+
+    @Test
+    fun `synthesizeVoice 清理同一 UUID 的短暂 WAV 暂存名并保留其他文件`() = runBlocking {
+        val synthesizer = VoiceSynthesizer { _, file, _ ->
+            file.writeBytes(ByteArray(TEMP_BYTES))
+            val renamed = File(file.parentFile, "${file.nameWithoutExtension.uppercase(java.util.Locale.ROOT)}.WAV.tmp")
+            assertTrue("合成器重命名应成功", file.renameTo(renamed))
+            TtsSynthResult.Success
+        }
+        val store = mockk<VoiceMessageArchiver>(relaxed = true)
+        coEvery { store.persist(any(), any()) } returns ARCHIVED_URI
+        every { store.probeDurationMs(any()) } returns DURATION_MS
+        val cacheDir = tempDir.newFolder("cache")
+        val unrelated = File(cacheDir, "MINIPHONE-VOICE-OTHER.WAV.tmp").apply { writeText("保留") }
+
+        val result = voiceHost(synthesizer = synthesizer, store = store, cacheDir = cacheDir)
+            .synthesizeVoice("晚安", "soft")
+
+        assertEquals(ARCHIVED_URI to DURATION_MS, result)
+        assertEquals(listOf(unrelated.name), cacheDir.list()?.sorted())
+        assertEquals("保留", unrelated.readText())
     }
 
     @Test
@@ -304,7 +362,129 @@ class AppMiniPhoneHostTest {
         assertEquals(ARCHIVED_URI, result?.first)
         assertEquals(DURATION_MS, result?.second)
         coVerify(exactly = 1) { store.persist(any(), "晚安" + KEY_SEPARATOR + "soft") }
-        assertTrue("临时文件应删干净，残留：${cacheDir.listFiles()?.map { it.name }}", cacheDir.listFiles().isNullOrEmpty())
+        assertEquals("临时目录应为空", emptyList<String>(), cacheDir.list()?.sorted())
+    }
+
+    @Test
+    fun `synthesizeVoice 取消合成时关闭写入流并清理临时文件`() = runBlocking {
+        val writing = CompletableDeferred<File>()
+        val synthesizer = VoiceSynthesizer { _, file, _ ->
+            file.outputStream().use { output ->
+                output.write(ByteArray(TEMP_BYTES))
+                writing.complete(file)
+                awaitCancellation()
+            }
+        }
+        val store = mockk<VoiceMessageArchiver>()
+        val cacheDir = tempDir.newFolder("cache")
+        val host = voiceHost(synthesizer = synthesizer, store = store, cacheDir = cacheDir)
+
+        var returned = false
+        withTimeout(5_000) {
+            val request = async {
+                host.synthesizeVoice("晚安", "soft")
+                returned = true
+            }
+            assertTrue(writing.await().isFile)
+            request.cancelAndJoin()
+            try {
+                request.await()
+                throw AssertionError("应传播取消")
+            } catch (expected: CancellationException) {
+                assertTrue(request.isCancelled)
+            }
+        }
+        assertTrue("应传播取消", !returned)
+
+        coVerify(exactly = 0) { store.persist(any(), any()) }
+        assertEquals("临时目录应为空", emptyList<String>(), cacheDir.list()?.sorted())
+    }
+
+    @Test
+    fun `synthesizeVoice 存档抛出异常时清理临时文件`() = runBlocking {
+        val synthesizer = VoiceSynthesizer { _, file, _ ->
+            file.writeBytes(ByteArray(TEMP_BYTES))
+            TtsSynthResult.Success
+        }
+        val store = mockk<VoiceMessageArchiver>()
+        every { store.probeDurationMs(any()) } returns DURATION_MS
+        coEvery { store.persist(any(), any()) } answers {
+            assertEquals(TEMP_BYTES.toLong(), firstArg<File>().length())
+            throw IOException("合成测试的存档故障")
+        }
+        val cacheDir = tempDir.newFolder("cache")
+
+        val result = voiceHost(synthesizer = synthesizer, store = store, cacheDir = cacheDir)
+            .synthesizeVoice("晚安", "soft")
+
+        assertNull(result)
+        coVerify(exactly = 1) { store.persist(any(), "晚安" + KEY_SEPARATOR + "soft") }
+        assertEquals("临时目录应为空", emptyList<String>(), cacheDir.list()?.sorted())
+    }
+
+    @Test
+    fun `synthesizeVoice 时长探测异常时不会发布无引用归档`() = runBlocking {
+        val synthesizer = VoiceSynthesizer { _, file, _ ->
+            file.writeBytes(ByteArray(TEMP_BYTES))
+            TtsSynthResult.Success
+        }
+        val archiveDir = tempDir.newFolder("archive")
+        val archiveFile = File(archiveDir, "stored.wav")
+        val store = mockk<VoiceMessageArchiver>()
+        every { store.probeDurationMs(any()) } throws IOException("合成测试的探测故障")
+        coEvery { store.persist(any(), any()) } answers {
+            firstArg<File>().copyTo(archiveFile)
+            ARCHIVED_URI
+        }
+        val cacheDir = tempDir.newFolder("cache")
+
+        val result = voiceHost(synthesizer = synthesizer, store = store, cacheDir = cacheDir)
+            .synthesizeVoice("晚安", "soft")
+
+        assertNull(result)
+        verify(exactly = 1) { store.probeDurationMs(any()) }
+        assertEquals("存档目录应为空", emptyList<String>(), archiveDir.list()?.sorted())
+        assertEquals("临时目录应为空", emptyList<String>(), cacheDir.list()?.sorted())
+    }
+
+    @Test
+    fun `synthesizeVoice 并发时只清理各自的临时文件`() = runBlocking {
+        val cacheDir = tempDir.newFolder("cache")
+        val unrelated = File(cacheDir, "MINIPHONE-VOICE-OTHER.WAV.tmp").apply { writeText("保留") }
+        val firstWritten = CompletableDeferred<File>()
+        val secondWritten = CompletableDeferred<File>()
+        val finishSecond = CompletableDeferred<Unit>()
+        val synthesizer = VoiceSynthesizer { text, file, _ ->
+            file.writeText(text)
+            if (text == "先完成") {
+                firstWritten.complete(file)
+                secondWritten.await()
+            } else {
+                secondWritten.complete(file)
+                finishSecond.await()
+            }
+            TtsSynthResult.Success
+        }
+        val store = mockk<VoiceMessageArchiver>()
+        every { store.probeDurationMs(any()) } returns DURATION_MS
+        coEvery { store.persist(any(), any()) } returns ARCHIVED_URI
+        val host = voiceHost(synthesizer = synthesizer, store = store, cacheDir = cacheDir)
+
+        withTimeout(5_000) {
+            val first = async { host.synthesizeVoice("先完成", "soft") }
+            val second = async { host.synthesizeVoice("后完成", "soft") }
+            val firstFile = firstWritten.await()
+            val secondFile = secondWritten.await()
+            assertEquals(ARCHIVED_URI to DURATION_MS, first.await())
+            assertTrue(firstFile != secondFile)
+            assertEquals(listOf(unrelated.name, secondFile.name).sorted(), cacheDir.list()?.sorted())
+            assertEquals("后完成", secondFile.readText())
+            finishSecond.complete(Unit)
+            assertEquals(ARCHIVED_URI to DURATION_MS, second.await())
+        }
+
+        assertEquals(listOf(unrelated.name), cacheDir.list()?.sorted())
+        assertEquals("保留", unrelated.readText())
     }
 
     @Test
@@ -319,7 +499,7 @@ class AppMiniPhoneHostTest {
         coEvery { contextBuilder.buildMessages(assistant = assistant, userContent = "素材") } returns builtMessages
         val captured = slot<List<UIMessage>>()
         coEvery {
-            chatService.completeText(messages = capture(captured), temperature = 0.8f, maxTokens = 160)
+            chatService.completeText(messages = capture(captured), temperature = 0.8f, maxTokens = 160, utilityPurpose = io.zer0.ai.core.UtilityPurpose.MINIPHONE)
         } returns ChatCompletion(text = "好的")
 
         val text = MomentChainTextGenerator(chatService, contextBuilder, mockk(relaxed = true))
@@ -359,6 +539,7 @@ class AppMiniPhoneHostTest {
                 temperature = 0.35f,
                 topP = 0.9f,
                 maxTokens = 160,
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.MINIPHONE,
             )
         } returns ChatCompletion(text = "好的")
 
@@ -371,41 +552,24 @@ class AppMiniPhoneHostTest {
     }
 
     @Test
-    fun `MomentChainTextGenerator 在绑定模型不存在时回退默认模型`() = runBlocking {
+    fun `explicitly bound provider failures never dispatch a network request`() = runBlocking {
         val chatService = mockk<ChatService>()
-        val contextBuilder = mockk<MiniContextBuilder>(relaxed = true)
-        coEvery { contextBuilder.buildMessages(assistant = any(), userContent = any()) } returns
-            listOf(UIMessage(role = MessageRole.USER, content = "素材"))
-        val settings = mockk<SettingsRepository>(relaxed = true)
-        every { settings.providersFlow } returns flowOf(emptyList())
-        every { settings.activeProviderIdFlow } returns flowOf(null)
-        val assistant = AssistantEntity(id = "a1", name = "阿绫", modelId = "deleted-model", providerId = "gone")
-        coEvery {
-            chatService.completeText(
-                messages = any(),
-                model = null,
-                providerConfig = null,
-                temperature = 0.8f,
-                topP = null,
-                maxTokens = 160,
-            )
-        } returns ChatCompletion(text = "好的")
+        val contextBuilder = mockk<MiniContextBuilder>()
+        val settings = mockk<SettingsRepository>()
+        val another = ProviderConfig("other", "Other", models = listOf(Model(id = "shared", providerId = "other")))
+        val disabled = ProviderConfig("gone", "Disabled", models = listOf(Model(id = "shared", providerId = "gone")), enabled = false)
+        val assistant = AssistantEntity(id = "a1", name = "Role", modelId = "shared", providerId = "gone")
+        val generator = MomentChainTextGenerator(chatService, contextBuilder, settings)
+        val missing = flowOf(listOf(another))
+        val unavailable = flowOf(listOf(disabled, another))
+        val readFailure = kotlinx.coroutines.flow.flow<List<ProviderConfig>> { throw java.io.IOException("Cannot read settings") }
 
-        val text = MomentChainTextGenerator(chatService, contextBuilder, settings)
-            .generate(assistant, "素材", 160)
-
-        assertEquals("好的", text)
-        // 绑定解析不到时不传 model/providerConfig:交回给默认模型
-        coVerify(exactly = 1) {
-            chatService.completeText(
-                messages = any(),
-                model = null,
-                providerConfig = null,
-                temperature = 0.8f,
-                topP = null,
-                maxTokens = 160,
-            )
+        for (providers in listOf(missing, unavailable, readFailure)) {
+            every { settings.providersFlow } returns providers
+            val result = runCatching { generator.generate(assistant, "素材", 160) }
+            assertTrue(result.exceptionOrNull() is io.zer0.muse.miniphone.api.MiniPhoneModelBindingException)
         }
+        io.mockk.confirmVerified(chatService)
     }
 
     @Test
@@ -470,14 +634,16 @@ class AppMiniPhoneHostTest {
         contextBuilder: MiniContextBuilder = mockk(relaxed = true),
         runner: MiniPhoneToolTurnRunner = mockk(relaxed = true),
         cacheDir: File = tempDir.root,
+        voiceSynth: VoiceSynthesizer = mockk(relaxed = true),
+        voiceArchive: VoiceMessageArchiver = mockk(relaxed = true),
     ): AppMiniPhoneHost = AppMiniPhoneHost(
         assistantRepository = repo,
         settingsRepository = settings,
         textGenerator = generator,
         contextBuilder = contextBuilder,
         toolTurnRunner = runner,
-        voiceSynthesizer = mockk(relaxed = true),
-        voiceStore = mockk(relaxed = true),
+        voiceSynthesizer = voiceSynth,
+        voiceStore = voiceArchive,
         cacheDir = cacheDir,
     )
 

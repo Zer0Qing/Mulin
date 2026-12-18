@@ -1,6 +1,17 @@
 package io.zer0.muse.ui.markdown.card
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,18 +58,30 @@ fun shouldCaptureTapForFocus(isAutoSize: Boolean, focused: Boolean, hasOverflow:
 /**
  * 全局卡片焦点协调：同一时刻最多一张卡处于「可卡内滚动」的聚焦态。
  *
- * 点新卡自动松开旧卡，点外部/返回清除。这是 HANA 式 tap-to-focus 的状态源；
- * 与手势的具体接线分开，便于对「谁能被聚焦」这条不变式做单测。
+ * 点按新卡时解除旧卡焦点，点按外部或返回时清除焦点。
+ * 焦点状态独立于手势接线，可单独验证同一时刻至多一张卡聚焦。
  */
 class CardFocusController {
     private val focusedId = MutableStateFlow<String?>(null)
     val state: StateFlow<String?> = focusedId.asStateFlow()
 
+    private var bounds: Rect? = null
+
+    internal fun updateBounds(cardId: String, rect: Rect) {
+        if (isFocused(cardId)) bounds = rect
+    }
+
+    internal fun clearIfOutside(point: Offset) {
+        if (bounds?.contains(point) != true) clearFocus()
+    }
+
     fun focus(cardId: String) {
+        if (!isFocused(cardId)) bounds = null
         focusedId.value = cardId
     }
 
     fun clearFocus() {
+        bounds = null
         focusedId.value = null
     }
 
@@ -73,3 +96,23 @@ internal const val MAX_INLINE_CARD_DP = 420
  * 点新卡自动松开旧卡；未提供时也用这份默认，故无需逐层穿线。
  */
 val LocalCardFocusController = staticCompositionLocalOf { CardFocusController() }
+
+private class CardTouchRoot {
+    var layout: LayoutCoordinates? = null
+}
+
+/** 在子控件消费事件前检查位置，不拦截点击或滚动。 */
+@Composable
+internal fun Modifier.clearCardFocusOutside(): Modifier {
+    val controller = LocalCardFocusController.current
+    val root = remember { CardTouchRoot() }
+    return onGloballyPositioned { root.layout = it }.pointerInput(controller) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val layout = root.layout
+            if (controller.state.value != null && layout != null && layout.isAttached) {
+                controller.clearIfOutside(layout.localToWindow(down.position))
+            }
+        }
+    }
+}

@@ -41,6 +41,9 @@ import kotlin.uuid.Uuid
 class ToolOrchestratorOutputWriteTest {
 
     @get:Rule
+    val checkpoint = ToolCheckpointRule()
+
+    @get:Rule
     val tempFolder = TemporaryFolder()
 
     private lateinit var registry: ToolRegistry
@@ -57,6 +60,7 @@ class ToolOrchestratorOutputWriteTest {
     @Before
     fun setUp() {
         registry = mockk(relaxed = true)
+        coEvery { registry.screenAutomationBlock(any()) } returns null
         skillRepository = mockk(relaxed = true)
         skillExecutor = mockk(relaxed = true)
         every { skillExecutor.getActivePlans() } returns emptyMap()

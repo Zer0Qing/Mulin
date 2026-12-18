@@ -56,9 +56,8 @@ internal fun feishuMessageResourceUrl(region: String, attachment: FeishuInboundA
         .build()
 }
 
-internal fun safeChannelFileName(name: String): String =
-    name.replace('\\', '/').substringAfterLast('/').filterNot(Char::isISOControl)
-        .trim().trim('.').take(120)
+internal fun safeChannelFileName(name: String): String = name.replace('\\', '/').substringAfterLast('/').filterNot(Char::isISOControl)
+    .trim().trim('.').take(120)
 
 internal sealed interface FeishuAttachmentFetch {
     data class Ready(val base64: String = "", val fileName: String = "") : FeishuAttachmentFetch
@@ -84,7 +83,9 @@ internal class FeishuAttachmentFetcher(
                     if (body.contentLength() > limit) return@withContext FeishuAttachmentFetch.Unavailable
                     if (body.contentType()?.let { it.type == "application" && it.subtype == "json" } == true &&
                         response.header("Content-Disposition").isNullOrBlank()
-                    ) return@withContext FeishuAttachmentFetch.Unavailable
+                    ) {
+                        return@withContext FeishuAttachmentFetch.Unavailable
+                    }
                     val createdDir = target.parentFile?.let { it.isDirectory || it.mkdirs() || it.isDirectory } == true
                     if (!createdDir) return@withContext FeishuAttachmentFetch.Retry
                     if (!writeBounded(body.byteStream(), target, limit) { ensureActive() }) {

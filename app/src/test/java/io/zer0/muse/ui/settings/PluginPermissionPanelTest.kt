@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.settings
 
+import android.app.Application
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.isToggleable
@@ -30,7 +31,7 @@ import java.nio.file.Files
  * 第 2 条专门针对**清单未声明**的能力：逃生口的存在理由就是"老插件忘了声明但以前能用"。
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [33], application = Application::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PluginPermissionPanelTest {
 
@@ -40,6 +41,58 @@ class PluginPermissionPanelTest {
     private fun newGateway(): PluginCapabilityGateway = PluginCapabilityGateway(
         Files.createTempDirectory("plugin-panel").resolve("permissions.json").toFile(),
     ) { 1_000L }
+
+    @Test
+    fun sameVersionPanelTracksEnableAndDisableWithoutLeavingScreen() {
+        val plugin = io.zer0.muse.data.plugin.PluginManager.InstalledPlugin(
+            id = "test",
+            name = "Test",
+            version = "1.0.0",
+            installationConfirmed = true,
+        )
+        val state = androidx.compose.runtime.mutableStateOf(plugin)
+        composeTestRule.setContent {
+            val panel = rememberPluginPanel(state.value, true) { "preview" }
+            androidx.compose.material3.Text(panel ?: "disabled")
+        }
+        composeTestRule.onNodeWithText("preview").assertExists()
+        composeTestRule.runOnIdle { state.value = plugin.copy(enabled = false) }
+        composeTestRule.onNodeWithText("disabled").assertExists()
+        composeTestRule.runOnIdle { state.value = plugin }
+        composeTestRule.onNodeWithText("preview").assertExists()
+    }
+
+    @Test
+    fun numericFieldsRejectIncompleteAndNonFiniteValues() {
+        assertTrue(pluginConfigNumber("-") == null)
+        assertTrue(pluginConfigNumber("1.2.3") == null)
+        assertTrue(pluginConfigNumber("9".repeat(400)) == null)
+        assertTrue(pluginConfigNumber("-1.5") == -1.5)
+    }
+
+    @Test
+    fun realBridgeDenialsStayWithTheirPluginAndOnlyDeclaredGrantsAreOffered() = kotlinx.coroutines.runBlocking {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        io.zer0.muse.data.plugin.PluginCapabilityLedgers.resetForTests()
+        val gateway = io.zer0.muse.data.plugin.PluginCapabilityLedgers.shared(context)
+        val router = io.zer0.muse.data.plugin.PluginBridgeRouter(context, { _, _, _ -> })
+        val declared = listOf("storage", "runtime.python")
+        val request = """{"__bridge__":true,"action":"storage_list"}"""
+        val manifest = io.zer0.muse.data.plugin.PluginManifest("first", "First", capabilities = declared)
+        gateway.grant("first", "storage", false, declared)
+        router.handle(request, "first", manifest)
+        router.handle(request, "second", manifest.copy(id = "second"))
+        val view = PermissionSnapshot.from(gateway, "first", declared, "python")
+        assertTrue(view.recent.single().pluginId == "first")
+        assertTrue(view.blockedAttempts.single().capability == "storage")
+        assertTrue(view.declared.single().capability == "storage")
+        assertTrue(PermissionSnapshot.from(gateway, "second", declared).recent.single().allowed)
+        gateway.grant("first", "storage", true, declared, PluginPermissionTier.SESSION)
+        router.handle(request, "first", manifest)
+        assertTrue(PermissionSnapshot.from(gateway, "first", declared).blockedAttempts.isEmpty())
+        assertTrue(gateway.recentFor("first").last().allowed)
+        io.zer0.muse.data.plugin.PluginCapabilityLedgers.resetForTests()
+    }
 
     @Test
     fun `toggling a declared capability off denies the next call`() {
@@ -60,8 +113,8 @@ class PluginPermissionPanelTest {
             }
         }
 
-        // 面板显示的是"这会做什么"，原始标识符退到无障碍标签里（既给读屏用，也给测试定位用）。
-        composeTestRule.onNodeWithContentDescription("network").assertExists()
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        composeTestRule.onNodeWithContentDescription(PluginCapabilityCopy.text(context, "network")).assertExists()
         // 精确匹配：可见文案不再是键名本身（人话里出现 network 这个词是允许的）
         composeTestRule.onNodeWithText("network").assertDoesNotExist()
         composeTestRule.onAllNodes(isToggleable()).onFirst().assertIsOn().performClick()

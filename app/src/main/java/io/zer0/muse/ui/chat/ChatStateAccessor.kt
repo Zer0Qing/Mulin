@@ -20,6 +20,10 @@ interface ChatStateAccessor {
     /** 当前 state 快照(只读)。 */
     val snapshot: ChatUiState
 
+    val isComposerQueueChanging: Boolean get() = false
+
+    suspend fun awaitComposerQueueChange(sessionId: String) = Unit
+
     /** 原子更新 state(传入 transform,返回新 state)。 */
     fun update(transform: (ChatUiState) -> ChatUiState)
 

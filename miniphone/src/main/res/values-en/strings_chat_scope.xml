@@ -1,0 +1,9 @@
+<resources>
+    <string name="mp_hide_chat_entry">Hide chat entry</string>
+    <string name="mp_show_chat_entry">Show chat with %1$s</string>
+    <string name="mp_local_picture_hint">Pictures stay in local chat history and are never sent to the model. Allow lookup to include them in this chat’s picture list.</string>
+    <string name="mp_use_once">Use this time only</string>
+    <string name="mp_allow_lookup">Allow later lookup</string>
+    <string name="mp_lookup_images">Find pictures in this chat</string>
+    <string name="mp_lookup_empty">No pictures available for lookup</string>
+</resources>

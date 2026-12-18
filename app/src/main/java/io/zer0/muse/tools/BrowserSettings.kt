@@ -1,6 +1,19 @@
 package io.zer0.muse.tools
 
 import android.content.Context
+import io.zer0.muse.R
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -84,10 +97,11 @@ private val SCHEME_PREFIXES = listOf("http://", "https://", "about:", "file:", "
 private fun looksLikeHost(text: String): Boolean {
     val hostPart = text.substringBefore('/').substringBefore('?').substringBefore('#')
     // 端口必须一起去掉，否则 `localhost:8080` 会被当成关键词（这是最常见的本机调试地址）。
+    if (hostPart.any { it.isWhitespace() }) return false
     val bare = hostPart.substringBefore(':')
     if (bare.equals("localhost", ignoreCase = true)) return true
     if (isBareIp(bare)) return true
-    return hostPart.contains('.') && !hostPart.startsWith('.')
+    return bare.contains('.') && !bare.startsWith('.') && bare.substringAfterLast('.').any { it.isLetter() }
 }
 
 private fun isBareIp(host: String): Boolean = host.split('.').size == 4 &&
@@ -99,7 +113,9 @@ private fun isBareIp(host: String): Boolean = host.split('.').size == 4 &&
  */
 internal class BrowserSettingsStore private constructor(context: Context) {
 
-    private val prefs = context.applicationContext.getSharedPreferences(KEY_STORE, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(KEY_STORE, Context.MODE_PRIVATE)
+    private val writes = Mutex()
 
     private val _engine = MutableStateFlow(BrowserSearchEngine.of(prefs.getString(KEY_ENGINE, null)))
     val engine: StateFlow<BrowserSearchEngine> = _engine.asStateFlow()
@@ -107,20 +123,71 @@ internal class BrowserSettingsStore private constructor(context: Context) {
     private val _acceptCookies = MutableStateFlow(prefs.getBoolean(KEY_COOKIES, true))
     val acceptCookies: StateFlow<Boolean> = _acceptCookies.asStateFlow()
 
+    private data class AutomationAccess(val allowed: Boolean, val generation: Long = 0)
+    private val automation = MutableStateFlow(AutomationAccess(prefs.getBoolean(KEY_AUTOMATION, true)))
+    private val _automationAllowed = MutableStateFlow(automation.value.allowed)
+    val automationAllowed = _automationAllowed.asStateFlow()
+    private val _clearedAt = MutableStateFlow(prefs.getLong(KEY_CLEARED_AT, 0L))
+    val clearedAt = _clearedAt.asStateFlow()
+
     suspend fun setEngine(engine: BrowserSearchEngine) {
         prefs.edit().putString(KEY_ENGINE, engine.id).apply()
         _engine.value = engine
     }
 
     suspend fun setAcceptCookies(accept: Boolean) {
+        android.webkit.CookieManager.getInstance().setAcceptCookie(accept)
         prefs.edit().putBoolean(KEY_COOKIES, accept).apply()
         _acceptCookies.value = accept
+    }
+
+    suspend fun setAutomationAllowed(allowed: Boolean) = withContext(Dispatchers.IO + NonCancellable) {
+        writes.withLock {
+            val latest = automation.value
+            if (latest.allowed == allowed) return@withLock
+            check(prefs.edit().putBoolean(KEY_AUTOMATION, allowed).commit())
+            automation.value = AutomationAccess(allowed, latest.generation + 1)
+            _automationAllowed.value = allowed
+        }
+    }
+
+    suspend fun recordSiteDataCleared() = withContext(Dispatchers.IO + NonCancellable) {
+        writes.withLock {
+            val now = System.currentTimeMillis()
+            check(prefs.edit().putLong(KEY_CLEARED_AT, now).commit())
+            _clearedAt.value = now
+        }
+    }
+
+    suspend fun withAutomationAccess(onDenied: (String) -> String, action: suspend () -> String): String = coroutineScope {
+        val grant = automation.value
+        val denied = { onDenied(appContext.getString(R.string.ui107_connectors_browser_denied)) }
+        if (!grant.allowed) return@coroutineScope denied()
+        val operation = async {
+            if (automation.value == grant) action() else denied()
+        }
+        val watch = launch {
+            automation.first { it != grant }
+            operation.cancel()
+        }
+        try {
+            val result = operation.await()
+            if (automation.value == grant) result else denied()
+        } catch (cancelled: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            if (automation.value == grant) throw cancelled
+            denied()
+        } finally {
+            watch.cancel()
+        }
     }
 
     companion object {
         private const val KEY_STORE = "browser_settings"
         private const val KEY_ENGINE = "search_engine"
         private const val KEY_COOKIES = "accept_cookies"
+        private const val KEY_AUTOMATION = "assistant_browser_access"
+        private const val KEY_CLEARED_AT = "site_data_cleared_at"
 
         @Volatile
         private var shared: BrowserSettingsStore? = null
@@ -146,19 +213,37 @@ internal class BrowserSettingsStore private constructor(context: Context) {
     }
 }
 
-/**
- * 清掉内置浏览器保存的站点数据（Cookies + DOM Storage + 已访问 URL 记录）。
- *
- * 这是**一处定义**：`BrowserManager.clearCookies()` 与设置页的「清除 Cookies」都调它，
- * 免得两处各自决定"清除"到底清什么 —— 那种分叉会让用户按了按钮却还有半份登录态留着。
- * WebView 自己的渲染缓存是实例级的，由 `BrowserManager` 额外清。
- */
-internal fun clearBrowserSiteData() {
-    runCatching {
-        android.webkit.CookieManager.getInstance().apply {
-            removeAllCookies(null)
-            flush()
-        }
+/** 删除回调为 false 也可能表示本来就没有 Cookie，需复查最终状态。 */
+internal suspend fun clearBrowserSiteData(
+    removeCookies: (() -> Unit) -> Unit = { done ->
+        android.webkit.CookieManager.getInstance().removeAllCookies({ done() })
+    },
+    removeStorage: ((Boolean) -> Unit) -> Unit = { done ->
         android.webkit.WebStorage.getInstance().deleteAllData()
-    }
+        android.webkit.WebStorage.getInstance().getOrigins { done(it?.isEmpty() == true) }
+    },
+    cookiesEmpty: () -> Boolean = {
+        val manager = android.webkit.CookieManager.getInstance()
+        manager.flush()
+        !manager.hasCookies()
+    },
+): Boolean = try {
+    kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+        kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
+            removeCookies {
+                if (continuation.isActive) continuation.resumeWith(Result.success(Unit))
+            }
+        }
+        val empty = kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { continuation ->
+            removeStorage { cleared ->
+                if (continuation.isActive) continuation.resumeWith(Result.success(cleared))
+            }
+        }
+        empty && cookiesEmpty()
+    } ?: false
+} catch (cancelled: kotlinx.coroutines.CancellationException) {
+    throw cancelled
+} catch (error: Exception) {
+    io.zer0.common.Logger.w("BrowserSettings", "Site data removal failed", error)
+    false
 }

@@ -27,7 +27,7 @@ class PhoneToolsRegistrar(
                 parameters = mapOf(
                     "hour" to "闹钟小时(0-23)",
                     "minute" to "闹钟分钟(0-59)",
-                    "label" to "闹钟标签,默认 'muse 闹钟'",
+                    "label" to "闹钟标签,默认 '沐聆闹钟'",
                     "days_of_week" to "每周重复,如 MON,TUE,WED,THU,FRI",
                     "weekdays" to "快捷设工作日重复(周一至周五),传 true 即展开为 MON-FRI,优先于 days_of_week",
                     "weekends" to "快捷设周末重复(周六周日),传 true 即展开为 SAT,SUN,优先于 days_of_week",
@@ -45,7 +45,7 @@ class PhoneToolsRegistrar(
                 description = "设置系统倒计时(通过 AlarmClock.ACTION_SET_TIMER,系统时钟应用承接)。",
                 parameters = mapOf(
                     "seconds" to "倒计时秒数",
-                    "label" to "倒计时标签,默认 'muse 倒计时'",
+                    "label" to "倒计时标签,默认 '沐聆倒计时'",
                 ),
                 required = setOf("seconds"),
                 parameterTypes = mapOf("seconds" to "integer"),

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import io.zer0.common.AppJson
+import io.zer0.common.Hashing
 import io.zer0.common.Logger
 import io.zer0.muse.data.museSettingsDataStore
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +13,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 
 /**
@@ -118,13 +120,16 @@ class BubbleSkinStore(
 
     private val store get() = context.museSettingsDataStore
 
-    val customSkinsFlow: Flow<List<BubbleSkin>> = store.data.map { prefs ->
-        BubbleSkinCatalog.decode(prefs[KEY_CUSTOM_SKINS])
+    private val savedSkins = store.data.map { prefs ->
+        SavedBubbleSkins(
+            customSkins = BubbleSkinCatalog.decode(prefs[KEY_CUSTOM_SKINS]),
+            selectedId = prefs[KEY_SELECTED_SKIN_ID] ?: BubbleSkinCatalog.DEFAULT_SKIN_ID,
+        )
     }
 
-    val selectedSkinIdFlow: Flow<String> = store.data.map { prefs ->
-        prefs[KEY_SELECTED_SKIN_ID] ?: BubbleSkinCatalog.DEFAULT_SKIN_ID
-    }
+    val customSkinsFlow: Flow<List<BubbleSkin>> = savedSkins.map { it.customSkins }
+
+    val selectedSkinIdFlow: Flow<String> = savedSkins.map { it.selectedId }
 
     /** 插件注册表变更信号;无插件来源时恒定,不改变既有 combine 语义。 */
     private val pluginRevisionFlow: Flow<Int> = pluginSkinSource?.revisionFlow ?: flowOf(0)
@@ -138,34 +143,37 @@ class BubbleSkinStore(
         .map { pluginSkinSource?.listInstalledSkins(includeDisabled = true).orEmpty() }
         .flowOn(Dispatchers.IO)
 
-    /** 当前生效皮肤;null = 使用内置 default(与改造前行为完全一致)。 */
-    val selectedSkinFlow: Flow<BubbleSkin?> = combine(
-        customSkinsFlow,
-        selectedSkinIdFlow,
-        pluginRevisionFlow,
-    ) { skins, id, _ ->
-        BubbleSkinCatalog.select(
-            customSkins = skins,
-            pluginSkins = pluginSkinSource?.listInstalledSkins().orEmpty().map { it.skin },
-            selectedId = id,
+    internal val libraryFlow: Flow<BubbleSkinLibrary> = combine(savedSkins, pluginSkinsFlow) { saved, plugins ->
+        BubbleSkinLibrary(
+            customSkins = saved.customSkins,
+            pluginSkins = plugins,
+            selectedId = saved.selectedId,
+            selectedSkin = BubbleSkinCatalog.select(
+                customSkins = saved.customSkins,
+                pluginSkins = plugins.filter { it.enabled }.map { it.skin },
+                selectedId = saved.selectedId,
+            ),
         )
     }.flowOn(Dispatchers.IO)
+
+    /** 当前生效皮肤;null = 使用内置样式。 */
+    val selectedSkinFlow: Flow<BubbleSkin?> = libraryFlow.map { it.selectedSkin }
 
     suspend fun saveSelectedSkinId(id: String) {
         store.edit { prefs -> prefs[KEY_SELECTED_SKIN_ID] = id }
     }
 
-    /** 导入/更新一张皮肤;返回 false 表示皮肤非法被拒(已有列表不受影响)。 */
+    /** 保存自定义皮肤，容量不足或校验失败时保留现有列表。 */
     suspend fun upsertSkin(skin: BubbleSkin): Boolean {
         if (!BubbleSkinValidator.isValid(skin) || skin.id == BubbleSkinCatalog.DEFAULT_SKIN_ID) {
             Logger.w("BubbleSkinStore", "拒绝保存非法气泡皮肤: ${skin.id}")
             return false
         }
-        store.edit { prefs ->
+        val saved = store.edit { prefs ->
             val current = BubbleSkinCatalog.decode(prefs[KEY_CUSTOM_SKINS])
             prefs[KEY_CUSTOM_SKINS] = BubbleSkinCatalog.encode(BubbleSkinCatalog.upsert(current, skin))
         }
-        return true
+        return skin in BubbleSkinCatalog.decode(saved[KEY_CUSTOM_SKINS])
     }
 
     /** 删除皮肤;若删除的是当前选中项,选择回退到内置 default。 */
@@ -177,14 +185,72 @@ class BubbleSkinStore(
         }
     }
 
-    /** 解析并保存导入的皮肤 JSON;null 表示内容非法,由调用方提示失败。 */
+    /** 解析并保存导入的皮肤 JSON，保留已有皮肤及当前选择。 */
     suspend fun importSkin(raw: String?): BubbleSkin? {
         val skin = BubbleSkinCatalog.parseSkin(raw) ?: return null
-        return skin.takeIf { upsertSkin(it) }
+        return (confirmImport(skin, select = false) as? BubbleSkinImportResult.Saved)?.skin
+    }
+
+    internal suspend fun confirmImport(skin: BubbleSkin, select: Boolean): BubbleSkinImportResult {
+        if (!BubbleSkinValidator.isValid(skin) || skin.id == BubbleSkinCatalog.DEFAULT_SKIN_ID) {
+            return BubbleSkinImportResult.Invalid
+        }
+        val installedIds = withContext(Dispatchers.IO) {
+            pluginSkinSource?.listInstalledSkins(includeDisabled = true).orEmpty().map { it.skin.id }.toSet()
+        }
+        var result: BubbleSkinImportResult = BubbleSkinImportResult.LibraryFull
+        store.edit { prefs ->
+            val current = BubbleSkinCatalog.decode(prefs[KEY_CUSTOM_SKINS])
+            val candidate = importCandidate(skin, current, installedIds)
+            val alreadySaved = candidate in current
+            if (!alreadySaved && current.size >= BubbleSkinCatalog.MAX_CUSTOM_SKINS) return@edit
+            if (!alreadySaved) prefs[KEY_CUSTOM_SKINS] = BubbleSkinCatalog.encode(current + candidate)
+            if (select) {
+                prefs[KEY_SELECTED_SKIN_ID] = candidate.id
+            } else if (!alreadySaved && prefs[KEY_SELECTED_SKIN_ID] == candidate.id) {
+                // Reusing a missing selection must not apply a newly imported skin.
+                prefs.remove(KEY_SELECTED_SKIN_ID)
+            }
+            result = BubbleSkinImportResult.Saved(candidate, alreadySaved)
+        }
+        return result
+    }
+
+    private fun importCandidate(skin: BubbleSkin, current: List<BubbleSkin>, installedIds: Set<String>): BubbleSkin {
+        val existing = current.associateBy { it.id }
+        val original = existing[skin.id]
+        if (original == skin) return skin
+
+        // Canonical role order makes reimporting the same style reuse its copy.
+        val canonical = skin.copy(light = skin.light.toSortedMap(), dark = skin.dark.toSortedMap())
+        val digest = Hashing.sha256Hex(AppJson.encodeToString(BubbleSkin.serializer(), canonical)).take(44)
+        val prefix = "imported-$digest-"
+        current.firstOrNull { it.id.startsWith(prefix) && it.copy(id = skin.id) == skin }?.let { return it }
+        if (original == null && skin.id !in installedIds) return skin
+        return generateSequence(1) { it + 1 }
+            .map { skin.copy(id = "$prefix$it") }
+            .first { copy -> copy.id !in existing && copy.id !in installedIds }
     }
 
     private companion object {
         val KEY_SELECTED_SKIN_ID = stringPreferencesKey("bubble_skin_selected_id")
         val KEY_CUSTOM_SKINS = stringPreferencesKey("bubble_skin_custom_json")
     }
+}
+
+private data class SavedBubbleSkins(val customSkins: List<BubbleSkin>, val selectedId: String)
+
+internal data class BubbleSkinLibrary(
+    val customSkins: List<BubbleSkin> = emptyList(),
+    val pluginSkins: List<InstalledSkin> = emptyList(),
+    val selectedId: String = BubbleSkinCatalog.DEFAULT_SKIN_ID,
+    val selectedSkin: BubbleSkin? = null,
+)
+
+internal sealed interface BubbleSkinImportResult {
+    data class Saved(val skin: BubbleSkin, val alreadySaved: Boolean) : BubbleSkinImportResult
+
+    data object Invalid : BubbleSkinImportResult
+
+    data object LibraryFull : BubbleSkinImportResult
 }

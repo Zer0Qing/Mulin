@@ -49,7 +49,10 @@ class MiniPhoneInnerVoiceHistoryScreenTest {
 
     @After
     fun tearDown() {
-        db.close()
+        // 这里故意不关库：页面用 collectAsStateWithLifecycle 订阅 DAO 的 Flow，
+        // 而 @After 早于组合销毁，关库会让订阅在已关闭的连接池上重查并抛异常。
+        // 内存库随测试进程结束回收，不需要显式 close 来"清理"。
+        compose.waitForIdle()
     }
 
     private fun text(id: Int): String = ApplicationProvider.getApplicationContext<android.content.Context>().getString(id)
@@ -57,7 +60,7 @@ class MiniPhoneInnerVoiceHistoryScreenTest {
     private fun render(names: Map<String, String> = mapOf("c1" to "阿离")) {
         compose.setContent {
             MiniPhoneTheme(darkTheme = false) {
-                MiniPhoneInnerVoiceHistoryScreen(store = store, namesById = names, onBack = { backs += 1 })
+                MiniPhoneInnerVoiceHistoryScreen(store, names, setOf("t1"), onOpenThread = {}, onBack = { backs += 1 })
             }
         }
     }

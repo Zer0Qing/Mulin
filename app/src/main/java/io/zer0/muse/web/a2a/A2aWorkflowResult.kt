@@ -12,7 +12,11 @@ import kotlinx.serialization.Serializable
 import java.util.Base64
 
 @Serializable
-internal data class WorkflowResultRequest(val runId: String, val fileName: String? = null, val acceptedOutputModes: Set<String> = emptySet()) {
+internal data class WorkflowResultRequest(
+    val runId: String,
+    val fileName: String? = null,
+    val acceptedOutputModes: Set<String> = emptySet(),
+) {
     fun accepts(mediaType: String): Boolean = acceptedOutputModes.isEmpty() || mediaType.lowercase() in acceptedOutputModes
 }
 

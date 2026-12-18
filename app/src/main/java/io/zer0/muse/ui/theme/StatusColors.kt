@@ -130,21 +130,6 @@ val MaterialTheme.codeColors: MuseCodeColors
     @ReadOnlyComposable
     get() = LocalCodeColors.current
 
-// ── 品牌色(固定值,不随主题切换) ─────────────────────────────────────
-// 第三方服务商品牌识别色,必须与品牌保持一致,深浅主题下不改变。
-
-/** DeepSeek 品牌蓝。 */
-val BrandDeepSeek = Color(0xFF4D6BFA)
-
-/** OpenAI 品牌绿。 */
-val BrandOpenAI = Color(0xFF10A37F)
-
-/** Anthropic 品牌棕。 */
-val BrandAnthropic = Color(0xFFD4A574)
-
-/** Google Gemini 品牌蓝。 */
-val BrandGemini = Color(0xFF4285F4)
-
 // ── 消息渠道平台品牌色（深/浅成对，UI 层禁止硬编码色值） ──────────────────
 
 /** 单个消息渠道平台的品牌前景与浅底容器色对。 */
@@ -352,49 +337,49 @@ data class MuseVoiceBubbleColors(
 )
 
 val LightVoiceBubbleColors = MuseVoiceBubbleColors(
-    assistantBg = Color(0xFFF3F6FC),
-    assistantBorder = Color(0xFFDCE4F4),
-    assistantAccent = Color(0xFF1F6FEB),
-    assistantWaveActive = Color(0xFF1F6FEB),
-    assistantWaveInactive = Color(0x471F6FEB),
-    assistantText = Color(0xFF1A2233),
-    assistantSubtext = Color(0xFF5D6B82),
-    userBg = Color(0xFFDCF8C6),
-    userBorder = Color(0xFFBDE69F),
-    userAccent = Color(0xFF15803D),
-    userWaveActive = Color(0xFF15803D),
-    userWaveInactive = Color(0x4D15803D),
-    userText = Color(0xFF14331E),
-    userSubtext = Color(0xFF3E684B),
-    unreadDot = Color(0xFFEF4444),
-    transcriptBg = Color(0xFFF8FAFC),
-    transcriptBorder = Color(0xFFE2E8F0),
-    synthesizingBg = Color(0xFFF1F5F9),
-    controlBg = Color(0xFFF8FAFC),
-    controlBorder = Color(0xFFD8E0EC),
+    assistantBg = LightSurface,
+    assistantBorder = Divider,
+    assistantAccent = Ink,
+    assistantWaveActive = Ink,
+    assistantWaveInactive = Color(0x4718181B),
+    assistantText = Ink,
+    assistantSubtext = LightInkMuted,
+    userBg = Ink,
+    userBorder = Ink,
+    userAccent = Color.White,
+    userWaveActive = Color.White,
+    userWaveInactive = Color(0x66FFFFFF),
+    userText = Color.White,
+    userSubtext = Color(0xCCFFFFFF),
+    unreadDot = Danger,
+    transcriptBg = LightBg,
+    transcriptBorder = Divider,
+    synthesizingBg = LightSurfaceSoft,
+    controlBg = LightSurfaceSoft,
+    controlBorder = Divider,
 )
 
 val DarkVoiceBubbleColors = MuseVoiceBubbleColors(
-    assistantBg = Color(0xFF1D2434),
-    assistantBorder = Color(0xFF2D384F),
-    assistantAccent = Color(0xFF60A5FA),
-    assistantWaveActive = Color(0xFF60A5FA),
-    assistantWaveInactive = Color(0x4D60A5FA),
-    assistantText = Color(0xFFF1F5F9),
-    assistantSubtext = Color(0xFF94A3B8),
-    userBg = Color(0xFF193C27),
-    userBorder = Color(0xFF27593B),
-    userAccent = Color(0xFF4ADE80),
-    userWaveActive = Color(0xFF4ADE80),
-    userWaveInactive = Color(0x4D4ADE80),
-    userText = Color(0xFFECFDF5),
-    userSubtext = Color(0xFF86EFAC),
-    unreadDot = Color(0xFFF87171),
-    transcriptBg = Color(0xFF181E2B),
-    transcriptBorder = Color(0xFF2B3548),
-    synthesizingBg = Color(0xFF1C2331),
-    controlBg = Color(0xFF1E2636),
-    controlBorder = Color(0xFF323E54),
+    assistantBg = DarkSurface,
+    assistantBorder = DarkDivider,
+    assistantAccent = DarkInk,
+    assistantWaveActive = DarkInk,
+    assistantWaveInactive = Color(0x4DF4F4F6),
+    assistantText = DarkInk,
+    assistantSubtext = DarkInkMuted,
+    userBg = DarkInk,
+    userBorder = DarkInk,
+    userAccent = DarkOnAction,
+    userWaveActive = DarkOnAction,
+    userWaveInactive = Color(0x59111113),
+    userText = DarkOnAction,
+    userSubtext = Color(0xB3111113),
+    unreadDot = DarkDanger,
+    transcriptBg = DarkBg,
+    transcriptBorder = DarkDivider,
+    synthesizingBg = DarkSurfaceSoft,
+    controlBg = DarkSurfaceSoft,
+    controlBorder = DarkDivider,
 )
 
 val LocalVoiceBubbleColors = compositionLocalOf { LightVoiceBubbleColors }

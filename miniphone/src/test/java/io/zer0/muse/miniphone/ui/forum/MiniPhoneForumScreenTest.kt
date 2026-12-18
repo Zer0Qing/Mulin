@@ -72,7 +72,7 @@ class MiniPhoneForumScreenTest {
     /** 假的点赞名单翻转：页面测试只需要「名单变了」这件事，不需要真的解析 JSON。 */
     private fun flipLikes(json: String): String = if (json.contains(SELF)) "[]" else "[\"$SELF\"]"
 
-    private fun render() {
+    private fun render(hidden: Set<String> = emptySet()) {
         compose.setContent {
             MiniPhoneTheme(darkTheme = false) {
                 MiniPhoneForumScreen(
@@ -99,6 +99,7 @@ class MiniPhoneForumScreenTest {
                         posts.value = posts.value.filterNot { it.id == postId }
                     },
                     onComposePost = { composed += it },
+                    hidden = hidden,
                     onMessageAuthor = { messaged += it },
                     onBack = { backClicks += 1 },
                 )
@@ -245,6 +246,16 @@ class MiniPhoneForumScreenTest {
     private companion object {
         /** 与门面用的本机用户 id 一致；页面只把它当成一个普通字符串比较。 */
         const val SELF = "local"
+    }
+
+    @Test
+    fun hiddenAuthorKeepsPostsButHasNoChatAction() {
+        posts.value = listOf(post("p1", "c1", "fixture"))
+        render(hidden = setOf("c1"))
+        awaitRow("p1")
+        compose.onNodeWithTag(MiniPhoneForumTags.author("c1")).performClick()
+        compose.onNodeWithTag(MiniPhoneForumTags.MESSAGE_AUTHOR).assertDoesNotExist()
+        awaitRow("p1")
     }
 
     @Test

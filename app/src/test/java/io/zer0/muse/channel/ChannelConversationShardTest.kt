@@ -105,6 +105,19 @@ class ChannelConversationShardTest {
     }
 
     @Test
+    fun resetDuringRestoreFailsWithoutChangingHistory() {
+        ChannelConversationStore.append(channelA, "peer-1", "user", "retained")
+        assertTrue(ProcessWriteGate.begin())
+        try {
+            assertFalse(ChannelConversationStore.clear(channelA, "peer-1"))
+            assertEquals("retained", ChannelConversationStore.conversation(channelA, "peer-1")?.turns?.last()?.text)
+        } finally {
+            ProcessWriteGate.end()
+        }
+        assertTrue(ChannelConversationStore.clear(channelA, "peer-1"))
+    }
+
+    @Test
     fun `clear removes the shard file`() {
         ChannelConversationStore.append(channelA, "peer-1", "user", "要清掉的")
         val key = ChannelConversationStore.key(channelA, "peer-1")

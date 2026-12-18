@@ -4,9 +4,11 @@ import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.data.skill.SkillEntity
+import io.zer0.muse.data.skill.pluginOwned
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -268,33 +270,32 @@ object SkillImporter {
         return null
     }
 
-    /**
-     * v1.0.92: 导出技能包(Recipe) — 多个技能打包为单一 JSON,便于分享与批量导入。
-     *
-     * 格式: {"recipe":1,"name":"...","exportedAt":123,"skills":[{...单个 skill json...}]}
-     * 每个元素与 [parse] 读取的字段对齐,可被 [parseRecipe] 批量导入。
-     */
-    fun exportRecipe(skills: List<SkillEntity>, name: String = "Muse Skills"): String {
+    enum class ExportIssue { BUILT_IN, PLUGIN, PACKAGE, INVALID }
+
+    /** 导出文件携带的来源标记；不含本机会话/消息 id 或凭据。 */
+    const val EXPORT_SOURCE = "mulin"
+
+    fun exportIssue(skill: SkillEntity): ExportIssue? {
+        if (skill.pluginOwned) return ExportIssue.PLUGIN
+        if (skill.id in RESERVED_IDS) return ExportIssue.BUILT_IN
+        if (skill.implementationKotlin.startsWith(PROMPT_FILE_PREFIX)) return ExportIssue.PACKAGE
+        val parsed = parse(encodeSkill(skill)) as? Result.Ok ?: return ExportIssue.INVALID
+        if (parsed.skill.implementationKotlin != skill.implementationKotlin || skill.teachProfileJson.isNotEmpty()) {
+            return ExportIssue.INVALID
+        }
+        return null
+    }
+
+    fun exportRecipe(skills: List<SkillEntity>, name: String = "Mulin Skills"): String {
         val obj = kotlinx.serialization.json.buildJsonObject {
             put("recipe", 1)
             put("name", name)
+            put("source", EXPORT_SOURCE)
             put("exportedAt", System.currentTimeMillis())
             put(
                 "skills",
                 kotlinx.serialization.json.buildJsonArray {
-                    skills.forEach { s ->
-                        add(
-                            kotlinx.serialization.json.buildJsonObject {
-                                put("id", s.id)
-                                put("name", s.name)
-                                put("description", s.description)
-                                put("category", s.category)
-                                put("implementationKotlin", s.implementationKotlin)
-                                put("parametersJson", s.parametersJson)
-                                put("requiredJson", s.requiredJson)
-                            },
-                        )
-                    }
+                    skills.forEach { skill -> add(AppJson.parseToJsonElement(exportToJson(skill))) }
                 },
             )
         }
@@ -307,12 +308,16 @@ object SkillImporter {
         data class Err(val reason: String) : RecipeParseResult
     }
 
-    /**
-     * v1.0.92: 解析技能包(Recipe)并逐个校验。
-     *
-     * 包内每个技能走与 [parse] 相同的白名单/分类/提示词校验;
-     * 个别失败不阻塞其余技能,全部失败时返回 [RecipeParseResult.Err]。
-     */
+    fun parseFile(text: String): RecipeParseResult {
+        val root = runCatching { AppJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            ?: return RecipeParseResult.Err("JSON 解析失败")
+        if ("skills" in root || "recipe" in root) return parseRecipe(text)
+        return when (val single = parse(text)) {
+            is Result.Ok -> RecipeParseResult.Ok(listOf(single.skill))
+            is Result.Err -> RecipeParseResult.Err(single.reason)
+        }
+    }
+
     fun parseRecipe(jsonText: String): RecipeParseResult {
         val root = resultOf {
             AppJson.decodeFromString(kotlinx.serialization.json.JsonObject.serializer(), jsonText)
@@ -321,19 +326,18 @@ object SkillImporter {
             ?: return RecipeParseResult.Err("不是技能包格式(缺少 skills 数组)")
         if (arr.isEmpty()) return RecipeParseResult.Err("技能包为空")
         val valid = mutableListOf<SkillEntity>()
-        val errors = mutableListOf<String>()
+        val ids = mutableSetOf<String>()
         arr.forEachIndexed { index, element ->
-            val item = element as? kotlinx.serialization.json.JsonObject ?: return@forEachIndexed
-            when (val r = parse(item.toString())) {
-                is Result.Ok -> valid += r.skill
-                is Result.Err -> errors += "#${index + 1}: ${r.reason}"
+            val item = element as? JsonObject ?: return RecipeParseResult.Err("第 " + (index + 1) + " 项格式错误")
+            when (val result = parse(item.toString())) {
+                is Result.Ok -> {
+                    if (!ids.add(result.skill.id)) return RecipeParseResult.Err("技能 ID 重复：" + result.skill.id)
+                    valid += result.skill
+                }
+                is Result.Err -> return RecipeParseResult.Err("第 " + (index + 1) + " 项：" + result.reason)
             }
         }
-        return if (valid.isEmpty()) {
-            RecipeParseResult.Err("包内没有可导入的技能: ${errors.take(3).joinToString("; ")}")
-        } else {
-            RecipeParseResult.Ok(valid)
-        }
+        return RecipeParseResult.Ok(valid)
     }
 
     /**
@@ -344,14 +348,21 @@ object SkillImporter {
      * 导出文本可直接再次导入(内置实现或提示词技能)。
      */
     fun exportToJson(skill: SkillEntity): String {
+        require(exportIssue(skill) == null)
+        return encodeSkill(skill)
+    }
+
+    private fun encodeSkill(skill: SkillEntity): String {
         val obj = kotlinx.serialization.json.buildJsonObject {
             put("id", skill.id)
             put("name", skill.name)
             put("description", skill.description)
             put("category", skill.category)
+            put("enabled", skill.enabled)
             put("implementationKotlin", skill.implementationKotlin)
             put("parametersJson", skill.parametersJson)
             put("requiredJson", skill.requiredJson)
+            put("source", EXPORT_SOURCE)
         }
         return AppJson.encodeToString(JsonObject.serializer(), obj)
     }
@@ -361,7 +372,13 @@ object SkillImporter {
      * @param jsonText 文件内容
      * @return [Result.Ok] 含可入库的 [SkillEntity];[Result.Err] 含失败原因
      */
-    fun parse(jsonText: String): Result {
+    fun parse(jsonText: String): Result = try {
+        parseDefinition(jsonText)
+    } catch (error: IllegalArgumentException) {
+        Result.Err("技能字段格式错误")
+    }
+
+    private fun parseDefinition(jsonText: String): Result {
         // L-SI5: 改用 resultOf 保持风格统一(正确重抛 CancellationException)
         val raw: JsonObject = resultOf {
             AppJson.decodeFromString(JsonObject.serializer(), jsonText)
@@ -468,7 +485,7 @@ object SkillImporter {
                 parametersJson = validatedParams.toString(),
                 requiredJson = validatedRequiredJson,
                 implementationKotlin = storedImplementation,
-                enabled = true,
+                enabled = raw["enabled"]?.jsonPrimitive?.booleanOrNull ?: true,
                 category = category,
                 createdAt = now,
                 updatedAt = now,

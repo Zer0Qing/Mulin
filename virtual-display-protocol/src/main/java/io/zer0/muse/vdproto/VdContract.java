@@ -22,7 +22,7 @@ public final class VdContract {
     public static final String EXTRA_HANDOFF_TOKEN = "handoff_token";
 
     /** 服务端 jar 在 /data/local/tmp 下的固定路径(启动器与 pkill 共用)。 */
-    public static final String SERVER_JAR_PATH = "/data/local/tmp/muse-vd-server.jar";
+    public static final String SERVER_JAR_PATH = "/data/local/tmp/muse-vd-server-v2.jar";
 
     /** 服务端入口类(CLASSPATH + app_process 第二参数)。 */
     public static final String SERVER_MAIN_CLASS = "io.zer0.muse.vdserver.Main";

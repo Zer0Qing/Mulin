@@ -2,6 +2,7 @@ package io.zer0.muse.ui.taskcard
 
 import io.zer0.muse.R
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /**
  * v1.55: Agent 工作流结构化计划。
@@ -25,6 +26,7 @@ data class AgentPlan(
      * null 表示未关联(向后兼容),UI 回退到旧逻辑(显示在最后一条助手消息上)。
      */
     val messageId: String? = null,
+    @Transient val stepReceipts: List<AgentPlanStepReceipt> = emptyList(),
 ) {
     val totalSteps: Int get() = steps.size
     val completedSteps: Int get() = steps.count { it.status == AgentPlanStepStatus.DONE }
@@ -34,6 +36,41 @@ data class AgentPlan(
         it.status == AgentPlanStepStatus.FAILED || it.status == AgentPlanStepStatus.TIMED_OUT
     }
     val inProgressSteps: Int get() = steps.count { it.status == AgentPlanStepStatus.IN_PROGRESS }
+    val revision: AgentPlanRevision
+        get() = AgentPlanRevision(sessionId, id, createdAt.takeIf { messageId == null }, messageId)
+
+    internal fun withDisplayAnchor(previous: AgentPlan?, createdMessageId: String? = null): AgentPlan {
+        val samePlan = previous?.takeIf { it.sessionId == sessionId && it.id == id && it.createdAt == createdAt }
+        val anchor = createdMessageId ?: messageId ?: samePlan?.messageId
+        val previousReceipts = samePlan?.takeIf { it.messageId == anchor }?.stepReceipts.orEmpty()
+        return copy(
+            messageId = anchor,
+            stepReceipts = stepReceipts.ifEmpty { previousReceipts },
+        )
+    }
+
+    internal fun displaySteps(): List<AgentPlanDisplayStep> {
+        val receiptsByStep = stepReceipts.filter { it.revision == revision }.groupBy { it.stepId }
+        return steps.map { step ->
+            val receipts = receiptsByStep[step.id].orEmpty()
+            val completedReceipt = receipts.any { it.state == AgentPlanReceiptState.SUCCEEDED }
+            val failedReceipt = receipts.any { it.state == AgentPlanReceiptState.FAILED }
+            val waiting = receipts.any { it.state == AgentPlanReceiptState.WAITING } && !completedReceipt && !failedReceipt
+            val needsReview = when (step.status) {
+                AgentPlanStepStatus.DONE -> failedReceipt || waiting
+                AgentPlanStepStatus.FAILED, AgentPlanStepStatus.TIMED_OUT,
+                AgentPlanStepStatus.SKIPPED, AgentPlanStepStatus.CANCELLED,
+                -> completedReceipt
+                AgentPlanStepStatus.PENDING, AgentPlanStepStatus.IN_PROGRESS -> completedReceipt && failedReceipt
+            }
+            AgentPlanDisplayStep(step, waiting && step.status == AgentPlanStepStatus.IN_PROGRESS, needsReview)
+        }
+    }
+
+    internal fun currentStepIndex(): Int {
+        val running = steps.indexOfFirst { it.status == AgentPlanStepStatus.IN_PROGRESS }
+        return if (running >= 0) running else steps.indexOfFirst { it.status == AgentPlanStepStatus.PENDING }
+    }
     // L-TC1 修复: 拆分 isAllSettled(全部结束,含 FAILED/SKIPPED)与 isAllSucceeded(全部成功)。
     // 原先 isAllDone 把 FAILED/SKIPPED 也算"完成",语义不清,标题栏的完成图标会误导用户。
     // Phase 3: CANCELLED/TIMED_OUT 也是终态,必须计入 isAllSettled,否则计划卡会永远转圈。
@@ -62,7 +99,7 @@ data class AgentPlan(
      * 已到终态的步骤（DONE/FAILED/SKIPPED/CANCELLED/TIMED_OUT）不变。
      */
     fun settleAsCancelled(now: Long = System.currentTimeMillis()): AgentPlan {
-        if (isAllSettled) return this
+        if (steps.isEmpty() || isAllSettled) return this
         val settled = steps.map { step ->
             when (step.status) {
                 AgentPlanStepStatus.PENDING, AgentPlanStepStatus.IN_PROGRESS ->
@@ -70,7 +107,9 @@ data class AgentPlan(
                         status = AgentPlanStepStatus.CANCELLED,
                         finishedAt = if (step.finishedAt == 0L) now else step.finishedAt,
                     )
-                else -> step
+                AgentPlanStepStatus.DONE, AgentPlanStepStatus.FAILED, AgentPlanStepStatus.SKIPPED,
+                AgentPlanStepStatus.CANCELLED, AgentPlanStepStatus.TIMED_OUT,
+                -> step
             }
         }
         return copy(steps = settled)
@@ -101,4 +140,40 @@ enum class AgentPlanStepStatus(val labelRes: Int) {
 
     /** Phase 3: 步骤执行超时。 */
     TIMED_OUT(R.string.task_plan_status_timed_out),
+}
+
+data class AgentPlanRevision(
+    val sessionId: String,
+    val planId: String,
+    val createdAt: Long?,
+    val messageId: String?,
+)
+
+enum class AgentPlanReceiptState { WAITING, SUCCEEDED, FAILED }
+
+/** 仅接收已按计划版本与步骤绑定的当前执行结果。 */
+data class AgentPlanStepReceipt(
+    val revision: AgentPlanRevision,
+    val stepId: String,
+    val state: AgentPlanReceiptState,
+)
+
+internal data class AgentPlanDisplayStep(
+    val step: AgentPlanStep,
+    val waiting: Boolean,
+    val needsReview: Boolean,
+) {
+    val recordedState: ProgressStepState
+        get() = when (step.status) {
+            AgentPlanStepStatus.PENDING -> ProgressStepState.PENDING
+            AgentPlanStepStatus.IN_PROGRESS -> ProgressStepState.RUNNING
+            AgentPlanStepStatus.DONE -> ProgressStepState.DONE
+            AgentPlanStepStatus.FAILED -> ProgressStepState.FAILED
+            AgentPlanStepStatus.SKIPPED -> ProgressStepState.SKIPPED
+            AgentPlanStepStatus.CANCELLED -> ProgressStepState.CANCELLED
+            AgentPlanStepStatus.TIMED_OUT -> ProgressStepState.TIMED_OUT
+        }
+
+    val visibleState: ProgressStepState
+        get() = if (waiting) ProgressStepState.WAITING else recordedState
 }

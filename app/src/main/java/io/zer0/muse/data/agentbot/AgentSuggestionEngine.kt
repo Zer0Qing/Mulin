@@ -174,11 +174,7 @@ object AgentSuggestionEngine {
     }
 
     /** 消费一份 Dream 报告；报告没有次日信号时退化为普通生成。 */
-    fun generate(
-        input: AgentSuggestionInput,
-        report: AgentDreamReport?,
-        excludedIds: Set<String> = emptySet(),
-    ): List<AgentSuggestion> =
+    fun generate(input: AgentSuggestionInput, report: AgentDreamReport?, excludedIds: Set<String> = emptySet()): List<AgentSuggestion> =
         if (report == null || report.nextDaySignals.isEmpty()) {
             generate(input, excludedIds)
         } else {

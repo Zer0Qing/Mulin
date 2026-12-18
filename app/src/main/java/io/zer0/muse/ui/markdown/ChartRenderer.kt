@@ -49,7 +49,6 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.serialization.builtins.serializer
 import kotlin.coroutines.resume
 
 /**
@@ -151,8 +150,8 @@ fun MermaidBlock(code: String) {
 
     // mermaid 源码 JSON 编码,安全注入 JS 字符串
     val html = remember(code, renderFailedPrefix, mermaidTheme) {
-        val encodedSrc = io.zer0.common.AppJson.encodeToString(String.serializer(), code)
-        val encodedPrefix = io.zer0.common.AppJson.encodeToString(String.serializer(), renderFailedPrefix)
+        val encodedSrc = encodeInlineScriptString(code)
+        val encodedPrefix = encodeInlineScriptString(renderFailedPrefix)
         """
         <html><head><meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -381,6 +380,10 @@ fun PlantUmlBlock(code: String) {
             // 头部标签
             ChartHeader(label = stringResource(R.string.markdown_plantuml_label))
             when {
+                imageUrl.isEmpty() -> {
+                    Text(stringResource(R.string.media_diagram_too_long), style = MaterialTheme.typography.bodySmall)
+                    ChartSourceView(code = code, onRetry = null)
+                }
                 showSource -> {
                     ChartSourceView(code = code, onRetry = {
                         showSource = false
@@ -494,7 +497,7 @@ private fun PlantUmlRemoteNotice(onRender: () -> Unit) {
  *
  * 对超长源码(超过 URL 安全长度约 4KB),返回空串让加载失败回退到源码。
  */
-private fun buildPlantUmlUrl(code: String): String {
+internal fun buildPlantUmlUrl(code: String): String {
     // 若源码未显式包含 @startuml,补上(PlantUML 服务端要求)
     val normalized = if (code.contains(PLANTUML_START)) code else "@startuml\n$code\n@enduml"
     val encoded = Uri.encode(normalized)
@@ -511,7 +514,7 @@ private fun ChartHeader(label: String) {
     Text(
         text = label,
         style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.outline,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Spacer(Modifier.height(MusePaddings.tightGap))
 }
@@ -561,7 +564,7 @@ private fun ChartErrorView(message: String, onShowSource: () -> Unit, onRetry: (
  * 图表源码回退视图 — 等宽字体展示原始代码 + "重试"按钮。
  */
 @Composable
-private fun ChartSourceView(code: String, onRetry: () -> Unit) {
+private fun ChartSourceView(code: String, onRetry: (() -> Unit)?) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         shape = MuseShapes.small,
@@ -578,6 +581,7 @@ private fun ChartSourceView(code: String, onRetry: () -> Unit) {
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
             )
+            if (onRetry == null) return@Column
             Spacer(Modifier.height(MusePaddings.contentGap))
             MuseCapsuleButton(
                 text = stringResource(R.string.common_retry),

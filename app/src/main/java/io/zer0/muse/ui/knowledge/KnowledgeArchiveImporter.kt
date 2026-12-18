@@ -569,3 +569,66 @@ private fun copyArchiveEntryToFile(entry: ArchiveEntry, target: File, capBytes: 
     }
     return used
 }
+
+/** Walks bounded archive entries one at a time so their staged bytes stay with the current item. */
+internal suspend fun readArchiveFiles(
+    archiveUri: Uri,
+    format: ArchiveFormat,
+    context: Context,
+    keepGoing: suspend () -> Boolean,
+    onEntry: suspend (index: Int, name: String, file: File?) -> Unit,
+) = withContext(Dispatchers.IO) {
+    val staged = if (format == ArchiveFormat.ZIP) null else stageArchive(archiveUri, format, context)
+    try {
+        val reader = when (format) {
+            ArchiveFormat.ZIP -> ZipArchiveEntryReader(
+                context.contentResolver.openInputStream(archiveUri) ?: throw java.io.IOException("Archive source is unavailable"),
+            )
+            ArchiveFormat.SEVEN_Z -> SevenZArchiveEntryReader(requireNotNull(staged))
+            ArchiveFormat.RAR -> RarArchiveEntryReader(requireNotNull(staged))
+        }
+        reader.use {
+            var index = 0
+            var size = 0L
+            while (keepGoing()) {
+                val entry = it.next() ?: break
+                if (overLimit(index, size)) {
+                    onEntry(index, "", null)
+                    break
+                }
+                val ordinal = index++
+                if (entry.isDirectory || KnowledgeArchivePolicy.isJunk(entry.name)) continue
+                val name = entry.name.replace('\\', '/')
+                if (entry.isEncrypted || KnowledgeArchivePolicy.classify(name) == ArchiveEntryKind.SKIP) {
+                    onEntry(ordinal, name, null)
+                    continue
+                }
+                val remaining = KnowledgeArchivePolicy.MAX_TOTAL_BYTES - size
+                val limit = minOf(KnowledgeArchivePolicy.MAX_ENTRY_BYTES, remaining)
+                if (entry.size?.let { declared -> declared > limit } == true) {
+                    onEntry(ordinal, name, null)
+                    continue
+                }
+                val extension = KnowledgeArchivePolicy.sanitizeTempName(name).substringAfterLast('.', "txt")
+                val temp = File.createTempFile("knowledge-entry-", ".$extension", context.cacheDir)
+                try {
+                    val used = try {
+                        copyArchiveEntryToFile(entry, temp, limit)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (e: Exception) {
+                        Logger.w("KnowledgeArchiveImporter", "Could not stage archive entry", e)
+                        onEntry(ordinal, name, null)
+                        break
+                    }
+                    size += used
+                    onEntry(ordinal, name, temp)
+                } finally {
+                    temp.delete()
+                }
+            }
+        }
+    } finally {
+        staged?.delete()
+    }
+}

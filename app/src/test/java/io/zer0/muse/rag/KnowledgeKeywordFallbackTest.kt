@@ -31,7 +31,7 @@ class KnowledgeKeywordFallbackTest {
         val internalChunk = KnowledgeChunkEntity(id = "internal-chunk", docId = "internal-doc", content = "secret")
         val outsideChunk = KnowledgeChunkEntity(id = "outside-chunk", docId = "outside-doc", content = "other")
 
-        coEvery { fts.searchBm25Safe("needle", any()) } returns listOf(
+        coEvery { fts.searchBm25Scoped("needle", any(), any()) } returns listOf(
             KnowledgeChunkFtsHit("internal-chunk", -3.0),
             KnowledgeChunkFtsHit("outside-chunk", -2.0),
             KnowledgeChunkFtsHit("public-chunk", -1.0),
@@ -65,11 +65,11 @@ class KnowledgeKeywordFallbackTest {
         val docs = mockk<KnowledgeDocDao>()
         val chunks = mockk<KnowledgeChunkDao>()
         val fts = mockk<KnowledgeChunkFtsDao>()
-        val publicDoc = KnowledgeDocEntity(id = "public-doc", title = "Public", content = "document content")
+        val publicDoc = KnowledgeDocEntity(id = "public-doc", title = "Public", content = "document with needle")
         val internalDoc = KnowledgeDocEntity(id = "internal-doc", title = "Internal", content = "private", isInternal = true)
-        val publicChunk = KnowledgeChunkEntity(id = "public-chunk", docId = "public-doc", content = "chunk content", chunkIndex = 2)
+        val publicChunk = KnowledgeChunkEntity(id = "public-chunk", docId = "public-doc", content = "chunk with needle", chunkIndex = 2)
 
-        coEvery { fts.searchBm25Safe("needle", any()) } returns emptyList()
+        coEvery { fts.searchBm25Visible("needle", emptyList(), any()) } returns emptyList()
         coEvery { docs.search("needle") } returns flowOf(listOf(internalDoc, publicDoc))
         coEvery { chunks.getByDoc("public-doc") } returns listOf(publicChunk)
 
@@ -85,7 +85,7 @@ class KnowledgeKeywordFallbackTest {
         assertEquals("public-doc", results.single().docId)
         assertEquals("public-chunk", results.single().chunkId)
         assertEquals(2, results.single().chunkIndex)
-        assertEquals("chunk content", results.single().snippet)
+        assertEquals("chunk with needle", results.single().snippet)
     }
 
     @Test
@@ -99,7 +99,7 @@ class KnowledgeKeywordFallbackTest {
             content = "知识库内容",
         )
 
-        coEvery { fts.searchBm25Safe("\"知识\" \"识库\"", any()) } returns listOf(
+        coEvery { fts.searchBm25Visible("\"知识\" OR \"识库\"", emptyList(), any()) } returns listOf(
             KnowledgeChunkFtsHit("chunk-cn", -1.0),
         )
         coEvery { chunks.getByIds(listOf("chunk-cn")) } returns listOf(chunk)

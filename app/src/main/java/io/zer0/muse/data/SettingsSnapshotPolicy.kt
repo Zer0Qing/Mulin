@@ -62,6 +62,10 @@ object SettingsSnapshotPolicy {
         else -> false
     }
 
+    const val PORTABLE_CONTENT = "portable_content_v1"
+    private val contentKey = Regex("(?:home_daily_summary_entry_|daily_briefing_conversation_)[A-Za-z0-9_.:-]{1,256}")
+    fun isContentKey(name: String): Boolean = contentKey.matches(name)
+
     val safeStringKeys = listOf(
         "active_provider_id", "selected_model_id", "tool_model_id",
         "compress_model_id",
@@ -74,7 +78,9 @@ object SettingsSnapshotPolicy {
         "multi_agent_config_json", "rag_config_json", "chat_drafts_json",
         "task_routing_config_json", "model_profiles_json",
         "account_user_name", "account_login_method",
-        "multi_agent_review_model",
+        "multi_agent_review_model", "multi_agent_review_provider",
+        "utility_model_binding", "utility_large_model_binding", "subagent_model_id",
+        "daily_summary_date", "daily_summary_text", "current_space_id",
         "chat_background", "chat_background_dark",
         "home_layout_mode",
         // v2.6.7 fix (AUDIT F9): 用户偏好（“以后别…”沉淀的硬约束）是用户资产，
@@ -86,7 +92,7 @@ object SettingsSnapshotPolicy {
     )
 
     val safeBooleanKeys = listOf(
-        "memory_enabled", "dynamic_color", "onboarding_shown",
+        "memory_enabled", "dynamic_color", "onboarding_shown", "default_chat_pair_explicit",
         "asr_tip_shown", "sticker_enabled", "experience_enabled",
         "keep_awake", "auto_launch",
         "account_logged_in", "account_guest_mode",
@@ -101,6 +107,7 @@ object SettingsSnapshotPolicy {
 
     val safeLongKeys = listOf(
         "account_login_at",
+        "memory_policy_changed_at",
     )
 
     /**
@@ -117,6 +124,7 @@ object SettingsSnapshotPolicy {
      * miniphone_hidden_apps / mini_album_hidden_image_ids 是"隐藏"这类设备侧视图状态)。
      */
     val safeStringSetKeys = listOf(
+        "daily_briefing_entries",
         "moment_favorite_ids",
         "mini_album_favorite_image_ids",
     )
@@ -177,7 +185,7 @@ object SettingsSnapshotPolicy {
             (
                 portableMcpConfig ||
                     (
-                        privateBackground ||
+                        privateBackground || (prefix.isEmpty() && isContentKey(name)) ||
                             (explicitlyAllowedSecret || (whitelisted && !isSensitiveName(name)))
                         )
                 )

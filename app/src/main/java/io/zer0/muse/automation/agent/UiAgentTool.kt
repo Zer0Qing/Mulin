@@ -55,6 +55,7 @@ class UiAgentTool(private val runner: UiAgentRunner) {
                 taskId = executionContext?.taskId.orEmpty(),
                 mayExecute = executionContext?.mayExecute,
                 pollSteeringInstructions = executionContext?.pollSteeringInstructions,
+                liveControl = executionContext?.liveControl,
             )
             val content = buildString {
                 append(if (result.finished) "任务结束:" else "任务未完成:")

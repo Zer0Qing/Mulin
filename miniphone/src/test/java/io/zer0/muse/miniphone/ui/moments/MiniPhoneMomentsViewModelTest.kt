@@ -24,6 +24,8 @@ import io.zer0.muse.miniphone.data.moment.auto.MpMomentAutoPlan
 import io.zer0.muse.miniphone.data.moment.auto.MpMomentSkipReason
 import io.zer0.muse.miniphone.data.moment.decodeMomentImages
 import io.zer0.muse.miniphone.data.settings.MpMomentAutoStore
+import io.zer0.muse.miniphone.data.settings.MpMomentReadingPosition
+import io.zer0.muse.miniphone.data.settings.MpMomentReadingPositionStore
 import io.zer0.muse.miniphone.newInMemoryMiniPhoneDb
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -88,6 +91,7 @@ class MiniPhoneMomentsViewModelTest {
             likeDao = db.momentLikeDao(),
             commentDao = db.momentCommentDao(),
             imageStore = MpImageStore(directory = imageDir, openStream = ::openImage),
+            database = db,
             now = { clock++ },
             newId = { "id-${idSeq++}" },
         )
@@ -95,9 +99,48 @@ class MiniPhoneMomentsViewModelTest {
 
     @After
     fun tearDown() {
+        // clear() 只触发 onCleared；viewModelScope 里已排队的协程可能还在 Main 上收尾，
+        // 直接 resetMain 会撞上"Main 正在被使用"。先把主调度器跑空再重置。
         createdVmStore.clear()
+        (Dispatchers.Main as? kotlinx.coroutines.test.TestDispatcher)?.scheduler?.advanceUntilIdle()
         Dispatchers.resetMain()
         db.close()
+    }
+
+    @Test
+    fun publishNeverSilentlyDropsAnUnreadablePhoto() = runBlocking {
+        val missing = Uri.parse("content://missing/image")
+        assertNull(repository.publish("有文字", listOf(pickImage("ok"), missing), "我"))
+        assertNull(repository.publish("", listOf(missing), "我"))
+        assertEquals(0, db.momentDao().count())
+        assertNotNull(repository.publish("有文字", listOf(pickImage("ok")), "我"))
+        assertEquals(1, db.momentDao().count())
+    }
+
+    @Test
+    fun repliesCannotTargetAnotherMomentOrDeletedComment() = runBlocking {
+        val first = checkNotNull(repository.publish("甲", emptyList(), "我"))
+        val other = checkNotNull(repository.publish("乙", emptyList(), "我"))
+        suspend fun reply(id: String, parent: String?) = repository.addComment(id, parent, MpActorType.USER, MP_LOCAL_ACTOR_ID, "我", "回复")
+        val parent = checkNotNull(reply(first.id, null))
+        assertNull(reply(other.id, parent.id))
+        repository.deleteComment(first.id, parent.id)
+        assertNull(reply(first.id, parent.id))
+        assertTrue(repository.commentsOf(first.id).isEmpty())
+        assertTrue(repository.commentsOf(other.id).isEmpty())
+    }
+
+    @Test
+    fun simultaneousLikesCancelEachOther() = runBlocking {
+        val row = checkNotNull(repository.publish("动态", emptyList(), "我"))
+        kotlinx.coroutines.coroutineScope {
+            repeat(2) {
+                launch(kotlinx.coroutines.Dispatchers.Default) {
+                    repository.toggleLike(row.id, MpActorType.USER, MP_LOCAL_ACTOR_ID, "我")
+                }
+            }
+        }
+        assertTrue(repository.likesOf(row.id).isEmpty())
     }
 
     @Test
@@ -216,12 +259,46 @@ class MiniPhoneMomentsViewModelTest {
 
         val decision = MpMomentAutoPlan.decide(
             nowMillis = createdAt + THIRTY_MINUTES_MS,
-            lastGeneratedAtMillis = autoStore.lastGeneratedAtMillis,
+            settings = autoStore.readAutoSettings(),
             roll = 0.1,
             hasCharacter = true,
             zone = ZONE,
         )
         assertEquals("手刷后 30 分钟,后台任务应被判太快而跳过", MpMomentAutoDecision.Skip(MpMomentSkipReason.TOO_SOON), decision)
+    }
+
+    @Test
+    fun readingPositionRestoresOnOpenAndSavesOnLeave() = runBlocking {
+        val readingStore = FakeReadingPositionStore(position = MpMomentReadingPosition(index = 3, offset = 21))
+        val viewModel = createViewModel(FakeMomentsHost(), readingPositions = readingStore)
+        val loaded = awaitState(viewModel) { state -> state.isLoaded }
+        assertEquals(MpMomentReadingPosition(index = 3, offset = 21), loaded.readingPosition)
+
+        viewModel.saveReadingPosition(index = 7, offset = 55)
+
+        withTimeout(TIMEOUT_MS) {
+            while (readingStore.saved == null) {
+                kotlinx.coroutines.delay(1)
+            }
+        }
+        val saved = readingStore.saved
+        assertEquals(MpMomentReadingPosition(index = 7, offset = 55), saved)
+        assertEquals("local", readingStore.lastReaderId)
+        assertEquals(false, readingStore.lastOnlyMine)
+    }
+
+    @Test
+    fun refreshWithoutWhitelistedCharacterDoesNotCompose() = runBlocking {
+        autoStore.whitelist = emptySet()
+        val host = FakeMomentsHost(composed = "不该生成")
+        val viewModel = createViewModel(host)
+        awaitState(viewModel) { state -> state.isLoaded }
+
+        viewModel.refresh()
+
+        val state = awaitState(viewModel) { current -> !current.isRefreshing }
+        assertEquals(0, host.composeCalls)
+        assertEquals(0, state.moments.size)
     }
 
     @Test
@@ -365,6 +442,7 @@ class MiniPhoneMomentsViewModelTest {
         val countingLikes = CountingLikeDao(db.momentLikeDao())
         val countingComments = CountingCommentDao(db.momentCommentDao())
         val batchRepository = MpMomentsRepository(
+            database = db,
             momentDao = db.momentDao(),
             likeDao = countingLikes,
             commentDao = countingComments,
@@ -468,11 +546,16 @@ class MiniPhoneMomentsViewModelTest {
         return viewModel
     }
 
-    private fun createViewModel(host: MiniPhoneHost, onlyMine: Boolean = false): MiniPhoneMomentsViewModel = MiniPhoneMomentsViewModel(
+    private fun createViewModel(
+        host: MiniPhoneHost,
+        onlyMine: Boolean = false,
+        readingPositions: MpMomentReadingPositionStore = MpMomentReadingPositionStore.None,
+    ): MiniPhoneMomentsViewModel = MiniPhoneMomentsViewModel(
         repository = repository,
         host = host,
         settings = autoStore,
         material = material(),
+        readingPositions = readingPositions,
         onlyMine = onlyMine,
         random = Random(0),
     ).also { track(it) }
@@ -558,6 +641,8 @@ private class FakeAutoStore : MpMomentAutoStore {
     var lastGeneratedAtMillis: Long? = null
         private set
 
+    var whitelist: Set<String>? = null
+
     override val enabledFlow: Flow<Boolean> = enabledState
 
     override suspend fun isEnabled(): Boolean = enabledState.value
@@ -581,6 +666,32 @@ private class FakeAutoStore : MpMomentAutoStore {
     override suspend fun lastProactiveChatAt(): Long? = null
 
     override suspend fun markProactiveChat(atMillis: Long) = Unit
+
+    override suspend fun interactiveCharacterIds(): Set<String>? = whitelist
+}
+
+/** 阅读位置替身:记下最后一次写入,用来断言页面离开时真的保存了。 */
+private class FakeReadingPositionStore(
+    private val position: MpMomentReadingPosition?,
+) : MpMomentReadingPositionStore {
+    var saved: MpMomentReadingPosition? = null
+        private set
+
+    var lastReaderId: String? = null
+        private set
+
+    var lastOnlyMine: Boolean? = null
+        private set
+
+    override suspend fun load(readerId: String, onlyMine: Boolean): MpMomentReadingPosition? = position
+
+    override suspend fun save(readerId: String, onlyMine: Boolean, position: MpMomentReadingPosition) {
+        saved = position
+        lastReaderId = readerId
+        lastOnlyMine = onlyMine
+    }
+
+    override suspend fun clear(readerId: String, onlyMine: Boolean) = Unit
 }
 
 /** 点赞 DAO 的装饰器:只为一件事存在 —— 数清「批量一次」还是「逐条 N 次」。 */

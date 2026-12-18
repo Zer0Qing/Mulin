@@ -36,7 +36,7 @@ object AvatarStorage {
         }
 
         val normalized = uri.removePrefix("file://")
-        if (normalized.startsWith("/")) {
+        if (File(normalized).isAbsolute) {
             val sourceFile = File(normalized)
             if (!sourceFile.exists() || !sourceFile.isFile) {
                 Logger.w("AvatarStorage", "头像文件不存在: $normalized")
@@ -55,6 +55,16 @@ object AvatarStorage {
         uri.startsWith("/") -> File(uri)
         uri.startsWith("file://") -> Uri.parse(uri).path?.let(::File) ?: uri
         else -> uri
+    }
+
+    internal fun discardOwnedCopy(context: Context, uri: String) {
+        val file = File(uri.removePrefix("file://"))
+        if (!file.isAbsolute || !file.name.matches(Regex("avatar_[a-f0-9-]{36}[.](jpg|png|webp|gif)"))) return
+        if (isPrivateAvatarFile(context, file) && !java.nio.file.Files.isSymbolicLink(file.toPath()) &&
+            file.isFile && !file.delete()
+        ) {
+            Logger.w("AvatarStorage", "Could not remove unused avatar")
+        }
     }
 
     private fun isPrivateAvatarFile(context: Context, file: File): Boolean = try {

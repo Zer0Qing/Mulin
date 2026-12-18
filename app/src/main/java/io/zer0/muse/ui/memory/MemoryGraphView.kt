@@ -2,21 +2,20 @@
 
 package io.zer0.muse.ui.memory
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,8 +40,8 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -49,38 +49,32 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.zer0.muse.R
-import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MuseActionSheetRow
 import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseLoadingState
 import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseConstellationPalette
-import io.zer0.muse.ui.theme.MuseCornerRadius
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
+import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.accentColors
 import io.zer0.muse.ui.theme.constellationColors
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.min
 import kotlin.math.sin
 
-private const val MIN_ZOOM = 0.35f
-private const val MAX_ZOOM = 3.2f
 private const val STARDUST_COUNT = 85
+private const val MAX_TRACED_NODES = 150
+private const val MAX_RELATION_BADGES = 8
 
-/**
- * 记忆星座星图（v3.0 重设计）。
- *
- * 视觉与交互亮点：
- *  - 默认星夜观星台底板，一键切换星夜 / 跟随明暗的纸质星图；
- *  - 确定性簇内排斥 + 簇间分离布局 + MST 星座骨架 + 屏幕空间矩形碰撞避让标签；
- *  - 支持顶部星群图例点击平滑飞镜聚焦、星体点击焦点高亮（亮显当前星 + 邻星 + 关系弧）、
- *    完整正文检视与关联管理、双向/因果/矛盾关系弧样式与手动连线引导。
- */
+private data class ConstellationLinkStart(val nodeId: Long, val pose: ConstellationPose)
+
 @Composable
 fun MemoryGraphView(
     state: MemoryGraphViewModel.GraphState,
@@ -93,16 +87,35 @@ fun MemoryGraphView(
     onOpenSettings: (() -> Unit)? = null,
     isFullscreen: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null,
+    onInspectNode: ((MemoryGraphNode) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val constellationColors = MaterialTheme.constellationColors
-    var useObservatorySky by rememberSaveable { mutableStateOf(true) }
-    val palette = if (useObservatorySky) constellationColors.observatory else constellationColors.paper
+    var useObservatorySky by rememberSaveable { mutableStateOf(false) }
+    val palette = if (useObservatorySky) {
+        constellationColors.observatory
+    } else {
+        constellationColors.paper.copy(
+            canvasBg = colors.surface,
+            stardust = colors.outlineVariant,
+            skeletonEdge = colors.outline,
+            edgeRelated = colors.onSurfaceVariant,
+            edgeCauses = colors.onSurface,
+            edgePartOf = colors.onSurfaceVariant,
+            edgeContradicts = colors.error,
+            labelText = colors.onSurface,
+            labelBg = colors.surface,
+            labelBorder = colors.outlineVariant,
+            clusterLabelText = colors.onSurfaceVariant,
+            clusterLabelBg = colors.surfaceContainer,
+            selectionGlow = MaterialTheme.accentColors.accent,
+            starCore = colors.surface,
+        )
+    }
 
-    var selectedNodeId by remember { mutableStateOf<Long?>(null) }
-    var focusedCategory by remember { mutableStateOf<String?>(null) }
-    var linkSourceNode by remember { mutableStateOf<MemoryGraphNode?>(null) }
-    var linkTargetNode by remember { mutableStateOf<MemoryGraphNode?>(null) }
+    var showNodeList by rememberSaveable { mutableStateOf(false) }
+    var focusedCategory by remember(state.scope, state.spaceId) { mutableStateOf<String?>(null) }
+    var linkTargetNode by remember(state.scope, state.spaceId) { mutableStateOf<MemoryGraphNode?>(null) }
 
     if (state.isLoading) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) { MuseLoadingState() }
@@ -126,25 +139,6 @@ fun MemoryGraphView(
 
     val nodes = state.nodes
     val nodesById = remember(nodes) { nodes.associateBy { it.factId } }
-    val selectedNode = selectedNodeId?.let { nodesById[it] }
-
-    var fullContentCache by remember(selectedNode?.factId) { mutableStateOf<String?>(null) }
-    var loadingFullContent by remember(selectedNode?.factId) { mutableStateOf(false) }
-    LaunchedEffect(selectedNode?.factId) {
-        val target = selectedNode ?: return@LaunchedEffect
-        val loader = onLoadFullContent
-        if (loader == null) {
-            fullContentCache = target.title
-            loadingFullContent = false
-        } else {
-            loadingFullContent = true
-            loader(target.factId) { loaded ->
-                fullContentCache = loaded ?: target.title
-                loadingFullContent = false
-            }
-        }
-    }
-
     val sizeDp = remember(nodes) {
         val maxClusterSize = nodes.groupingBy { it.category.lowercase() }.eachCount().values.maxOrNull() ?: 1
         val categoryCount = nodes.map { it.category.lowercase() }.distinct().size
@@ -170,86 +164,103 @@ fun MemoryGraphView(
 
     val density = LocalDensity.current
     val cameraScope = rememberCoroutineScope()
-    val normalTween = MuseMotion.tween<Float>(MuseAnimation.NORMAL_MS)
-    val fastNormalTween = MuseMotion.tween<Float>(MuseAnimation.FAST_NORMAL_MS)
-    val zoomAnim = remember { Animatable(1f) }
-    val panXAnim = remember { Animatable(0f) }
-    val panYAnim = remember { Animatable(0f) }
-    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
-    var framed by remember(nodes) { mutableStateOf(false) }
+    val camera = remember(state.scope, state.spaceId) { ConstellationCamera(cameraScope) }
+    val focusTrail = remember(camera) { ConstellationFocusTrail() }
+    var selectedNodeId by remember(camera) { mutableStateOf<Long?>(null) }
+    var showNodeDetails by remember(camera) { mutableStateOf(false) }
+    var viewportSize by remember(camera) { mutableStateOf(IntSize.Zero) }
+    val hits = remember(constellation) { ConstellationHits() }
+    val reducedMotion = MuseMotion.isReducedMotion()
+    val normalDuration = if (reducedMotion) 0 else MuseMotion.duration(MuseAnimation.NORMAL_MS)
+    val focusDuration = if (reducedMotion) 0 else MuseMotion.duration(MuseAnimation.ENTER_MS)
+    val fastDuration = if (reducedMotion) 0 else MuseMotion.duration(MuseAnimation.FAST_NORMAL_MS)
+    val selectedNode = selectedNodeId?.let(nodesById::get)
+    var linkStart by remember(camera) { mutableStateOf<ConstellationLinkStart?>(null) }
+    val linkSourceNode = linkStart?.nodeId?.let(nodesById::get)
+    val neighborhood = remember(selectedNode?.factId, nodesById, state.edges) {
+        selectedNode?.let { constellationNeighborhood(it.factId, nodesById.keys, state.edges) }
+    }
+    val activeFocus = neighborhood?.takeIf { linkSourceNode == null }
+    val dashedEdge = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f) }
 
-    fun frameBoundsImmediate(bounds: ConstellationBounds, maxZoomCap: Float = 1.15f) {
-        if (viewportSize == IntSize.Zero) return
+    fun framePose(bounds: ConstellationBounds, viewport: IntSize, maxZoom: Float): ConstellationPose {
         val wPx = with(density) { (bounds.maxX - bounds.minX).coerceAtLeast(160f).dp.toPx() }
         val hPx = with(density) { (bounds.maxY - bounds.minY).coerceAtLeast(160f).dp.toPx() }
-        val targetZoom = min(viewportSize.width / wPx, viewportSize.height / hPx).coerceIn(MIN_ZOOM, maxZoomCap)
-        val cxPx = with(density) { ((bounds.minX + bounds.maxX) / 2f).dp.toPx() }
-        val cyPx = with(density) { ((bounds.minY + bounds.maxY) / 2f).dp.toPx() }
-        val targetPanX = viewportSize.width / 2f - cxPx * targetZoom
-        val targetPanY = viewportSize.height / 2f - cyPx * targetZoom
-        cameraScope.launch {
-            launch { zoomAnim.animateTo(targetZoom, normalTween) }
-            launch { panXAnim.animateTo(targetPanX, normalTween) }
-            launch { panYAnim.animateTo(targetPanY, normalTween) }
+        val zoom = minOf(viewport.width / wPx, viewport.height / hPx).coerceIn(CONSTELLATION_MIN_ZOOM, maxZoom)
+        val center = with(density) {
+            Offset(((bounds.minX + bounds.maxX) / 2f).dp.toPx(), ((bounds.minY + bounds.maxY) / 2f).dp.toPx())
         }
+        return ConstellationPose(zoom, center * -zoom)
     }
 
-    fun snapBounds(bounds: ConstellationBounds) {
-        if (viewportSize == IntSize.Zero) return
-        val wPx = with(density) { (bounds.maxX - bounds.minX).coerceAtLeast(160f).dp.toPx() }
-        val hPx = with(density) { (bounds.maxY - bounds.minY).coerceAtLeast(160f).dp.toPx() }
-        val targetZoom = min(viewportSize.width / wPx, viewportSize.height / hPx).coerceIn(MIN_ZOOM, 1.08f)
-        val cxPx = with(density) { ((bounds.minX + bounds.maxX) / 2f).dp.toPx() }
-        val cyPx = with(density) { ((bounds.minY + bounds.maxY) / 2f).dp.toPx() }
-        cameraScope.launch {
-            zoomAnim.snapTo(targetZoom)
-            panXAnim.snapTo(viewportSize.width / 2f - cxPx * targetZoom)
-            panYAnim.snapTo(viewportSize.height / 2f - cyPx * targetZoom)
-        }
-    }
+    fun frameOverview(viewport: IntSize): ConstellationPose =
+        framePose(computeConstellationBounds(constellation.nodeCenters.values), viewport, maxZoom = 1.08f)
 
-    fun focusOnStar(node: MemoryGraphNode, targetZoomMin: Float = 1.25f) {
+    fun focusOnStar(node: MemoryGraphNode) {
         val center = constellation.nodeCenters[node.factId] ?: return
-        if (viewportSize == IntSize.Zero) return
-        val targetZoom = maxOf(zoomAnim.value, targetZoomMin).coerceIn(MIN_ZOOM, MAX_ZOOM)
-        val cxPx = with(density) { center.x.dp.toPx() }
-        val cyPx = with(density) { center.y.dp.toPx() }
-        val targetPanX = viewportSize.width / 2f - cxPx * targetZoom
-        val targetPanY = viewportSize.height * 0.36f - cyPx * targetZoom
-        cameraScope.launch {
-            launch { zoomAnim.animateTo(targetZoom, normalTween) }
-            launch { panXAnim.animateTo(targetPanX, normalTween) }
-            launch { panYAnim.animateTo(targetPanY, normalTween) }
+        val pose = camera.frame.pose
+        val relatives = constellationNeighborhood(node.factId, nodesById.keys, state.edges)
+        val positions = relatives.nodeIds.mapNotNull { id ->
+            constellation.nodeCenters[id]?.let { with(density) { Offset(it.x.dp.toPx(), it.y.dp.toPx()) } }
+        }
+        val target = constellationFocusPose(
+            selected = with(density) { Offset(center.x.dp.toPx(), center.y.dp.toPx()) },
+            neighbors = positions,
+            viewport = Size(viewportSize.width.toFloat(), viewportSize.height.toFloat()),
+            currentZoom = pose.zoom,
+        )
+        focusTrail.select(node.factId, pose)
+        val duration = if (selectedNodeId == null) focusDuration else normalDuration
+        selectedNodeId = node.factId
+        showNodeDetails = false
+        camera.moveTo(target, duration, revealRelations = true)
+    }
+
+    fun returnFromFocus() {
+        val bookmark = focusTrail.back(nodesById.keys) ?: return
+        selectedNodeId = bookmark.nodeId
+        showNodeDetails = false
+        camera.snapTo(camera.frame.pose)
+        camera.moveTo(bookmark.pose, normalDuration)
+    }
+
+    fun pickNode(node: MemoryGraphNode) {
+        val source = linkSourceNode
+        when {
+            source?.factId == node.factId -> Unit
+            source != null -> linkTargetNode = node
+            selectedNodeId == node.factId -> returnFromFocus()
+            else -> focusOnStar(node)
         }
     }
 
     fun zoomAroundViewportCenter(factor: Float) {
-        if (viewportSize == IntSize.Zero) return
-        val oldZoom = zoomAnim.value
-        val newZoom = (oldZoom * factor).coerceIn(MIN_ZOOM, MAX_ZOOM)
-        val scale = newZoom / oldZoom
-        val cx = viewportSize.width / 2f
-        val cy = viewportSize.height / 2f
-        val newPanX = cx - (cx - panXAnim.value) * scale
-        val newPanY = cy - (cy - panYAnim.value) * scale
-        cameraScope.launch {
-            launch { zoomAnim.animateTo(newZoom, fastNormalTween) }
-            launch { panXAnim.animateTo(newPanX, fastNormalTween) }
-            launch { panYAnim.animateTo(newPanY, fastNormalTween) }
-        }
+        val pose = camera.frame.pose.transform(Offset.Zero, Offset.Zero, factor)
+        camera.moveTo(pose, fastDuration)
     }
 
-    LaunchedEffect(viewportSize, sizeDp, framed) {
-        if (framed || viewportSize == IntSize.Zero) return@LaunchedEffect
-        val bounds = computeConstellationBounds(constellation.nodeCenters.values)
-        snapBounds(bounds)
-        framed = true
+    LaunchedEffect(reducedMotion) { if (reducedMotion) camera.finish() }
+    LifecycleResumeEffect(camera) {
+        onPauseOrDispose { camera.finish() }
+    }
+    LaunchedEffect(nodesById, onManualLink == null) {
+        if (onManualLink == null || linkSourceNode == null) {
+            linkStart = null
+            linkTargetNode = null
+        } else if (linkTargetNode?.let { it.factId !in nodesById } == true) {
+            linkTargetNode = null
+        }
+    }
+    LaunchedEffect(nodesById, selectedNodeId) {
+        if (selectedNodeId != null && selectedNode == null) returnFromFocus()
     }
 
     val resetView = {
+        focusTrail.clear()
+        selectedNodeId = null
+        showNodeDetails = false
         focusedCategory = null
-        val bounds = computeConstellationBounds(constellation.nodeCenters.values)
-        frameBoundsImmediate(bounds, maxZoomCap = 1.08f)
+        camera.moveTo(frameOverview(viewportSize), normalDuration)
     }
 
     val nodeLabelTextSizePx = with(density) { MaterialTheme.typography.labelSmall.fontSize.toPx() }
@@ -272,515 +283,501 @@ fun MemoryGraphView(
     }
     val relationPaint = remember(relationTextSizePx) {
         android.graphics.Paint().apply {
-            textSize = relationTextSizePx * 0.9f
+            textSize = relationTextSizePx
             isAntiAlias = true
             textAlign = android.graphics.Paint.Align.CENTER
         }
     }
 
-    val neighborIds = remember(selectedNodeId, state.edges) {
-        val sid = selectedNodeId ?: return@remember emptySet()
-        buildSet {
-            add(sid)
-            state.edges.forEach { e ->
-                if (e.sourceFactId == sid) add(e.targetFactId)
-                if (e.targetFactId == sid) add(e.sourceFactId)
+    val onSelectCategory: (String?) -> Unit = { category ->
+        if (category == null) {
+            resetView()
+        } else {
+            focusTrail.clear()
+            selectedNodeId = null
+            showNodeDetails = false
+            focusedCategory = category
+            focusBoundsForCategory(constellation, nodes, category)?.let { bounds ->
+                camera.moveTo(framePose(bounds, viewportSize, maxZoom = 1.85f), normalDuration)
             }
         }
     }
+    val onCanvasTap by rememberUpdatedState { tap: Offset, doubleTap: Boolean ->
+        val hitRadius = with(density) { (MuseIconSizes.touchTarget / 2).toPx() }
+        val hit = hits.nodeAt(tap, hitRadius, activeFocus?.nodeIds)
+        val node = hit?.let(nodesById::get)
+        val blankOverview = node == null && selectedNodeId == null && linkSourceNode == null
+        when {
+            node != null -> pickNode(node)
+            linkSourceNode != null -> Unit
+            selectedNodeId != null -> returnFromFocus()
+            doubleTap && camera.frame.pose.zoom > 1.4f -> resetView()
+            doubleTap -> {
+                val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                val target = camera.frame.pose.transform(tap - center, Offset.Zero, 1.65f)
+                camera.moveTo(target, fastDuration)
+            }
+            else -> focusedCategory = null
+        }
+        blankOverview && !doubleTap
+    }
+    val clearLink = {
+        linkStart = null
+        linkTargetNode = null
+    }
+    val cancelLink = {
+        linkStart?.let { camera.moveTo(it.pose, normalDuration) }
+        clearLink()
+    }
+    PredictiveBackHandler(enabled = selectedNode != null && linkSourceNode == null && !showNodeList && !showNodeDetails) { events ->
+        val bookmark = focusTrail.previous(nodesById.keys) ?: run {
+            events.collect {}
+            return@PredictiveBackHandler
+        }
+        val preview = camera.beginBack()
+        try {
+            events.collect { event ->
+                if (!reducedMotion) camera.seekBack(preview, bookmark, event.progress)
+            }
+            if (camera.isBackActive(preview)) returnFromFocus()
+        } catch (cancelled: CancellationException) {
+            camera.cancelBack(preview, fastDuration)
+            throw cancelled
+        }
+    }
+    BackHandler(enabled = linkSourceNode != null && linkTargetNode == null && !showNodeList, onBack = cancelLink)
 
-    var entryStarted by remember { mutableStateOf(false) }
-    LaunchedEffect(nodes) { entryStarted = true }
-    val entryAlpha by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (entryStarted) 1f else 0f,
-        animationSpec = MuseMotion.tween(MuseAnimation.NORMAL_MS),
-        label = "memoryGraphEntry",
-    )
-
-    val containerShape = if (isFullscreen) RoundedCornerShape(0.dp) else RoundedCornerShape(MuseCornerRadius.CARD.dp)
-
-    Box(
-        modifier = modifier
-            .clip(containerShape)
-            .background(palette.canvasBg)
-            .graphicsLayer { alpha = entryAlpha }
-            .onSizeChanged { viewportSize = it }
-            .pointerInput(nodes) {
-                detectTransformGestures { centroid, panChange, zoomChange, _ ->
-                    val oldZoom = zoomAnim.value
-                    val newZoom = (oldZoom * zoomChange).coerceIn(MIN_ZOOM, MAX_ZOOM)
-                    val scale = newZoom / oldZoom
-                    val nextPanX = centroid.x - (centroid.x - panXAnim.value) * scale + panChange.x
-                    val nextPanY = centroid.y - (centroid.y - panYAnim.value) * scale + panChange.y
-                    cameraScope.launch {
-                        zoomAnim.snapTo(newZoom)
-                        panXAnim.snapTo(nextPanX)
-                        panYAnim.snapTo(nextPanY)
+    Column(modifier = modifier) {
+        Ui106GraphToolbar(
+            nodeCount = nodes.size,
+            edgeCount = state.edges.size,
+            isFullscreen = isFullscreen,
+            useObservatorySky = useObservatorySky,
+            onBrowse = { showNodeList = true },
+            onToggleSkyTheme = { useObservatorySky = !useObservatorySky },
+            onOpenSettings = onOpenSettings,
+            onRebuildEdges = onRebuildEdges,
+            linkSource = linkSourceNode,
+            onCancelLink = cancelLink,
+            onToggleFullscreen = onToggleFullscreen,
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(MuseShapes.small)
+                .background(palette.canvasBg)
+                .onSizeChanged { size ->
+                    if (size != viewportSize) {
+                        if (viewportSize == IntSize.Zero) camera.snapTo(frameOverview(size)) else camera.finish()
+                        hits.clear()
+                        viewportSize = size
                     }
                 }
-            }
-            .pointerInput(nodes, constellation) {
-                detectTapGestures(
-                    onDoubleTap = { tapOffset ->
-                        val curZoom = zoomAnim.value
-                        if (curZoom > 1.4f) {
-                            resetView()
-                        } else {
-                            val newZoom = (curZoom * 1.65f).coerceIn(MIN_ZOOM, MAX_ZOOM)
-                            val scale = newZoom / curZoom
-                            val targetPanX = tapOffset.x - (tapOffset.x - panXAnim.value) * scale
-                            val targetPanY = tapOffset.y - (tapOffset.y - panYAnim.value) * scale
-                            cameraScope.launch {
-                                launch { zoomAnim.animateTo(newZoom, fastNormalTween) }
-                                launch { panXAnim.animateTo(targetPanX, fastNormalTween) }
-                                launch { panYAnim.animateTo(targetPanY, fastNormalTween) }
-                            }
-                        }
-                    },
-                    onTap = { tapOffset ->
-                        val curZoom = zoomAnim.value
-                        val canvasX = (tapOffset.x - panXAnim.value) / curZoom
-                        val canvasY = (tapOffset.y - panYAnim.value) / curZoom
-                        val hit = nodes.minByOrNull { node ->
-                            val c = constellation.nodeCenters[node.factId] ?: return@minByOrNull Float.MAX_VALUE
-                            val cx = with(density) { c.x.dp.toPx() }
-                            val cy = with(density) { c.y.dp.toPx() }
-                            val dx = canvasX - cx
-                            val dy = canvasY - cy
-                            dx * dx + dy * dy
-                        }
-                        val hitCenter = hit?.let { constellation.nodeCenters[it.factId] }
-                        val tappedNode = if (hit != null && hitCenter != null) {
-                            val cx = with(density) { hitCenter.x.dp.toPx() }
-                            val cy = with(density) { hitCenter.y.dp.toPx() }
-                            val degree = constellation.nodeDegrees[hit.factId] ?: 0
-                            val rPx = with(density) { (starRadiusDp(hit, degree).dp + 14.dp).toPx() } / curZoom
-                            val dx = canvasX - cx
-                            val dy = canvasY - cy
-                            if (dx * dx + dy * dy <= rPx * rPx) hit else null
-                        } else {
-                            null
-                        }
-                        if (tappedNode != null) {
-                            val src = linkSourceNode
-                            if (src != null && src.factId != tappedNode.factId) {
-                                linkTargetNode = tappedNode
-                            } else {
-                                selectedNodeId = tappedNode.factId
-                            }
-                        } else {
-                            if (selectedNodeId != null) {
-                                selectedNodeId = null
-                            } else {
-                                focusedCategory = null
-                            }
-                        }
-                    },
-                )
-            },
-    ) {
-        val currentZoom = zoomAnim.value
-        val currentPanX = panXAnim.value
-        val currentPanY = panYAnim.value
-
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawStarfieldBackdrop(palette, size)
-
-            fun toScreen(center: ConstellationCenter): Offset = Offset(
-                center.x.dp.toPx() * currentZoom + currentPanX,
-                center.y.dp.toPx() * currentZoom + currentPanY,
-            )
-
-            // 1. 星座星云软光晕
-            constellation.clusters.forEach { anchor ->
-                val tone = memoryCategoryColor(anchor.category, palette)
-                val center = toScreen(ConstellationCenter(anchor.x, anchor.y))
-                val haloPx = (anchor.spread * 1.45f).dp.toPx() * currentZoom
-                if (center.x + haloPx < 0f || center.x - haloPx > size.width ||
-                    center.y + haloPx < 0f || center.y - haloPx > size.height
-                ) {
-                    return@forEach
-                }
-                val clusterFocused = focusedCategory == null || focusedCategory.equals(anchor.category, ignoreCase = true)
-                val alphaFactor = when {
-                    selectedNode != null -> 0.45f
-                    clusterFocused -> 1f
-                    else -> 0.25f
-                }
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(tone.copy(alpha = 0.14f * alphaFactor), Color.Transparent),
-                        center = center,
-                        radius = haloPx.coerceAtLeast(1f),
-                    ),
-                    radius = haloPx.coerceAtLeast(1f),
-                    center = center,
-                )
-            }
-
-            // 2. 簇内最小生成树星座骨架连线
-            constellation.skeletonEdges.forEach { (aId, bId) ->
-                val aNode = nodesById[aId] ?: return@forEach
-                val aPos = constellation.nodeCenters[aId]?.let(::toScreen) ?: return@forEach
-                val bPos = constellation.nodeCenters[bId]?.let(::toScreen) ?: return@forEach
-                val activeCluster = focusedCategory == null || focusedCategory.equals(aNode.category, ignoreCase = true)
-                val skeletonAlpha = when {
-                    selectedNode != null -> if (aId in neighborIds && bId in neighborIds) 0.28f else 0.05f
-                    activeCluster -> 0.18f
-                    else -> 0.04f
-                }
-                drawLine(
-                    color = palette.skeletonEdge.copy(alpha = skeletonAlpha),
-                    start = aPos,
-                    end = bPos,
-                    strokeWidth = 0.9.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-            }
-
-            // 3. 显式关系弧线（因果/相关/包含/矛盾）
-            val edgeMidPoints = mutableListOf<Triple<MemoryGraphEdge, Offset, Color>>()
-            state.edges.forEach { edge ->
-                val aPos = constellation.nodeCenters[edge.sourceFactId]?.let(::toScreen) ?: return@forEach
-                val bPos = constellation.nodeCenters[edge.targetFactId]?.let(::toScreen) ?: return@forEach
-                val dx = bPos.x - aPos.x
-                val dy = bPos.y - aPos.y
-                val dist = hypot(dx, dy).coerceAtLeast(0.001f)
-                val curve = dist * 0.10f
-                val ctrl = Offset(
-                    (aPos.x + bPos.x) / 2f - dy / dist * curve,
-                    (aPos.y + bPos.y) / 2f + dx / dist * curve,
-                )
-                val midOnCurve = Offset(
-                    0.25f * aPos.x + 0.5f * ctrl.x + 0.25f * bPos.x,
-                    0.25f * aPos.y + 0.5f * ctrl.y + 0.25f * bPos.y,
-                )
-                val isContradiction = edge.relationType.equals("contradicts", ignoreCase = true)
-                val isCauses = edge.relationType.equals("causes", ignoreCase = true)
-                val relColor = memoryRelationColor(edge.relationType, palette)
-                val isIncident = selectedNodeId != null &&
-                    (edge.sourceFactId == selectedNodeId || edge.targetFactId == selectedNodeId)
-                val edgeAlpha = when {
-                    selectedNodeId != null -> if (isIncident) 0.94f else 0.09f
-                    focusedCategory != null -> {
-                        val sCat = nodesById[edge.sourceFactId]?.category
-                        val tCat = nodesById[edge.targetFactId]?.category
-                        if (sCat.equals(focusedCategory, true) || tCat.equals(focusedCategory, true)) 0.72f else 0.12f
+                .pointerInput(camera) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        camera.snapTo(camera.frame.pose)
                     }
-                    else -> if (edge.weight >= 0.7f) 0.58f else 0.34f
                 }
-                val path = Path().apply {
-                    moveTo(aPos.x, aPos.y)
-                    quadraticBezierTo(ctrl.x, ctrl.y, bPos.x, bPos.y)
+                .pointerInput(camera) {
+                    detectTransformGestures { centroid, panChange, zoomChange, _ ->
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        camera.snapTo(camera.frame.pose.transform(centroid - center, panChange, zoomChange))
+                    }
                 }
-                drawPath(
-                    path = path,
-                    color = relColor.copy(alpha = edgeAlpha),
-                    style = Stroke(
-                        width = (if (isIncident) 2.2f else if (edge.weight >= 0.7f) 1.6f else 1.1f).dp.toPx(),
-                        cap = StrokeCap.Round,
-                        pathEffect = if (isContradiction) {
-                            PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f)
-                        } else {
-                            null
-                        },
-                    ),
-                )
-                if (isCauses && edgeAlpha > 0.25f) {
-                    drawCauseArrow(midOnCurve, dx, dy, relColor.copy(alpha = edgeAlpha))
-                } else if (edge.weight >= 0.7f && !isContradiction && edgeAlpha > 0.25f) {
-                    drawCircle(relColor.copy(alpha = edgeAlpha), radius = 2.4.dp.toPx(), center = midOnCurve)
-                }
-                if (isIncident) {
-                    edgeMidPoints += Triple(edge, midOnCurve, relColor)
-                }
-            }
+                .pointerInput(camera, hits) {
+                    var blankTapAt = Long.MIN_VALUE
+                    var blankTapPosition = Offset.Zero
+                    detectTapGestures(onTap = { tap ->
+                        val now = SystemClock.uptimeMillis()
+                        val doubleTap = blankTapAt != Long.MIN_VALUE &&
+                            now - blankTapAt in viewConfiguration.doubleTapMinTimeMillis..viewConfiguration.doubleTapTimeoutMillis &&
+                            (tap - blankTapPosition).getDistance() <= viewConfiguration.touchSlop
+                        blankTapAt = if (onCanvasTap(tap, doubleTap)) now else Long.MIN_VALUE
+                        blankTapPosition = tap
+                    })
+                },
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                hits.clear()
+                val frame = camera.frame
+                val currentZoom = frame.pose.zoom
+                val screenOrigin = center + frame.pose.pan
+                val selectedId = selectedNodeId.takeIf { activeFocus != null }
+                val neighborIds = activeFocus?.nodeIds.orEmpty()
+                if (useObservatorySky) drawStarfieldBackdrop(palette, size) else drawGraphGrid(palette)
 
-            // 4. 发光星体
-            nodes.forEach { node ->
-                val rawCenter = constellation.nodeCenters[node.factId] ?: return@forEach
-                val pos = toScreen(rawCenter)
-                val degree = constellation.nodeDegrees[node.factId] ?: 0
-                val radiusPx = starRadiusDp(node, degree).dp.toPx() * currentZoom.coerceIn(0.65f, 1.35f)
-                if (pos.x + radiusPx * 4 < 0f || pos.x - radiusPx * 4 > size.width ||
-                    pos.y + radiusPx * 4 < 0f || pos.y - radiusPx * 4 > size.height
-                ) {
-                    return@forEach
-                }
-                val tone = memoryCategoryColor(node.category, palette)
-                val isSelected = selectedNodeId == node.factId
-                val isLinkSource = linkSourceNode?.factId == node.factId
-                val inFocus = when {
-                    selectedNodeId != null -> node.factId in neighborIds
-                    focusedCategory != null -> node.category.equals(focusedCategory, ignoreCase = true)
-                    else -> true
-                }
-                val dim = if (inFocus) 1f else 0.20f
+                fun toScreen(center: ConstellationCenter): Offset =
+                    Offset(center.x.dp.toPx(), center.y.dp.toPx()) * currentZoom + screenOrigin
 
-                drawCircle(tone.copy(alpha = 0.14f * dim), radius = radiusPx * 2.5f, center = pos)
-                drawCircle(tone.copy(alpha = 0.28f * dim), radius = radiusPx * 1.65f, center = pos)
-                drawCircle(tone.copy(alpha = 0.94f * dim), radius = radiusPx, center = pos)
-                drawCircle(palette.starCore.copy(alpha = 0.85f * dim), radius = radiusPx * 0.38f, center = pos)
-
-                if (node.isPinned) {
-                    drawStarFlare(pos, radiusPx * 2.55f, tone.copy(alpha = 0.85f * dim))
-                }
-                if (isSelected) {
-                    drawCircle(
-                        color = palette.selectionGlow,
-                        radius = radiusPx * 1.65f,
-                        center = pos,
-                        style = Stroke(width = 2.dp.toPx()),
-                    )
-                } else if (isLinkSource) {
-                    drawCircle(
-                        color = palette.edgeCauses,
-                        radius = radiusPx * 1.85f,
-                        center = pos,
-                        style = Stroke(
-                            width = 2.dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f),
-                        ),
-                    )
-                }
-            }
-
-            // 5. 焦点模式：邻边中点关系标签
-            edgeMidPoints.forEach { (edge, mid, relColor) ->
-                val relText = relationLabels[edge.relationType.lowercase()] ?: relationLabels["related_to"].orEmpty()
-                if (relText.isNotEmpty()) {
-                    drawRelationBadge(
-                        text = relText,
-                        center = mid,
-                        textColor = relColor,
-                        bgColor = palette.labelBg,
-                        borderColor = relColor.copy(alpha = 0.55f),
-                        paint = relationPaint,
-                        density = density,
-                    )
-                }
-            }
-
-            // 6. 星群标题徽标（记录为障碍物，避免节点标签与之重叠）
-            val obstacles = mutableListOf<ScreenLabelBox>()
-            if (selectedNodeId == null) {
-                constellation.clusters.forEach { anchor ->
-                    val clusterVisible = focusedCategory == null || focusedCategory.equals(anchor.category, ignoreCase = true)
-                    if (!clusterVisible) return@forEach
-                    val label = clusterLabels[anchor.category] ?: anchor.category
-                    val anchorPos = toScreen(ConstellationCenter(anchor.x, anchor.y))
-                    val labelY = anchorPos.y - (anchor.spread * 0.88f).dp.toPx() * currentZoom
-                    if (anchorPos.x in -80f..(size.width + 80f) && labelY in 40.dp.toPx()..(size.height - 60.dp.toPx())) {
+                // 1. 星座星云软光晕
+                if (useObservatorySky) {
+                    constellation.clusters.forEach { anchor ->
                         val tone = memoryCategoryColor(anchor.category, palette)
-                        val box = drawClusterBadge(
-                            id = -(anchor.category.hashCode().toLong()),
-                            text = label,
-                            center = Offset(anchorPos.x, labelY),
-                            textColor = palette.clusterLabelText,
-                            bgColor = palette.clusterLabelBg,
-                            borderColor = tone.copy(alpha = 0.5f),
-                            paint = clusterPaint,
-                            density = density,
+                        val center = toScreen(ConstellationCenter(anchor.x, anchor.y))
+                        val haloPx = (anchor.spread * 1.45f).dp.toPx() * currentZoom
+                        if (center.x + haloPx < 0f || center.x - haloPx > size.width ||
+                            center.y + haloPx < 0f || center.y - haloPx > size.height
+                        ) {
+                            return@forEach
+                        }
+                        val clusterFocused = focusedCategory == null || focusedCategory.equals(anchor.category, ignoreCase = true)
+                        val alphaFactor = when {
+                            selectedId != null -> 1f - 0.55f * frame.ring
+                            clusterFocused -> 1f
+                            else -> 0.25f
+                        }
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(tone.copy(alpha = 0.14f * alphaFactor), Color.Transparent),
+                                center = center,
+                                radius = haloPx.coerceAtLeast(1f),
+                            ),
+                            radius = haloPx.coerceAtLeast(1f),
+                            center = center,
                         )
-                        obstacles += box
                     }
                 }
-            }
 
-            // 7. 节点标签（碰撞避让 + 缩放分层数量限制）
-            val labelMaxCount = when {
-                selectedNodeId != null -> 14
-                currentZoom < 0.65f -> 10
-                currentZoom < 1.1f -> 22
-                else -> 46
-            }
-            val topMarginPx = 64.dp.toPx()
-            val bottomReservePx = if (selectedNode != null) 250.dp.toPx() else 64.dp.toPx()
-            val padH = 16.dp.toPx()
-            val chipH = labelPaint.textSize + 10.dp.toPx()
-            val maxChipW = 152.dp.toPx()
-
-            val candidates = nodes.mapNotNull { node ->
-                val isSelected = node.factId == selectedNodeId
-                val isNeighbor = selectedNodeId != null && node.factId in neighborIds
-                if (selectedNodeId != null && !isNeighbor) return@mapNotNull null
-                if (focusedCategory != null && !node.category.equals(focusedCategory, ignoreCase = true) && !isSelected) {
-                    return@mapNotNull null
+                // 2. 簇内最小生成树星座骨架连线
+                if (useObservatorySky && selectedId == null) {
+                    constellation.skeletonEdges.forEach { (aId, bId) ->
+                        val aNode = nodesById[aId] ?: return@forEach
+                        val aPos = constellation.nodeCenters[aId]?.let(::toScreen) ?: return@forEach
+                        val bPos = constellation.nodeCenters[bId]?.let(::toScreen) ?: return@forEach
+                        val activeCluster = focusedCategory == null || focusedCategory.equals(aNode.category, ignoreCase = true)
+                        val skeletonAlpha = when {
+                            activeCluster -> 0.18f
+                            else -> 0.04f
+                        }
+                        drawLine(
+                            color = palette.skeletonEdge.copy(alpha = skeletonAlpha),
+                            start = aPos,
+                            end = bPos,
+                            strokeWidth = MuseBorderWidth.thin.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    }
                 }
-                val degree = constellation.nodeDegrees[node.factId] ?: 0
-                val showAtCurrentZoom = isSelected || isNeighbor || node.isPinned || node.importance >= 2 ||
-                    currentZoom >= 0.68f || (currentZoom >= 0.50f && node.importance >= 1)
-                if (!showAtCurrentZoom) return@mapNotNull null
 
-                val center = constellation.nodeCenters[node.factId] ?: return@mapNotNull null
-                val pos = toScreen(center)
-                if (pos.x < 12.dp.toPx() || pos.x > size.width - 12.dp.toPx() ||
-                    pos.y < topMarginPx || pos.y > size.height - bottomReservePx
-                ) {
-                    return@mapNotNull null
+                val edgeMidPoints = mutableListOf<Triple<MemoryGraphEdge, Offset, Color>>()
+                val path = Path()
+                val relations = activeFocus?.edges ?: state.edges
+                val relationProgress = if (activeFocus == null) 1f else frame.relations
+                val traceRelations = activeFocus?.traceEdges == true && nodes.size <= MAX_TRACED_NODES
+                if (relationProgress > 0f) {
+                    relations.forEach { edge ->
+                        val aPos = constellation.nodeCenters[edge.sourceFactId]?.let(::toScreen) ?: return@forEach
+                        val bPos = constellation.nodeCenters[edge.targetFactId]?.let(::toScreen) ?: return@forEach
+                        val delta = bPos - aPos
+                        val ctrl = (aPos + bPos) * 0.5f + Offset(-delta.y, delta.x) * 0.10f
+                        val arc = ConstellationArc(aPos, ctrl, bPos)
+                        if (!arc.intersects(size, margin = MuseSpacing.sm.toPx())) return@forEach
+
+                        val isContradiction = edge.relationType.equals("contradicts", ignoreCase = true)
+                        val isCauses = edge.relationType.equals("causes", ignoreCase = true)
+                        val relColor = memoryRelationColor(edge.relationType, palette)
+                        val edgeAlpha = when {
+                            selectedId != null -> 0.94f * if (traceRelations) 1f else relationProgress
+                            focusedCategory != null -> {
+                                val sCat = nodesById[edge.sourceFactId]?.category
+                                val tCat = nodesById[edge.targetFactId]?.category
+                                if (sCat.equals(focusedCategory, true) || tCat.equals(focusedCategory, true)) 0.72f else 0.12f
+                            }
+                            else -> if (edge.weight >= 0.7f) 0.58f else 0.34f
+                        }
+                        val partial = traceRelations && relationProgress < 1f
+                        val painted = if (partial) arc.reveal(relationProgress, fromTarget = selectedId == edge.targetFactId) else arc
+                        path.reset()
+                        path.moveTo(painted.start.x, painted.start.y)
+                        path.quadraticTo(painted.control.x, painted.control.y, painted.end.x, painted.end.y)
+                        drawPath(
+                            path = path,
+                            color = relColor.copy(alpha = edgeAlpha),
+                            style = Stroke(
+                                width = when {
+                                    selectedId != null -> MuseBorderWidth.thick.toPx()
+                                    edge.weight >= 0.7f -> MuseBorderWidth.medium.toPx()
+                                    else -> MuseBorderWidth.thin.toPx()
+                                },
+                                cap = StrokeCap.Round,
+                                pathEffect = dashedEdge.takeIf { isContradiction },
+                            ),
+                        )
+
+                        if (relationProgress < 1f) return@forEach
+                        val mid = (aPos + bPos) * 0.25f + ctrl * 0.5f
+                        if (isCauses && edgeAlpha > 0.25f) {
+                            drawCauseArrow(mid, delta.x, delta.y, relColor.copy(alpha = edgeAlpha))
+                        } else if (edge.weight >= 0.7f && !isContradiction && edgeAlpha > 0.25f) {
+                            drawCircle(relColor.copy(alpha = edgeAlpha), radius = MuseSpacing.xxs.toPx(), center = mid)
+                        }
+                        if (selectedId != null && mid.x in 0f..size.width && mid.y in 0f..size.height) {
+                            edgeMidPoints += Triple(edge, mid, relColor)
+                        }
+                    }
                 }
-                val radiusPx = starRadiusDp(node, degree).dp.toPx() * currentZoom.coerceIn(0.65f, 1.35f)
-                val display = ellipsizeText(node.title, labelPaint, maxChipW - padH)
-                val chipW = labelPaint.measureText(display) + padH
-                val priority = (if (isSelected) 10_000 else 0) +
-                    (if (isNeighbor) 4_000 else 0) +
-                    (if (node.isPinned) 1_000 else 0) +
-                    node.importance * 200 +
-                    degree * 40
-                LabelCandidate(
-                    node = node,
-                    starScreenX = pos.x,
-                    starScreenY = pos.y,
-                    starRadiusPx = radiusPx,
-                    chipWidthPx = chipW,
-                    chipHeightPx = chipH,
-                    priority = priority,
-                )
-            }
 
-            val placed = placeConstellationLabels(candidates, obstacles, labelMaxCount)
-            placed.forEach { item ->
-                val isSelected = item.node.factId == selectedNodeId
-                val tone = memoryCategoryColor(item.node.category, palette)
-                val display = ellipsizeText(item.node.title, labelPaint, maxChipW - padH)
-                drawRoundRect(
-                    color = if (isSelected) tone.copy(alpha = 0.26f) else palette.labelBg,
-                    topLeft = Offset(item.box.left, item.box.top),
-                    size = Size(item.box.right - item.box.left, item.box.bottom - item.box.top),
-                    cornerRadius = CornerRadius(chipH / 2f, chipH / 2f),
-                )
-                drawRoundRect(
-                    color = if (isSelected) tone else palette.labelBorder,
-                    topLeft = Offset(item.box.left, item.box.top),
-                    size = Size(item.box.right - item.box.left, item.box.bottom - item.box.top),
-                    cornerRadius = CornerRadius(chipH / 2f, chipH / 2f),
-                    style = Stroke(width = if (isSelected) 1.2.dp.toPx() else 0.7.dp.toPx()),
-                )
-                labelPaint.color = palette.labelText.toArgbInt()
-                drawContext.canvas.nativeCanvas.drawText(
-                    display,
-                    item.box.left + padH / 2f,
-                    (item.box.top + item.box.bottom) / 2f + labelPaint.textSize / 3f,
-                    labelPaint,
-                )
+                // 4. 发光星体
+                nodes.forEach { node ->
+                    val rawCenter = constellation.nodeCenters[node.factId] ?: return@forEach
+                    val pos = toScreen(rawCenter)
+                    val degree = constellation.nodeDegrees[node.factId] ?: 0
+                    val radiusPx = starRadiusDp(node, degree).dp.toPx() * currentZoom.coerceIn(0.65f, 1.35f)
+                    if (pos.x + radiusPx * 4 < 0f || pos.x - radiusPx * 4 > size.width ||
+                        pos.y + radiusPx * 4 < 0f || pos.y - radiusPx * 4 > size.height
+                    ) {
+                        return@forEach
+                    }
+                    hits.stars[node.factId] = pos
+                    val tone = memoryCategoryColor(node.category, palette)
+                    val isSelected = selectedId == node.factId
+                    val isLinkSource = linkSourceNode?.factId == node.factId
+                    val inFocus = when {
+                        selectedId != null -> node.factId in neighborIds
+                        focusedCategory != null -> node.category.equals(focusedCategory, ignoreCase = true)
+                        else -> true
+                    }
+                    val dim = when {
+                        inFocus -> 1f
+                        selectedId != null -> 1f - 0.80f * frame.ring
+                        else -> 0.20f
+                    }
+
+                    if (useObservatorySky) {
+                        drawCircle(tone.copy(alpha = 0.14f * dim), radius = radiusPx * 2.5f, center = pos)
+                        drawCircle(tone.copy(alpha = 0.28f * dim), radius = radiusPx * 1.65f, center = pos)
+                    }
+                    drawCircle(tone.copy(alpha = 0.94f * dim), radius = radiusPx, center = pos)
+                    drawCircle(palette.starCore.copy(alpha = 0.85f * dim), radius = radiusPx * 0.38f, center = pos)
+
+                    if (node.isPinned) {
+                        drawStarFlare(pos, radiusPx * 2.55f, tone.copy(alpha = 0.85f * dim))
+                    }
+                    if (isSelected) {
+                        drawCircle(
+                            color = palette.selectionGlow.copy(alpha = frame.ring),
+                            radius = radiusPx * (1.38f + 0.27f * frame.ring),
+                            center = pos,
+                            style = Stroke(width = MuseBorderWidth.thick.toPx()),
+                        )
+                    } else if (isLinkSource) {
+                        drawCircle(
+                            color = palette.edgeCauses,
+                            radius = radiusPx * 1.85f,
+                            center = pos,
+                            style = Stroke(
+                                width = MuseBorderWidth.thick.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f),
+                            ),
+                        )
+                    }
+                }
+
+                // 5. 焦点模式：邻边中点关系标签
+                val obstacles = mutableListOf<ScreenLabelBox>()
+                edgeMidPoints.forEach { (edge, mid, relColor) ->
+                    if (obstacles.size >= MAX_RELATION_BADGES) return@forEach
+                    val relText = relationLabels[edge.relationType.lowercase()] ?: relationLabels["related_to"].orEmpty()
+                    if (relText.isNotEmpty()) {
+                        drawRelationBadge(
+                            id = edge.id,
+                            text = relText,
+                            center = mid,
+                            textColor = relColor,
+                            bgColor = palette.labelBg,
+                            borderColor = relColor.copy(alpha = 0.55f),
+                            paint = relationPaint,
+                            obstacles = obstacles,
+                        )?.let(obstacles::add)
+                    }
+                }
+
+                // 6. 星群标题徽标（记录为障碍物，避免节点标签与之重叠）
+                if (selectedId == null) {
+                    constellation.clusters.forEach { anchor ->
+                        val clusterVisible = focusedCategory == null || focusedCategory.equals(anchor.category, ignoreCase = true)
+                        if (!clusterVisible) return@forEach
+                        val label = clusterLabels[anchor.category] ?: anchor.category
+                        val anchorPos = toScreen(ConstellationCenter(anchor.x, anchor.y))
+                        val labelY = anchorPos.y - (anchor.spread * 0.88f).dp.toPx() * currentZoom
+                        val margin = MuseSpacing.xxl.toPx()
+                        if (anchorPos.x in -80f..(size.width + 80f) && labelY in margin..(size.height - margin)) {
+                            val tone = memoryCategoryColor(anchor.category, palette)
+                            val box = drawClusterBadge(
+                                id = -(anchor.category.hashCode().toLong()),
+                                text = label,
+                                center = Offset(anchorPos.x, labelY),
+                                textColor = palette.clusterLabelText,
+                                bgColor = palette.clusterLabelBg,
+                                borderColor = tone.copy(alpha = 0.5f),
+                                paint = clusterPaint,
+                                density = density,
+                            )
+                            obstacles += box
+                        }
+                    }
+                }
+
+                // 7. 节点标签（碰撞避让 + 缩放分层数量限制）
+                val labelMaxCount = when {
+                    selectedId != null -> 14
+                    currentZoom < 0.65f -> 10
+                    currentZoom < 1.1f -> 22
+                    else -> 46
+                }
+                val topMarginPx = MuseSpacing.md.toPx()
+                val bottomReservePx = MuseSpacing.md.toPx()
+                val padH = MuseSpacing.lg.toPx()
+                val chipH = labelPaint.textSize + MuseSpacing.mdTight.toPx()
+                val maxChipW = size.width / 2f
+
+                val candidates = nodes.mapNotNull { node ->
+                    val isSelected = node.factId == selectedId
+                    val isNeighbor = selectedId != null && node.factId in neighborIds
+                    if (selectedId != null && !isNeighbor) return@mapNotNull null
+                    if (selectedId == null && focusedCategory != null && !node.category.equals(focusedCategory, ignoreCase = true)) {
+                        return@mapNotNull null
+                    }
+                    val degree = constellation.nodeDegrees[node.factId] ?: 0
+                    val showAtCurrentZoom = isSelected || isNeighbor || node.isPinned || node.importance >= 2 ||
+                        currentZoom >= 0.68f || (currentZoom >= 0.50f && node.importance >= 1)
+                    if (!showAtCurrentZoom) return@mapNotNull null
+
+                    val center = constellation.nodeCenters[node.factId] ?: return@mapNotNull null
+                    val pos = toScreen(center)
+                    if (pos.x < padH || pos.x > size.width - padH ||
+                        pos.y < topMarginPx || pos.y > size.height - bottomReservePx
+                    ) {
+                        return@mapNotNull null
+                    }
+                    val radiusPx = starRadiusDp(node, degree).dp.toPx() * currentZoom.coerceIn(0.65f, 1.35f)
+                    val display = ellipsizeText(node.title, labelPaint, maxChipW - padH)
+                    val chipW = labelPaint.measureText(display) + padH
+                    val priority = (if (isSelected) 10_000 else 0) +
+                        (if (isNeighbor) 4_000 else 0) +
+                        (if (node.isPinned) 1_000 else 0) +
+                        node.importance * 200 +
+                        degree * 40
+                    LabelCandidate(
+                        node = node,
+                        starScreenX = pos.x,
+                        starScreenY = pos.y,
+                        starRadiusPx = radiusPx,
+                        chipWidthPx = chipW,
+                        chipHeightPx = chipH,
+                        priority = priority,
+                    )
+                }
+
+                val placed = placeConstellationLabels(candidates, obstacles, labelMaxCount)
+                placed.forEach { item ->
+                    hits.labels += item.box
+                    val isSelected = item.node.factId == selectedId
+                    val tone = memoryCategoryColor(item.node.category, palette)
+                    val display = ellipsizeText(item.node.title, labelPaint, maxChipW - padH)
+                    drawRoundRect(
+                        color = if (isSelected) tone.copy(alpha = 0.26f) else palette.labelBg,
+                        topLeft = Offset(item.box.left, item.box.top),
+                        size = Size(item.box.right - item.box.left, item.box.bottom - item.box.top),
+                        cornerRadius = CornerRadius(chipH / 2f, chipH / 2f),
+                    )
+                    drawRoundRect(
+                        color = if (isSelected) tone else palette.labelBorder,
+                        topLeft = Offset(item.box.left, item.box.top),
+                        size = Size(item.box.right - item.box.left, item.box.bottom - item.box.top),
+                        cornerRadius = CornerRadius(chipH / 2f, chipH / 2f),
+                        style = Stroke(width = if (isSelected) MuseBorderWidth.medium.toPx() else MuseBorderWidth.hairline.toPx()),
+                    )
+                    labelPaint.color = palette.labelText.toArgbInt()
+                    drawContext.canvas.nativeCanvas.drawText(
+                        display,
+                        item.box.left + padH / 2f,
+                        (item.box.top + item.box.bottom) / 2f + labelPaint.textSize / 3f,
+                        labelPaint,
+                    )
+                }
             }
         }
-
-        // 顶部悬浮栏：分类星群 Chip + 观星台控制按钮
-        ConstellationTopOverlay(
+        Ui106GraphLegendBar(
             clusters = constellation.clusters,
             focusedCategory = focusedCategory,
             palette = palette,
-            useObservatorySky = useObservatorySky,
-            isFullscreen = isFullscreen,
-            onSelectCategory = { cat ->
-                focusedCategory = cat
-                selectedNodeId = null
-                if (cat == null) {
-                    val bounds = computeConstellationBounds(constellation.nodeCenters.values)
-                    frameBoundsImmediate(bounds, maxZoomCap = 1.08f)
-                } else {
-                    focusBoundsForCategory(constellation, nodes, cat)?.let { bounds ->
-                        frameBoundsImmediate(bounds, maxZoomCap = 1.85f)
+            onSelectCategory = onSelectCategory,
+            onZoomIn = { zoomAroundViewportCenter(1.35f) },
+            onZoomOut = { zoomAroundViewportCenter(0.74f) },
+            onResetView = if (activeFocus != null) ::returnFromFocus else resetView,
+            focusedNode = selectedNode?.takeIf { linkSourceNode == null },
+            onInspectFocus = { showNodeDetails = true },
+        )
+    }
+
+    val source = linkSourceNode
+    val target = linkTargetNode?.let { nodesById[it.factId] }
+    if (showNodeList) {
+        Ui106GraphNodeList(
+            nodes = nodes,
+            focusedCategory = focusedCategory,
+            linkSource = source,
+            onDismiss = { showNodeList = false },
+            onSelect = { node ->
+                showNodeList = false
+                if (source == null && selectedNodeId == node.factId) showNodeDetails = true else pickNode(node)
+            },
+        )
+    } else if (source != null && target != null && onManualLink != null) {
+        io.zer0.muse.ui.common.feedback.MuseDialog(
+            onDismissRequest = { linkTargetNode = null },
+            title = stringResource(R.string.memory_graph_link_type_title),
+            dismissText = stringResource(R.string.common_cancel),
+            onDismiss = { linkTargetNode = null },
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                    relationLabels.forEach { (type, label) ->
+                        MuseActionSheetRow(text = label) {
+                            onManualLink(source, target, type)
+                            clearLink()
+                            focusOnStar(target)
+                        }
                     }
                 }
             },
-            onToggleSkyTheme = { useObservatorySky = !useObservatorySky },
-            onRebuildEdges = onRebuildEdges,
-            onOpenSettings = onOpenSettings,
-            onToggleFullscreen = onToggleFullscreen,
-            modifier = Modifier.align(Alignment.TopCenter),
         )
+    } else if (showNodeDetails && selectedNode != null && neighborhood != null) {
+        MemoryGraphInspector(
+            node = selectedNode,
+            onLoadFullContent = onLoadFullContent,
+            nodesById = nodesById,
+            relatedEdges = neighborhood.edges,
+            onSelectNeighbor = ::focusOnStar,
+            onEdgeAction = onEdgeAction,
+            onStartLink = if (onManualLink == null) {
+                null
+            } else {
+                {
+                    linkStart = ConstellationLinkStart(selectedNode.factId, camera.frame.pose)
+                    showNodeDetails = false
+                }
+            },
+            onNodeAction = onNodeAction,
+            onInspectNode = onInspectNode,
+            onDismiss = { showNodeDetails = false },
+        )
+    }
+}
 
-        // 连线模式引导条
-        linkSourceNode?.let { src ->
-            ConstellationLinkBanner(
-                sourceNode = src,
-                palette = palette,
-                onCancel = { linkSourceNode = null },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 60.dp),
-            )
+private fun DrawScope.drawGraphGrid(palette: MuseConstellationPalette) {
+    val interval = MuseSpacing.xxl.toPx()
+    val radius = MuseBorderWidth.thin.toPx()
+    var y = interval / 2
+    while (y < size.height) {
+        var x = interval / 2
+        while (x < size.width) {
+            drawCircle(palette.stardust, radius = radius, center = Offset(x, y))
+            x += interval
         }
-
-        // 底部控件：未选中星体时展示统计与缩放按钮；选中时展示详细星体检视卡片
-        AnimatedVisibility(
-            visible = selectedNode == null,
-            enter = fadeIn(MuseMotion.tween(MuseAnimation.FAST_MS)),
-            exit = fadeOut(MuseMotion.tween(MuseAnimation.FAST_MS)),
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
-            ConstellationBottomControls(
-                nodeCount = nodes.size,
-                edgeCount = state.edges.size,
-                palette = palette,
-                onZoomIn = { zoomAroundViewportCenter(1.35f) },
-                onZoomOut = { zoomAroundViewportCenter(0.74f) },
-                onResetView = resetView,
-            )
-        }
-
-        selectedNode?.let { node ->
-            val related = state.edges.filter {
-                it.sourceFactId == node.factId || it.targetFactId == node.factId
-            }
-            ConstellationNodeInspectorCard(
-                node = node,
-                fullContent = fullContentCache,
-                loadingFullContent = loadingFullContent,
-                nodesById = nodesById,
-                relatedEdges = related,
-                palette = palette,
-                canManualLink = onManualLink != null,
-                onSelectNeighbor = { neighbor ->
-                    selectedNodeId = neighbor.factId
-                    focusOnStar(neighbor)
-                },
-                onEdgeAction = onEdgeAction,
-                onStartLink = {
-                    linkSourceNode = node
-                    selectedNodeId = null
-                },
-                onNodeAction = onNodeAction,
-                onClose = { selectedNodeId = null },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
-        }
-
-        // 手动连线关系类型选择弹窗
-        val srcNode = linkSourceNode
-        val tgtNode = linkTargetNode
-        if (onManualLink != null && srcNode != null && tgtNode != null) {
-            io.zer0.muse.ui.common.feedback.MuseDialog(
-                onDismissRequest = { linkTargetNode = null },
-                title = stringResource(R.string.memory_graph_link_type_title),
-                dismissText = stringResource(R.string.common_cancel),
-                onDismiss = { linkTargetNode = null },
-                content = {
-                    Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-                        listOf(
-                            "related_to" to R.string.memory_graph_link_type_related,
-                            "causes" to R.string.memory_graph_link_type_causes,
-                            "part_of" to R.string.memory_graph_link_type_part_of,
-                            "contradicts" to R.string.memory_graph_link_type_contradicts,
-                        ).forEach { (type, labelRes) ->
-                            MuseCapsuleButton(
-                                text = stringResource(labelRes),
-                                onClick = {
-                                    onManualLink(srcNode, tgtNode, type)
-                                    linkSourceNode = null
-                                    linkTargetNode = null
-                                    selectedNodeId = tgtNode.factId
-                                },
-                                variant = IosCapsuleButtonVariant.Text,
-                                fillWidth = true,
-                            )
-                        }
-                    }
-                },
-            )
-        }
+        y += interval
     }
 }
 
@@ -824,13 +821,13 @@ private fun DrawScope.drawStarFlare(center: Offset, armPx: Float, color: Color) 
     val corePx = armPx * 0.18f
     val path = Path().apply {
         moveTo(center.x, center.y - armPx)
-        quadraticBezierTo(center.x, center.y, center.x + corePx, center.y - corePx)
+        quadraticTo(center.x, center.y, center.x + corePx, center.y - corePx)
         lineTo(center.x + armPx, center.y)
-        quadraticBezierTo(center.x, center.y, center.x + corePx, center.y + corePx)
+        quadraticTo(center.x, center.y, center.x + corePx, center.y + corePx)
         lineTo(center.x, center.y + armPx)
-        quadraticBezierTo(center.x, center.y, center.x - corePx, center.y + corePx)
+        quadraticTo(center.x, center.y, center.x - corePx, center.y + corePx)
         lineTo(center.x - armPx, center.y)
-        quadraticBezierTo(center.x, center.y, center.x - corePx, center.y - corePx)
+        quadraticTo(center.x, center.y, center.x - corePx, center.y - corePx)
         close()
     }
     drawPath(path = path, color = color)
@@ -838,7 +835,7 @@ private fun DrawScope.drawStarFlare(center: Offset, armPx: Float, color: Color) 
 
 private fun DrawScope.drawCauseArrow(mid: Offset, dx: Float, dy: Float, color: Color) {
     val angle = atan2(dy, dx)
-    val arrowLen = 7.dp.toPx()
+    val arrowLen = MuseSpacing.sm.toPx()
     val spread = (PI / 5.5).toFloat()
     val left = Offset(
         mid.x - cos(angle - spread) * arrowLen,
@@ -848,24 +845,28 @@ private fun DrawScope.drawCauseArrow(mid: Offset, dx: Float, dy: Float, color: C
         mid.x - cos(angle + spread) * arrowLen,
         mid.y - sin(angle + spread) * arrowLen,
     )
-    drawLine(color, mid, left, strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
-    drawLine(color, mid, right, strokeWidth = 1.6.dp.toPx(), cap = StrokeCap.Round)
+    drawLine(color, mid, left, strokeWidth = MuseBorderWidth.medium.toPx(), cap = StrokeCap.Round)
+    drawLine(color, mid, right, strokeWidth = MuseBorderWidth.medium.toPx(), cap = StrokeCap.Round)
 }
 
 private fun DrawScope.drawRelationBadge(
+    id: Long,
     text: String,
     center: Offset,
     textColor: Color,
     bgColor: Color,
     borderColor: Color,
     paint: android.graphics.Paint,
-    density: Density,
-) {
-    val padH = with(density) { 10.dp.toPx() }
-    val w = paint.measureText(text) + padH
-    val h = paint.textSize + with(density) { 7.dp.toPx() }
+    obstacles: List<ScreenLabelBox>,
+): ScreenLabelBox? {
+    val w = paint.measureText(text) + MuseSpacing.mdTight.toPx()
+    val h = paint.textSize + MuseSpacing.smTight.toPx()
     val left = center.x - w / 2f
     val top = center.y - h / 2f
+    val box = ScreenLabelBox(id, left, top, left + w, top + h)
+    if (left < 0 || top < 0 || box.right > size.width || box.bottom > size.height || obstacles.any(box::overlaps)) {
+        return null
+    }
     drawRoundRect(
         color = bgColor,
         topLeft = Offset(left, top),
@@ -877,7 +878,7 @@ private fun DrawScope.drawRelationBadge(
         topLeft = Offset(left, top),
         size = Size(w, h),
         cornerRadius = CornerRadius(h / 2f, h / 2f),
-        style = Stroke(width = 0.8.dp.toPx()),
+        style = Stroke(width = MuseBorderWidth.hairline.toPx()),
     )
     paint.color = textColor.toArgbInt()
     drawContext.canvas.nativeCanvas.drawText(
@@ -886,7 +887,11 @@ private fun DrawScope.drawRelationBadge(
         top + h / 2f + paint.textSize / 3f,
         paint,
     )
+    return box
 }
+
+private fun ScreenLabelBox.overlaps(other: ScreenLabelBox): Boolean =
+    left < other.right && right > other.left && top < other.bottom && bottom > other.top
 
 private fun DrawScope.drawClusterBadge(
     id: Long,
@@ -898,9 +903,9 @@ private fun DrawScope.drawClusterBadge(
     paint: android.graphics.Paint,
     density: Density,
 ): ScreenLabelBox {
-    val padH = with(density) { 16.dp.toPx() }
+    val padH = with(density) { MuseSpacing.lg.toPx() }
     val w = paint.measureText(text) + padH
-    val h = paint.textSize + with(density) { 10.dp.toPx() }
+    val h = paint.textSize + with(density) { MuseSpacing.mdTight.toPx() }
     val left = center.x - w / 2f
     val top = center.y - h / 2f
     drawRoundRect(
@@ -914,7 +919,7 @@ private fun DrawScope.drawClusterBadge(
         topLeft = Offset(left, top),
         size = Size(w, h),
         cornerRadius = CornerRadius(h / 2f, h / 2f),
-        style = Stroke(width = 0.8.dp.toPx()),
+        style = Stroke(width = MuseBorderWidth.hairline.toPx()),
     )
     paint.color = textColor.toArgbInt()
     drawContext.canvas.nativeCanvas.drawText(

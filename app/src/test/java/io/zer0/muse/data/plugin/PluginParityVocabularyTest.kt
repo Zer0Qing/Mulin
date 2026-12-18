@@ -28,6 +28,13 @@ class PluginParityVocabularyTest {
     private fun obj(vararg path: String): JsonObject =
         path.fold(fixture as Any) { acc, key -> (acc as JsonObject).getValue(key) } as JsonObject
 
+    private fun appDeclarations(): Set<String> = obj("plugins").let { plugins ->
+        val shared = strs(plugins, "capabilities").toSet()
+        val appOnly = strs(plugins, "appDeclarationsUnavailableInMarketSigner").toSet()
+        assertTrue("App-only declarations must stay out of the market signer vocabulary", shared.intersect(appOnly).isEmpty())
+        shared + appOnly
+    }
+
     private fun strs(container: JsonObject, key: String): List<String> =
         (container.getValue(key) as JsonArray).map { (it as JsonPrimitive).content }
 
@@ -36,13 +43,13 @@ class PluginParityVocabularyTest {
 
     @Test
     fun `夹具里每个能力名都必须过 App 的安装门`() {
-        val rejected = strs(obj("plugins"), "capabilities").filterNot { PluginSecurityGate.isValidCapabilityName(it) }
+        val rejected = appDeclarations().filterNot { PluginSecurityGate.isValidCapabilityName(it) }
         assertTrue("这些名字 App 自己不收，却写进了共享夹具：$rejected", rejected.isEmpty())
     }
 
     @Test
     fun `App 定义的能力必须全部收录在夹具里`() {
-        val declared = strs(obj("plugins"), "capabilities").toSet()
+        val declared = appDeclarations()
         val fromActions = PluginCapabilityGateway.CAPABILITY_ACTIONS.keys
         val fromConsts = setOf(
             PluginCapabilityGateway.UI_INTERACTIVE,
@@ -64,6 +71,10 @@ class PluginParityVocabularyTest {
             PluginCapabilityGateway.HOOK_SYSTEM_PROMPT,
             PluginSecurityGate.UI_SKIN_CAPABILITY,
         )
+        assertTrue(
+            "Every App-only declaration needs a matching runtime action",
+            fromActions.containsAll(strs(obj("plugins"), "appDeclarationsUnavailableInMarketSigner")),
+        )
         val missing = (fromActions + fromConsts).filterNot { declared.contains(it) }
         assertTrue("App 真实存在的能力没进夹具，签名工具与客户端就会漏：$missing", missing.isEmpty())
     }
@@ -72,8 +83,7 @@ class PluginParityVocabularyTest {
     fun `夹具声明的签名工具遗留名确实不是 App 能力`() {
         // 这一条防的是反向漂移：把 App 有的东西标成"遗留"，等于给删除它开绿灯。
         val extras = strs(obj("plugins"), "signerOnlyNamesNotDefinedByApp")
-        val appNames = PluginCapabilityGateway.CAPABILITY_ACTIONS.keys +
-            strs(obj("plugins"), "capabilities")
+        val appNames = PluginCapabilityGateway.CAPABILITY_ACTIONS.keys + appDeclarations()
         val wrong = extras.filter { it in PluginCapabilityGateway.CAPABILITY_ACTIONS.keys }
         assertTrue("这些其实是 App 的能力键，却被标成签名工具遗留：$wrong", wrong.isEmpty())
         assertTrue("遗留名不得出现在能力表里", extras.none { appNames.contains(it) })

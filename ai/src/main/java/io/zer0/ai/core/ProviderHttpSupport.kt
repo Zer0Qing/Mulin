@@ -6,7 +6,9 @@ import io.zer0.common.resultOf
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.RequestBody
 import okhttp3.Response
+import okio.BufferedSink
 import java.util.concurrent.TimeUnit
 
 /**
@@ -38,6 +40,46 @@ abstract class ProviderHttpSupport(
      * 可用 `httpClient.newBuilder().xxx().build()` 派生,共享连接池。
      */
     protected val httpClient: OkHttpClient get() = sharedHttpClient
+
+    protected fun mayRotateAfterRateLimit(request: ChatRequest, response: Response?): Boolean =
+        !request.singleAttempt && !request.abortSignal.aborted && response?.code == 429 &&
+            (ProviderError.parseRetryAfter(response.header("Retry-After")) ?: 0) == 0
+
+    protected val hasCustomGenerationTimeout: Boolean get() = config.requestPolicy.timeoutSeconds != null
+
+    protected fun generationClient(request: ChatRequest, streaming: Boolean = false): OkHttpClient {
+        if (!request.singleAttempt && !hasCustomGenerationTimeout) return httpClient
+        return httpClient.newBuilder().apply {
+            if (request.singleAttempt) {
+                retryOnConnectionFailure(false)
+                followRedirects(false)
+                followSslRedirects(false)
+            }
+            config.requestPolicy.normalized().timeoutSeconds?.toLong()?.let { seconds ->
+                connectTimeout(minOf(seconds, ProviderHttpDefaults.CONNECT_TIMEOUT_SEC), TimeUnit.SECONDS)
+                writeTimeout(minOf(seconds, ProviderHttpDefaults.WRITE_TIMEOUT_SEC), TimeUnit.SECONDS)
+                readTimeout(seconds, TimeUnit.SECONDS)
+                callTimeout(if (streaming) ProviderHttpDefaults.STREAM_CALL_TIMEOUT_SEC else seconds, TimeUnit.SECONDS)
+            }
+        }.build()
+    }
+
+    protected fun generationBody(request: ChatRequest, body: RequestBody): RequestBody {
+        val authorizeWrite = request.authorizeBodyWrite
+        if (request.conversationContextAuthorization != null && authorizeWrite == null) {
+            throw ConversationContextChangedException()
+        }
+        if (!request.singleAttempt && authorizeWrite == null) return body
+        return object : RequestBody() {
+            override fun contentType() = body.contentType()
+            override fun contentLength() = body.contentLength()
+            override fun isOneShot() = request.singleAttempt || body.isOneShot()
+            override fun writeTo(sink: BufferedSink) {
+                authorizeWrite?.invoke()
+                body.writeTo(sink)
+            }
+        }
+    }
 
     /**
      * v1.0.1: 当前 Provider 实例使用的 API key。
@@ -362,8 +404,9 @@ abstract class ProviderHttpSupport(
                         kept += n
                     }
                 }
-            } catch (_: java.io.IOException) {
-                // 读取中断按已读内容返回,由调用方按超限/短响应处理
+            } catch (e: java.io.IOException) {
+                // 读取中断按已读内容返回,由调用方按超限/短响应处理；只记异常类型
+                io.zer0.common.Logger.d("ProviderHttpSupport", "响应体读取中断,按已读内容返回 (${e.javaClass.simpleName})")
             }
             return sb.toString() to over
         }

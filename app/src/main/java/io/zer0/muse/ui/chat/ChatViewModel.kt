@@ -1,22 +1,30 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.muse.data.chat.asDelegationReceipt
+
 import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.zer0.ai.ChatService
+import io.zer0.ai.core.CallOutput
+import io.zer0.ai.core.CallReceipt
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
-import io.zer0.ai.core.ModelContextWindowRegistry
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderError
 import io.zer0.ai.core.ProviderException
 import io.zer0.ai.core.ReasoningLevel
+import io.zer0.ai.core.reasoningReplayIdentity
 import io.zer0.ai.core.UIMessage
 import io.zer0.ai.core.inferFromMessage
 import io.zer0.ai.image.ImageService
 import io.zer0.common.AppDispatchers
+import io.zer0.ai.core.ModelReference
 import io.zer0.common.Logger
+import io.zer0.muse.ui.agentbot.HandoffDraftMirror
+import io.zer0.muse.ui.agentbot.HandoffSession
+import io.zer0.muse.ui.agentbot.HandoffReturnSource
 import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
 import io.zer0.memory.summary.SessionSummaryManager
@@ -30,24 +38,44 @@ import io.zer0.muse.data.AutomationSettingsStore
 import io.zer0.muse.data.MultiAgentConfig
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.SpeechProviderResolver
+import io.zer0.muse.data.artifact.ArtifactChecklist
+import io.zer0.muse.data.artifact.ArtifactChecklistItem
 import io.zer0.muse.data.artifact.ArtifactEntity
 import io.zer0.muse.data.artifact.ArtifactRepository
+import io.zer0.muse.data.artifact.PresentationDeck
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.assistant.roleVoiceSettings
 import io.zer0.muse.data.audit.AuditLogger
 import io.zer0.muse.data.chat.ConversationTree
 import io.zer0.muse.data.chat.ConversationTreeSnapshotStore
 import io.zer0.muse.data.chat.rewrite.ConversationEventDraft
 import io.zer0.muse.data.chat.rewrite.ConversationService
 import io.zer0.muse.data.chat.rewrite.MessageCommit
-import io.zer0.muse.data.lorebook.LorebookEntity
 import io.zer0.muse.data.lorebook.LorebookRepository
 import io.zer0.muse.data.milestone.MilestoneChecker
-import io.zer0.muse.data.promptinjection.PromptInjectionEntity
 import io.zer0.muse.data.promptinjection.PromptInjectionRepository
 import io.zer0.muse.data.quickmsg.QuickMessageEntity
 import io.zer0.muse.data.quickmsg.QuickMessageRepository
+import io.zer0.muse.data.quickmsg.QuickMessagePins
+import io.zer0.muse.data.quickmsg.isInQuickMessageScope
+import io.zer0.muse.data.quickmsg.quickMessageUsesClipboard
+import io.zer0.muse.data.quickmsg.withQuickMessagePins
 import io.zer0.muse.data.session.SearchResult
+import io.zer0.muse.data.session.MessageEntity
+import io.zer0.muse.data.session.FavoriteSourceLookup
+import io.zer0.muse.data.session.FavoriteSourceOpenResult
+import io.zer0.muse.data.session.ForwardMessageResult
+import io.zer0.muse.data.session.MessageFavoriteChange
+import io.zer0.muse.data.session.FavoriteAddress
+import io.zer0.muse.data.session.MessageFavoriteResult
+import io.zer0.muse.data.session.RetainedFavorite
+import io.zer0.muse.data.session.hasRemovableTranscript
+import io.zer0.muse.data.session.callReceiptRemovalVersionMatches
+import io.zer0.muse.data.session.toHistoryMessage
+import io.zer0.muse.data.session.toCardContent
+import io.zer0.muse.data.session.withoutTranscript
+import io.zer0.muse.transformer.InternalMarkupSanitizer
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.data.withResolvedEndpoint
@@ -57,13 +85,18 @@ import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.schedule.ChatGenerationManager
 import io.zer0.muse.schedule.ChatGenerationService
 import io.zer0.muse.schedule.UserActivityProfile
+import io.zer0.muse.terminal.TerminalChatOrigin
+import io.zer0.muse.terminal.TerminalChatTarget
 import io.zer0.muse.tools.AgentRouter
 import io.zer0.muse.tools.DelegationContextBuilder
 import io.zer0.muse.tools.DelegationContract
+import io.zer0.muse.tools.memberReceipts
 import io.zer0.muse.tools.DenySource
 import io.zer0.muse.tools.SessionPermissionMode
 import io.zer0.muse.tools.SessionPermissionStore
 import io.zer0.muse.tools.ToolApprovalPolicy
+import io.zer0.muse.tools.ToolApprovalScope
+import io.zer0.muse.tools.ToolApprovalScopeFactory
 import io.zer0.muse.tools.ToolApprovalState
 import io.zer0.muse.tools.ToolConfigStore
 import io.zer0.muse.tools.ToolPermissionResolver
@@ -91,16 +124,29 @@ import io.zer0.muse.ui.speech.TtsManager
 import io.zer0.muse.ui.speech.VoiceConversationOrigin
 import io.zer0.muse.ui.speech.VoiceConversationState
 import io.zer0.muse.ui.taskcard.AgentPlan
+import io.zer0.ai.core.hasProviderCredentials
+import io.zer0.muse.data.routing.UtilityModelBinding
+import io.zer0.muse.ui.model.ChatModelApplyResult
+import io.zer0.muse.ui.model.ChatModelScope
+import io.zer0.muse.ui.model.ModelPickerHistoryStore
+import io.zer0.muse.ui.model.affectsSession
+import io.zer0.muse.ui.model.selectableChatModel
+import io.zer0.muse.ui.onboarding.FirstChatModelSetup
+import io.zer0.muse.ui.onboarding.FirstChatModelStatus
+import io.zer0.muse.ui.onboarding.resolveFirstChatModelSetup
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.util.ErrorMessages
-import io.zer0.muse.util.TokenEstimator
 import io.zer0.muse.util.retryOnNetworkError
 import io.zer0.muse.web.WebSearchConfig
 import io.zer0.muse.web.WebSearchService
+import io.zer0.muse.tools.DeferredResultStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -110,13 +156,17 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
@@ -140,6 +190,8 @@ data class ChatError(
     val timestamp: Long = System.currentTimeMillis(),
     val isRecoverable: Boolean = true,
     val mcpServerId: String? = null,
+    val retryTarget: ChatRetryTarget? = null,
+    val showMessageAsSummary: Boolean = false,
 )
 
 /** v0.49: 错误类型枚举,用于分类展示与处理策略。 */
@@ -177,7 +229,7 @@ enum class ChatErrorType {
  *  - [assistants] / [currentAssistant]:助手配置变化
  *  - [providers] / [activeProviderId] / [selectedModelId]:Provider 配置变化
  *  - [chatPreferences] / [mediaConfig] / [webSearchConfig]:设置变化
- *  - [favoriteMessages] / [quickMessages] / [lorebooks]:列表数据变化
+ *  - [favoriteMessages] / [quickMessages]:列表数据变化
  *
  * ## 派生/瞬态字段(由其他字段推导,不直接驱动重组)
  *  - [isConfigured]:由 providers 派生
@@ -227,6 +279,7 @@ enum class ChatStreamPhase { IDLE, CONNECTING, STREAMING, TOOLING, INTERRUPTED, 
 data class ChatStreamState(
     /** F-10: 生成阶段(单一状态源;isStreaming 等布尔保持兼容派生)。 */
     val phase: ChatStreamPhase = ChatStreamPhase.IDLE,
+    val failedEditedQuestionId: Uuid? = null,
     val isStreaming: Boolean = false,
     /**
      * v1.0.3: 流式启动后是否仍在等待首个 token(含 ContentDelta / ReasoningDelta)。
@@ -251,6 +304,9 @@ data class ChatStreamState(
     val reasoningStartedAtMs: Long? = null,
     /** 本轮已冻结的思考阶段耗时（ms），在正文或工具调用到来时锁定。 */
     val reasoningDurationMs: Long? = null,
+    val replyElapsedOriginMs: Long? = null,
+    val replyProcessOwnerId: Uuid? = null,
+    val replyProcessGenerationId: String? = null,
     /**
      * v1.0.4: 视觉辅助分析进度(null=未在分析)。
      *
@@ -287,6 +343,7 @@ data class ChatStreamState(
      * [ChatViewModel.discardPendingToolCalls] 维护。
      */
     val pendingToolCallCount: Int = 0,
+    val toolRecovery: List<ChatToolRecoverySummary> = emptyList(),
 )
 
 data class ChatToolsState(
@@ -295,7 +352,14 @@ data class ChatToolsState(
     val taskCards: Map<String, io.zer0.muse.ui.taskcard.TaskCardData> = emptyMap(),
     val toolCallHistory: List<ToolCallRecord> = emptyList(),
     val pendingToolApprovals: List<PendingToolApproval> = emptyList(),
+    val resolvedToolApprovals: List<ResolvedToolApproval> = emptyList(),
 )
+
+private val pendingMessageOrder = java.util.concurrent.atomic.AtomicLong()
+
+internal fun reservePendingQueueOrder(order: Long) {
+    pendingMessageOrder.accumulateAndGet(order, ::maxOf)
+}
 
 /** v1.205 B2: 待发送队列条目(入队时快照文本与图片,单独发送时恢复)。 */
 data class PendingMessage(
@@ -309,7 +373,17 @@ data class PendingMessage(
      * null 表示入队时拿不到会话(旧数据/无会话),按最保守方式处理 —— 不参与插话。
      */
     val sessionId: String? = null,
-)
+    val replySource: UIMessage? = null,
+    val replyOverride: String? = null,
+    val documents: List<PendingDocument> = emptyList(),
+    val id: Uuid = Uuid.random(),
+    val autoSteer: Boolean = true,
+    val storageGeneration: Long = ProcessWriteGate.generation,
+    internal val queueOrder: Long = pendingMessageOrder.incrementAndGet(),
+) {
+    internal val hasContent: Boolean get() = text.isNotBlank() || images.isNotEmpty() || documents.isNotEmpty()
+    internal fun outgoingText(): String = composeReplyText(replySource, replyOverride, buildSendText(text, documents.map { it.content }))
+}
 
 /**
  * 从待发送队列里挑出可以作为插话注入下一轮的条目。
@@ -322,7 +396,10 @@ data class PendingMessage(
  * 宁可漏取:漏取的后果是消息晚一步发出,错取的后果是对话里出现用户没说过的话。
  */
 internal fun selectSteeringMessages(queue: List<PendingMessage>, sessionId: String): List<PendingMessage> =
-    queue.filter { it.sessionId == sessionId && it.images.isEmpty() && it.text.isNotBlank() }
+    queue.filter {
+        it.sessionId == sessionId && it.storageGeneration == ProcessWriteGate.generation && it.autoSteer &&
+            it.images.isEmpty() && it.documents.isEmpty() && it.text.isNotBlank()
+    }
 
 data class ChatInputState(
     val input: String = "",
@@ -345,6 +422,7 @@ data class ChatInputState(
     val inputHistory: List<String> = emptyList(),
     /** v1.0.47 P5: 输入历史导航索引(null=不在历史导航中,0=最近一条)。 */
     val inputHistoryIndex: Int? = null,
+    val inputHistoryDraft: String? = null,
     /** 功能2: 当前输入是否为从 DataStore 恢复的草稿。 */
     val hasDraft: Boolean = false,
     /** v1.205 B2: 待发送消息队列(生成期间排队,逐条预览/编辑/删除/单独发送)。 */
@@ -360,6 +438,7 @@ data class ChatSessionState(
     val sessionsError: String? = null,
     /** v0.45: 已归档会话列表(归档 FilterCard 用)。 */
     val archivedSessions: List<SessionEntity> = emptyList(),
+    val isArchivedSessionsLoading: Boolean = true,
     /** ST-01: 归档会话列表加载失败信息(null=正常)。 */
     val archivedSessionsError: String? = null,
     /** Phase 9.1 (M13): 全部文件夹(Drawer 按 folderId 分组渲染会话)。 */
@@ -446,6 +525,7 @@ class ChatUiState(
     val isSearchingMessages: Boolean = false,
     /** v1.0.62: 搜索失败信息(null=正常),会话/消息内容 Tab 共用。 */
     val searchError: String? = null,
+    val messageSearchError: String? = null,
     /**
      * v2.x: 从搜索结果点击消息跳转时,目标消息 id。
      *
@@ -483,6 +563,8 @@ class ChatUiState(
     val isTranslating: Boolean = false,
     val translatingMessageId: Uuid? = null,
     val favoriteMessages: List<UIMessage> = emptyList(),
+    val staleFavoriteIds: Set<Uuid> = emptySet(),
+    val favoriteStorageIds: Map<String, FavoriteAddress> = emptyMap(),
     /** v1.77: 收藏列表首次加载标志(避免闪空状态) */
     val isFavoritesLoading: Boolean = true,
     /** ST-01: 收藏列表加载失败信息(null=正常)。 */
@@ -490,20 +572,10 @@ class ChatUiState(
     /**
      * v1.104 U7: 已命名的收藏分组标签列表(去重升序,不含 NULL 未分组)。
      *
-     * 由 DAO observeAllFavoriteTags 聚合,UI 据此渲染顶部 FilterChip 行。
+     * 从同一份收藏快照生成分组，筛选项与列表保持一致。
      */
     val favoriteTags: List<String> = emptyList(),
-    /**
-     * v1.104 U7: 当前选中的分组筛选条件。
-     *
-     *  - null = 显示全部收藏
-     *  - 非空字符串 = 仅显示该 tag 下的收藏
-     *  - 特殊值 [FAVORITE_TAG_UNGROUPED] = 仅显示未分组(favoriteTag=null)的收藏
-     *
-     * FavoritesScreen 在本地对 favoriteMessages 做过滤,不在 ViewModel 预过滤,
-     * 保证 favoriteMessages 始终是全量(便于"全部"chip 显示总数)。
-     */
-    val favoriteTagFilter: String? = null,
+    val favoriteTagFilter: FavoriteTagFilter = FavoriteTagFilter.All,
     /** Phase 8.4: 是否启用联网搜索(InputBar 上的开关,运行时切换)。 */
     val webSearchEnabled: Boolean = false,
     /**
@@ -533,19 +605,13 @@ class ChatUiState(
     /**
      * v1.0.47: Token 估算开关(默认关闭)。
      *
-     * 用户在设置页显式开启后,输入框显示当前输入 token 估算,
-     * AI 消息底部显示 completionTokens,顶部栏显示上下文占用。
-     * 关闭时不做任何 token 计算,避免 BPE 编码性能开销。
+     * 用户开启后，输入区可打开上下文估算，助手回复下方显示本条回复的用量。
      */
     val tokenEstimateEnabled: Boolean = false,
     /** v1.0.47 P5-2: 长文本粘贴转文件开关(默认开启)。 */
     val pasteAsFileEnabled: Boolean = true,
     /** v1.0.47 P5-2: 长文本粘贴转文件阈值(字符数)。 */
     val pasteAsFileThreshold: Int = 2000,
-    /** v1.0.47 P5-3: Token 计数菜单是否展开。仅 tokenEstimateEnabled=true 时可触发。 */
-    val tokenCountVisible: Boolean = false,
-    /** v1.0.47 P5-3: Token 计数快照(打开菜单时计算一次,避免每次按键重算 BPE)。 */
-    val tokenSnapshot: TokenCountSnapshot? = null,
     // v0.45: 是否正在执行"更新记忆并压缩"。
     // 手动压缩按钮点击后置 true,完成后置 false。UI 据此显示转圈 + 禁用按钮。
     /** v0.39: 深度思考开关(聊天时临时启用 HIGH 推理,覆盖助手默认 reasoningLevel)。 */
@@ -558,20 +624,11 @@ class ChatUiState(
      * 不支持推理的模型在 [ChatStreamCoordinator] 内自动降级为 AUTO,不会报错。
      */
     val deepThinkingLevel: ReasoningLevel = ReasoningLevel.HIGH,
+    val reasoningSelections: Map<String, ReasoningLevel> = emptyMap(),
     /** Phase 8.4: Web 搜索配置(用于 Settings 页编辑)。 */
     val webSearchConfig: WebSearchConfig = WebSearchConfig(),
     /** Phase 8.5: 当前会话绑定的快捷消息列表(InputBar 上方 chip 行用)。 */
     val quickMessages: List<QuickMessageEntity> = emptyList(),
-    /** Phase 8.5: 当前激活的模式(用于 PromptInjection,default 表示无注入)。 */
-    val currentMode: String = "default",
-    /** Phase 8.5: 全部 Lorebook 条目(管理页用)。 */
-    val lorebooks: List<LorebookEntity> = emptyList(),
-    /** ST-01: 世界书列表加载失败信息(null=正常)。 */
-    val lorebooksError: String? = null,
-    /** Phase 8.5: 全部 PromptInjection 条目(管理页用)。 */
-    val promptInjections: List<PromptInjectionEntity> = emptyList(),
-    /** Phase 8.5: 全部 QuickMessage 条目(管理页用,含 global + 各 Assistant 绑定的)。 */
-    val allQuickMessages: List<QuickMessageEntity> = emptyList(),
     /** v1.58: Prompt 模板列表(预置场景提示词,从 plus 菜单进入模板库选择)。 */
     val promptTemplates: List<io.zer0.muse.data.prompttemplate.PromptTemplate> = emptyList(),
     /** Phase 8.7: TTS 是否正在朗读(用于 InputBar 禁用/MessageBubble 高亮)。 */
@@ -589,6 +646,7 @@ class ChatUiState(
     val activeProviderId: String? = null,
     /** 阶段 5: 当前选中模型 id(null 表示回退到激活 Provider 的首个模型)。 */
     val selectedModelId: String? = null,
+    val defaultChatBinding: io.zer0.muse.data.routing.UtilityModelBinding? = null,
     /** v1.60-A: 工具模型 id(工具调用轮次使用,null 表示沿用主对话模型)。 */
     val toolModelId: String? = null,
     /** v0.31: 聊天行为偏好(从设置读取,UI 据此控制渲染与交互)。 */
@@ -603,7 +661,7 @@ class ChatUiState(
      * 格式:"模型:xxx | 耗时:xxms | TTFT:xxms | 速率:xx tok/s | 字符:xx | 工具调用:N | 轮次:N"。
      * 仅 debugMode=true 时填充,否则为 null。每次 launchStream 启动时重置。
      */
-    val debugInfo: String? = null,
+    val debugInfo: ChatReplyDebugInfo? = null,
     /**
      * v0.51: 一次性 Toast 提示(模型切换等场景)。
      *
@@ -664,6 +722,7 @@ class ChatUiState(
      * /pin 再次置顶同一条消息时清空(取消置顶)。切换会话后由 switchSession 清空。
      */
     val pinnedMessageContent: String? = null,
+    val pinnedMessageId: Uuid? = null,
 ) {
     val isStreaming: Boolean get() = streamState.isStreaming
     val isWaitingFirstToken: Boolean get() = streamState.isWaitingFirstToken
@@ -677,10 +736,12 @@ class ChatUiState(
     val taskCards: Map<String, io.zer0.muse.ui.taskcard.TaskCardData> get() = toolsState.taskCards
     val toolCallHistory: List<ToolCallRecord> get() = toolsState.toolCallHistory
     val pendingToolApprovals: List<PendingToolApproval> get() = toolsState.pendingToolApprovals
+    val resolvedToolApprovals: List<ResolvedToolApproval> get() = toolsState.resolvedToolApprovals
     val input: String get() = inputState.input
     val hasDraft: Boolean get() = inputState.hasDraft
     val inputHistory: List<String> get() = inputState.inputHistory
     val inputHistoryIndex: Int? get() = inputState.inputHistoryIndex
+    val inputHistoryDraft: String? get() = inputState.inputHistoryDraft
     val pendingImages: List<String> get() = inputState.pendingImages
     val pendingDocuments: List<io.zer0.muse.ui.chat.PendingDocument> get() = inputState.pendingDocuments
     val replyingTo: UIMessage? get() = inputState.replyingTo
@@ -690,6 +751,7 @@ class ChatUiState(
     val sessions: List<SessionEntity> get() = sessionState.sessions
     val currentSessionId: String? get() = sessionState.currentSessionId
     val archivedSessions: List<SessionEntity> get() = sessionState.archivedSessions
+    val isArchivedSessionsLoading: Boolean get() = sessionState.isArchivedSessionsLoading
     val folders: List<io.zer0.muse.data.session.FolderEntity> get() = sessionState.folders
     val isSessionsLoading: Boolean get() = sessionState.isSessionsLoading
     val sessionsError: String? get() = sessionState.sessionsError
@@ -733,6 +795,7 @@ class ChatUiState(
         messageResults: List<SearchResult> = this.messageResults,
         isSearchingMessages: Boolean = this.isSearchingMessages,
         searchError: String? = this.searchError,
+        messageSearchError: String? = this.messageSearchError,
         targetMessageId: String? = this.targetMessageId,
         searchHighlightQuery: String? = this.searchHighlightQuery,
         highlightedMessageId: String? = this.highlightedMessageId,
@@ -745,10 +808,12 @@ class ChatUiState(
         isTranslating: Boolean = this.isTranslating,
         translatingMessageId: Uuid? = this.translatingMessageId,
         favoriteMessages: List<UIMessage> = this.favoriteMessages,
+        staleFavoriteIds: Set<Uuid> = this.staleFavoriteIds,
+        favoriteStorageIds: Map<String, FavoriteAddress> = this.favoriteStorageIds,
         isFavoritesLoading: Boolean = this.isFavoritesLoading,
         favoritesError: String? = this.favoritesError,
         favoriteTags: List<String> = this.favoriteTags,
-        favoriteTagFilter: String? = this.favoriteTagFilter,
+        favoriteTagFilter: FavoriteTagFilter = this.favoriteTagFilter,
         webSearchEnabled: Boolean = this.webSearchEnabled,
         contextTokenCount: Int = this.contextTokenCount,
         contextMaxTokens: Int = this.contextMaxTokens,
@@ -757,17 +822,11 @@ class ChatUiState(
         tokenEstimateEnabled: Boolean = this.tokenEstimateEnabled,
         pasteAsFileEnabled: Boolean = this.pasteAsFileEnabled,
         pasteAsFileThreshold: Int = this.pasteAsFileThreshold,
-        tokenCountVisible: Boolean = this.tokenCountVisible,
-        tokenSnapshot: TokenCountSnapshot? = this.tokenSnapshot,
         deepThinkingEnabled: Boolean = this.deepThinkingEnabled,
         deepThinkingLevel: ReasoningLevel = this.deepThinkingLevel,
+        reasoningSelections: Map<String, ReasoningLevel> = this.reasoningSelections,
         webSearchConfig: WebSearchConfig = this.webSearchConfig,
         quickMessages: List<QuickMessageEntity> = this.quickMessages,
-        currentMode: String = this.currentMode,
-        lorebooks: List<LorebookEntity> = this.lorebooks,
-        lorebooksError: String? = this.lorebooksError,
-        promptInjections: List<PromptInjectionEntity> = this.promptInjections,
-        allQuickMessages: List<QuickMessageEntity> = this.allQuickMessages,
         promptTemplates: List<io.zer0.muse.data.prompttemplate.PromptTemplate> = this.promptTemplates,
         isSpeaking: Boolean = this.isSpeaking,
         speakingMessageId: Uuid? = this.speakingMessageId,
@@ -777,11 +836,12 @@ class ChatUiState(
         providers: List<io.zer0.ai.core.ProviderConfig> = this.providers,
         activeProviderId: String? = this.activeProviderId,
         selectedModelId: String? = this.selectedModelId,
+        defaultChatBinding: io.zer0.muse.data.routing.UtilityModelBinding? = this.defaultChatBinding,
         toolModelId: String? = this.toolModelId,
         chatPreferences: io.zer0.muse.data.ChatPreferences = this.chatPreferences,
         shareTemplate: io.zer0.muse.data.ShareTemplateConfig = this.shareTemplate,
         mediaConfig: io.zer0.muse.data.MediaConfig = this.mediaConfig,
-        debugInfo: String? = this.debugInfo,
+        debugInfo: ChatReplyDebugInfo? = this.debugInfo,
         toast: String? = this.toast,
         multiAgentConfig: MultiAgentConfig = this.multiAgentConfig,
         selectedArtifact: io.zer0.muse.data.artifact.ArtifactEntity? = this.selectedArtifact,
@@ -797,9 +857,11 @@ class ChatUiState(
         toolCallHistory: List<ToolCallRecord> = this.toolCallHistory,
         taskRoutingEnabled: Boolean = this.taskRoutingEnabled,
         pendingToolApprovals: List<PendingToolApproval> = this.pendingToolApprovals,
+        resolvedToolApprovals: List<ResolvedToolApproval> = this.resolvedToolApprovals,
         sessionPermissionMode: SessionPermissionMode = this.sessionPermissionMode,
         appRunAllowAllTools: Boolean = this.appRunAllowAllTools,
         pinnedMessageContent: String? = this.pinnedMessageContent,
+        pinnedMessageId: Uuid? = this.pinnedMessageId.takeIf { pinnedMessageContent != null },
         isStreaming: Boolean = this.isStreaming,
         isWaitingFirstToken: Boolean = this.isWaitingFirstToken,
         visionProgress: io.zer0.muse.vision.VisionProgress? = this.visionProgress,
@@ -811,6 +873,7 @@ class ChatUiState(
         hasDraft: Boolean = this.hasDraft,
         inputHistory: List<String> = this.inputHistory,
         inputHistoryIndex: Int? = this.inputHistoryIndex,
+        inputHistoryDraft: String? = this.inputHistoryDraft.takeIf { inputHistoryIndex != null },
         pendingImages: List<String> = this.pendingImages,
         pendingDocuments: List<io.zer0.muse.ui.chat.PendingDocument> = this.pendingDocuments,
         replyingTo: UIMessage? = this.replyingTo,
@@ -820,6 +883,7 @@ class ChatUiState(
         sessions: List<SessionEntity> = this.sessions,
         currentSessionId: String? = this.currentSessionId,
         archivedSessions: List<SessionEntity> = this.archivedSessions,
+        isArchivedSessionsLoading: Boolean = this.isArchivedSessionsLoading,
         archivedSessionsError: String? = this.archivedSessionsError,
         folders: List<io.zer0.muse.data.session.FolderEntity> = this.folders,
         isSessionsLoading: Boolean = this.isSessionsLoading,
@@ -857,6 +921,7 @@ class ChatUiState(
                     isOcrProcessing = isOcrProcessing,
                     toolProgressMessage = toolProgressMessage,
                     pendingToolCallCount = pendingToolCallCount,
+                    toolRecovery = streamState.toolRecovery.takeIf { pendingToolCallCount > 0 }.orEmpty(),
                 )
             }
         val newInputState =
@@ -864,6 +929,7 @@ class ChatUiState(
                 hasDraft == inputState.hasDraft &&
                 inputHistory == inputState.inputHistory &&
                 inputHistoryIndex == inputState.inputHistoryIndex &&
+                inputHistoryDraft == inputState.inputHistoryDraft &&
                 pendingImages == inputState.pendingImages &&
                 pendingDocuments == inputState.pendingDocuments &&
                 replyingTo == inputState.replyingTo &&
@@ -878,6 +944,7 @@ class ChatUiState(
                     hasDraft = hasDraft,
                     inputHistory = inputHistory,
                     inputHistoryIndex = inputHistoryIndex,
+                    inputHistoryDraft = inputHistoryDraft,
                     pendingImages = pendingImages,
                     pendingDocuments = pendingDocuments,
                     replyingTo = replyingTo,
@@ -890,6 +957,7 @@ class ChatUiState(
             if (sessions == sessionState.sessions &&
                 currentSessionId == sessionState.currentSessionId &&
                 archivedSessions == sessionState.archivedSessions &&
+                isArchivedSessionsLoading == sessionState.isArchivedSessionsLoading &&
                 archivedSessionsError == sessionState.archivedSessionsError &&
                 folders == sessionState.folders &&
                 isSessionsLoading == sessionState.isSessionsLoading &&
@@ -901,6 +969,7 @@ class ChatUiState(
                     sessions = sessions,
                     currentSessionId = currentSessionId,
                     archivedSessions = archivedSessions,
+                    isArchivedSessionsLoading = isArchivedSessionsLoading,
                     archivedSessionsError = archivedSessionsError,
                     folders = folders,
                     isSessionsLoading = isSessionsLoading,
@@ -943,7 +1012,8 @@ class ChatUiState(
         val newToolsState =
             if (taskCards == toolsState.taskCards &&
                 toolCallHistory == toolsState.toolCallHistory &&
-                pendingToolApprovals == toolsState.pendingToolApprovals
+                pendingToolApprovals == toolsState.pendingToolApprovals &&
+                resolvedToolApprovals == toolsState.resolvedToolApprovals
             ) {
                 toolsState
             } else {
@@ -951,8 +1021,11 @@ class ChatUiState(
                     taskCards = taskCards,
                     toolCallHistory = toolCallHistory,
                     pendingToolApprovals = pendingToolApprovals,
+                    resolvedToolApprovals = resolvedToolApprovals,
                 )
             }
+        val changedOwner = isAgentMode != this.isAgentMode ||
+            (if (isAgentMode) agentSessionId else currentSessionId) != effectiveChatSessionId(this)
         return ChatUiState(
             streamState = newStreamState,
             inputState = newInputState,
@@ -974,18 +1047,21 @@ class ChatUiState(
             messageResults = messageResults,
             isSearchingMessages = isSearchingMessages,
             searchError = searchError,
+            messageSearchError = messageSearchError,
             targetMessageId = targetMessageId,
             searchHighlightQuery = searchHighlightQuery,
             highlightedMessageId = highlightedMessageId,
-            isDrawMode = isDrawMode,
-            imageGenParams = imageGenParams,
-            isGeneratingImage = isGeneratingImage,
+            isDrawMode = !changedOwner && isDrawMode,
+            imageGenParams = if (changedOwner) io.zer0.ai.image.ImageGenParams() else imageGenParams,
+            isGeneratingImage = !changedOwner && isGeneratingImage,
             isGeneratingVideo = isGeneratingVideo,
             isGeneratingVoice = isGeneratingVoice,
             synthesizingVoiceMessageIds = synthesizingVoiceMessageIds,
             isTranslating = isTranslating,
             translatingMessageId = translatingMessageId,
             favoriteMessages = favoriteMessages,
+            staleFavoriteIds = staleFavoriteIds,
+            favoriteStorageIds = favoriteStorageIds,
             isFavoritesLoading = isFavoritesLoading,
             favoritesError = favoritesError,
             favoriteTags = favoriteTags,
@@ -998,18 +1074,12 @@ class ChatUiState(
             tokenEstimateEnabled = tokenEstimateEnabled,
             pasteAsFileEnabled = pasteAsFileEnabled,
             pasteAsFileThreshold = pasteAsFileThreshold,
-            tokenCountVisible = tokenCountVisible,
-            tokenSnapshot = tokenSnapshot,
             toolsState = newToolsState,
             deepThinkingEnabled = deepThinkingEnabled,
             deepThinkingLevel = deepThinkingLevel,
+            reasoningSelections = reasoningSelections,
             webSearchConfig = webSearchConfig,
             quickMessages = quickMessages,
-            currentMode = currentMode,
-            lorebooks = lorebooks,
-            lorebooksError = lorebooksError,
-            promptInjections = promptInjections,
-            allQuickMessages = allQuickMessages,
             promptTemplates = promptTemplates,
             isSpeaking = isSpeaking,
             speakingMessageId = speakingMessageId,
@@ -1018,6 +1088,7 @@ class ChatUiState(
             providers = providers,
             activeProviderId = activeProviderId,
             selectedModelId = selectedModelId,
+            defaultChatBinding = defaultChatBinding,
             toolModelId = toolModelId,
             chatPreferences = chatPreferences,
             shareTemplate = shareTemplate,
@@ -1039,6 +1110,7 @@ class ChatUiState(
             sessionPermissionMode = sessionPermissionMode,
             appRunAllowAllTools = appRunAllowAllTools,
             pinnedMessageContent = pinnedMessageContent,
+            pinnedMessageId = pinnedMessageId,
         )
     }
 
@@ -1093,6 +1165,7 @@ class ChatUiState(
             messageResults == other.messageResults &&
             isSearchingMessages == other.isSearchingMessages &&
             searchError == other.searchError &&
+            messageSearchError == other.messageSearchError &&
             targetMessageId == other.targetMessageId &&
             searchHighlightQuery == other.searchHighlightQuery &&
             highlightedMessageId == other.highlightedMessageId
@@ -1109,7 +1182,8 @@ class ChatUiState(
             favoriteMessages == other.favoriteMessages &&
             isFavoritesLoading == other.isFavoritesLoading &&
             favoritesError == other.favoritesError &&
-            favoriteTags == other.favoriteTags &&
+            favoriteStorageIds == other.favoriteStorageIds &&
+            staleFavoriteIds == other.staleFavoriteIds && favoriteTags == other.favoriteTags &&
             favoriteTagFilter == other.favoriteTagFilter
 
     private fun equalsPromptState(other: ChatUiState): Boolean =
@@ -1121,17 +1195,11 @@ class ChatUiState(
             tokenEstimateEnabled == other.tokenEstimateEnabled &&
             pasteAsFileEnabled == other.pasteAsFileEnabled &&
             pasteAsFileThreshold == other.pasteAsFileThreshold &&
-            tokenCountVisible == other.tokenCountVisible &&
-            tokenSnapshot == other.tokenSnapshot &&
             deepThinkingEnabled == other.deepThinkingEnabled &&
             deepThinkingLevel == other.deepThinkingLevel &&
+            reasoningSelections == other.reasoningSelections &&
             webSearchConfig == other.webSearchConfig &&
             quickMessages == other.quickMessages &&
-            currentMode == other.currentMode &&
-            lorebooks == other.lorebooks &&
-            lorebooksError == other.lorebooksError &&
-            promptInjections == other.promptInjections &&
-            allQuickMessages == other.allQuickMessages &&
             promptTemplates == other.promptTemplates
 
     private fun equalsUiState(other: ChatUiState): Boolean =
@@ -1142,6 +1210,7 @@ class ChatUiState(
             providers == other.providers &&
             activeProviderId == other.activeProviderId &&
             selectedModelId == other.selectedModelId &&
+            defaultChatBinding == other.defaultChatBinding &&
             toolModelId == other.toolModelId &&
             chatPreferences == other.chatPreferences &&
             shareTemplate == other.shareTemplate &&
@@ -1162,7 +1231,7 @@ class ChatUiState(
             taskRoutingEnabled == other.taskRoutingEnabled &&
             sessionPermissionMode == other.sessionPermissionMode &&
             appRunAllowAllTools == other.appRunAllowAllTools &&
-            pinnedMessageContent == other.pinnedMessageContent
+            pinnedMessageContent == other.pinnedMessageContent && pinnedMessageId == other.pinnedMessageId
 
     override fun hashCode(): Int {
         var result = streamState.hashCode()
@@ -1186,6 +1255,7 @@ class ChatUiState(
         result = 31 * result + messageResults.hashCode()
         result = 31 * result + isSearchingMessages.hashCode()
         result = 31 * result + searchError.hashCode()
+        result = 31 * result + messageSearchError.hashCode()
         result = 31 * result + targetMessageId.hashCode()
         result = 31 * result + searchHighlightQuery.hashCode()
         result = 31 * result + highlightedMessageId.hashCode()
@@ -1200,6 +1270,8 @@ class ChatUiState(
         result = 31 * result + favoriteMessages.hashCode()
         result = 31 * result + isFavoritesLoading.hashCode()
         result = 31 * result + favoritesError.hashCode()
+        result = 31 * result + staleFavoriteIds.hashCode()
+        result = 31 * result + favoriteStorageIds.hashCode()
         result = 31 * result + favoriteTags.hashCode()
         result = 31 * result + favoriteTagFilter.hashCode()
         result = 31 * result + webSearchEnabled.hashCode()
@@ -1210,17 +1282,11 @@ class ChatUiState(
         result = 31 * result + tokenEstimateEnabled.hashCode()
         result = 31 * result + pasteAsFileEnabled.hashCode()
         result = 31 * result + pasteAsFileThreshold
-        result = 31 * result + tokenCountVisible.hashCode()
-        result = 31 * result + tokenSnapshot.hashCode()
         result = 31 * result + deepThinkingEnabled.hashCode()
         result = 31 * result + deepThinkingLevel.hashCode()
+        result = 31 * result + reasoningSelections.hashCode()
         result = 31 * result + webSearchConfig.hashCode()
         result = 31 * result + quickMessages.hashCode()
-        result = 31 * result + currentMode.hashCode()
-        result = 31 * result + lorebooks.hashCode()
-        result = 31 * result + (lorebooksError?.hashCode() ?: 0)
-        result = 31 * result + promptInjections.hashCode()
-        result = 31 * result + allQuickMessages.hashCode()
         result = 31 * result + promptTemplates.hashCode()
         result = 31 * result + isSpeaking.hashCode()
         result = 31 * result + speakingMessageId.hashCode()
@@ -1229,6 +1295,7 @@ class ChatUiState(
         result = 31 * result + providers.hashCode()
         result = 31 * result + activeProviderId.hashCode()
         result = 31 * result + selectedModelId.hashCode()
+        result = 31 * result + defaultChatBinding.hashCode()
         result = 31 * result + toolModelId.hashCode()
         result = 31 * result + chatPreferences.hashCode()
         result = 31 * result + shareTemplate.hashCode()
@@ -1250,6 +1317,7 @@ class ChatUiState(
         result = 31 * result + sessionPermissionMode.hashCode()
         result = 31 * result + appRunAllowAllTools.hashCode()
         result = 31 * result + pinnedMessageContent.hashCode()
+        result = 31 * result + pinnedMessageId.hashCode()
         return result
     }
 }
@@ -1293,6 +1361,12 @@ data class PendingToolApproval(
      */
     val referenceImageOverride: String? = null,
     val pluginInstallPreview: io.zer0.muse.data.plugin.PluginSecurityGate.InstallPreview? = null,
+    val delegation: io.zer0.ai.core.DelegationCallReceipt? = null,
+    val sessionId: String? = null,
+    val requestId: String = toolCallId,
+    val secondsLeft: kotlinx.coroutines.flow.StateFlow<Int>? = null,
+    val focusFromNotification: Boolean = false,
+    val assistantId: String? = null,
 )
 
 /**
@@ -1341,6 +1415,15 @@ data class MessageExpandedState(
 //   - ChatErrorHandler: 错误分类与用户提示
 
 // 渐进式拆分阶段仍需平铺注入依赖；保持 Koin 参数顺序稳定，避免大范围行为变更。
+internal fun boundPauseRequestForDecision(
+    active: Map<String, io.zer0.muse.tools.DelegationPauseManager.PauseRequest>,
+    candidate: io.zer0.muse.tools.DelegationPauseManager.PauseRequest,
+): io.zer0.muse.tools.DelegationPauseManager.PauseRequest? {
+    val stored = active[candidate.requestId] ?: return null
+    val origin = stored.origin ?: return null
+    return stored.takeIf { it == candidate && candidate.origin == origin }
+}
+
 @Suppress("LongParameterList")
 class ChatViewModel(
     private val chatService: ChatService,
@@ -1468,11 +1551,11 @@ class ChatViewModel(
     private val voicePlaybackController: io.zer0.muse.ui.speech.VoicePlaybackController? = null,
     private val proactiveThoughtRepository: io.zer0.muse.data.proactive.ProactiveThoughtRepository? = null,
     private val mediaGenerationManager: io.zer0.muse.data.media.MediaGenerationManager? = null,
+    private val deviceContextFacts: suspend (String) -> String? = { null },
+    private val approvalTerminalJournal: io.zer0.muse.tools.WorkflowJournal? = null,
 ) : ViewModel(), ChatStateAccessor, io.zer0.muse.tools.ToolApprovalBridge {
     // v1.0.54: autoSave 去重状态(30 秒内同会话只跑一次,防堆积)
     // v1.0.54: autoSave 去重状态(30 秒内同会话只跑一次,防堆积)
-    private var lastAutoSaveSessionId: String? = null
-    private var lastAutoSaveAt: Long = 0L
 
     /** 新旧链路适配层；默认仅在显式打开 shadow 开关时写入事件。 */
     private val conversationService = ConversationService(sessionRepository)
@@ -1485,16 +1568,11 @@ class ChatViewModel(
     private suspend fun recordConversationShadow(event: ConversationEventDraft) = generationController.recordConversationShadow(event)
 
     companion object {
+        internal const val RECENT_CONVERSATIONS = -1
+
+        private val deferredReceiptWrites = Mutex()
         /** 输入草稿落盘防抖窗口：太短会频繁写库，太长则杀进程前可能来不及写。 */
         private const val DRAFT_PERSIST_DEBOUNCE_MS = 500L
-
-        /**
-         * v2.5.7: 模型未声明上下文窗口时的兜底值（token）。
-         *
-         * 原为 32768，但对中转/随机路由模型（contextWindow=null）太小，
-         * 而真实历史 + system + 工具定义常远超 32K，导致误判超限。提到 128K（现代模型常见下限）。
-         */
-        private const val DEFAULT_CONTEXT_WINDOW_FALLBACK = 131_072
 
         /** v0.47: 工具调用超时阈值(2 分钟),超时则终止,避免阻塞流式输出。 */
 
@@ -1535,7 +1613,6 @@ class ChatViewModel(
         private const val NETWORK_POLL_INTERVAL_MS = 2_000L
 
         /** v1.200: 自动路由置信度阈值，低于此值仍走当前助手。 */
-        private const val AUTO_ROUTE_CONFIDENCE_THRESHOLD = 0.55f
         // v1.80 (L-CV1): 流式/绘图/压缩相关魔法数字提取为常量
         /**
          * 自动压缩的兜底触发比例（窗口未知或极小时的退化口径）。
@@ -1671,14 +1748,6 @@ class ChatViewModel(
         // v1.116: 表情包相关工具 ID 集合,用于概率控制时过滤
         private val STICKER_TOOL_IDS = setOf("list_stickers", "send_sticker")
 
-        /**
-         * v1.104 U7: [favoriteTagFilter] 的特殊值,表示"仅显示未分组"。
-         *
-         * 用一个不会与用户自定义标签冲突的内部字符串。
-         * FavoritesScreen 顶部 FilterChip "未分组" 选中时调 setFavoriteTagFilter(FAVORITE_TAG_UNGROUPED)。
-         */
-        const val FAVORITE_TAG_UNGROUPED = "__ungrouped__"
-
         // 历史遗留的预设分组内部 token(v2.0 落库的存量值,只读不写)
         const val FAVORITE_GROUP_INSPIRATION = "__group_inspiration__"
         const val FAVORITE_GROUP_CODE = "__group_code__"
@@ -1692,6 +1761,7 @@ class ChatViewModel(
         java.util.Collections.synchronizedSet(mutableSetOf())
 
     private val stateStore = ChatStateStore()
+    private val quickMessagePins = QuickMessagePins(appContext)
     private val _state get() = stateStore.state
 
     // v1.100: StateFlow 本身已是 conflated(只保留最新值),流式高频更新时
@@ -1703,6 +1773,11 @@ class ChatViewModel(
     private val _messages get() = stateStore.messages
     val messages: StateFlow<List<UIMessage>> = _messages.asStateFlow()
 
+    /** 引用来源预览（打开知识库引用时展示定位/失效状态；null = 关闭）。 */
+    private var citationJob: Job? = null
+    private val _citationPreview = MutableStateFlow<CitationPreview?>(null)
+    val citationPreview: StateFlow<CitationPreview?> = _citationPreview.asStateFlow()
+
     /**
      * §11-4: 收藏列表里属于"旧版本"的消息 id 集合。
      *
@@ -1713,8 +1788,8 @@ class ChatViewModel(
      * 再增一个会把 detekt 的签名基线整条打废(基线按签名全文匹配,不是按行号)。
      * 这个值只被收藏页读,与聊天主链路的任何渲染无关,正好适合独立流。
      */
-    private val _staleFavoriteIds = MutableStateFlow<Set<Uuid>>(emptySet())
-    val staleFavoriteIds: StateFlow<Set<Uuid>> = _staleFavoriteIds.asStateFlow()
+    private var favoriteObserverJob: Job? = null
+    private var archivedObserverJob: Job? = null
 
     // v1.93+: 会话消息内存 LRU 缓存。
     // ChatViewModel 改为 Koin single 后会话消息列表永不释放,长时间使用内存累积明显。
@@ -1722,7 +1797,9 @@ class ChatViewModel(
     // 超出后自动驱逐最久未访问的会话,切回时从 DB 重新加载。
     // 注:无外部依赖,直接实例化,不走 Koin(避免改动 single{} 注册的位置参数列表)。
     // v2.x: 上限热读设置(聊天设置→高级,默认 5)
-    private val sessionMemoryCache = SessionMemoryCache { settings.sessionCacheSizeCache }
+    @Volatile
+    private var sessionCacheLimit = settings.sessionCacheSizeCache
+    private val sessionMemoryCache = SessionMemoryCache { sessionCacheLimit }
 
     // ── 语音对话模式(录音 → 识别 → 思考 → 播报循环)──────────
     // 状态机:IDLE → LISTENING → THINKING → SPEAKING → LISTENING(循环)
@@ -1890,17 +1967,17 @@ class ChatViewModel(
     /** 发送请求落库失败时移除当前页的乐观 user/assistant 消息。 */
     // v5: 消息发送队列 + outbox 恢复去重集(收口到 ChatGenerationState)
     private val sendChannel get() = generationState.sendChannel
-    private val outboxRecoveryQueuedIds get() = generationState.outboxRecoveryQueuedIds
 
     // Phase 8.5: 复用的 Json 实例(避免每次解析都新建)。
     private val idListJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 
     // v5: 乐观更新 — 用户消息立即显示到 UI,不等待 DB 写入(迁至 ChatGenerationController)
-    private fun enqueueSend(text: String, images: List<String>, sessionId: String) {
-        generationController.enqueueSend(text, images, sessionId)
-        // 已发出去的内容不再是草稿，清空该会话的草稿，
-        // 避免下次切回来还看到已经发送过的文字。
-        clearInputDraft(sessionId)
+    private fun enqueueSend(text: String, images: List<String>, sessionId: String, replyToMessageId: String? = null): Boolean {
+        if (sessionId in deletingChatSessions) return false
+        if (generationController.enqueueSend(
+                text, images, sessionId, replyToMessageId = replyToMessageId, preserveComposer = true,
+            ) == null
+        ) return false
         // v2.6.7: 记录一次真实互动（亲密度 + 最后互动时间）。
         // 之前只有小手机主动私信会调 recordInteraction，用户在正常对话里
         // 说再多话关系也不动，关系系统实际只活了一半。
@@ -1911,6 +1988,7 @@ class ChatViewModel(
                     .onFailure { Logger.w("ChatVM", "记录关系互动失败: ${it.message}") }
             }
         }
+        return true
     }
 
     // v1.105 拆分: ChatStateAccessor 实现 — 供各 Coordinator 读写 state
@@ -1936,6 +2014,16 @@ class ChatViewModel(
             appContext = appContext,
             mediaGenerationManager = mediaGenerationManager,
         )
+    internal val activeDrawings get() = imageGenCoordinator.drawings
+    private var drawingDefaults = io.zer0.muse.data.ImageGenConfig()
+    private fun drawingOwner() = displayedSessionId()?.let { DrawingOwner(it, _conversationTree.value.draftBranchId) }
+
+    private fun drawingParams() = with(drawingDefaults) {
+        io.zer0.ai.image.ImageGenParams(
+            model = modelId, size = size, quality = quality, style = style, responseFormat = responseFormat, n = n,
+        )
+    }
+
     private fun resolveAuditStateString(resourceId: Int, args: Array<out Any>): String {
         val locale = io.zer0.muse.util.AppLocales.parse(settings.getLanguageSync())
         val context = if (locale == null) {
@@ -1993,11 +2081,24 @@ class ChatViewModel(
         ChatInputController(
             accessor = this,
             appContext = appContext,
-            onEnqueueSend = { text, images, sid -> enqueueSend(text, images, sid) },
+            onEnqueueSend = { messages, sid -> generationController.sendQueuedMessages(messages, sid) },
+            persistQueueChange = ::persistComposerQueueChange,
         )
 
     /** 输入草稿防抖落盘的 Job（每次输入取消上一次）。 */
-    private var draftPersistJob: Job? = null
+    private val draftWrites = mutableMapOf<String, Deferred<Boolean>>()
+    private val draftWriteMutex = Mutex()
+    private val composerSubmissions = mutableMapOf<String, Deferred<Boolean>>()
+    private data class ComposerQueueWrite(val sessionId: String, val finished: CompletableDeferred<Boolean>)
+
+    private val composerQueueWrite = MutableStateFlow<ComposerQueueWrite?>(null)
+    override val isComposerQueueChanging: Boolean get() = composerQueueWrite.value != null
+    internal val composerQueueSaving = composerQueueWrite.map { it != null }.distinctUntilChanged()
+    internal val busyOutboxSessions get() = generationState.busyOutboxSessions
+
+    override suspend fun awaitComposerQueueChange(sessionId: String) {
+        composerQueueWrite.value?.takeIf { it.sessionId == sessionId }?.finished?.join()
+    }
 
     // v1.x: 消息加载 Controller(初始分页/加载更多/计划恢复)
     private val messageController =
@@ -2047,7 +2148,10 @@ class ChatViewModel(
                 // P0-5: 删除/归档会话时停止在途生成 + 写抑制(委托生成控制器,防"复活")
                 override fun stopGenerationForSession(sessionId: String?) = generationController.stopGenerationForSession(sessionId)
 
-                override fun suppressSessionWrites(sessionId: String?) = generationController.suppressSessionWrites(sessionId)
+                override fun suppressSessionWrites(sessionId: String?) {
+                    generationController.suppressSessionWrites(sessionId)
+                    if (sessionId != null) failedCallReceipts.discardFromMemory(sessionId)
+                }
             },
             sessionDeps =
             SessionDeps(
@@ -2060,16 +2164,12 @@ class ChatViewModel(
                 onStopTts = { stopTts() },
                 onDisposeAsr = { disposeAsr() },
                 onNotifySessionEnd = { notifySessionEndForCurrent() },
-                currentSessionIdForApproval = { currentSessionIdForApproval() },
                 globalActiveProviderId = { globalActiveProviderId },
                 globalSelectedModelId = { globalSelectedModelId },
                 onSend = { send() },
                 messageController = messageController,
                 chatGenerationManager = chatGenerationManager,
-                onClearDelegation = {
-                    delegationChainTracker.clear()
-                    delegationPauseManager.clearAll()
-                },
+                onClearDelegation = delegationChainTracker::clearUnscoped,
                 onCancelPendingApprovals = { sid -> cancelPendingApprovalsForSession(sid) },
                 treeSnapshotStore = treeSnapshotStore,
                 restorePendingApprovalsForSession = { sid -> restorePendingApprovalsForSession(sid) },
@@ -2085,6 +2185,12 @@ class ChatViewModel(
                     }
                 },
                 requeueOutboxForSession = { sid -> generationController.requeueOutboxForSession(sid) },
+                flushComposerDraft = ::flushComposerDraft,
+                isQueuedSendInFlight = { sessionId, id ->
+                    generationState.activeOutboxRequests[sessionId]?.queuedMessages?.any { it.id == id } == true
+                },
+                onModeSwitchFailed = { agent -> _pendingHomeTab.value = if (agent) 1 else 0 },
+                onCancelTranslation = { translationCoordinator.cancel() },
             ),
             switchGuard = switchGuard,
         )
@@ -2117,7 +2223,13 @@ class ChatViewModel(
             },
         )
 
-    // 工具审批回调结果存储(toolCallId → Deferred result),与 toolController/审批生命周期共享
+    /** 待审批调用所属会话,避免切换会话后审批结果串到当前会话。 */
+    private val toolApprovalSessions = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** 后台等待中的审批记录,回到对应会话时恢复 UI 卡片。 */
+    private val pendingToolApprovalRecords = java.util.concurrent.ConcurrentHashMap<String, PendingToolApproval>()
+
+    // 独立请求 ID 防止不同会话的同名调用互相完成。
     private val toolApprovalResults =
         java.util.concurrent.ConcurrentHashMap<
             String,
@@ -2130,6 +2242,9 @@ class ChatViewModel(
             accessor = this,
             sessionPermissionStore = sessionPermissionStore,
             approvalResults = toolApprovalResults,
+            records = pendingToolApprovalRecords,
+            settleInCoordinator = true,
+            onPolicySaveFailed = { MuseToast.show(appContext.getString(R.string.tools_policy_save_failed)) },
             toolConfigStore = toolConfigStore,
         )
 
@@ -2164,9 +2279,6 @@ class ChatViewModel(
             accessor = this,
             sessionRepository = sessionRepository,
             folderRepository = folderRepository,
-            lorebookRepository = lorebookRepository,
-            promptInjectionRepository = promptInjectionRepository,
-            quickMessageRepository = quickMessageRepository,
             assistantRepository = assistantRepository,
             appContext = appContext,
         )
@@ -2181,6 +2293,7 @@ class ChatViewModel(
     // v1.105 阶段 3 拆分: 流式辅助 Coordinator(detach / updateAssistant / 持久化 / 标签提取)
     private val streamCoordinator =
         ChatStreamCoordinator(
+            memoryAutoSaveScheduler = memoryAutoSaveScheduler,
             accessor = this,
             sessionRepository = sessionRepository,
             memoryTicker = memoryTicker,
@@ -2200,6 +2313,10 @@ class ChatViewModel(
             toolConfigStore = toolConfigStore,
         )
 
+    private val briefingConversations = treeSnapshotStore?.let {
+        io.zer0.muse.data.BriefingConversations(settings, sessionRepository, assistantRepository, it)
+    }
+
     // v1.x: 生成控制 Controller(stop/launchStream/send/continue/retry)
     private val generationController =
         ChatGenerationController(
@@ -2216,6 +2333,7 @@ class ChatViewModel(
                 idListJson = idListJson,
                 messageController = messageController,
                 addError = { type, msg, recoverable -> addError(type, msg, recoverable) },
+                scheduleAutoDismiss = ::scheduleAutoDismiss,
                 updateMcpNotice = ::updateMcpNotice,
                 generateImage = { prompt, sid -> generateImage(prompt, sid) },
                 sessionMemoryCache = sessionMemoryCache,
@@ -2225,6 +2343,19 @@ class ChatViewModel(
                 assistantRepository = assistantRepository,
                 ragService = ragService,
                 conversationService = conversationService,
+                briefingConversations = briefingConversations,
+                onFollowUpSource = { sessionId, messageId, spaceId ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val koin = org.koin.core.context.GlobalContext.getOrNull() ?: return@launch
+                        resultOf {
+                            val wakeAt = koin.getOrNull<io.zer0.muse.proactive.ConversationFollowUpRecorder>()
+                                ?.record(sessionId, messageId, spaceId)
+                            if (wakeAt != null) {
+                                koin.getOrNull<io.zer0.muse.proactive.ProactiveScheduler>()?.scheduleWakeUpForThought(wakeAt)
+                            }
+                        }.onError { _, error -> Logger.w("ChatVM", "Could not record a conversational follow-up", error) }
+                    }
+                },
                 streamCoordinator = streamCoordinator,
                 mcpRegistry = mcpRegistry,
                 milestoneChecker = milestoneChecker,
@@ -2242,6 +2373,10 @@ class ChatViewModel(
                 // 用于判断「这次回复是不是在回应某条主动消息」并回补额度。
                 // 用 Koin 按需解析而不是构造参数：避免 ChatViewModel 与调度器互引，
                 // 也避免未装配时不建。
+                registerComposerSubmission = ::registerComposerSubmission,
+                commitComposerSubmission = ::commitComposerSubmission,
+                dispatchExplicitDelegation = ::dispatchExplicitDelegation,
+                switchBranchComposer = ::switchBranchComposer,
                 onUserSpoke = { sid ->
                     viewModelScope.launch {
                         runCatching {
@@ -2256,8 +2391,8 @@ class ChatViewModel(
                 onAutoVoiceBar = { assistantId, sid, messageId ->
                     maybeGenerateAutoVoiceBar(assistantId, sid, messageId)
                 },
-                onProactiveThoughtsExtracted = { assistantId, _, messageId, rawContent ->
-                    persistExtractedProactiveThoughts(assistantId, messageId, rawContent)
+                onProactiveThoughtsExtracted = { memoryScope, sessionId, messageId, rawContent, authorized ->
+                    persistExtractedProactiveThoughts(memoryScope, sessionId, messageId, rawContent, authorized)
                 },
             ),
             accessor = this,
@@ -2266,9 +2401,8 @@ class ChatViewModel(
             settings = settings,
             notificationManager = notificationManager,
             onCancelAncillaryJobs = {
-                imageGenCoordinator.cancelImageGeneration()
-                translateJob?.cancel()
-                translateJob = null
+                drawingOwner()?.let { imageGenCoordinator.cancelImageGeneration(it) }
+                translationCoordinator.cancel()
             },
             onCancelPendingApprovals = { sid -> cancelPendingApprovalsForSession(sid) },
             executionRegistry = executionRegistry,
@@ -2280,7 +2414,29 @@ class ChatViewModel(
             accessor = this,
             toolRegistry = toolRegistry,
             localizeString = ::resolveAuditStateString,
+            retryTimeoutMs = null,
+            retry = ::retryTaskTool,
         )
+
+    private suspend fun retryTaskTool(
+        card: io.zer0.muse.ui.taskcard.TaskCardData,
+        step: io.zer0.muse.ui.taskcard.TaskStep,
+        coordinator: ChatTaskCardCoordinator,
+    ) {
+        val origin = card.retryOrigin
+        if (origin == null || step.toolName.isBlank() || step.rawArgs.isBlank()) {
+            coordinator.updateTaskCardStepForCall(card.id, step.toolCallId, -1) {
+                it.copy(status = io.zer0.muse.ui.taskcard.TaskStepStatus.FAILED,
+                    result = appContext.getString(R.string.tools_retry_missing), finishedAt = System.currentTimeMillis())
+            }
+            return
+        }
+        val host = ChatToolRetryHost(origin, settings, toolApprovalCoordinator, toolRegistry)
+        toolOrchestrator.retryStep(card.id, step, origin, coordinator, host) {
+            host.contextCurrent({ snapshot }, card.id)
+        }
+    }
+
     private val routeGuard = io.zer0.muse.tools.ToolRouteExecutionGuard(toolRegistry)
 
     /**
@@ -2326,6 +2482,7 @@ class ChatViewModel(
             this@ChatViewModel.clearStreamingStateIfLatest(state, finalPhase ?: ChatStreamPhase.IDLE)
         override fun collectStickyToolNames(history: List<UIMessage>) = this@ChatViewModel.collectStickyToolNames(history)
         override fun currentSessionIdForApproval() = this@ChatViewModel.currentSessionIdForApproval()
+        override fun sessionSwitchToken() = switchGuard.currentToken()
         override fun nextToolGenerationToken() = this@ChatViewModel.nextToolGenerationToken()
         override fun streamFlushIntervalMs(builderLength: Int) = ChatViewModel.streamFlushIntervalMs(builderLength)
         override fun canUseToolModelForRound(history: List<UIMessage>, toolModel: Model) =
@@ -2362,13 +2519,22 @@ class ChatViewModel(
             toolCallId: String,
             argsPreview: String,
             args: Map<String, Any?>,
+            onWaitingForUser: suspend () -> Unit,
         ) = this@ChatViewModel.requestToolApprovalForSession(
             sessionId,
             toolName,
             toolCallId,
             argsPreview,
             args,
+            allowAutonomous = true,
+            onWaitingForUser = onWaitingForUser,
         )
+        override suspend fun mayDispatchDeviceTool(
+            sessionId: String,
+            toolName: String,
+            args: Map<String, Any?>,
+            approval: ToolApprovalState,
+        ): Boolean = toolApprovalCoordinator.mayDispatchDeviceTool(sessionId, toolName, args, approval)
         override fun updateAssistant(
             id: Uuid,
             content: String,
@@ -2394,7 +2560,10 @@ class ChatViewModel(
         override suspend fun waitForNetworkRecovery(timeoutMs: Long) = this@ChatViewModel.waitForNetworkRecovery(timeoutMs)
     }
 
-    private val toolLoopRunner = io.zer0.muse.ui.chat.ChatToolLoopRunner(host = toolLoopHostBridge)
+    private val toolLoopRunner = io.zer0.muse.ui.chat.ChatToolLoopRunner(
+        host = toolLoopHostBridge,
+        deviceContextFacts = deviceContextFacts,
+    )
 
     /**
      * v2.x 重构 S2: 压缩编排的宿主桥实现 —— 把 VM 的私有成员转发给
@@ -2449,8 +2618,6 @@ class ChatViewModel(
         override val autonomousAccessibilityRuntime get() = this@ChatViewModel.autonomousAccessibilityRuntime
         override val notificationManager get() = this@ChatViewModel.notificationManager
         override val sessionManager get() = this@ChatViewModel.sessionManager
-        override val skillRepository get() = this@ChatViewModel.skillRepository
-        override val idListJson get() = this@ChatViewModel.idListJson
         override val coroutineScope get() = this@ChatViewModel.viewModelScope
         override val toolApprovalResults get() = this@ChatViewModel.toolApprovalResults
         override val toolApprovalSessions get() = this@ChatViewModel.toolApprovalSessions
@@ -2459,24 +2626,44 @@ class ChatViewModel(
         override val appInForeground get() = this@ChatViewModel.appForegroundFlow.value
         override fun addError(type: ChatErrorType, message: String, isRecoverable: Boolean) =
             this@ChatViewModel.addError(type, message, isRecoverable)
-        override fun isToolResultSuccess(result: String) = this@ChatViewModel.isToolResultSuccess(result)
-        override fun launchStream(assistantId: kotlin.uuid.Uuid, sessionId: String, isNewBranch: Boolean) =
-            this@ChatViewModel.launchStream(assistantId, sessionId, isNewBranch)
+        override fun launchRecoveredToolReply(message: UIMessage, sessionId: String, recovery: RecoveredChatTools) =
+            generationController.launchStream(
+                message.id, sessionId, continueFrom = message, recoveredTools = recovery,
+                submittedHistory = if (recovery.originalReply) null else emptyList(),
+            ) != null
         override fun currentSessionIdForApproval() = this@ChatViewModel.currentSessionIdForApproval()
-        override val skillExecutor get() = this@ChatViewModel.skillExecutor
         override val routeGuard get() = this@ChatViewModel.routeGuard
         override val sessionRepository get() = this@ChatViewModel.sessionRepository
         override suspend fun recheckApprovalForResume(chatId: String, pending: PendingToolCallStore.PendingToolCall) =
             this@ChatViewModel.recheckApprovalForResume(chatId, pending)
     }
 
-    private val toolApprovalCoordinator = io.zer0.muse.ui.chat.ChatToolApprovalCoordinator(host = toolApprovalHostBridge) {
+    private val toolApprovalCoordinator = io.zer0.muse.ui.chat.ChatToolApprovalCoordinator(
+        host = toolApprovalHostBridge,
+        assistantPolicy = ::readAssistantToolPolicy,
+        terminalJournal = approvalTerminalJournal,
+    ) {
         org.koin.java.KoinJavaComponent.getOrNull<io.zer0.muse.data.plugin.market.PluginMarketToolGateway>(
             io.zer0.muse.data.plugin.market.PluginMarketToolGateway::class.java,
         )
     }
 
+    private suspend fun readAssistantToolPolicy(
+        sessionId: String,
+        toolName: String,
+    ): io.zer0.muse.tools.AssistantToolPolicy {
+        val store = toolConfigStore?.assistantPolicies ?: return io.zer0.muse.tools.AssistantToolPolicy.INHERIT
+        val session = resultOf { sessionRepository.getSessionById(sessionId) }
+            .onError { _, error -> Logger.w("ToolApproval", "Could not read the permission owner", error) }
+            .getOrNull() ?: return io.zer0.muse.tools.AssistantToolPolicy.DENY
+        if (session.deletedAt != null) return io.zer0.muse.tools.AssistantToolPolicy.DENY
+        if (session.isMiniPhone || session.externalA2aSession) return io.zer0.muse.tools.AssistantToolPolicy.INHERIT
+        return store.current(session.assistantId, toolName)
+    }
+
     private val toolResumeCoordinator = io.zer0.muse.ui.chat.ChatToolResumeCoordinator(host = toolApprovalHostBridge)
+
+    private val sessionList = ConversationListObserver()
 
     init {
         /**
@@ -2520,16 +2707,7 @@ class ChatViewModel(
     @Volatile
     private var initializing: Boolean = false
 
-    /** 当前翻译任务(P5-F)。 */
-    private var translateJob: Job? = null
-
     init {
-        // P2-03: 通知栏「停止」→ 停掉当前生成。
-        // 通知层只发信号、不直接取消协程：取消必须由持有它的这一层做，
-        // 否则会出现"通知没了但任务还在跑"。
-        viewModelScope.launch {
-            io.zer0.muse.notification.TaskStageControl.stopRequests.collect { stop() }
-        }
         // 上下文占用供 get_token_usage 自查：工具层看不到 ChatUiState，
         // 这里把读取入口绑到本 ViewModel 的实时 state（进程级单例，绑定一次即可）。
         io.zer0.muse.ui.chat.ContextOccupancyProbe.bind {
@@ -2549,16 +2727,23 @@ class ChatViewModel(
                         isConfigured = config != null,
                     )
                 }
-                // 自动拉取:激活 Provider 已配置 apiKey 但 models 为空
-                if (config != null && config.models.isEmpty() && config.apiKey.isNotBlank()) {
-                    refreshModels(config.id)
-                }
             }
         }
         // 阶段 5: 观察全部 Provider / 激活 Provider / 选中模型(底部切换面板用)
         viewModelScope.launch {
-            settings.providersFlow.collect { providers ->
+            val modelHistory = ModelPickerHistoryStore(appContext)
+            settings.providerManagementFlow.collect { (providers, unreadable) ->
                 _state.update { it.copy(providers = providers) }
+                if (!unreadable && !ProcessWriteGate.restoring) {
+                    val hiddenModels = providers.associate { it.id to it.hiddenModelIds }
+                    resultOf { modelHistory.reconcileProviders(hiddenModels) }
+                        .onError { _, error -> Logger.w("ChatVM", "Could not remove deleted models from picker history", error) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            settings.defaultChatBindingFlow.collect { binding ->
+                _state.update { it.copy(defaultChatBinding = binding) }
             }
         }
         viewModelScope.launch {
@@ -2616,50 +2801,19 @@ class ChatViewModel(
                 _state.update { it.copy(pasteAsFileThreshold = threshold) }
             }
         }
-        // 观察会话列表(侧栏用)
         viewModelScope.launch {
-            try {
-                sessionRepository.observeSessions().collect { sessions ->
-                    _state.update { it.copy(sessions = sessions, isSessionsLoading = false, sessionsError = null) }
-                    // 会话缓存的自我纠正：会话表就是事实来源，
-                    // 表里已经没有的会话，缓存里那份消息副本必须一起丢。
-                    // 单靠删除路径各自记得 remove 是不够的——「清除全部聊天」这类
-                    // 不走 deleteSession 的路径以前就没记得（见 SessionArtifactCleanup）。
-                    val dropped = sessionMemoryCache.pruneAbsent(sessions.map { it.id })
-                    if (dropped > 0) {
-                        Logger.i("ChatVM", "会话缓存丢弃 $dropped 个已不存在的会话副本")
-                    }
-                    // 首次加载:无会话则新建,有则切换到最近一个
-                    // Phase 8.5 修复: 用 initializing flag 防止 observeSessions 在 createNewSession
-                    // 异步设置 currentSessionId 前再次发射时重复创建多个会话
-                    if (_state.value.currentSessionId == null && !initializing) {
-                        initializing = true
-                        // R-UI-02: 进程恢复优先还原用户离开时查看的会话,而非最近活跃会话。
-                        val viewedId = resultOf { settings.getViewedSessionId() }.getOrNull()
-                        val target = sessions.firstOrNull { it.id == viewedId } ?: sessions.firstOrNull()
-                        if (target != null) {
-                            switchSession(target.id)
-                        } else {
-                            createNewSession()
-                        }
-                    }
-                }
-            } catch (t: Throwable) {
-                // v1.x: 协程取消必须重抛,不能当成"加载失败"展示(否则显示
-                // "请求失败: Job was cancelled"且协程死亡后错误永远挂着)
-                if (t is kotlinx.coroutines.CancellationException) throw t
-                Logger.e("ChatVM", "observeSessions failed", t)
-                _state.update {
-                    it.copy(
-                        isSessionsLoading = false,
-                        sessionsError =
-                        appContext.getString(
-                            R.string.err_chat_request_failed,
-                            t.message ?: appContext.getString(R.string.err_chat_unknown),
-                        ),
-                    )
-                }
+            settings.sessionCacheSizeFlow.collect { limit ->
+                sessionCacheLimit = limit
+                sessionMemoryCache.trimToSize()
             }
+        }
+        viewModelScope.launch {
+            sessionList.collect(
+                sessions = { sessionRepository.observeSessions() },
+                onLoading = { _state.update { it.copy(isSessionsLoading = true, sessionsError = null) } },
+                onNext = ::onSessionsLoaded,
+                onError = ::onSessionsFailed,
+            )
         }
         // v0.45: 观察已归档会话(归档 FilterCard 用)
         loadArchivedSessions()
@@ -2671,7 +2825,7 @@ class ChatViewModel(
                     val refreshedCurrent =
                         currentId?.let { id ->
                             list.firstOrNull { assistant -> assistant.id == id }
-                        } ?: state.currentAssistant
+                        }
                     state.copy(
                         assistants = list,
                         isAssistantsLoading = false,
@@ -2684,12 +2838,6 @@ class ChatViewModel(
         }
         // Phase 8.3: 观察跨会话收藏消息(收藏面板用)
         loadFavorites()
-        // v1.104 U7: 观察已命名的收藏分组标签(供 FavoritesScreen 顶部 FilterChip 渲染)
-        viewModelScope.launch {
-            sessionRepository.observeAllFavoriteTags().collect { tags ->
-                _state.update { it.copy(favoriteTags = tags) }
-            }
-        }
         // Phase 8.4: 观察 Web 搜索配置(同步 webSearchEnabled / webSearchConfig)
         viewModelScope.launch {
             settings.webSearchConfigFlow.collect { cfg ->
@@ -2704,19 +2852,12 @@ class ChatViewModel(
         }
         // v0.34: 观察图片生成默认参数配置
         viewModelScope.launch {
-            settings.imageGenConfigFlow.collect { cfg ->
-                _state.update {
-                    it.copy(
-                        imageGenParams =
-                        io.zer0.ai.image.ImageGenParams(
-                            model = cfg.modelId,
-                            size = cfg.size,
-                            quality = cfg.quality,
-                            style = cfg.style,
-                            responseFormat = cfg.responseFormat,
-                            n = cfg.n,
-                        ),
-                    )
+            settings.imageGenConfigFlow.distinctUntilChanged().collect { cfg ->
+                val previous = drawingDefaults
+                drawingDefaults = cfg
+                _state.update { state ->
+                    if (state.isDrawMode && previous.providerId == cfg.providerId && previous.modelId == cfg.modelId) state
+                    else state.copy(imageGenParams = drawingParams())
                 }
             }
         }
@@ -2729,17 +2870,18 @@ class ChatViewModel(
                 .flatMapLatest { assistant ->
                     val assistantId = assistant?.id ?: "default"
                     val boundIds = assistant?.let { parseIdList(it.quickMessageIdsJson) }.orEmpty()
-                    quickMessageRepository.observeForAssistant(assistantId, boundIds)
+                    val pins = quickMessagePins.pins.catch { error ->
+                        Logger.w("ChatVM", "Could not load quick message pins; keep the stored shortcut order", error)
+                        emit(emptySet())
+                    }
+                    quickMessageRepository.observeForAssistant(assistantId, boundIds).combine(pins) { entries, pinned ->
+                        entries.withQuickMessagePins(pinned)
+                    }
                 }
                 .collect { list ->
                     _state.update { it.copy(quickMessages = list) }
                 }
         }
-        // v1.97 (P1-1): Lorebook / PromptInjection / allQuickMessages 改为懒加载
-        // (refreshLorebooks / refreshPromptInjections / refreshAllQuickMessages),
-        // 由 LorebookScreen / PromptInjectionScreen / QuickMessageScreen 进入时触发。
-        // 这三项只在管理页使用,不在聊天主流程读取,无需常驻 Flow 收集器。
-        // AssistantDetailPages 已用 rememberFlowList 独立收集,不依赖 ChatViewModel state。
 
         // v1.58: 订阅 Prompt 模板列表
         viewModelScope.launch {
@@ -2866,12 +3008,11 @@ class ChatViewModel(
                         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            // 单条消息处理失败:回滚乐观更新 + 删除 outbox,继续下一轮。
-                            // 不回滚会出现“当前页看得到、重进后消失”的幽灵消息。
-                            Logger.e("ChatVM", "消费发送请求失败(msg=${req.userMessage.content.take(30)}): ${e.message}", e)
-                            generationController.rollbackOptimisticSend(req)
-                            runCatching { sessionRepository.deleteOutbox(req.outboxId) }
-                            _state.update { it.copy(isStreaming = false, isWaitingFirstToken = false) }
+                            Logger.e("ChatVM", "Could not consume the send request", e)
+                            if (req.outboxReady != null && displayedSessionId() == req.sessionId) {
+                                generationController.rollbackOptimisticSend(req)
+                                _state.update { it.copy(isStreaming = false, isWaitingFirstToken = false) }
+                            }
                         }
                     }
                 } catch (e: kotlin.coroutines.cancellation.CancellationException) {
@@ -2919,180 +3060,77 @@ class ChatViewModel(
                 _state.update { it.copy(delegationChain = roots) }
             }
         }
-        viewModelScope.launch {
-            delegationPauseManager.activePauses.collect { pauses ->
-                _state.update { it.copy(activePauseRequest = pauses.values.firstOrNull()) }
-            }
-        }
 
-        // v1.202: 订阅非阻塞委派结果回灌 —— 后台子 agent 完成后,把结果作为 interlude
-        // 消息追加到当前会话,让用户看到子 agent 的工作产出。
-        // 注意:consumeCompleted 会消费并清除,所以每次 emit 都要拉取当前会话的待回灌列表。
         viewModelScope.launch {
-            deferredResultStore.completedTasks.collect { _ ->
-                val sessionId = currentSessionIdForApproval() ?: return@collect
-                val tasks = deferredResultStore.consumeCompleted(sessionId)
-                if (tasks.isEmpty()) return@collect
-                // 把每个完成的子 agent 结果作为一条 ASSISTANT interlude 消息追加到当前会话
-                val interludes =
-                    tasks.map { task ->
-                        val prefix = task.label?.let { "[$it] " } ?: ""
-                        val content =
-                            if (task.status == io.zer0.muse.tools.DeferredResultStore.TaskStatus.RESOLVED) {
-                                prefix + resolveAuditStateString(R.string.code_more_subagent_completed, arrayOf(task.result.toString()))
-                            } else {
-                                prefix + resolveAuditStateString(R.string.code_more_subagent_failed, arrayOf(task.error.toString()))
-                            }
-                        UIMessage(role = MessageRole.ASSISTANT, content = content)
-                    }
-                updateMessages { it + interludes }
-                // 同步持久化到 DB,确保切页/重启后仍可恢复
-                for (msg in interludes) {
-                    try {
-                        sessionRepository.appendMessage(sessionId, msg)
-                    } catch (e: Exception) {
-                        Logger.w("ChatVM", "interlude appendMessage 失败", e)
-                    }
-                }
-                // A-10: 消费未归属子任务结果并降级注入当前活跃会话。
-                // 业务原因:subagent_task 可由 LLM 省略 parent_session_id,导致结果以空串 key 存入
-                // DeferredResultStore,无法被上方按 session id 的 consumeCompleted 命中而静默丢失。
-                // 此处主动拉取未归属结果,降级注入当前会话保证用户可见结果;
-                // 降级必须记 ERROR 日志说明根因(LLM 未传 parent_session_id),便于后续定位。
-                val unowned = deferredResultStore.consumeUnowned()
-                if (unowned.isNotEmpty()) {
-                    Logger.e(
-                        "ChatVM",
-                        "A-10: 检测到 ${unowned.size} 个未归属子任务结果(parent_session_id 缺失)," +
-                            "降级注入当前会话 sessionId=$sessionId,请排查 subagent_task 调用是否遗漏 parent_session_id 参数",
-                    )
-                    val unownedInterludes =
-                        unowned.map { task ->
-                            val prefix = task.label?.let { "[$it] " } ?: ""
-                            val content =
-                                if (task.status == io.zer0.muse.tools.DeferredResultStore.TaskStatus.RESOLVED) {
-                                    prefix + resolveAuditStateString(R.string.code_more_subagent_completed, arrayOf(task.result.toString()))
-                                } else {
-                                    prefix + resolveAuditStateString(R.string.code_more_subagent_failed, arrayOf(task.error.toString()))
-                                }
-                            UIMessage(role = MessageRole.ASSISTANT, content = content)
-                        }
-                    updateMessages { it + unownedInterludes }
-                    for (msg in unownedInterludes) {
-                        try {
-                            sessionRepository.appendMessage(sessionId, msg)
-                        } catch (e: Exception) {
-                            Logger.w("ChatVM", "interlude(unowned) appendMessage 失败", e)
+            val visibleSession = _state.map { state ->
+                displayedSessionId(state)?.takeUnless { state.isSwitchingSession }
+            }.distinctUntilChanged()
+            val readySession = combine(
+                visibleSession, chatGenerationManager.activeGenerations, settings.currentSpaceIdFlow,
+                _state.map { it.currentAssistant?.id to it.isStreaming }.distinctUntilChanged(),
+                messages.map { rows -> rows.map { it.id } }.distinctUntilChanged(),
+            ) { sessionId, running, _, assistant, _ ->
+                sessionId?.takeUnless { assistant.second || it in running }
+            }
+            combine(deferredResultStore.completedTasks, readySession) { _, sessionId -> sessionId }
+                .collect { sessionId ->
+                    if (sessionId == null) return@collect
+                    if (sessionId.isBlank()) return@collect
+                    deferredReceiptWrites.withLock {
+                        val tasks = deferredResultStore.pendingCompletions(sessionId)
+                        for (task in tasks) {
+                            if (displayedSessionId() != sessionId || _state.value.isSwitchingSession) break
+                            resultOf { persistDeferredCompletion(sessionId, task) }
+                                .onError { _, error -> Logger.w("ChatVM", "子任务回执写入或签收失败，保留待重投回执", error) }
                         }
                     }
                 }
-            }
         }
 
-        // v1.202: 订阅活跃子 agent 线程 + 待处理任务,同步到 UiState 供 SubagentTaskListCard 渲染
-        // listActiveThreads 是普通 List(非 Flow),通过 deferredResultStore.tasks 的 StateFlow emit
-        // 间接触发重组(任务状态变化时一并刷新线程列表快照)
         viewModelScope.launch {
-            deferredResultStore.tasks.collect { tasksMap ->
-                val sid = currentSessionIdForApproval()
-                val activeThreads =
-                    subagentThreadStore.listActiveThreads()
-                        .filter { sid == null || it.parentSessionId == sid }
-                        .filterNot { it.threadId in closedSubagentThreads }
-                val pendingTasks =
-                    tasksMap.values
-                        .filter { it.status == io.zer0.muse.tools.DeferredResultStore.TaskStatus.PENDING }
-                        .filter { sid == null || it.parentSessionId == sid }
-                _state.update {
-                    it.copy(
-                        activeSubagentThreads = activeThreads,
-                        pendingSubagentTasks = pendingTasks,
-                    )
-                }
+            val visibleSession = _state.map { state ->
+                displayedSessionId(state)?.takeUnless { it.isBlank() || state.isSwitchingSession }
+            }.distinctUntilChanged()
+            combine(
+                deferredResultStore.tasks, visibleSession, settings.currentSpaceIdFlow,
+                _state.map { it.currentAssistant?.id }.distinctUntilChanged(),
+            ) { tasks, session, space, owner ->
+                tasks.filterValues { task ->
+                    val terminal = task.terminal
+                    terminal == null || !task.waitCancelled && terminal.owns(task, session.orEmpty(), owner, space)
+                } to session
             }
-        }
-
-        // v1.0.15: 恢复未完成的 outbox 消息(进程被杀后重启时)
-        // 扫描 outbox 表,确保用户消息已持久化到 messages 表,然后删除 outbox 记录。
-        // 用户打开对应会话时可看到消息并手动重发。
-        viewModelScope.launch {
-            val pending = resultOf { sessionRepository.getPendingOutbox() }.getOrNull()
-            if (pending.isNullOrEmpty()) return@launch
-            Logger.i("ChatVM", "outbox 恢复: ${pending.size} 条未完成消息")
-            for (req in pending) {
-                // 检查用户消息是否已持久化(消费端可能已 appendMessage 但进程在 launchStream 前被杀)
-                val alreadySaved =
-                    resultOf { sessionRepository.messageExists(req.sessionId, req.userMessageId) }
-                        .getOrNull() ?: false
-                // 若 checkpoint 已存在，说明生成已经真正启动过；不要把残留 outbox 再次投递，
-                // 否则会与 checkpoint 恢复路径并行生成同一条 assistant 回复。
-                val checkpointExists =
-                    resultOf { sessionRepository.hasGenerationCheckpointForUserMessage(req.userMessageId) }
-                        .getOrNull() ?: false
-                if (checkpointExists) {
-                    Logger.i("ChatVM", "outbox ${req.id} 已有 generation checkpoint，跳过重复恢复")
-                    resultOf { sessionRepository.deleteOutbox(req.id) }
-                        .onError { msg, _ -> Logger.w("ChatVM", "清理 checkpoint 对应 outbox 失败: $msg") }
-                    continue
-                }
-                val images =
-                    runCatching {
-                        idListJson.decodeFromString<List<String>>(req.imageBase64Json)
-                    }.getOrDefault(emptyList())
-                val userMsgId =
-                    runCatching { Uuid.parse(req.userMessageId) }.getOrElse {
-                        Logger.w("ChatVM", "outbox userMessageId 非 UUID,回退随机 id: ${req.userMessageId}")
-                        Uuid.random()
-                    }
-                val userMessage =
-                    UIMessage(
-                        id = userMsgId,
-                        role = MessageRole.USER,
-                        content = req.text,
-                        imageBase64List = images,
-                        createdAt = req.createdAt,
-                    )
-                if (!alreadySaved) {
-                    resultOf {
-                        // 复用 outbox 的 userMessageId + createdAt，避免恢复后排序漂移。
-                        sessionRepository.appendMessage(req.sessionId, userMessage)
-                    }.onError { msg, t ->
-                        Logger.w("ChatVM", "outbox 恢复 appendMessage 失败: $msg", t)
+                .collect { (tasks, session) ->
+                    val threads = if (session == null) emptyList() else resultOf { subagentThreadStore.listActiveThreads() }
+                        .onError { _, cause -> Logger.w("ChatVM", "无法加载子会话", cause) }.getOrNull().orEmpty()
+                    val activity = SubagentActivity.scoped(session, threads, tasks.values)
+                    _state.update { state ->
+                        val current = displayedSessionId(state)?.takeUnless { state.isSwitchingSession }
+                        if (current != session && session != null) state else state.copy(
+                            activeSubagentThreads = activity.threads.filterNot { it.threadId in closedSubagentThreads },
+                            pendingSubagentTasks = activity.pending,
+                        )
                     }
                 }
-                // 用户消息已存在时不能直接删除：进程可能死在 appendMessage 与 launchStream 之间。
-                // 重新投递同一条请求，由消费端启动生成成功后按原 outboxId 删除。
-                // outbox 不保存路由字段，恢复时按最新任务路由配置重新判定一次。
-                val recoveredFallbackModel = sessionModelOverrides[req.sessionId] ?: globalSelectedModelId
-                val recoveredFallbackProvider = sessionProviderOverrides[req.sessionId] ?: globalActiveProviderId
-                val recoveredRoute =
-                    settings.recommendTaskRoute(
-                        req.text,
-                        recoveredFallbackModel,
-                        recoveredFallbackProvider,
-                    )
-                val retry =
-                    sendChannel.trySend(
-                        SendRequest(
-                            text = req.text,
-                            images = images,
-                            sessionId = req.sessionId,
-                            userMessage = userMessage,
-                            assistantMessageId = runCatching { Uuid.parse(req.assistantMessageId) }.getOrElse { Uuid.random() },
-                            outboxId = req.id,
-                            taskRouteSelection = recoveredRoute,
-                        ),
-                    )
-                if (retry.isFailure) {
-                    Logger.w("ChatVM", "outbox 恢复重新入队失败: ${req.id}")
-                }
-            }
         }
     }
 
     /** v1.201: 用户提交委派暂停决策。 */
     fun submitPauseDecision(requestId: String, response: io.zer0.muse.tools.DelegationPauseManager.PauseResponse) {
         delegationPauseManager.submitDecision(requestId, response)
+    }
+
+    /**
+     * 产品界面只转发从活跃暂停流取得的原请求；可信身份仍由管理器保存的待决请求复核。
+     * 先查持久终态再提交，重启后的旧请求只能得到拒绝，不能重新注册或恢复执行。
+     */
+    suspend fun submitPauseDecision(
+        request: io.zer0.muse.tools.DelegationPauseManager.PauseRequest,
+        response: io.zer0.muse.tools.DelegationPauseManager.PauseResponse,
+    ): Boolean {
+        val bound = boundPauseRequestForDecision(delegationPauseManager.activePauses.value, request) ?: return false
+        val origin = bound.origin ?: return false
+        return delegationPauseManager.submitDecisionAndRecord(request.requestId, response, origin)
     }
 
     /** v1.201: 用户取消进行中的委派。 */
@@ -3107,34 +3145,47 @@ class ChatViewModel(
      * 后台 SkillExecutor 检查到状态变化后会停止推进。
      */
     fun cancelSubagentTask(taskId: String) {
-        viewModelScope.launch {
+        val state = _state.value
+        val session = displayedSessionId(state)?.takeUnless { it.isBlank() || state.isSwitchingSession } ?: return
+        if (state.pendingSubagentTasks.none { it.taskId == taskId && it.parentSessionId == session }) return
+        val task = deferredResultStore.getTask(taskId)?.takeIf { it.parentSessionId == session } ?: return
+        val terminal = task.terminal
+        if (terminal == null) {
             deferredResultStore.abort(taskId)
+            return
+        }
+        viewModelScope.launch {
+            deferredReceiptWrites.withLock {
+                if (displayedSessionId() != session || _state.value.isSwitchingSession ||
+                    !terminal.owns(task, session, _state.value.currentAssistant?.id, settings.currentSpaceIdFlow.first())
+                ) return@withLock
+                resultOf {
+                    withContext(Dispatchers.IO) { deferredResultStore.cancelWaiter(taskId, task.origin?.runId) }
+                }.onError { _, _ -> Logger.w("ChatVM", "停止等待未保存，仍保留回信") }
+            }
         }
     }
 
-    /**
-     * 关掉一个后台子 agent 线程。
-     *
-     * 和 [cancelSubagentTask] 不是一回事：那个中止的是「还没出结果的延迟任务」，
-     * 这个了结的是「已经跑完但线程还开着」的会话。后者原来在界面上没有任何出口，
-     * 线程一旦没收尾就会一直挂在任务卡里，用户只能看着它。
-     *
-     * 关闭后主动把它从状态里摘掉：线程列表只在 deferredResultStore 的任务变化时重算，
-     * 关线程本身不产生任务事件，不摘的话卡片要等下一次别的事件才会消失。
-     */
     fun closeSubagentThread(threadId: String) {
+        val session = displayedSessionId()?.takeIf(String::isNotBlank) ?: return
+        fun canClose(): Boolean = displayedSessionId() == session && !_state.value.isSwitchingSession &&
+            _state.value.activeSubagentThreads.any { it.threadId == threadId && it.parentSessionId == session } &&
+            deferredResultStore.tasks.value.values.none {
+                it.threadId == threadId && it.status == io.zer0.muse.tools.DeferredResultStore.TaskStatus.PENDING
+            }
+        if (!canClose()) return
         viewModelScope.launch {
-            // 先记账再落库：界面上这个线程已经结束了，后面的刷新不该再把它带回来。
+            val closed = resultOf {
+                subagentThreadStore.getThread(threadId)?.parentSessionId == session && canClose() &&
+                    subagentThreadStore.close(threadId)
+            }.onError { _, error -> Logger.w("ChatVM", "关闭子会话失败", error) }.getOrNull()
+            if (closed != true) {
+                if (canClose()) MuseToast.show(appContext.getString(R.string.common_save_failed))
+                return@launch
+            }
             closedSubagentThreads.add(threadId)
-            runCatching { subagentThreadStore.close(threadId) }
-                .onFailure { e ->
-                    io.zer0.common.Logger.w("ChatVM", "关闭子 agent 线程失败: ${e.message}")
-                }
             _state.update { st ->
-                st.copy(
-                    activeSubagentThreads =
-                    st.activeSubagentThreads.filterNot { it.threadId in closedSubagentThreads },
-                )
+                st.copy(activeSubagentThreads = st.activeSubagentThreads.filterNot { it.threadId == threadId })
             }
         }
     }
@@ -3147,79 +3198,352 @@ class ChatViewModel(
     fun updateInput(text: String) = updateInput(text, imageBase64 = null)
 
     private fun updateInput(text: String, imageBase64: String?) {
+        val current = _state.value
+        if (current.isSwitchingSession || isComposerQueueChanging || ProcessWriteGate.restoring || mirrored(current)) return
         inputController.updateInput(text, imageBase64)
         persistDraftDebounced(text)
     }
 
-    /**
-     * 输入即草稿（防抖落盘）。
-     *
-     * 用户反馈：昨天没发出去的一段话，今天每次打开这个会话都会出现 —— 即使已经删掉了。
-     * 原因：草稿只在「切走会话」时保存，而且**空输入直接跳过保存**，
-     * 于是「删光输入框」这个动作从来没被写进库里，旧草稿每次都被 loadInputDraft 复活。
-     *
-     * 现在：输入变化就落盘（非空防抖 500ms，清空立即写），草稿始终等于用户最后看到的输入框内容。
-     */
-    /**
-     * 发送成功后丢弃草稿。
-     *
-     * 必须先取消还在排队的防抖写：那段文字刚刚被提交，迟到的 debounce 会把它原样写回库里，
-     * 下次进这个会话就看到"已经发出去的话又躺在输入框里"，再点一次就是重复发送。
-     */
-    private fun clearInputDraft(sessionId: String) {
-        val previous = draftPersistJob
-        previous?.cancel()
-        draftPersistJob = viewModelScope.launch(Dispatchers.IO) {
-            previous?.join()
-            runCatching { sessionRepository.saveInputDraft(sessionId, "") }
-                .onFailure { Logger.w("ChatVM", "清空输入草稿失败: ${it.message}") }
+    private fun registerComposerSubmission(sessionId: String, submission: Deferred<Boolean>) {
+        draftWrites.remove(sessionId)?.cancel()
+        composerSubmissions[sessionId] = submission
+        submission.invokeOnCompletion {
+            viewModelScope.launch {
+                if (composerSubmissions[sessionId] === submission) composerSubmissions.remove(sessionId)
+            }
         }
     }
 
-    private fun persistDraftDebounced(text: String, immediate: Boolean = false) {
-        if (ProcessWriteGate.restoring) return
-        val restoreGeneration = ProcessWriteGate.generation
+    private suspend fun commitComposerSubmission(
+        entity: io.zer0.muse.data.session.MessageOutboxEntity,
+        generation: Long,
+        composer: ComposerDraftSnapshot,
+    ) {
+        draftWriteMutex.withLock {
+            val submittedDraft = sessionRepository.readComposerDraft(entity.sessionId)
+            val accepted = resultOf { sessionRepository.acceptOutbox(entity, generation, submittedDraft) }
+            if (accepted.isError) {
+                val draft = composer.toDraft()
+                resultOf {
+                    sessionRepository.returnOutboxToDraft(
+                        sessionId = entity.sessionId,
+                        outboxId = entity.id,
+                        userMessageId = entity.userMessageId,
+                        buildDraft = { refs -> draft.copy(imageRefs = refs).encode() },
+                        images = composer.images,
+                        generation = generation,
+                        allowMissingOutbox = true,
+                        expectedDraft = submittedDraft,
+                    )
+                }.onError { _, error -> Logger.w("ChatVM", "Could not save the composer after a failed submission", error) }
+                accepted.getOrThrow()
+            }
+        }
+    }
+
+    private fun persistDraftDebounced(text: String, immediate: Boolean = false): Deferred<Boolean>? {
         val st = _state.value
-        if (st.isAgentMode) return
-        val sessionId = st.currentSessionId ?: return
-        val draft = ChatInputDraft.capture(text, st.pendingDocuments)
-        val previous = draftPersistJob
-        previous?.cancel()
-        draftPersistJob = viewModelScope.launch(Dispatchers.IO) {
-            previous?.join()
-            // 清空必须立刻落盘：晚 500ms 内被杀进程，旧草稿就会复活。
-            if (!immediate && text.isNotEmpty()) delay(DRAFT_PERSIST_DEBOUNCE_MS)
-            if (ProcessWriteGate.restoring || restoreGeneration != ProcessWriteGate.generation) return@launch
-            runCatching { sessionRepository.saveInputDraft(sessionId, draft.encode()) }
-                .onFailure { Logger.w("ChatVM", "保存输入草稿失败: ${it.message}") }
+        val sessionId = displayedSessionId(st) ?: return null
+        return enqueueComposerDraftWrite(sessionId, ChatInputDraft.capture(st, st.inputHistoryDraft ?: text), st.pendingImages, immediate)
+    }
+
+    private var handoffMirror: HandoffDraftMirror? = null
+
+    private fun mirrored(state: ChatUiState): Boolean =
+        handoffMirror?.covers(displayedSessionId(state), state.isAgentMode) == true
+
+    internal fun handoffSession(state: ChatUiState = _state.value): HandoffSession? =
+        if (state.isSwitchingSession || ProcessWriteGate.restoring) null else HandoffSession(
+            displayedSessionId(state), state.currentAssistant?.id, state.isAgentMode, ProcessWriteGate.generation,
+        )
+
+    internal suspend fun handoffReturnSource(session: HandoffSession): HandoffReturnSource? {
+        fun current() = !ProcessWriteGate.restoring && ProcessWriteGate.generation == session.generation
+        if (!current()) return null
+        val id = session.id ?: return null
+        val owner = session.assistant ?: return null
+        val space = settings.currentSpaceIdFlow.first()
+        val row = sessionRepository.getSearchConversation(id) ?: return null
+        if (row.archived || row.isAgentSession != session.agent || row.assistantId != owner ||
+            assistantRepository.getById(owner)?.enabled != true || space.isBlank() || !current()
+        ) return null
+        return HandoffReturnSource(session, row.createdAt, space)
+    }
+
+    internal fun leaveHandoffForHome() {
+        // 冷启首次会话列表可能晚到，不能再把搜索时查看的会话设为当前页。
+        initializing = true
+        sessionController.detachHandoff()
+        openRecentConversations()
+    }
+
+    internal fun markHandoffMirror(
+        session: HandoffSession,
+        owner: String,
+        awaitWriter: suspend () -> Boolean,
+    ) {
+        val source = _state.value
+        if (session.agent && session == handoffSession(source)) {
+            handoffMirror = HandoffDraftMirror(owner, session, awaitWriter)
         }
     }
 
-    /**
-     * v1.205 B2: 把当前输入加入待发送队列(生成期间排队,不打断当前生成)。
-     *
-     * 入队后清空输入框与待发图片;队列满([MAX_PENDING_SEND_QUEUE])时静默忽略。
-     */
-    fun enqueuePendingSend() {
-        composerDraftGeneration += 1
-        inputController.enqueuePendingSend()
+    internal fun releaseHandoffMirror(owner: String) {
+        if (handoffMirror?.owner == owner) handoffMirror = null
     }
 
-    /** v1.205 B2: 移除队列中第 [index] 条。 */
-    fun removePendingSend(index: Int) = inputController.removePendingSend(index)
+    private fun flushComposerDraft(source: ChatUiState): Deferred<Boolean>? {
+        val sessionId = displayedSessionId(source) ?: return null
+        composerQueueWrite.value?.takeIf { it.sessionId == sessionId }?.let { return it.finished }
+        // 过期的副本仍然不可写，不能在换库后把它当成刚编辑的新输入。
+        if (mirrored(source) || ProcessWriteGate.restoring) return null
+        if (source.isSwitchingSession || !source.hasPendingComposerDraft()) {
+            return draftWrites[sessionId] ?: composerSubmissions[sessionId]
+        }
+        return enqueueComposerDraftWrite(sessionId, ChatInputDraft.capture(source), source.pendingImages, immediate = true)
+    }
+
+    private fun enqueueComposerDraftWrite(
+        sessionId: String,
+        draft: ChatInputDraft,
+        images: List<String>,
+        immediate: Boolean,
+    ): Deferred<Boolean>? {
+        if (ProcessWriteGate.restoring) return null
+        val generation = ProcessWriteGate.generation
+        if (mirrored(_state.value) && displayedSessionId() == sessionId) return null
+        draftWrites[sessionId]?.cancel()
+        val submission = composerSubmissions[sessionId]
+        val versionedDraft = draft.withRevision().copy(branchId = _conversationTree.value.draftBranchId)
+        val write = viewModelScope.async(Dispatchers.IO) {
+            // Edits made after Send must land after the submitted draft is cleared.
+            submission?.join()
+            if (!immediate && draft.text.isNotEmpty()) delay(DRAFT_PERSIST_DEBOUNCE_MS)
+            draftWriteMutex.withLock {
+                if (ProcessWriteGate.restoring || generation != ProcessWriteGate.generation) return@withLock false
+                resultOf {
+                    if (images.isEmpty()) {
+                        sessionRepository.saveInputDraft(sessionId, if (versionedDraft.hasContent) versionedDraft.encode() else "")
+                    } else {
+                        sessionRepository.saveComposerDraft(sessionId, images) { refs -> versionedDraft.copy(imageRefs = refs).encode() }
+                    }
+                }
+                    .onError { _, cause -> Logger.w("ChatVM", "保存输入草稿失败", cause) }
+                    .isSuccess
+            }
+        }
+        draftWrites[sessionId] = write
+        write.invokeOnCompletion {
+            viewModelScope.launch { if (draftWrites[sessionId] === write) draftWrites.remove(sessionId) }
+        }
+        return write
+    }
+
+    /** 核对弹窗里的“恢复为副本”入口：只在当前会话、分支、草稿与恢复世代均未变且输入为空时写入。 */
+    internal val outboxCopyEntry: OutboxCopyEntry = object : OutboxCopyEntry {
+        override suspend fun capture(sessionId: String): OutboxCopyTarget? = captureOutboxCopyTarget(sessionId)
+
+        override suspend fun restore(guard: OutboxCopyTarget, outboxId: String): OutboxCopyOutcome =
+            restoreOutboxCopyFor(guard, outboxId)
+    }
+
+    private suspend fun captureOutboxCopyTarget(sessionId: String): OutboxCopyTarget? {
+        val state = _state.value
+        if (ProcessWriteGate.restoring || isComposerQueueChanging || state.isSwitchingSession || mirrored(state)) return null
+        if (displayedSessionId(state) != sessionId || sessionId in deletingChatSessions) return null
+        if (sessionId in generationState.activeOutboxRequests || chatGenerationManager.isStreaming(sessionId)) return null
+        val generation = ProcessWriteGate.generation
+        val stored = resultOf { sessionRepository.readComposerDraft(sessionId) }
+            .onError { _, error -> Logger.w("ChatVM", "Could not read the stored draft for outbox copy", error) }
+            .getOrNull() ?: return null
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return null
+        val live = _state.value
+        if (live.isSwitchingSession || displayedSessionId(live) != sessionId || mirrored(live)) return null
+        return OutboxCopyTarget(sessionId, _conversationTree.value.draftBranchId, stored, generation)
+    }
+
+    private fun outboxCopyInputEmpty(state: ChatUiState): Boolean =
+        state.input.isEmpty() && state.inputHistoryDraft == null && state.pendingImages.isEmpty() &&
+            state.pendingDocuments.isEmpty() && state.replyingTo == null && state.replyQuoteOverride == null
+
+    private suspend fun restoreOutboxCopyFor(guard: OutboxCopyTarget, outboxId: String): OutboxCopyOutcome {
+        val host = object : OutboxCopyHost {
+            override suspend fun currentTarget(sessionId: String): OutboxCopyTarget? = captureOutboxCopyTarget(sessionId)
+
+            override suspend fun readOutbox(sessionId: String): List<io.zer0.muse.data.session.MessageOutboxEntity> =
+                resultOf { sessionRepository.getPendingOutbox(sessionId) }
+                    .onError { _, error -> Logger.w("ChatVM", "Could not read pending sends for outbox copy", error) }
+                    .getOrNull().orEmpty()
+
+            override suspend fun recoverImages(send: RestoredSend): List<String>? = recoverOutboxCopyImages(send)
+
+            override fun inputEmpty(): Boolean = outboxCopyInputEmpty(_state.value)
+
+            override suspend fun writeCopy(guard: OutboxCopyTarget, images: List<String>, draft: ChatInputDraft): Boolean =
+                writeOutboxCopy(guard, images, draft)
+        }
+        return restoreOutboxCopy(outboxId, guard, host)
+    }
+
+    private suspend fun recoverOutboxCopyImages(send: RestoredSend): List<String>? {
+        val stored = send.images
+        if (stored.isEmpty()) return emptyList()
+        if (stored.none { it.startsWith("file://") }) return stored
+        val images = resultOf { sessionRepository.readDraftImages(stored) }
+            .onError { _, error -> Logger.w("ChatVM", "Could not read pending send images for outbox copy", error) }
+            .getOrNull() ?: return null
+        return images.takeIf { it.size == stored.size }
+    }
+
+    /** 只写草稿与输入栏，不删除也不重投发送箱里的原记录。 */
+    private suspend fun writeOutboxCopy(guard: OutboxCopyTarget, images: List<String>, draft: ChatInputDraft): Boolean {
+        val sessionId = guard.sessionId
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != guard.generation || isComposerQueueChanging ||
+            sessionId in deletingChatSessions || mirrored(_state.value) ||
+            sessionId in generationState.activeOutboxRequests || chatGenerationManager.isStreaming(sessionId)
+        ) {
+            return false
+        }
+        composerSubmissions[sessionId]?.join()
+        draftWrites[sessionId]?.join()
+        fun current(state: ChatUiState): Boolean =
+            !state.isSwitchingSession && !mirrored(state) && displayedSessionId(state) == sessionId &&
+                _conversationTree.value.draftBranchId == guard.branchId && outboxCopyInputEmpty(state) &&
+                !ProcessWriteGate.restoring && ProcessWriteGate.generation == guard.generation
+        val saved = draftWriteMutex.withLock {
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != guard.generation) return@withLock false
+            if (captureOutboxCopyTarget(sessionId) != guard) return@withLock false
+            if (!outboxCopyInputEmpty(_state.value)) return@withLock false
+            resultOf {
+                val copy = draft.copy(branchId = guard.branchId)
+                sessionRepository.saveOutboxCopyIfEmpty(sessionId, guard.generation, images, { current(_state.value) }) { refs ->
+                    copy.copy(imageRefs = refs).encode()
+                }
+                true
+            }.onError { _, error -> Logger.w("ChatVM", "Could not save the outbox copy as draft", error) }
+                .getOrNull() == true
+        }
+        if (!saved) return false
+        val restoredDraft = draft.copy(imageRefs = images)
+        var restored = false
+        _state.updateAndGet { state ->
+            restored = current(state)
+            if (restored) {
+                state.copy(
+                    input = draft.text,
+                    pendingImages = images,
+                    pendingDocuments = draft.documents,
+                    replyingTo = draft.reply?.toSourceMessage(),
+                    replyQuoteOverride = draft.reply?.customText,
+                    hasDraft = restoredDraft.hasContent || images.isNotEmpty(),
+                    inputHistoryDraft = null,
+                    inputHistoryIndex = null,
+                )
+            } else {
+                state
+            }
+        }
+        if (restored) composerDraftGeneration += 1
+        return restored
+    }
+
+    /** Keep the editor unchanged until its replacement and the queue have both been stored. */
+    private suspend fun persistComposerQueueChange(change: ComposerQueueChange): Boolean {
+        val sessionId = change.sessionId
+        composerSubmissions[sessionId]?.join()
+        draftWrites[sessionId]?.join()
+        return draftWriteMutex.withLock {
+            resultOf {
+                val draft = change.composer?.let { composer ->
+                    val stored = composer.toDraft().copy(imageRefs = sessionRepository.persistQueueImages(sessionId, composer.images))
+                    if (stored.hasContent) stored.encode() else ""
+                }
+                sessionRepository.saveComposerQueueChange(
+                    sessionId = sessionId,
+                    generation = change.generation,
+                    removeIds = change.removed.map(Uuid::toString),
+                    draft = draft,
+                    queued = change.added.map { it.toStoredQueueEntry(sessionRepository) },
+                )
+                if (draft != null) composerDraftGeneration += 1
+            }.onError { _, cause ->
+                Logger.w("ChatVM", "Could not save the pending send queue", cause)
+                MuseToast.show(appContext.getString(R.string.chat_queue_save_failed))
+            }.isSuccess
+        }
+    }
+
+    private suspend fun applyComposerQueueChange(change: suspend () -> Boolean): Boolean {
+        val sessionId = displayedSessionId() ?: return false
+        if (isComposerQueueChanging || _state.value.isSwitchingSession || sessionId in deletingChatSessions) return false
+        val finished = CompletableDeferred<Boolean>()
+        composerQueueWrite.value = ComposerQueueWrite(sessionId, finished)
+        var saved = false
+        try {
+            saved = change()
+            return saved
+        } finally {
+            composerQueueWrite.value = null
+            finished.complete(saved)
+        }
+    }
+
+    fun enqueuePendingSend() {
+        if (visualAttachmentsStillImporting()) return
+        viewModelScope.launch { applyComposerQueueChange { inputController.enqueuePendingSend() } }
+    }
+
+    internal fun prepareDraftSplit(): ChatDraftSplitPreview? {
+        if (visualAttachmentsStillImporting()) return null
+        val state = snapshot
+        val recipient = composerRecipient() ?: return null
+        if (state.isDrawMode || displayedSessionId(state) == null) return null
+        val composer = state.currentComposerSnapshot()
+        val split = splitChatBubbleText(composer.input)
+        if (split.size < 2) {
+            MuseToast.show(appContext.getString(R.string.chat_draft_split_unavailable))
+            return null
+        }
+        val bubbles = if (split.size <= MAX_PENDING_SEND_QUEUE) split else {
+            split.take(MAX_PENDING_SEND_QUEUE - 1) + split.drop(MAX_PENDING_SEND_QUEUE - 1).joinToString("\n\n")
+        }
+        return ChatDraftSplitPreview(recipient, composer, bubbles)
+    }
+
+    internal suspend fun saveDraftSplit(preview: ChatDraftSplitPreview): Boolean = viewModelScope.async {
+        if (visualAttachmentsStillImporting()) return@async false
+        if (preview.recipient != composerRecipient() || preview.composer != snapshot.currentComposerSnapshot()) {
+            MuseToast.show(appContext.getString(R.string.chat_draft_split_changed))
+            return@async false
+        }
+        applyComposerQueueChange { inputController.enqueuePendingSend(preview) }
+    }.await()
+
+    /** 移除当前会话中指定的待发送消息。 */
+    fun removePendingSend(id: Uuid) {
+        viewModelScope.launch { applyComposerQueueChange { inputController.removePendingSend(id) } }
+    }
 
     /**
-     * v1.205 B2: 单独发送队列中第 [index] 条。
+     * 单独发送当前会话中指定的待发送消息。
      *
      * 先出队再入发送管道,避免重入导致重复发送。
      */
-    fun sendPendingSend(index: Int) = inputController.sendPendingSend(index)
+    fun sendPendingSend(id: Uuid) {
+        if (!isComposerQueueChanging && displayedSessionId() !in deletingChatSessions) inputController.sendPendingSend(id)
+    }
 
-    /** v1.205 B2: 把队列中第 [index] 条回填到输入框(编辑后重新入队/发送),并出队。 */
-    fun editPendingSend(index: Int) = inputController.editPendingSend(index)
+    internal fun sendPendingGroup(ids: List<Uuid>) {
+        if (!isComposerQueueChanging && displayedSessionId() !in deletingChatSessions) inputController.sendPendingGroup(ids)
+    }
 
-    /** v1.205 B2: 清空整个待发送队列。 */
-    fun clearPendingQueue() = inputController.clearPendingQueue()
+    suspend fun editPendingSend(id: Uuid, text: String): Boolean =
+        viewModelScope.async { applyComposerQueueChange { inputController.editPendingSend(id, text) } }.await()
+
+    /** 清空当前会话的待发送队列。 */
+    fun clearPendingQueue(sessionId: String?) {
+        viewModelScope.launch { applyComposerQueueChange { inputController.clearPendingQueue(sessionId) } }
+    }
 
     /**
      * v1.0.47 P5: 输入框上/下箭头回调,遍历本会话输入历史。
@@ -3238,51 +3562,126 @@ class ChatViewModel(
      * 用户手动编辑输入(见 [updateInput])会重置 [ChatUiState.inputHistoryIndex] 为 null,
      * 再次按上箭头会从最近一条开始。
      */
-    fun navigateInputHistory(direction: Int) = inputController.navigateInputHistory(direction)
+    fun navigateInputHistory(direction: Int): Boolean =
+        !isComposerQueueChanging && inputController.navigateInputHistory(direction)
 
-    /**
-     * v1.0.47 P5-3: 打开 Token 计数菜单。
-     *
-     * 仅在 [ChatUiState.tokenEstimateEnabled] 开启时由 UI 调用。
-     * 计算一次性快照(当前输入 + 历史消息 + 模型上下文窗口),存入 state 供菜单展示,
-     * 避免每次按键都做 BPE 编码(性能开销大)。
-     *
-     * BPE 编码是 CPU 密集型操作,在 Dispatchers.Default 上执行;
-     * [settings.getSelectedModel] 是 suspend,需在协程中调用。
-     * 历史消息 token 数复用 [TokenEstimator.estimate] 的 messages 重载,
-     * 已计入 reasoning/mood/reflection/toolCalls.arguments 与每条 4 token 固定开销。
-     */
-    fun showTokenCountMenu() {
-        val input = _state.value.input
-        val messages = _messages.value
-        viewModelScope.launch(Dispatchers.Default) {
-            val inputTokens = TokenEstimator.estimate(input)
-            val historyTokens = TokenEstimator.estimate(messages)
-            val model = resultOf { settings.getSelectedModel() }.getOrNull()
-            val contextWindow = model?.contextWindow?.takeIf { it > 0 }
-            // v2.5.3 (P4-3): 按当前模型定价粗估本会话历史成本（未知单价则 known=false，不展示）。
-            val cost =
-                model?.let { m ->
-                    io.zer0.ai.core.TokenCostCalculator.costFor(
-                        provider = m.providerId,
-                        modelId = m.id,
-                        usage = io.zer0.ai.core.TokenCostCalculator.Usage(promptTokens = historyTokens.toLong()),
-                    )
-                }
-            val snapshot =
-                TokenCountSnapshot(
-                    inputTokens = inputTokens,
-                    historyTokens = historyTokens,
-                    contextWindow = contextWindow,
-                    estimatedCostUsd = cost?.takeIf { it.known }?.usd,
-                )
-            _state.update { it.copy(tokenSnapshot = snapshot, tokenCountVisible = true) }
-        }
+    private fun modelBindingForSession(source: ChatUiState): GenerationModelBinding {
+        val sessionId = displayedSessionId(source)
+        return streamCoordinator.resolveModelBinding(
+            snapshot = source,
+            assistant = source.currentAssistant,
+            modelOverride = sessionId?.let { sessionModelOverrides[it] },
+            providerOverride = sessionId?.let { sessionProviderOverrides[it] },
+            fallbackModelId = globalSelectedModelId,
+            fallbackProviderId = globalActiveProviderId,
+        )
     }
 
-    /** v1.0.47 P5-3: 关闭 Token 计数菜单。 */
-    fun dismissTokenCountMenu() {
-        _state.update { it.copy(tokenCountVisible = false) }
+    internal fun missingFirstChatModelSetup(source: ChatUiState): FirstChatModelSetup? {
+        val binding = modelBindingForSession(source)
+        val model = binding.model
+        val provider = binding.providerConfig
+        val routeReady = model != null && provider != null && !model.catalogUnavailable &&
+            model.id !in provider.hiddenModelIds && provider.hasProviderCredentials(model.id)
+        return resolveFirstChatModelSetup(
+            providers = source.providers,
+            requestedProviderId = binding.requestedProviderId ?: source.activeProviderId,
+            requestedModelId = binding.requestedModelId ?: source.selectedModelId,
+            routeReady = routeReady,
+        ).takeUnless { it.status == FirstChatModelStatus.READY }
+    }
+
+    internal fun cancelUnsubmittedModelSetupSend() = generationController.cancelUnsubmittedModelSetupSend()
+
+    private fun contextModel(source: ChatUiState): Model? =
+        modelBindingForSession(source).model?.let { io.zer0.ai.registry.ModelRegistry.enhanceModel(it) }
+
+    internal fun modelPickerSelection(source: ChatUiState): io.zer0.muse.ui.assistant.ChatModelPickerSelection {
+        val defaultModel = streamCoordinator.resolveModelBinding(
+            snapshot = source.copy(activeProviderId = globalActiveProviderId, selectedModelId = globalSelectedModelId),
+            assistant = null,
+            modelOverride = null,
+            providerOverride = null,
+            fallbackModelId = globalSelectedModelId,
+            fallbackProviderId = globalActiveProviderId,
+        ).model?.reference()
+        val sessionId = displayedSessionId(source)
+        val hasOverride = sessionId != null &&
+            (sessionModelOverrides.containsKey(sessionId) || sessionProviderOverrides.containsKey(sessionId))
+        val current = modelBindingForSession(source).model?.reference()
+        val assistant = source.currentAssistant?.takeIf { it.enabled }
+        val assistantDefault = assistant?.let {
+            streamCoordinator.resolveModelBinding(
+                snapshot = source.copy(activeProviderId = globalActiveProviderId, selectedModelId = globalSelectedModelId),
+                assistant = it,
+                modelOverride = null,
+                providerOverride = null,
+                fallbackModelId = globalSelectedModelId,
+                fallbackProviderId = globalActiveProviderId,
+            ).model?.reference()
+        }
+        return io.zer0.muse.ui.assistant.ChatModelPickerSelection(defaultModel, current, hasOverride, assistantDefault)
+    }
+
+    internal suspend fun estimateContextUsage(): TokenCountSnapshot? {
+        val source = _state.value
+        if (source.isSwitchingSession || !source.tokenEstimateEnabled) return null
+        val switchToken = switchGuard.currentToken()
+        val sessionId = displayedSessionId(source)
+        val assistant = source.currentAssistant
+        val model = contextModel(source)
+        val messages = _messages.value
+        val prompt = systemPromptCache.contextPromptFor(sessionId, assistant?.id)
+        val checkpoint = sessionId?.let { id ->
+            val spaceId = settings.currentSpaceIdFlow.first()
+            checkpointReader.get(id)?.takeIf {
+                io.zer0.muse.data.assistant.AssistantMemoryAccessPolicy.canUseContextCheckpoint(
+                    checkpointAssistantId = it.assistantId,
+                    currentAssistantId = assistant?.id,
+                    checkpointSpaceId = it.spaceId,
+                    currentSpaceId = spaceId,
+                )
+            }
+        }
+        val draft = if (source.input.isNotBlank() || source.pendingImages.isNotEmpty()) {
+            UIMessage(role = MessageRole.USER, content = source.input, imageBase64List = source.pendingImages)
+        } else {
+            null
+        }
+        val configuredSize = assistant?.contextMessageSize?.coerceAtLeast(1) ?: 20
+        val contextSize = if (settings.experimentsCache.longMemoryCompression) (configuredSize / 2).coerceAtLeast(5) else configuredSize
+        val snapshot = withContext(Dispatchers.Default) {
+            val projected = io.zer0.muse.transformer.ContextCheckpointMerge.apply(messages, checkpoint).messages
+            val target = model?.let { currentModel ->
+                source.providers.firstOrNull { it.id == currentModel.providerId }?.reasoningReplayIdentity(currentModel.id)
+            }
+            val history = ModelSwitchHistoryPolicy.sanitize(projected, model?.id, target)
+            val window = buildContextWindow(history + listOfNotNull(draft), contextSize)
+            val definitions = if (sessionId != null && !source.chatPreferences.pauseToolExecution &&
+                io.zer0.muse.data.plugin.ToolPkgPrompts.hasEstimateToolHooks()
+            ) resultOf { streamCoordinator.estimateToolDefinitions(assistant) }.onError { _, error ->
+                Logger.w("ChatVM", "Could not read candidate tools for prompt estimation", error)
+            }.getOrNull().orEmpty() else emptyList()
+            val base = io.zer0.muse.data.plugin.ToolPkgPrompt(composeSystemPromptMessages(prompt, "") + window, definitions)
+            val prepared = io.zer0.muse.data.plugin.ToolPkgPrompts.prepare(base, sessionId, assistant?.id, estimate = true)
+            val estimated = if (prepared === base) window else prepared.modelHistory()
+            val estimatePrompt = if (prepared === base) prompt else ""
+            val schemaTokens = if (prepared === base) 0 else io.zer0.muse.util.TokenEstimator.estimateToolDefinitions(prepared.modelTools())
+            TokenCountSnapshot(
+                inputTokens = estimated.firstOrNull { it.id == draft?.id }?.let {
+                    ContextTokenUsage.estimateMessages(listOf(it))
+                } ?: 0,
+                contextTokens = ContextTokenUsage.estimateLocally(estimated.filterNot { it.id == draft?.id }, estimatePrompt) + schemaTokens,
+                contextWindow = effectiveContextWindowTokens(model, fallbackTokens = 0).takeIf { it > 0 },
+                modelName = model?.let { it.name.ifBlank { it.id } },
+            )
+        }
+        val current = _state.value
+        return snapshot.takeIf {
+            !switchGuard.isStale(switchToken) && displayedSessionId(current) == sessionId &&
+                current.isAgentMode == source.isAgentMode && current.currentAssistant?.id == assistant?.id &&
+                current.selectedModelId == source.selectedModelId && current.activeProviderId == source.activeProviderId
+        }
     }
 
     /**
@@ -3297,8 +3696,8 @@ class ChatViewModel(
     fun launchCommittee(memberIds: List<String>, topic: String) {
         val scheduler = groupChatScheduler ?: return
         val repository = groupChatRepository ?: return
-        val sessionId = displayedSessionId(state.value) ?: return
-        if (memberIds.size < 2 || topic.isBlank()) return
+        val sessionId = displayedSessionId(state.value)?.takeIf(String::isNotBlank) ?: return
+        if (state.value.isSwitchingSession || memberIds.distinct().size < 2 || topic.isBlank()) return
         val taskId = "committee-" + java.util.UUID.randomUUID().toString()
         val chatName =
             resolveAuditStateString(R.string.code_more_committee, arrayOf()) + " · " +
@@ -3311,24 +3710,13 @@ class ChatViewModel(
             resolveAuditStateString(R.string.code_more_committee, arrayOf()),
             topic.take(60),
         )
-        viewModelScope.launch {
+        val producer = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 val committeeChatId = repository.createChat(chatName, memberIds)
-                // 1. 触发轮转讨论
-                scheduler.launchRoundRobin(committeeChatId, topic, emptyList())
-                var waited = 0
-                while (scheduler.hasActiveGeneration(committeeChatId) && waited < 1800) {
-                    delay(1000)
-                    waited++
+                if (!scheduler.discussCommittee(committeeChatId, topic)) {
+                    deferredResultStore.fail(taskId, resolveAuditStateString(R.string.schedule_execution_failed, arrayOf()))
+                    return@launch
                 }
-                // 2. 自动总结
-                scheduler.launchSummary(committeeChatId)
-                waited = 0
-                while (scheduler.hasActiveGeneration(committeeChatId) && waited < 300) {
-                    delay(1000)
-                    waited++
-                }
-                // 3. 取总结并回灌主对话
                 val recent = repository.getRecentMessages(committeeChatId, 10)
                 val summary = recent.lastOrNull { it.messageType == "summary" }?.body
                 if (summary != null) {
@@ -3349,6 +3737,11 @@ class ChatViewModel(
                 deferredResultStore.fail(taskId, e.message ?: resolveAuditStateString(R.string.schedule_execution_failed, arrayOf()))
             }
         }
+        producer.invokeOnCompletion { error ->
+            if (error is kotlinx.coroutines.CancellationException) deferredResultStore.abort(taskId)
+        }
+        deferredResultStore.attachJob(taskId, producer)
+        producer.start()
     }
 
     /** 清空全部错误(向后兼容入口,UI"关闭"按钮调用)。 */
@@ -3405,8 +3798,18 @@ class ChatViewModel(
         }
     }
 
-    private fun addError(type: ChatErrorType, message: String, isRecoverable: Boolean = true) {
-        val error = ChatError(type = type, message = message, isRecoverable = isRecoverable)
+    private fun addError(
+        type: ChatErrorType,
+        message: String,
+        isRecoverable: Boolean = true,
+        showMessageAsSummary: Boolean = false,
+    ) {
+        val error = ChatError(
+            type = type,
+            message = message,
+            isRecoverable = isRecoverable,
+            showMessageAsSummary = showMessageAsSummary,
+        )
         _state.update { it.copy(errors = it.errors + error) }
         if (shouldAutoDismissError(type, isRecoverable)) {
             scheduleAutoDismiss(error.id)
@@ -3424,7 +3827,7 @@ class ChatViewModel(
             appInForeground = foreground,
             isCompressing = state.isCompressing,
             showPendingResume = state.pendingToolCallCount > 0 && !state.isStreaming,
-            isConfigured = state.isConfigured,
+            isConfigured = state.hasConfiguredChatRoute(),
         )
     }.distinctUntilChanged()
 
@@ -3543,22 +3946,6 @@ class ChatViewModel(
 
     // ── v0.45: 上下文 token 占用估算 ──────────────────────────────────────
 
-    private var cachedSystemPrompt
-        get() = systemPromptCache.cachedSystemPrompt
-        set(value) {
-            systemPromptCache.cachedSystemPrompt = value
-        }
-    private var cachedStaticSystemPrompt
-        get() = systemPromptCache.cachedStaticSystemPrompt
-        set(value) {
-            systemPromptCache.cachedStaticSystemPrompt = value
-        }
-    private var cachedStaticSnapshotKey
-        get() = systemPromptCache.cachedStaticSnapshotKey
-        set(value) {
-            systemPromptCache.cachedStaticSnapshotKey = value
-        }
-
     /**
      * v0.45: 刷新上下文信息(切换会话/发送/停止/压缩后调用)。
      *
@@ -3569,30 +3956,23 @@ class ChatViewModel(
      * 这是 suspend 方法,在 viewModelScope.launch 中调用。
      */
     private suspend fun refreshContextInfo() {
-        // 1. 加载模型的 contextWindow
-        val model = resultOf { settings.getSelectedModel() }.getOrNull()
-        // 模型未声明 contextWindow 时,用 ModelContextWindowRegistry 按 id 前缀兜底。
-        // v2.5.7 修复: 原兜底 32768 太小 —— 中转/随机路由模型（如 auto）contextWindow=null
-        // 时被当成 32K，而真实历史+system+工具定义远超 32K，导致“永远超限、压缩也没用”。
-        // 现代模型普遍 128K+，兜底提到 128K；真超限时由 provider 自行拒绝（见硬拦截策略）。
-        val maxTokens =
-            model?.contextWindow
-                ?: ModelContextWindowRegistry.lookup(model?.id ?: "")
-                ?: DEFAULT_CONTEXT_WINDOW_FALLBACK
+        val source = _state.value
+        val switchToken = switchGuard.currentToken()
+        val effSessionId = displayedSessionId(source)
+        val model = contextModel(source)
+        val maxTokens = effectiveContextWindowTokens(model, fallbackTokens = 0)
         // 2. 重建 system prompt(6 步工作流第 1 步,含人格/记忆/工具等)
         // 拆分为静态快照 + 动态时间,静态部分在同一会话内复用。
         val assistant =
-            _state.value.currentAssistant
+            source.currentAssistant
                 ?: assistantRepository.getById("default")
         val memoryEnabled = assistant?.memoryEnabled ?: true
         val useGlobalMemory = assistant?.useGlobalMemory ?: false
         val timeReminderEnabled = assistant?.enableTimeReminder ?: true
         val effectiveMemoryEnabled = memoryEnabled && settings.isMemoryEnabled()
         // v1.0.72: 本会话不参考记忆标志
-        val state = _state.value
-        val effSessionId = if (state.isAgentMode) state.agentSessionId else state.currentSessionId
         val sessionIgnoreMemory =
-            state.sessions
+            source.sessions
                 .firstOrNull { it.id == effSessionId }?.ignoreMemory ?: false
         val memoryScope = assistant?.id?.takeIf { it.isNotBlank() && it != "default" } ?: "main"
         val memorySpaceId = settings.currentSpaceIdFlow.firstOrNull().orEmpty().ifBlank { "default" }
@@ -3610,20 +3990,20 @@ class ChatViewModel(
                     sessionId = effSessionId,
                 )
             }.getOrNull() ?: ""
-        cachedStaticSystemPrompt = staticSnapshot
-        cachedStaticSnapshotKey = generationController.computeFullSnapshotKey(
+        val staticSnapshotKey = generationController.computeFullSnapshotKey(
             assistant = assistant,
             memoryEnabled = effectiveMemoryEnabled,
             useGlobalMemory = useGlobalMemory,
             memoryScope = memoryScope,
             memorySpaceId = memorySpaceId,
             sessionId = effSessionId,
+            inputState = source,
         )
         // 2.2 组合完整 system prompt(静态快照 + 当前时间 + 表情包指南)
         val dynamicSection = if (timeReminderEnabled) systemPromptAssembler.buildDynamicSection() else ""
         // v2.x: 表情包使用指南(动态读取;库为空/开关关闭时为空串)
         val stickerGuide = resultOf { systemPromptAssembler.buildStickerGuideSection() }.getOrNull().orEmpty()
-        cachedSystemPrompt =
+        val sysPromptSnapshot =
             buildString {
                 if (staticSnapshot.isNotBlank()) append(staticSnapshot)
                 if (dynamicSection.isNotBlank()) {
@@ -3640,19 +4020,28 @@ class ChatViewModel(
         // 对长历史消息列表(200 条 × 几百字符)单次可达 50-200ms。
         // 原先在主线程同步执行,流式期间每秒叠加一次,直接造成卡顿。
         // 现移到 Dispatchers.Default 后台线程执行,结果回主线程写 state。
+        val current = _state.value
+        if (switchGuard.isStale(switchToken) || displayedSessionId(current) != effSessionId ||
+            current.currentAssistant?.id != source.currentAssistant?.id
+        ) return
+        systemPromptCache.storeStaticPrompt(staticSnapshotKey, staticSnapshot)
+        systemPromptCache.storeContextPrompt(effSessionId, source.currentAssistant?.id, sysPromptSnapshot)
         val msgsSnapshot = _messages.value
-        val sysPromptSnapshot = cachedSystemPrompt
         // v2.x: 占用口径与流式刷新路径同源（provider 实测优先 + 尾部估算，见 [ContextTokenUsage]），
         // 否则切会话/压缩后写回的是纯估算，会把刚采到的真实水位冲掉。
         val tokenCount =
             withContext(Dispatchers.Default) {
-                ContextTokenUsage.estimate(msgsSnapshot, sysPromptSnapshot)
+                ContextTokenUsage.estimate(msgsSnapshot, sysPromptSnapshot, model?.id)
             }
         _state.update {
-            it.copy(
-                contextMaxTokens = maxTokens,
-                contextTokenCount = tokenCount,
-            )
+            if (!switchGuard.isStale(switchToken) && displayedSessionId(it) == effSessionId &&
+                it.currentAssistant?.id == source.currentAssistant?.id && it.selectedModelId == source.selectedModelId &&
+                it.activeProviderId == source.activeProviderId
+            ) {
+                it.copy(contextMaxTokens = maxTokens, contextTokenCount = tokenCount)
+            } else {
+                it
+            }
         }
     }
 
@@ -3685,7 +4074,15 @@ class ChatViewModel(
     private suspend fun refreshCheckpointCoveredIds(sessionId: String) {
         checkpointCoveredIds =
             try {
-                val checkpoint = checkpointReader.get(sessionId)
+                val currentSpaceId = runCatching { settings.currentSpaceIdFlow.first() }.getOrDefault("default")
+                val checkpoint = checkpointReader.get(sessionId)?.takeIf { candidate ->
+                    io.zer0.muse.data.assistant.AssistantMemoryAccessPolicy.canUseContextCheckpoint(
+                        checkpointAssistantId = candidate.assistantId,
+                        currentAssistantId = _state.value.currentAssistant?.id,
+                        checkpointSpaceId = candidate.spaceId,
+                        currentSpaceId = currentSpaceId,
+                    )
+                }
                 val covered =
                     if (checkpoint == null) {
                         io.zer0.muse.transformer.CompressionSummaryStore.clear(sessionId)
@@ -3710,6 +4107,17 @@ class ChatViewModel(
                     }
                 // 同步界面锚点：分隔线位置 + 累计条数（无检查点时清空，避免残留上一会话的分隔线）
                 val boundaryId = checkpoint?.lastCoveredMessageId?.takeIf { it.isNotBlank() }
+                // H45: 压缩前后可见范围与恢复点（原文仍可展开，降级本地摘录时标记）。
+                ContextCompressionDisplay.update(
+                    checkpoint?.let { entity ->
+                        computeContextCompressionRange(
+                            coveredCount = entity.totalCoveredCount.takeIf { it > 0 } ?: entity.coveredCount,
+                            boundaryMessageId = boundaryId,
+                            strategy = entity.strategy,
+                            totalMessageCount = _messages.value.size,
+                        )
+                    },
+                )
                 _state.update {
                     it.copy(
                         contextCheckpointBoundaryId = boundaryId,
@@ -3728,7 +4136,7 @@ class ChatViewModel(
     /**
      * v0.45: 快速更新 token 计数(流式过程中每 200 字符或 1000ms 调用)。
      *
-     * 使用 [cachedSystemPrompt] 避免每次都重建 system prompt(IO 密集)。
+     * 使用已缓存的系统提示，避免流式过程中反复重建。
      * 非流式场景应调用 [refreshContextInfo](会重建 system prompt + 加载 contextWindow)。
      *
      * v1.97 性能修复: 改为 suspend,TokenEstimator.estimate(jtokkit BPE 编码,CPU 密集)
@@ -3762,7 +4170,8 @@ class ChatViewModel(
         // 允许下次退出时重新自动命名，否则旧会话永远顶着省略号。
         val titleIsMeaningless = io.zer0.muse.data.session.isMeaninglessSessionTitle(title)
         if (title.isNotBlank() && title != defaultTitle && !titleIsMeaningless) return
-        val messages = _messages.value.filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
+        val messages = sessionRepository.historyForModel(sessionId, _messages.value)
+            .filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
         if (messages.size < 2) return
         val preview =
             messages.take(4).mapNotNull { msg ->
@@ -3808,11 +4217,8 @@ class ChatViewModel(
                 val completion =
                     retryOnNetworkError {
                         // v2.x: 标题生成优先走辅助模型路由「小工具」档(留空回退主对话模型)
-                        val routed =
-                            runCatching {
-                                io.zer0.muse.data.routing.UtilityModelRouter(settings)
-                                    .resolve(io.zer0.muse.data.routing.UtilityTier.SMALL)
-                            }.getOrNull()
+                        val routed = io.zer0.muse.data.routing.UtilityModelRouter(settings)
+                            .resolve(io.zer0.muse.data.routing.UtilityTier.SMALL)
                         chatService.completeText(
                             messages = titleMessages,
                             model = routed?.second,
@@ -3822,6 +4228,7 @@ class ChatViewModel(
                             tools = null,
                             reasoningLevel = ReasoningLevel.OFF,
                             mode = io.zer0.ai.core.ChatRequestMode.UTILITY,
+                            utilityPurpose = io.zer0.ai.core.UtilityPurpose.CHAT_TITLE,
                         )
                     }
                 // v1.0.74 fix: 先剥离 <think> 推理标签再清洗。
@@ -3880,14 +4287,24 @@ class ChatViewModel(
      *
      * @return true 表示已作为斜杠命令执行(不应发送),false 表示不是斜杠命令
      */
-    fun executeSlashCommand(text: String): Boolean {
+    internal fun executeSlashCommand(
+        text: String,
+        fromSearch: Boolean = false,
+        onResetRequested: (ChatHistoryResetRequest) -> Unit,
+    ): Boolean {
         val cmd = SlashCommand.parse(text) ?: return false
-        val sessionId = displayedSessionId()
+        val recipient = composerRecipient() ?: return !fromSearch
+        val state = _state.value
+        if (!fromSearch && state.input != text) return true
+        val sessionId = displayedSessionId(state)
+        if (fromSearch && (state.isAgentMode || state.isSwitchingSession || sessionId == null)) return false
+        val clearComposer = { if (!fromSearch) updateInput("") }
         when (cmd) {
             SlashCommand.NEW -> {
                 // 新建会话 — 复用现有 createNewSession(内部会创建 DB 会话并切换状态)
-                MuseToast.show(appContext.getString(R.string.slash_command_new_done))
-                createNewSession()
+                clearComposer()
+                createNewSession(onReady = { MuseToast.show(appContext.getString(R.string.slash_command_new_done)) })
+                return true
             }
             SlashCommand.COMPACT -> {
                 // 压缩会话历史 — 纯压缩,不先更新记忆
@@ -3896,34 +4313,9 @@ class ChatViewModel(
                 manualCompress(updateMemoryFirst = false)
             }
             SlashCommand.RESET -> {
-                // 审计修复 (2.5): 流式中禁止 reset — 清空后 updateAssistant 全跳过,
-                // 流式内容不落盘,已持久化用户消息与丢失回复造成对话断裂。
-                if (_state.value.isStreaming) {
-                    // B-31: 拒绝时提示独立文案,不再误报"已重置"
-                    MuseToast.show(appContext.getString(R.string.slash_command_reset_busy))
-                    return true
-                }
-                val sid =
-                    sessionId ?: run {
-                        MuseToast.show(appContext.getString(R.string.slash_command_unknown, text))
-                        return true
-                    }
-                // F-5: 重置是异步删库,开始时给过程态反馈
-                MuseToast.show(appContext.getString(R.string.slash_command_reset_starting))
-                viewModelScope.launch(AppDispatchers.io) {
-                    // F-4: /reset 真正重置对话 — 删除当前会话全部消息
-                    // (truncateFrom(fromCreatedAt=0) 删除 createdAt>=0 的全部消息,含 FTS 索引同步);
-                    // 旧实现只清内存不删 DB,刷新后从 DB 重载导致"重置无效"。
-                    resultOf { sessionRepository.truncateFrom(sid, 0) }.onError { msg, t ->
-                        Logger.w("ChatVM", "reset session messages failed: $msg", t)
-                    }
-                    // 清空内存 + 失效缓存(避免切回命中旧快照)
-                    _messages.value = emptyList()
-                    sessionMemoryCache.remove(sid)
-                    // 重置后刷新上下文统计(token 归零)
-                    refreshContextInfo()
-                    MuseToast.show(appContext.getString(R.string.slash_command_reset_cleared))
-                }
+                if (sessionId == null) return true
+                if (canResetChatHistory(sessionId)) onResetRequested(ChatHistoryResetRequest(sessionId, recipient, text.takeUnless { fromSearch }))
+                return true
             }
             SlashCommand.PIN -> {
                 // F-4: /pin 改为置顶"当前(最后一条)用户消息",而非置顶会话。
@@ -3936,9 +4328,12 @@ class ChatViewModel(
                     return true
                 }
                 // 再次 /pin 同一条消息 = 取消置顶
-                val currentlyPinned = _state.value.pinnedMessageContent == latestUser.content
+                val currentlyPinned = _state.value.pinnedMessageId == latestUser.id
                 _state.update {
-                    it.copy(pinnedMessageContent = if (currentlyPinned) null else latestUser.content)
+                    it.copy(
+                        pinnedMessageContent = latestUser.content.takeUnless { currentlyPinned },
+                        pinnedMessageId = latestUser.id.takeUnless { currentlyPinned },
+                    )
                 }
                 MuseToast.show(appContext.getString(R.string.slash_command_pin_message_done))
             }
@@ -3949,13 +4344,48 @@ class ChatViewModel(
                         MuseToast.show(appContext.getString(R.string.slash_command_unknown, text))
                         return true
                     }
-                setSessionArchived(id, true)
-                MuseToast.show(appContext.getString(R.string.slash_command_archive_done))
+                clearComposer()
+                setSessionArchived(id, true) { archived ->
+                    if (archived) MuseToast.show(appContext.getString(R.string.slash_command_archive_done))
+                }
+                return true
             }
         }
         // 清空输入框
-        _state.update { it.copy(input = "") }
+        clearComposer()
         return true
+    }
+
+    private fun canResetChatHistory(sessionId: String): Boolean {
+        if (_state.value.isStreaming || chatGenerationManager.isStreaming(sessionId) ||
+            generationState.activeOutboxRequests.containsKey(sessionId)
+        ) {
+            MuseToast.show(appContext.getString(R.string.slash_command_reset_busy))
+            return false
+        }
+        return sessionId !in deletingChatSessions
+    }
+
+    internal fun captureChatHistoryReset(): ChatHistoryResetRequest? {
+        val sessionId = displayedSessionId() ?: return null
+        val recipient = composerRecipient() ?: return null
+        return if (!_state.value.isSwitchingSession && canResetChatHistory(sessionId)) {
+            ChatHistoryResetRequest(sessionId, recipient, command = null)
+        } else {
+            null
+        }
+    }
+
+    internal fun confirmChatHistoryReset(request: ChatHistoryResetRequest) {
+        if (composerRecipient() != request.recipient || displayedSessionId() != request.sessionId ||
+            (request.command != null && _state.value.input != request.command) || !canResetChatHistory(request.sessionId)
+        ) return
+        deleteChatMessages(emptySet(), expectedSessionId = request.sessionId, allHistory = true) {
+            if (request.command != null && composerRecipient() == request.recipient && _state.value.input == request.command) {
+                updateInput("")
+            }
+            MuseToast.show(appContext.getString(R.string.slash_command_reset_cleared))
+        }
     }
 
     /**
@@ -3965,38 +4395,58 @@ class ChatViewModel(
         _state.update { it.copy(pinnedMessageContent = null) }
     }
 
-    /**
-     * F-2: 把一段文本作为用户消息转发追加到指定会话。
-     *
-     * 由消息长按菜单"转发到会话"调用:选目标会话后,将该消息文本(用户消息原文 / 助手消息
-     * 转纯文本)作为一条新的 USER 消息追加到目标会话。[sessionRepository.appendMessage] 会同步
-     * 更新目标会话的 updatedAt / 预览 / FTS 索引。
-     *
-     * @return true 表示追加成功,false 表示目标会话不存在或写入失败。
-     */
-    suspend fun forwardMessageToSession(targetSessionId: String, text: String): Boolean {
-        val target = resultOf { sessionRepository.getSessionById(targetSessionId) }.getOrNull()
-        if (target == null || target.deletedAt != null) return false
-        val msg =
-            UIMessage(
-                id = Uuid.random(),
-                role = MessageRole.USER,
-                content = text,
-                createdAt = System.currentTimeMillis(),
-            )
-        return resultOf { sessionRepository.appendMessage(targetSessionId, msg) }
-            .onError { m, t -> Logger.w("ChatVM", "forwardMessageToSession: append failed: $m", t) }
-            .isSuccess
+    internal fun prepareForwardMessage(message: UIMessage): ForwardMessageDraft? {
+        val sessionId = displayedSessionId() ?: return null
+        val state = _state.value
+        if (state.isStreaming || state.isSwitchingSession || ProcessWriteGate.restoring) return null
+        val visible = _messages.value.firstOrNull { it.id == message.id } ?: return null
+        val text = chatShareBody(visible.content, visible.role == MessageRole.USER)
+        if (!canForwardChatMessage(visible, text)) return null
+        return ForwardMessageDraft(sessionId, visible.id, text, switchGuard.currentToken(), ProcessWriteGate.generation)
+    }
+
+    internal fun isForwardContextCurrent(draft: ForwardMessageDraft): Boolean =
+        !_state.value.isSwitchingSession && isReplyArtifactContextCurrent(draft.sourceSessionId, draft.switchToken, draft.generation)
+
+    internal suspend fun forwardMessageToSession(targetSessionId: String, draft: ForwardMessageDraft): ForwardMessageResult {
+        if (draft.text.isBlank() || !isForwardContextCurrent(draft)) return ForwardMessageResult.SourceUnavailable
+        val message = UIMessage(id = draft.idForTarget(targetSessionId), role = MessageRole.USER, content = draft.text)
+        return withContext(NonCancellable) {
+            val result = resultOf {
+                sessionRepository.appendForwardedText(draft.sourceSessionId, draft.sourceMessageId, targetSessionId, message, draft.generation)
+            }.onError { _, cause ->
+                Logger.w("ChatVM", "Could not forward message: " + cause?.javaClass?.simpleName)
+            }.getOrNull()
+            if (result == ForwardMessageResult.Saved) {
+                sessionMemoryCache.remove(targetSessionId)
+                val state = _state.value
+                if (displayedSessionId(state) == targetSessionId && !state.isSwitchingSession && !state.isStreaming &&
+                    !ProcessWriteGate.restoring && ProcessWriteGate.generation == draft.generation
+                ) refreshDisplayedSessionFromDatabase()
+            }
+            result ?: if (isForwardContextCurrent(draft)) ForwardMessageResult.Failed else ForwardMessageResult.SourceUnavailable
+        }
     }
 
     /** 切换侧栏开合。 */
     fun toggleDrawer(open: Boolean) = settingsController.toggleDrawer(open)
 
     /** P5-G: 切换绘图模式。开启后输入栏 placeholder 变化,send 走 ImageService。 */
-    fun toggleDrawMode() = settingsController.toggleDrawMode()
+    fun toggleDrawMode() {
+        if (snapshot.isSwitchingSession || snapshot.isStreaming) return
+        if (!snapshot.isDrawMode && snapshot.imageGenParams == io.zer0.ai.image.ImageGenParams()) {
+            _state.update { it.copy(imageGenParams = drawingParams()) }
+        }
+        settingsController.toggleDrawMode()
+    }
 
     /** v0.34: 更新当前绘图参数(可临时覆盖设置默认值)。 */
-    fun updateImageGenParams(params: io.zer0.ai.image.ImageGenParams) = settingsController.updateImageGenParams(params)
+    fun updateImageGenParams(params: io.zer0.ai.image.ImageGenParams) {
+        val incoming = params.referenceImageUri
+        if (incoming != null && snapshot.imageGenParams.referenceImageUri == null) {
+            _state.update { state -> state.copy(imageGenParams = state.imageGenParams.withImportedReference(incoming)) }
+        } else settingsController.updateImageGenParams(params)
+    }
 
     /**
      * 阶段 5: 切换激活 Provider(底部模型切换面板调用)。
@@ -4026,6 +4476,95 @@ class ChatViewModel(
      * 走独立 toast 字段(非 Snackbar),避免被错误消息挤掉。
      */
     fun setSelectedModel(modelId: String?) = settingsController.setSelectedModel(modelId)
+
+    internal fun inheritSessionModel() = settingsController.setSelectedModel(null, null)
+
+    internal fun setSessionModel(providerId: String, modelId: String) =
+        settingsController.setSelectedModel(modelId, providerId)
+
+    internal fun modelPickerOrigin(source: ChatUiState): ChatModelPickerOrigin? {
+        val sessionId = displayedSessionId(source) ?: return null
+        return ChatModelPickerOrigin(
+            sessionId = sessionId,
+            isAgentMode = source.isAgentMode,
+            assistantId = source.currentAssistant?.id ?: "default",
+            assistantCreatedAt = source.currentAssistant?.createdAt,
+            switchToken = switchGuard.currentToken(),
+            restoreGeneration = ProcessWriteGate.generation,
+        )
+    }
+
+    private val scopedModelWrites = Mutex()
+
+    internal suspend fun applyScopedChatModel(
+        origin: ChatModelPickerOrigin,
+        scope: ChatModelScope,
+        reference: ModelReference,
+    ): ChatModelApplyResult = scopedModelWrites.withLock {
+        resultOf {
+            var outcome = validateScopedModel(origin, scope, reference)
+            if (outcome != ChatModelApplyResult.SAVED) return@resultOf outcome
+            when (scope) {
+                ChatModelScope.SESSION -> {
+                    val saved = settingsController.saveExactSessionModel(origin.sessionId, reference) {
+                        outcome = validateScopedModel(origin, scope, reference)
+                        outcome == ChatModelApplyResult.SAVED
+                    }
+                    if (saved) ChatModelApplyResult.SAVED else outcome
+                }
+                ChatModelScope.ASSISTANT -> {
+                    val createdAt = origin.assistantCreatedAt ?: return@resultOf ChatModelApplyResult.STALE
+                    if (assistantRepository.saveDefaultModel(origin.assistantId, createdAt, origin.restoreGeneration, reference)) {
+                        _state.update { live ->
+                            val assistant = live.currentAssistant
+                            if (assistant?.id == origin.assistantId && assistant.createdAt == createdAt) {
+                                live.copy(currentAssistant = assistant.copy(providerId = reference.providerId, modelId = reference.modelId))
+                            } else {
+                                live
+                            }
+                        }
+                        ChatModelApplyResult.SAVED
+                    } else {
+                        ChatModelApplyResult.STALE
+                    }
+                }
+                ChatModelScope.AGENT_FOREGROUND -> ChatModelApplyResult.UNAVAILABLE
+                ChatModelScope.GLOBAL -> {
+                    settings.saveDefaultChatModel(reference.providerId, reference.modelId)
+                    val binding = UtilityModelBinding(reference.providerId, reference.modelId)
+                    _state.update { it.copy(defaultChatBinding = binding) }
+                    ChatModelApplyResult.SAVED
+                }
+            }
+        }.onError { _, error -> Logger.w("ChatVM", "Could not save model scope", error) }
+            .getOrNull() ?: ChatModelApplyResult.FAILED
+    }
+
+    private suspend fun validateScopedModel(
+        origin: ChatModelPickerOrigin,
+        scope: ChatModelScope,
+        reference: ModelReference,
+    ): ChatModelApplyResult {
+        val session = sessionRepository.getSessionById(origin.sessionId)
+        val owner = assistantRepository.getById(origin.assistantId)
+        val model = settings.providersFlow.first().selectableChatModel(reference)
+        val live = snapshot
+        val activeChat = !ProcessWriteGate.restoring && modelPickerOrigin(live) == origin &&
+            !live.isSwitchingSession && !live.isStreaming && origin.sessionId !in deletingChatSessions
+        val liveSession = session != null && session.assistantId == origin.assistantId &&
+            session.isAgentSession == origin.isAgentMode && !session.archived &&
+            session.deletedAt == null && !session.externalA2aSession
+        if (!activeChat || !liveSession || owner == null || !owner.enabled) return ChatModelApplyResult.STALE
+        if (origin.assistantCreatedAt != null && owner.createdAt != origin.assistantCreatedAt) return ChatModelApplyResult.STALE
+        if (model == null) return ChatModelApplyResult.UNAVAILABLE
+        val selection = modelPickerSelection(live)
+        val assistantHasBinding = !owner.providerId.isNullOrBlank() || !owner.modelId.isNullOrBlank()
+        val changesDraftModel = scope.affectsSession(selection.hasSessionOverride, assistantHasBinding) && reference != selection.current
+        if (changesDraftModel && !model.supportsVisionInput() && (live.pendingImages.isNotEmpty() || visualAttachmentsStillImporting())) {
+            return ChatModelApplyResult.DRAFT_REQUIRES_VISION
+        }
+        return ChatModelApplyResult.SAVED
+    }
 
     /** v1.60-A: 设置工具模型(null 清除,沿用主对话模型)。 */
     fun setToolModel(modelId: String?) = settingsController.setToolModel(modelId)
@@ -4059,19 +4598,150 @@ class ChatViewModel(
      * v1.0.72: 设置当前会话"不参考记忆"标志(空白对话页选项)。
      * 持久化到会话,切换会话/重启保持;开启后 system prompt 跳过记忆注入。
      */
-    fun setSessionIgnoreMemory(ignore: Boolean) = sessionController.setSessionIgnoreMemory(ignore)
+    fun setSessionIgnoreMemory(ignore: Boolean, expectedSessionId: String? = null) =
+        sessionController.setSessionIgnoreMemory(ignore, expectedSessionId)
 
     /** 设置/取消引用回复目标。 */
     fun setReplyingTo(message: UIMessage?) {
-        // v1.0.72: 加日志排查"叉不掉引用"问题(点击 X 后引用块是否收到清除事件)
-        Logger.i("ChatVM", "setReplyingTo: ${if (message == null) "null(清除引用)" else message.id}")
-        _state.update { it.copy(replyingTo = message, replyQuoteOverride = null) }
+        if (isComposerQueueChanging || snapshot.isSwitchingSession || displayedSessionId() in deletingChatSessions) return
+        val quote = message?.let {
+            val excerpt = replyBody(it)
+            if (excerpt.isBlank()) {
+                MuseToast.show(appContext.getString(R.string.quote_no_text))
+                return
+            }
+            UIMessage(id = it.id, role = it.role, content = excerpt)
+        }
+        _state.update { it.copy(replyingTo = quote, replyQuoteOverride = null) }
+        persistDraftDebounced(_state.value.input, immediate = true)
     }
 
     /** v1.57: 设置自定义引用文本(用于引用卡片编辑裁剪,精准引用部分内容)。 */
     fun setReplyQuoteOverride(text: String?) {
-        _state.update { it.copy(replyQuoteOverride = text?.takeIf { it.isNotBlank() }) }
+        if (isComposerQueueChanging) return
+        _state.update { state ->
+            state.copy(replyQuoteOverride = text?.trim()?.takeIf { state.replyingTo != null && it.isNotBlank() })
+        }
+        persistDraftDebounced(_state.value.input, immediate = true)
     }
+
+    private val _replySourcePreview = MutableStateFlow<ReplySourcePreview?>(null)
+    internal val replySourcePreview = _replySourcePreview.asStateFlow()
+    private var replySourceRequest: Job? = null
+
+    internal fun openReplySource(messageId: String) {
+        replySourceRequest?.cancel()
+        _replySourcePreview.value = null
+        replySourceRequest = viewModelScope.launch {
+            val source = loadReplySourcePreview(messageId) ?: return@launch
+            if (messages.value.any { it.id.toString() == messageId }) {
+                setTargetMessage(messageId, query = null)
+            } else {
+                _replySourcePreview.value = source
+            }
+        }
+    }
+
+    internal suspend fun loadReplySourcePreview(messageId: String): ReplySourcePreview? {
+        if (ProcessWriteGate.restoring || snapshot.isSwitchingSession) return null
+        val sessionId = displayedSessionId() ?: return null
+        val switchToken = switchGuard.currentToken()
+        val generation = ProcessWriteGate.generation
+        val lookup = resultOf { sessionRepository.getMessageById(messageId) }
+            .onError { _, error -> Logger.w("ChatVM", "Could not load reply source", error) }
+        if (!isReplyArtifactContextCurrent(sessionId, switchToken, generation)) return null
+        if (lookup.isError) {
+            MuseToast.show(appContext.getString(R.string.common_load_failed))
+            return null
+        }
+        val source = lookup.getOrNull()
+        if (source == null || source.sessionId != sessionId || source.superseded || source.deletedAt != null) {
+            MuseToast.show(appContext.getString(R.string.quote_source_unavailable))
+            return null
+        }
+        val body = chatShareBody(source.content, source.role.equals(MessageRole.USER.name, ignoreCase = true))
+        return ReplySourcePreview(sessionId, switchToken, generation, messageId, body)
+    }
+
+    internal fun locateReplySource(preview: ReplySourcePreview) {
+        if (!isReplySourcePreviewCurrent(preview)) return
+        val outsideVisibleBranch = messages.value.none { it.id.toString() == preview.messageId }
+        locateChatMessage(preview.messageId, showContext = outsideVisibleBranch)
+    }
+
+    private suspend fun revealMessageVersion(messageId: String): Boolean {
+        if (_state.value.isStreaming) return false
+        val id = Uuid.parseOrNull(messageId) ?: return false
+        val before = _conversationTree.value
+        val selected = before.selectMessageVersion(id) ?: return false
+        val sessionId = displayedSessionId() ?: return false
+        if (selected.displayMessages.none { it.id == id } || !switchBranchComposer(sessionId, before, selected)) return false
+        messageController.publishTreeSelection(selected)
+        return true
+    }
+
+    internal fun isReplySourcePreviewCurrent(preview: ReplySourcePreview): Boolean =
+        isReplyArtifactContextCurrent(preview.sessionId, preview.switchToken, preview.generation)
+
+    internal fun dismissReplySourcePreview(preview: ReplySourcePreview) {
+        _replySourcePreview.compareAndSet(preview, null)
+    }
+
+    private val _messageLocation = MutableStateFlow<ChatMessageLocation?>(null)
+    internal val messageLocation = _messageLocation.asStateFlow()
+    private var messageLocationJob: Job? = null
+
+    internal fun isMessageLocationCurrent(location: ChatMessageLocation): Boolean =
+        !_state.value.isSwitchingSession && isReplyArtifactContextCurrent(location.sessionId, location.switchToken, location.generation)
+
+    internal fun locateChatMessage(messageId: String, query: String? = null, showContext: Boolean = false) {
+        val sessionId = displayedSessionId() ?: return
+        val keyword = query?.takeIf(String::isNotBlank)
+        val location = ChatMessageLocation(sessionId, switchGuard.currentToken(), ProcessWriteGate.generation, messageId, keyword)
+        if (!isMessageLocationCurrent(location)) return
+        messageLocationJob?.cancel()
+        messageLocationJob = viewModelScope.launch {
+            val exists = resultOf { sessionRepository.messageExistsInSession(sessionId, messageId) }
+                .onError { _, error -> Logger.w("ChatVM", "Could not locate the message", error) }.getOrNull()
+            if (!isMessageLocationCurrent(location)) return@launch
+            if (exists != true) {
+                _messageLocation.value = null
+                val text = if (exists == false) R.string.quote_source_unavailable else R.string.common_load_failed
+                MuseToast.show(appContext.getString(text))
+            } else {
+                placeMessageLocation(location, showContext)
+            }
+        }
+    }
+
+    private suspend fun placeMessageLocation(location: ChatMessageLocation, showContext: Boolean = false) {
+        val id = location.messageId
+        if (!showContext && (messages.value.any { it.id.toString() == id } || revealMessageVersion(id))) {
+            _messageLocation.value = null
+            setTargetMessage(id, location.query)
+        } else {
+            setTargetMessage(null, null)
+            _messageLocation.value = location
+        }
+    }
+
+    internal fun cancelMessageLocation() {
+        messageLocationJob?.cancel()
+        _messageLocation.value = null
+        setTargetMessage(null, null)
+    }
+
+    internal fun dismissMessageLocation(location: ChatMessageLocation) {
+        if (_messageLocation.compareAndSet(location, null)) messageLocationJob?.cancel()
+    }
+
+    internal fun openReplySourceContext(preview: ReplySourcePreview) {
+        if (!isReplySourcePreviewCurrent(preview)) return
+        dismissReplySourcePreview(preview)
+        locateChatMessage(preview.messageId, showContext = true)
+    }
+
+    internal suspend fun findInChat(sessionId: String, query: String): List<String> = sessionRepository.findChatMessageIds(sessionId, query)
 
     /**
      * v1.58: 从指定消息处分叉对话 — 创建新会话并复制到该消息为止的历史,然后切换过去。
@@ -4079,22 +4749,67 @@ class ChatViewModel(
      */
     fun forkSessionFromMessage(messageId: kotlin.uuid.Uuid) = sessionController.forkSessionFromMessage(messageId)
 
+    /** H32：从选中的一句发起子对话；未选内容时由调用方拦下，不会传到这里。 */
+    internal fun returnFollowupConclusion(childId: String, text: String) =
+        sessionController.returnFollowupConclusionToSource(childId, text)
+
+    internal fun detachFollowup(childId: String, parentId: String) =
+        sessionController.detachFollowupFromParent(childId, parentId)
+
+    fun forkSelectionFollowup(
+        messageId: kotlin.uuid.Uuid,
+        startOffset: Int,
+        endOffset: Int,
+        selectionText: String,
+    ) = sessionController.forkSelectionFollowup(messageId, startOffset, endOffset, selectionText)
+
     /** 新建会话。[assistantIdOverride] 非空时以指定助手创建(伙伴横排快捷开聊)。 */
     fun createNewSession(onReady: (() -> Unit)? = null, assistantIdOverride: String? = null, folderId: String? = null) =
         sessionController.createNewSession(onReady, assistantIdOverride, folderId)
 
-    fun createChatDraft(text: String, onReady: () -> Unit) {
-        createChatDraft(ChatInputDraft(text), onReady = onReady)
+    internal fun createShortcutChat(
+        assistantId: String?,
+        onAssistantUnavailable: ((String?) -> Unit)?,
+        onReady: () -> Unit,
+    ) = sessionController.createNewSession(
+        onReady = onReady,
+        assistantIdOverride = assistantId,
+        onRequiredAssistantUnavailable = onAssistantUnavailable,
+    )
+
+    /** 快捷提问续写：只填回空白输入框且归属一致；已有新草稿或归属不符时返回 false，旧稿仍留在列表里。 */
+    internal fun restoreQuickAskDraft(text: String, targetSessionId: String?): Boolean {
+        if (text.isBlank()) return false
+        val current = _state.value
+        if (current.isAgentMode || current.input.isNotBlank()) return false
+        val sessionId = displayedSessionId(current) ?: return false
+        if (targetSessionId != null && targetSessionId != sessionId) return false
+        return applyChatDraft(
+            content = text,
+            sessionId = sessionId,
+            isAgentMode = false,
+            replaceInput = "",
+        )
     }
 
-    internal fun createChatDraft(input: ChatInputDraft, initialImages: List<String> = emptyList(), onReady: () -> Unit) {
+    fun createChatDraft(text: String, onReady: () -> Unit) = createChatDraft(ChatInputDraft(text), onReady = onReady)
+
+    internal fun createChatDraft(input: ChatInputDraft, initialImages: List<String> = emptyList(), onReady: () -> Unit) =
         sessionController.createNewSession(
             onReady = onReady,
             initialDraft = input,
             initialImages = initialImages,
-            pendingDraftWrite = draftPersistJob,
         )
-    }
+
+    internal fun createWorkspaceFileDraft(
+        draft: ChatInputDraft,
+        authorize: suspend (String) -> Boolean,
+        onReady: () -> Unit,
+    ) = sessionController.createNewSession(
+        onReady = onReady,
+        initialDraft = draft,
+        authorizeNewSession = authorize,
+    )
 
     internal fun createAssistChatDraft(input: AssistDraftInput, onReady: () -> Unit) =
         createChatDraft(ChatInputDraft(input.text), listOfNotNull(input.imageBase64), onReady)
@@ -4113,9 +4828,6 @@ class ChatViewModel(
     internal fun insertScreenContentInTask(draft: AssistInbox.Draft, input: AssistDraftInput): AssistTaskInsertResult {
         val task = currentAssistTask() ?: return AssistTaskInsertResult.TASK_UNAVAILABLE
         if (!draft.matchesTask(task)) return AssistTaskInsertResult.TASK_UNAVAILABLE
-        if (input.imageBase64 != null && _state.value.pendingImages.size >= ImageGenCoordinator.MAX_PENDING_IMAGES) {
-            return AssistTaskInsertResult.IMAGE_LIMIT
-        }
         if (!AssistInbox.consumeForTask(draft, task)) return AssistTaskInsertResult.TASK_UNAVAILABLE
         val inserted = applyChatDraft(
             input.text,
@@ -4127,8 +4839,40 @@ class ChatViewModel(
         return if (inserted) AssistTaskInsertResult.INSERTED else AssistTaskInsertResult.TASK_UNAVAILABLE
     }
 
-    internal suspend fun importSharedChatDraft(text: String, uris: List<Uri>): SharedChatDraft =
-        documentCoordinator.importSharedDraft(text, uris, appContext)
+    internal suspend fun receiveExternalDraft(text: String, uris: List<Uri>): io.zer0.muse.intent.DraftDelivery {
+        val generation = ProcessWriteGate.generation
+        if (text.isBlank() && uris.isEmpty()) return io.zer0.muse.intent.DraftDelivery(null, 0)
+        kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+            kotlinx.coroutines.flow.combine(state, composerQueueSaving) { current, saving ->
+                !current.isSwitchingSession && !saving
+            }.first { it }
+        } ?: return io.zer0.muse.intent.DraftDelivery(null, 0)
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) {
+            return io.zer0.muse.intent.DraftDelivery(null, 0)
+        }
+        var recipient: String? = null
+        var failedFiles = 0
+        val delivery = if (uris.isEmpty()) {
+            createChatDraft(ChatInputDraft(text)) { recipient = composerRecipient() }
+        } else {
+            sessionController.createNewSession(
+                onReady = { recipient = composerRecipient() },
+                prepareSharedDraft = { isCurrent ->
+                    documentCoordinator.importSharedDraft(text, uris, appContext, isCurrent).let {
+                        failedFiles = it.failedFiles
+                        it.input
+                    }
+                },
+            )
+        }
+        try {
+            delivery.join()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            delivery.cancel()
+            throw cancelled
+        }
+        return io.zer0.muse.intent.DraftDelivery(recipient, failedFiles)
+    }
 
     /**
      * v1.97 gap8: 将文本发送到新会话。
@@ -4136,7 +4880,7 @@ class ChatViewModel(
      * 原子地创建新会话、填充输入并触发发送,避免调用方在异步 createNewSession
      * 完成前调用 send() 导致消息丢失。
      */
-    fun sendToNewChat(text: String, onReady: (() -> Unit)? = null) = sessionController.sendToNewChat(text, onReady)
+    fun sendToNewChat(text: String, onReady: (() -> Unit)? = null): Job = sessionController.sendToNewChat(text, onReady)
 
     /**
      * v1.24: Agent 重启上下文 — 保留当前助手,新建一个空会话,
@@ -4147,8 +4891,21 @@ class ChatViewModel(
     /** 切换到指定会话。 */
     fun switchSession(sessionId: String) = sessionController.switchSession(sessionId)
 
+    internal fun toolPkgChatAnchor(): io.zer0.muse.data.plugin.ToolPkgChatApproval.Anchor? {
+        val live = state.value
+        if (live.isSwitchingSession || live.isAgentMode) return null
+        val id = effectiveChatSessionId(live) ?: return null
+        val assistantId = live.currentAssistant?.id ?: "default" // An unassigned chat uses the built-in assistant.
+        return io.zer0.muse.data.plugin.ToolPkgChatApproval.Anchor(id, assistantId, switchGuard.currentToken())
+    }
+
+    internal fun refreshToolPkgChat(sessionId: String) {
+        if (displayedSessionId() == sessionId && !chatGenerationManager.isStreaming(sessionId)) {
+            refreshDisplayedSessionFromDatabase()
+        }
+    }
+
     /** 切回会话时重新投递仍未启动生成的 outbox 请求。 */
-    private suspend fun requeueOutboxForSession(sessionId: String) = generationController.requeueOutboxForSession(sessionId)
 
     /**
      * v1.28: 设置 Agent Tab 模式。
@@ -4157,7 +4914,9 @@ class ChatViewModel(
      * 退出 Agent Tab 时(isAgentMode=false)恢复任务会话的消息。
      */
     @Suppress("LongMethod")
-    fun setAgentMode(enabled: Boolean, requestedSessionId: String? = null) = sessionController.setAgentMode(enabled, requestedSessionId)
+    fun setAgentMode(enabled: Boolean, requestedSessionId: String? = null) {
+        sessionController.setAgentMode(enabled, requestedSessionId)
+    }
 
     /**
      * 打开通知指定的会话。
@@ -4168,62 +4927,286 @@ class ChatViewModel(
     private val _pendingHomeTab = MutableStateFlow<Int?>(null)
     val pendingHomeTab: StateFlow<Int?> = _pendingHomeTab.asStateFlow()
 
+    fun openRecentConversations() {
+        _pendingHomeTab.value = RECENT_CONVERSATIONS
+    }
+
     fun consumePendingHomeTab() {
         _pendingHomeTab.value = null
     }
 
-    suspend fun isAgentSession(sessionId: String): Boolean =
-        runCatching { sessionRepository.getSessionById(sessionId)?.isAgentSession == true }.getOrDefault(false)
+    internal suspend fun activeSessionKind(sessionId: String): Boolean? =
+        resultOf { sessionRepository.getSessionById(sessionId) }
+            .onError { _, error -> Logger.w("ChatVM", "无法读取目标会话", error) }
+            .getOrNull()?.takeIf { it.deletedAt == null }?.isAgentSession
+
+    suspend fun isAgentSession(sessionId: String): Boolean = activeSessionKind(sessionId) == true
 
     internal suspend fun localWorkflowNotificationSession(sessionId: String): SessionEntity? =
         resultOf { sessionRepository.getSessionById(sessionId) }
             .onError { _, error -> Logger.w("ChatVM", "无法读取自动化的来源会话", error) }
             .getOrNull()?.takeIf { it.deletedAt == null && !it.externalA2aSession }
+    internal enum class NotificationDestination { CHAT, AGENT, MISSING, EXPIRED_APPROVAL }
 
-    data class AgentDecisionTarget(val sessionId: String, val taskId: String)
+    internal data class ProactiveInboxTarget(
+        val source: io.zer0.muse.proactive.ProactiveNotificationSource,
+        val inboxMessageId: String,
+        val generation: Long,
+    )
 
-    private val _pendingAgentDecision = MutableStateFlow<AgentDecisionTarget?>(null)
-    val pendingAgentDecision: StateFlow<AgentDecisionTarget?> = _pendingAgentDecision.asStateFlow()
-
-    fun consumePendingAgentDecision(target: AgentDecisionTarget) {
-        _pendingAgentDecision.compareAndSet(target, null)
+    internal suspend fun resolveProactiveInboxNotification(
+        outcomeId: String,
+        generation: Long?,
+    ): ProactiveInboxTarget? {
+        val expectedGeneration = generation ?: return null
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != expectedGeneration) return null
+        val source = sessionRepository.proactiveNotificationSources.findInbox(outcomeId, expectedGeneration)
+            ?: return null
+        val inboxMessageId = source.inboxMessageId ?: return null
+        return ProactiveInboxTarget(source, inboxMessageId, expectedGeneration)
     }
 
-    fun openSessionFromNotification(
+    internal suspend fun markProactiveInboxNotificationOpened(target: ProactiveInboxTarget) {
+        resultOf<Unit> {
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != target.generation) return@resultOf
+            val sources = sessionRepository.proactiveNotificationSources
+            sources.markOpened(target.source, target.generation) {
+                !ProcessWriteGate.restoring && ProcessWriteGate.generation == target.generation
+            }
+        }.onError { _, error -> Logger.w("ChatVM", "Could not mark the proactive inbox notification read", error) }
+    }
+
+    data class AgentTaskTarget(val sessionId: String, val taskId: String, val decisionOnly: Boolean)
+
+    private val _pendingAgentTask = MutableStateFlow<AgentTaskTarget?>(null)
+    val pendingAgentTask: StateFlow<AgentTaskTarget?> = _pendingAgentTask.asStateFlow()
+
+    fun consumePendingAgentTask(target: AgentTaskTarget) {
+        _pendingAgentTask.compareAndSet(target, null)
+    }
+
+    internal suspend fun openWidgetConversation(
+        assistantId: String,
+        sessionId: String,
+        messageId: String?,
+    ): NotificationDestination {
+        val generation = ProcessWriteGate.generation
+        if (ProcessWriteGate.restoring) return NotificationDestination.MISSING
+        if (displayedSessionId() == null) {
+            withTimeoutOrNull(5_000L) {
+                state.first { displayedSessionId(it) != null || it.sessionsError != null }
+            }
+        }
+        val token = sessionController.switchToWidgetSession(assistantId, sessionId, messageId)
+            ?: return NotificationDestination.MISSING
+        val current = _state.value
+        if (current.isSwitchingSession || current.currentAssistant?.id != assistantId ||
+            !isReplyArtifactContextCurrent(sessionId, token, generation)
+        ) return NotificationDestination.MISSING
+        if (current.isAgentMode) {
+            _pendingHomeTab.value = 1
+            return NotificationDestination.AGENT
+        }
+        return NotificationDestination.CHAT
+    }
+
+    private suspend fun openProactiveConversation(
+        sessionId: String,
+        assistantId: String,
+        generation: Long,
+    ): Int? {
+        val token = if (displayedSessionId() == sessionId && !_state.value.isSwitchingSession) {
+            val current = switchGuard.currentToken()
+            val target = resultOf { sessionRepository.getSearchConversation(sessionId) }
+                .onError { _, error -> Logger.w("ChatVM", "Could not verify the proactive notification target", error) }
+                .getOrNull() ?: return null
+            if (target.assistantId != assistantId || target.isAgentSession != _state.value.isAgentMode ||
+                _state.value.currentAssistant?.id != assistantId
+            ) return null
+            current
+        } else {
+            sessionController.switchToProactiveSession(sessionId, assistantId) {
+                sessionRepository.getSearchConversation(sessionId)?.takeIf { it.assistantId == assistantId }
+            } ?: return null
+        }
+        if (_state.value.isSwitchingSession || !isReplyArtifactContextCurrent(sessionId, token, generation)) {
+            return null
+        }
+        cancelMessageLocation()
+        return token
+    }
+
+    internal suspend fun openSessionFromNotification(
         sessionId: String,
         proactiveOutcomeId: String? = null,
         agentDecisionTaskId: String? = null,
-    ) {
-        viewModelScope.launch {
-            if (!proactiveOutcomeId.isNullOrBlank()) {
-                runCatching {
-                    org.koin.core.context.GlobalContext.get()
-                        .get<io.zer0.muse.proactive.ProactiveScheduler>()
-                        .onProactiveOpened(proactiveOutcomeId)
-                }.onFailure { e ->
-                    Logger.w("ChatVM", "记录通知主动消息已读失败: ${e.message}")
-                }
-            }
-            val target = sessionRepository.getSessionById(sessionId)
-            _pendingAgentDecision.value = null
-            if (target?.isAgentSession == true && target.deletedAt == null) {
-                _pendingAgentDecision.value = agentDecisionTaskId?.let { AgentDecisionTarget(sessionId, it) }
-                setAgentMode(true, requestedSessionId = sessionId)
-                _pendingHomeTab.value = 1
-                return@launch
-            }
-            val ready =
-                withTimeoutOrNull(5_000L) {
-                    state.first { state ->
-                        state.currentSessionId != null &&
-                            state.sessions.any { it.id == sessionId }
+        agentTaskId: String? = null,
+        agentTaskRunId: String? = null,
+        approvalCallId: String? = null,
+        liveProgressEventId: String? = null,
+        approvalNotice: io.zer0.muse.notification.ApprovalNotificationIdentity? = null,
+        proactiveGeneration: Long? = null,
+    ): NotificationDestination {
+        val liveProgress = if (liveProgressEventId != null) {
+            org.koin.core.context.GlobalContext.getOrNull()
+                ?.getOrNull<io.zer0.muse.data.agentbot.BotLiveProgressDelivery>()
+                ?: return NotificationDestination.MISSING
+        } else null
+        val liveTask = if (liveProgressEventId != null) {
+            liveProgress?.resolveNotification(sessionId, liveProgressEventId) ?: return NotificationDestination.MISSING
+        } else null
+        val approvalLookupId = approvalNotice?.approvalId ?: approvalCallId
+        if (approvalNotice != null) {
+            val click = io.zer0.muse.notification.ApprovalNotificationClickResolver(
+                io.zer0.muse.notification.ApprovalNotificationStateSource { readApprovalNotificationState(it) },
+            ).resolve(approvalNotice)
+            when (click) {
+                is io.zer0.muse.notification.ApprovalNotificationClick.OpenPending -> {
+                    when (click.receipt) {
+                        is io.zer0.muse.notification.ApprovalReceiptLocation.ChatMessage,
+                        is io.zer0.muse.notification.ApprovalReceiptLocation.ChatConversation,
+                        null -> Unit
+                        is io.zer0.muse.notification.ApprovalReceiptLocation.AgentTask ->
+                            return NotificationDestination.MISSING
                     }
                 }
-            if (ready == null) {
-                Logger.w("ChatVM", "等待通知目标会话初始化超时,仍尝试打开: $sessionId")
+                is io.zer0.muse.notification.ApprovalNotificationClick.OpenClosed -> {
+                    if (click.expiredReason.isNotBlank()) {
+                        io.zer0.muse.ui.common.feedback.MuseToast.show(
+                            appContext.getString(R.string.agent_history_approval_expired),
+                        )
+                    } else if (click.answeredDevice == io.zer0.muse.notification.ANSWERED_DEVICE_UNKNOWN) {
+                        io.zer0.muse.ui.common.feedback.MuseToast.show(
+                            appContext.getString(R.string.audit04_approval_answered_unknown),
+                        )
+                    } else if (click.answeredDevice.isNotBlank()) {
+                        io.zer0.muse.ui.common.feedback.MuseToast.show(
+                            appContext.getString(R.string.audit04_approval_answered_on, click.answeredDevice),
+                        )
+                    }
+                    return when (val receipt = click.receipt) {
+                        is io.zer0.muse.notification.ApprovalReceiptLocation.ChatMessage -> {
+                            if (receipt.sessionId == approvalNotice.sessionId &&
+                                openSearchResult(receipt.sessionId, receipt.messageId)
+                            ) {
+                                NotificationDestination.CHAT
+                            } else {
+                                NotificationDestination.MISSING
+                            }
+                        }
+                        is io.zer0.muse.notification.ApprovalReceiptLocation.ChatConversation -> {
+                            if (receipt.sessionId == approvalNotice.sessionId && openSearchResult(receipt.sessionId)) {
+                                NotificationDestination.CHAT
+                            } else {
+                                NotificationDestination.MISSING
+                            }
+                        }
+                        is io.zer0.muse.notification.ApprovalReceiptLocation.AgentTask,
+                        null -> NotificationDestination.MISSING
+                    }
+                }
+                is io.zer0.muse.notification.ApprovalNotificationClick.Unavailable ->
+                    return NotificationDestination.MISSING
             }
-            switchSession(sessionId)
         }
+        fun waitingRequestId() = synchronized(toolApprovalResults) {
+            if (approvalLookupId == null) return@synchronized null
+            pendingToolApprovalRecords.values.singleOrNull { item ->
+                (item.requestId == approvalLookupId || item.toolCallId == approvalLookupId) && item.sessionId == sessionId &&
+                    toolApprovalResults[item.requestId]?.isActive == true
+            }?.requestId
+        }
+        val waitingId = waitingRequestId()
+        fun waitingForApproval() = waitingId != null && waitingId == waitingRequestId()
+        if (approvalLookupId != null && !waitingForApproval()) return NotificationDestination.EXPIRED_APPROVAL
+        val completedTask = completionNotificationTask(sessionId, agentTaskId, agentTaskRunId)
+        // 首次恢复也会发起切换，等它结束后再让通知接管会话。
+        if (displayedSessionId() == null) {
+            withTimeoutOrNull(5_000L) {
+                state.first { displayedSessionId(it) != null || it.sessionsError != null }
+            }
+        }
+        val proactiveId = proactiveOutcomeId?.takeIf(String::isNotBlank)
+        val expectedProactiveGeneration = proactiveGeneration?.takeIf {
+            proactiveId != null && !ProcessWriteGate.restoring && ProcessWriteGate.generation == it
+        }
+        val proactiveSource = if (proactiveId != null && expectedProactiveGeneration != null) {
+            sessionRepository.proactiveNotificationSources.findConversation(
+                sessionId,
+                proactiveId,
+                expectedProactiveGeneration,
+            )
+        } else null
+        val proactiveSwitchToken = if (proactiveSource != null && expectedProactiveGeneration != null) {
+            openProactiveConversation(sessionId, proactiveSource.assistantId, expectedProactiveGeneration)
+                ?: return NotificationDestination.MISSING
+        } else {
+            if (!openSearchResult(sessionId, recordProactiveOpen = proactiveId == null)) {
+                return NotificationDestination.MISSING
+            }
+            null
+        }
+        if (proactiveSource != null && expectedProactiveGeneration != null && proactiveSwitchToken != null) {
+            val source = proactiveSource
+            val sourceGeneration = expectedProactiveGeneration
+            val switchToken = proactiveSwitchToken
+            resultOf<Unit> {
+                sessionRepository.proactiveNotificationSources.markOpened(
+                    source,
+                    sourceGeneration,
+                ) {
+                    !_state.value.isSwitchingSession &&
+                        _state.value.currentAssistant?.id == source.assistantId &&
+                        isReplyArtifactContextCurrent(sessionId, switchToken, sourceGeneration)
+                }
+            }.onError { _, error -> Logger.w("ChatVM", "Could not mark the proactive notification read", error) }
+        }
+        val agent = state.value.isAgentMode
+        _pendingAgentTask.value = null
+        _pendingHomeTab.value = if (agent) 1 else 0
+        if (approvalLookupId != null) {
+            if (!waitingForApproval()) return NotificationDestination.EXPIRED_APPROVAL
+            restorePendingApprovalsForSession(sessionId, waitingId)
+            return NotificationDestination.CHAT
+        }
+        if (agent) {
+            val currentLiveTask = if (liveProgressEventId != null) {
+                liveProgress?.resolveNotification(sessionId, liveProgressEventId)?.takeIf { it == liveTask }
+                    ?: return NotificationDestination.MISSING
+            } else null
+            _pendingAgentTask.value = currentLiveTask?.let { AgentTaskTarget(sessionId, it.taskId, decisionOnly = false) }
+                ?: agentDecisionTaskId?.let { AgentTaskTarget(sessionId, it, decisionOnly = true) }
+                ?: completedTask?.let { AgentTaskTarget(sessionId, it.taskId, decisionOnly = false) }
+            return NotificationDestination.AGENT
+        }
+        if (liveTask != null) return NotificationDestination.MISSING
+        if (completedTask != null && completedTask.requestMessageId.isNotBlank()) {
+            locateChatMessage(completedTask.requestMessageId, showContext = false)
+        }
+        return NotificationDestination.CHAT
+    }
+
+    internal suspend fun readApprovalNotificationState(
+        identity: io.zer0.muse.notification.ApprovalNotificationIdentity,
+    ): io.zer0.muse.notification.ApprovalNotificationState {
+        if (identity.taskId.isNotEmpty() || identity.actionId.isEmpty()) {
+            return io.zer0.muse.notification.ApprovalNotificationState.ScopeChanged
+        }
+        return toolApprovalCoordinator.approvalNotificationStateSource().read(identity)
+    }
+
+    private suspend fun completionNotificationTask(
+        sessionId: String,
+        taskId: String?,
+        runId: String?,
+    ): io.zer0.muse.data.agentbot.BotTaskEntity? {
+        if (taskId.isNullOrBlank() || runId.isNullOrBlank()) return null
+        val repository = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<io.zer0.muse.data.agentbot.AgentBotRepository>() ?: return null
+        val task = repository.getTask(taskId)?.takeIf { it.originSessionId == sessionId } ?: return null
+        val attempt = repository.listRuns(taskId).maxByOrNull { it.attempt }
+        if (attempt == null || attempt.runId != runId || attempt.taskRevision != task.revision) return null
+        return task
     }
 
     /**
@@ -4251,7 +5234,20 @@ class ChatViewModel(
      * - hasMoreHistory=false 时跳过(已加载完)
      * - 加载完成后设置 [ChatUiState.lastHistoryLoadCount],UI 监听后调整滚动位置保持视觉位置
      */
-    fun loadMoreHistory() = messageController.loadMoreHistory()
+    fun loadMoreHistory(automatic: Boolean = false) {
+        val sessionId = displayedSessionId() ?: return
+        val token = switchGuard.currentToken()
+        val generation = ProcessWriteGate.generation
+        messageController.loadMoreHistory(
+            automatic = automatic,
+            isCurrentSession = {
+                isReplyArtifactContextCurrent(sessionId, token, generation) && sessionId !in deletingChatSessions
+            },
+            onFailure = {
+                addError(ChatErrorType.UNKNOWN, appContext.getString(R.string.common_load_failed), isRecoverable = false)
+            },
+        )
+    }
 
     /**
      * v1.53-A1: 清空 [ChatUiState.lastHistoryLoadCount]。
@@ -4272,39 +5268,55 @@ class ChatViewModel(
     fun renameSession(sessionId: String, title: String) = sessionController.renameSession(sessionId, title)
 
     /** v0.45: 切换会话归档状态。归档当前会话时切换到剩余首个会话;无剩余会话时清空状态,不创建新会话。 */
-    fun setSessionArchived(sessionId: String, archived: Boolean) = sessionController.setSessionArchived(sessionId, archived)
+    fun setSessionArchived(sessionId: String, archived: Boolean, onComplete: (Boolean) -> Unit = {}) =
+        sessionController.setSessionArchived(sessionId, archived, onComplete)
 
-    /** 重新加载会话列表(会话列表错误态重试)。 */
-    fun retryLoadSessions() {
-        viewModelScope.launch {
-            _state.update { it.copy(isSessionsLoading = true, sessionsError = null) }
-            try {
-                val sessions = sessionRepository.observeSessions().first()
-                _state.update { it.copy(sessions = sessions, isSessionsLoading = false, sessionsError = null) }
-                if (_state.value.currentSessionId == null && !initializing) {
-                    initializing = true
-                    val target = sessions.firstOrNull()
-                    if (target != null) {
-                        switchSession(target.id)
-                    } else {
-                        createNewSession()
-                    }
-                }
-            } catch (t: Throwable) {
-                Logger.e("ChatVM", "retryLoadSessions failed", t)
-                // v1.x: 协程取消必须重抛,不能显示为"请求失败: Job was cancelled"
-                if (t is kotlinx.coroutines.CancellationException) throw t
-                _state.update {
-                    it.copy(
-                        isSessionsLoading = false,
-                        sessionsError =
-                        appContext.getString(
-                            R.string.err_chat_request_failed,
-                            t.message ?: appContext.getString(R.string.err_chat_unknown),
-                        ),
-                    )
-                }
+    internal fun editTaskSessions(
+        operation: ChatListEditOperation,
+        sessionIds: Set<String>,
+        onComplete: (Set<String>) -> Unit,
+    ) = sessionController.editTaskSessions(operation, sessionIds, onComplete)
+
+    fun retryLoadSessions() = sessionList.retry()
+
+    private suspend fun onSessionsLoaded(sessions: List<SessionEntity>) {
+        _state.update { it.copy(sessions = sessions, isSessionsLoading = false, sessionsError = null) }
+        // 会话缓存的自我纠正：会话表就是事实来源，
+        // 表里已经没有的会话，缓存里那份消息副本必须一起丢。
+        // 单靠删除路径各自记得 remove 是不够的——「清除全部聊天」这类
+        // 不走 deleteSession 的路径以前就没记得（见 SessionArtifactCleanup）。
+        val dropped = sessionMemoryCache.pruneAbsent(sessions.map { it.id })
+        if (dropped > 0) {
+            Logger.i("ChatVM", "会话缓存丢弃 $dropped 个已不存在的会话副本")
+        }
+        // 首次加载:无会话则新建,有则切换到最近一个
+        // Phase 8.5 修复: 用 initializing flag 防止 observeSessions 在 createNewSession
+        // 异步设置 currentSessionId 前再次发射时重复创建多个会话
+        if (_state.value.currentSessionId == null && !initializing) {
+            // R-UI-02: 进程恢复优先还原用户离开时查看的会话,而非最近活跃会话。
+            val viewedId = resultOf { settings.getViewedSessionId() }.getOrNull()
+            if (initializing || _state.value.currentSessionId != null || _state.value.isAgentMode || _state.value.isSwitchingSession) return
+            initializing = true
+            val target = sessions.firstOrNull { it.id == viewedId } ?: sessions.firstOrNull()
+            if (target != null) {
+                switchSession(target.id)
+            } else {
+                createNewSession()
             }
+        }
+    }
+
+    private fun onSessionsFailed(t: Throwable) {
+        Logger.e("ChatVM", "observeSessions failed", t)
+        _state.update {
+            it.copy(
+                isSessionsLoading = false,
+                sessionsError =
+                appContext.getString(
+                    R.string.err_chat_request_failed,
+                    t.message ?: appContext.getString(R.string.err_chat_unknown),
+                ),
+            )
         }
     }
 
@@ -4333,29 +5345,135 @@ class ChatViewModel(
      */
     fun setTargetMessage(messageId: String?, query: String?) = miscCoordinator.setTargetMessage(messageId, query)
 
-    /**
-     * v2.x: 从搜索结果打开消息 — 先切换会话,等切换落地后再设置定位目标。
-     *
-     * 修复竞态: 此前 switchSession(异步) + setTargetMessage(立即) 并行,
-     * ChatScreen 在旧会话里等目标消息 5 秒超时后清空 targetMessageId,
-     * 等会话真正切过去时定位目标已丢,表现为"点击结果只回首页不定位"。
-     */
     fun openMessageFromSearch(sessionId: String, messageId: String, query: String) {
-        switchSession(sessionId)
         viewModelScope.launch {
-            // 等待 switchSession 落地(currentSessionId 变为目标会话),超时 5s 放弃定位
-            val switched =
-                withTimeoutOrNull(5000L) {
-                    _state.filter { it.currentSessionId == sessionId }.first()
-                    true
-                } ?: false
-            if (switched) {
-                setTargetMessage(messageId, query)
-            } else {
-                Logger.w("ChatVM", "openMessageFromSearch 等待会话切换超时: $sessionId")
+            if (!openSearchResult(sessionId, messageId, query)) {
+                MuseToast.show(appContext.getString(R.string.chat_open_session_failed))
             }
         }
     }
+
+    internal suspend fun openSearchResult(
+        sessionId: String,
+        messageId: String? = null,
+        query: String? = null,
+        recordProactiveOpen: Boolean = true,
+    ): Boolean {
+        val generation = ProcessWriteGate.generation
+        if (ProcessWriteGate.restoring) return false
+        if (_state.value.isSwitchingSession) return false
+        val mirror = handoffMirror?.takeIf { mirrored(_state.value) }
+        val sameSession = displayedSessionId() == sessionId
+        if (sameSession && mirror != null) {
+            val previous = switchGuard.currentToken()
+            if (mirror.session != handoffSession() || !mirror.awaitWriter() ||
+                mirror !== handoffMirror || mirror.session != handoffSession() || switchGuard.isStale(previous)
+            ) return false
+        }
+        val token = if (sameSession && mirror == null) {
+            val current = switchGuard.currentToken()
+            val target = resultOf { sessionRepository.getSearchConversation(sessionId, messageId) }
+                .onError { _, error -> Logger.w("ChatVM", "Could not check the selected search result", error) }
+                .getOrNull() ?: return false
+            if (target.isAgentSession != _state.value.isAgentMode) return false
+            current
+        } else {
+            sessionController.switchToSearchSession(sessionId, messageId, recordProactiveOpen) ?: return false
+        }
+        if (_state.value.isSwitchingSession || !isReplyArtifactContextCurrent(sessionId, token, generation)) return false
+        // 切换成功后共享编辑器才接管输入；失败时继续保留只读保护。
+        if (mirror != null && mirror === handoffMirror) handoffMirror = null
+        cancelMessageLocation()
+        if (messageId != null) {
+            placeMessageLocation(ChatMessageLocation(sessionId, token, generation, messageId, query?.takeIf(String::isNotBlank)))
+        }
+        return true
+    }
+
+    internal suspend fun prefillBriefingDraft(
+        entry: io.zer0.muse.data.DailyBriefingRecord,
+        sessionId: String,
+        isRouteCurrent: () -> Boolean,
+    ) {
+        val conversations = briefingConversations ?: return
+        val token = switchGuard.currentToken()
+        val generation = ProcessWriteGate.generation
+        val suggestion = conversations.suggestionFor(entry, sessionId) ?: return
+        val current = _state.value
+        if (!isRouteCurrent() || !isReplyArtifactContextCurrent(sessionId, token, generation) ||
+            current.currentAssistant?.id != entry.assistantId || current.hasDraft || current.isSwitchingSession ||
+            current.input.isNotEmpty() || current.inputHistoryDraft != null ||
+            current.pendingDocuments.isNotEmpty() || current.pendingImages.isNotEmpty() || current.replyingTo != null
+        ) return
+        updateInput(suggestion)
+    }
+
+    fun openCitation(citation: io.zer0.ai.core.RagCitation) {
+        val sessionId = displayedSessionId() ?: return
+        val generation = ProcessWriteGate.generation
+        citationJob?.cancel()
+        _citationPreview.value = null
+        citationJob = viewModelScope.launch {
+            if (citation.sourceType == io.zer0.ai.core.RagCitation.SOURCE_MESSAGE) {
+                val messageId = citation.messageId?.takeIf(String::isNotBlank)
+                val exists = messageId != null && resultOf { sessionRepository.messageExistsInSession(sessionId, messageId) }
+                    .onError { _, error -> Logger.w("ChatVM", "Could not verify the cited message", error) }
+                    .getOrNull() == true
+                if (!isCitationContextCurrent(sessionId, generation)) return@launch
+                if (exists) {
+                    locateChatMessage(requireNotNull(messageId))
+                } else {
+                    MuseToast.show(appContext.getString(R.string.chat_citation_source_deleted))
+                }
+            } else {
+                val resolution = resolveCitation(citation)
+                if (isCitationContextCurrent(sessionId, generation)) {
+                    _citationPreview.value = CitationPreview(citation, resolution, sessionId)
+                }
+            }
+        }
+    }
+
+    internal fun openCitationDocument(preview: CitationPreview, onOpenDocument: (String) -> Unit) {
+        if (_citationPreview.value !== preview || !preview.resolution.canOpenDocument) return
+        val generation = ProcessWriteGate.generation
+        citationJob?.cancel()
+        citationJob = viewModelScope.launch {
+            val current = resolveCitation(preview.citation)
+            if (_citationPreview.value !== preview || !isCitationContextCurrent(preview.sessionId, generation)) return@launch
+            if (current.canOpenDocument) {
+                _citationPreview.value = null
+                onOpenDocument(current.docId)
+            } else {
+                _citationPreview.value = preview.copy(resolution = current)
+            }
+        }
+    }
+
+    fun dismissCitationPreview() {
+        citationJob?.cancel()
+        citationJob = null
+        _citationPreview.value = null
+    }
+
+    private fun isCitationContextCurrent(sessionId: String, generation: Long): Boolean =
+        displayedSessionId() == sessionId && !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation
+
+    private suspend fun resolveCitation(citation: io.zer0.ai.core.RagCitation) =
+        resultOf { ragService.resolveCitationSource(citation) }
+            .onError { _, error -> Logger.w("ChatVM", "Could not verify the citation source", error) }
+            .getOrNull()
+            ?: io.zer0.muse.knowledge.integration.EvidenceSourceResolver.resolve(
+                docId = citation.docId,
+                docTitle = citation.docTitle,
+                revisionId = citation.revisionId,
+                locator = citation.locator,
+                snapshotText = citation.snippet,
+                docExists = false,
+                revisionExists = false,
+                hasRevisionInfo = false,
+                error = "Source check failed",
+            )
 
     /** v2.x: 消费目标消息 id(滚动定位完成后调用,避免重复触发)。 */
     fun consumeTargetMessage() = miscCoordinator.consumeTargetMessage()
@@ -4389,12 +5507,21 @@ class ChatViewModel(
      *
      * 不新建消息表列的原因：消息表已是 DB 116，为一句话的元数据再升一版迁移，
      * 风险与收益不成比例；文本尾巴天然跟着消息一起备份、导出、参与上下文裁剪。
+     *
+     * [origin] 是点击时冻结的来源（身份/版本/来源会话/一次性事件号）：
+     * 切会话后旧操作不写入当前会话，旧版本或重复事件号不放行。
      */
-    fun sendFromCard(text: String, cardId: String?, data: String?) {
+    fun sendFromCard(
+        text: String,
+        cardId: String?,
+        data: String?,
+        origin: io.zer0.muse.ui.markdown.CardAnswerOrigin? = null,
+    ) {
         val trimmed = text.trim()
         val payload = data?.trim()?.takeIf { it.isNotEmpty() }
         if (trimmed.isEmpty() && payload == null) return
         val sid = displayedSessionId(snapshot) ?: return
+        if (snapshot.isSwitchingSession || (origin != null && !admitCardAnswer(origin, cardId, sid))) return
         val body = if (payload == null) {
             trimmed
         } else {
@@ -4407,9 +5534,70 @@ class ChatViewModel(
         enqueueSend(body, emptyList(), sid)
     }
 
+    /** 卡片回答闸门：同一事件号只放行一次。 */
+    private val cardAnswerGate = io.zer0.muse.ui.markdown.CardAnswerGate()
+
+    private fun cardDataStoreOrNull(): io.zer0.muse.data.card.CardDataStore? = runCatching {
+        org.koin.core.context.GlobalContext.getOrNull()?.getOrNull<io.zer0.muse.data.card.CardDataStore>()
+    }.getOrNull()
+
+    /**
+     * 点击时冻结的来源与现场对比：只回到原会话、原卡片、原版本，且同号不重。
+     * 切会话后旧操作只回原处（不回当前会话）；旧版本/重复事件号拒绝。
+     */
+    private fun admitCardAnswer(
+        origin: io.zer0.muse.ui.markdown.CardAnswerOrigin,
+        cardId: String?,
+        currentSessionId: String,
+    ): Boolean {
+        val liveRevision = cardDataStoreOrNull()?.snapshot(origin.cardId)?.revision ?: return false
+        val verdict = cardAnswerGate.admit(
+            origin,
+            io.zer0.muse.ui.markdown.CardAnswerTarget(
+                cardId = cardId,
+                cardRevision = liveRevision,
+                sessionId = currentSessionId,
+            ),
+        )
+        return when (verdict) {
+            io.zer0.muse.ui.markdown.CardAnswerVerdict.Deliver -> true
+            is io.zer0.muse.ui.markdown.CardAnswerVerdict.ReturnToOrigin -> {
+                Logger.w("ChatVM", "卡片来源会话已变化，本次操作已取消")
+                MuseToast.show(appContext.getString(R.string.card_answer_return_to_origin))
+                false
+            }
+            is io.zer0.muse.ui.markdown.CardAnswerVerdict.Reject -> {
+                Logger.w("ChatVM", "卡片回答被拦截: ${verdict.reason}")
+                MuseToast.show(appContext.getString(R.string.card_answer_stale))
+                false
+            }
+        }
+    }
+
+    internal fun captureTerminalChatTarget(): TerminalChatTarget? {
+        val live = snapshot
+        if (live.isSwitchingSession || ProcessWriteGate.restoring) return null
+        val sessionId = displayedSessionId(live)?.takeIf(String::isNotBlank) ?: return null
+        val origin = TerminalChatOrigin(sessionId, switchGuard.currentToken(), ProcessWriteGate.generation)
+        val session = live.sessions.firstOrNull { it.id == sessionId } ?: live.archivedSessions.firstOrNull { it.id == sessionId }
+        val fallback = live.currentAssistant?.name?.takeIf(String::isNotBlank)?.takeIf { live.isAgentMode }
+            ?: appContext.getString(R.string.chat_new_session)
+        val title = io.zer0.muse.data.session.displaySessionTitle(session?.title, fallback)
+        return TerminalChatTarget(origin, title)
+    }
+
+    internal fun sendTerminalReceipt(target: TerminalChatTarget, text: String): Boolean {
+        if (captureTerminalChatTarget() != target || text.isBlank()) return false
+        return enqueueSend(text, emptyList(), target.origin.sessionId)
+    }
+
     /** 卡片回传 — 富内容卡片保存为工件(保存后按消息关联展示在消息下方)。 */
     fun saveCardAsArtifact(messageId: String, language: String, content: String) {
-        val sid = displayedSessionId(snapshot) ?: return
+        val sid = displayedSessionId(snapshot)
+        if (sid == null || content.isBlank()) {
+            MuseToast.show(appContext.getString(R.string.artifact_save_failed))
+            return
+        }
         viewModelScope.launch {
             resultOf {
                 artifactRepository.upsert(
@@ -4428,12 +5616,92 @@ class ChatViewModel(
                 )
             }.onSuccess {
                 MuseToast.show(appContext.getString(R.string.artifact_saved_to_library))
-            }.onError { msg, _ -> Logger.w("ChatVM", "卡片保存工件失败: $msg") }
+            }.onError { _, error ->
+                Logger.w("ChatVM", "卡片保存工件失败", error)
+                MuseToast.show(appContext.getString(R.string.artifact_save_failed))
+            }
         }
     }
 
-    /** 解析某条收藏消息的原会话 ID（用于从收藏夹跳回原对话）。 */
-    suspend fun resolveFavoriteSourceSessionId(messageId: String): String? = sessionRepository.resolveSourceSessionIdForMessage(messageId)
+    internal suspend fun inspectFavoriteSource(messageId: String): FavoriteSourceLookup =
+        resultOf {
+            sessionRepository.inspectVisibleFavoriteSource(messageId, _state.value.favoriteStorageIds[messageId])
+        }
+            .onError { _, error -> Logger.w("ChatVM", "Could not read the source of a favorite", error) }
+            .getOrNull() ?: FavoriteSourceLookup.ReadFailed
+
+    internal suspend fun openFavoriteSource(messageId: String): FavoriteSourceOpenResult {
+        val generation = ProcessWriteGate.generation
+        val originToken = switchGuard.currentToken()
+        val source = when (val lookup = inspectFavoriteSource(messageId)) {
+            is FavoriteSourceLookup.Available -> lookup.source
+            FavoriteSourceLookup.ReadFailed -> return FavoriteSourceOpenResult.FAILED
+            else -> return FavoriteSourceOpenResult.UNAVAILABLE
+        }
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation || switchGuard.isStale(originToken)) {
+            return FavoriteSourceOpenResult.FAILED
+        }
+        val origin = _state.value
+        val alreadyOpen = displayedSessionId(origin) == source.sessionId &&
+            origin.isAgentMode == source.isAgentSession && !origin.isSwitchingSession
+        val openedToken = if (alreadyOpen) originToken else sessionController.switchToFavoriteSource(source)
+        when (val latest = inspectFavoriteSource(messageId)) {
+            is FavoriteSourceLookup.Available -> if (latest.source != source) return FavoriteSourceOpenResult.UNAVAILABLE
+            FavoriteSourceLookup.ReadFailed -> return FavoriteSourceOpenResult.FAILED
+            else -> return FavoriteSourceOpenResult.UNAVAILABLE
+        }
+        if (openedToken == null) return FavoriteSourceOpenResult.FAILED
+        val location = ChatMessageLocation(
+            source.sessionId, openedToken, generation, source.messageId, query = null, displayId = messageId,
+            favoriteAddress = _state.value.favoriteStorageIds[messageId]?.takeUnless { source.superseded || source.isAgentSession },
+        )
+        if (!isMessageLocationCurrent(location)) return FavoriteSourceOpenResult.FAILED
+        cancelMessageLocation()
+        placeMessageLocation(location, showContext = source.superseded || source.messageId != messageId)
+        if (origin.isAgentMode != source.isAgentSession) _pendingHomeTab.value = if (source.isAgentSession) 1 else 0
+        return FavoriteSourceOpenResult.OPENED
+    }
+
+    internal suspend fun openArchivedConversation(sessionId: String): Boolean {
+        val origin = _state.value
+        val generation = ProcessWriteGate.generation
+        val token = sessionController.switchToArchivedSession(sessionId) ?: return false
+        val current = _state.value
+        if (switchGuard.isStale(token) || current.isSwitchingSession || displayedSessionId(current) != sessionId ||
+            ProcessWriteGate.restoring || ProcessWriteGate.generation != generation
+        ) return false
+        if (origin.isAgentMode != current.isAgentMode) _pendingHomeTab.value = if (current.isAgentMode) 1 else 0
+        return true
+    }
+
+    internal suspend fun openFolderConversation(sessionId: String, folderId: String): Boolean {
+        val generation = ProcessWriteGate.generation
+        if (ProcessWriteGate.restoring) return false
+        val token = sessionController.switchToFolderSession(sessionId, folderId) ?: return false
+        val current = _state.value
+        return !switchGuard.isStale(token) && !current.isSwitchingSession && !current.isAgentMode &&
+            displayedSessionId(current) == sessionId && !ProcessWriteGate.restoring &&
+            ProcessWriteGate.generation == generation
+    }
+
+    internal suspend fun openTaskConversation(sessionId: String): Boolean {
+        val generation = ProcessWriteGate.generation
+        if (ProcessWriteGate.restoring) return false
+        val token = sessionController.switchToTaskSession(sessionId) ?: return false
+        val current = _state.value
+        return !current.isSwitchingSession && !current.isAgentMode && isReplyArtifactContextCurrent(sessionId, token, generation)
+    }
+
+    internal suspend fun openAgentTaskFromInbox(sessionId: String, taskId: String): Boolean {
+        if (sessionId.isBlank() || taskId.isBlank() || ProcessWriteGate.restoring) return false
+        val generation = ProcessWriteGate.generation
+        val token = sessionController.switchToAgentTaskSource(sessionId) ?: return false
+        val current = _state.value
+        if (current.isSwitchingSession || !current.isAgentMode || !isReplyArtifactContextCurrent(sessionId, token, generation)) return false
+        _pendingAgentTask.value = AgentTaskTarget(sessionId, taskId, decisionOnly = false)
+        _pendingHomeTab.value = 1
+        return true
+    }
 
     /**
      * v2.6.13: 卡片收藏 —— 把卡片收进收藏夹。
@@ -4459,16 +5727,286 @@ class ChatViewModel(
         }
     }
 
-    fun send() {
-        composerDraftGeneration += 1
-        generationController.send()
+    fun send() = sendFromComposer(null)
+
+    internal fun sendWithPhotoHandoff(onPhotoAccepted: (String, Deferred<Boolean>) -> Unit) =
+        sendFromComposer(onPhotoAccepted)
+
+    private var pendingImageRouteCheck: kotlinx.coroutines.Job? = null
+
+    private fun sendFromComposer(onPhotoAccepted: ((String, Deferred<Boolean>) -> Unit)?) {
+        if (isComposerQueueChanging || _state.value.isSwitchingSession || displayedSessionId() in deletingChatSessions) return
+        if (visualAttachmentsStillImporting()) return
+        val drawingState = snapshot
+        if (drawingState.isDrawMode && !canSubmitDrawing(drawingState.input, drawingState.pendingImages.size, drawingState.pendingDocuments.size)) {
+            MuseToast.show(appContext.getString(R.string.media_draw_input_hint))
+            return
+        }
+        if (drawingOwner()?.let { it in activeDrawings.value } == true) return
+        val sessionToken = switchGuard.currentToken()
+        val id = effectiveGenerationSessionId(drawingState)
+        fun submit() {
+            composerDraftGeneration += 1
+            generationController.send(onPhotoAccepted) { !switchGuard.isStale(sessionToken) }
+        }
+        if (!drawingState.isDrawMode && !id.isNullOrBlank() && drawingState.pendingImages.isNotEmpty() &&
+            drawingState.pendingDocuments.isEmpty() && drawingState.input.isBlank() &&
+            previewConversationReasoning(drawingState).model?.let(::acceptsImagesDirectly) == false
+        ) {
+            if (pendingImageRouteCheck?.isActive == true) return
+            val generation = ProcessWriteGate.generation
+            pendingImageRouteCheck = viewModelScope.launch {
+                val available = resultOf {
+                    withContext(AppDispatchers.io) {
+                        val owner = sessionRepository.getSessionById(id)
+                        owner != null && owner.deletedAt == null && !owner.ignoreMemory && settings.visionEnabledFlow.first() &&
+                            partitionDraftVisionImages(drawingState.pendingImages, DraftPrivateVisualMarks.saved(appContext, id), true)
+                                .eligible.isNotEmpty()
+                    }
+                }.onError { _, error -> Logger.w("ChatVM", "Image route check failed: " + error?.javaClass?.simpleName) }
+                    .getOrNull() == true
+                val now = snapshot
+                if (switchGuard.isStale(sessionToken) || effectiveGenerationSessionId(now) != id ||
+                    generation != ProcessWriteGate.generation || ProcessWriteGate.restoring || now.isSwitchingSession ||
+                    now.pendingImages != drawingState.pendingImages || now.input != drawingState.input ||
+                    now.pendingDocuments.isNotEmpty() || now.isDrawMode ||
+                    now.currentAssistant?.id != drawingState.currentAssistant?.id || id in deletingChatSessions
+                ) return@launch
+                if (available) submit() else MuseToast.show(appContext.getString(R.string.vision_helper_none_allowed))
+            }
+            return
+        }
+        submit()
+    }
+
+    internal fun delegationRecipient(): String? {
+        val state = _state.value
+        val recipient = composerRecipient()
+        val problem = delegationProblem(state, recipient)
+        if (problem != null) MuseToast.show(appContext.getString(problem))
+        return recipient.takeIf { problem == null }
+    }
+
+    internal fun delegationMessage(id: String) = conversationTree.value.displayMessages.firstOrNull { it.id.toString() == id }
+
+    internal suspend fun sendExplicitDelegation(
+        recipient: String,
+        target: io.zer0.muse.tools.ExplicitDelegationTarget,
+        goal: String,
+        quotedMessageId: String?,
+        quotedText: String?,
+    ): Boolean {
+        fun reject(reason: Int): Boolean {
+            MuseToast.show(appContext.getString(reason))
+            return false
+        }
+        if (goal.isBlank() || delegationRecipient() == null) return false
+        val sessionId = _state.value.currentSessionId ?: return reject(R.string.delegation_source_unavailable)
+        val configuration = settings.multiAgentConfigFlow.first()
+        val spaceId = settings.currentSpaceIdFlow.first()
+        if (!target.matches(configuration)) return reject(R.string.delegation_target_unavailable)
+        if (quotedMessageId != null) {
+            val persisted = sessionRepository.getVisibleMessageIds(sessionId, setOf(quotedMessageId))
+            val source = delegationMessage(quotedMessageId)
+            if (persisted.isEmpty() || source == null || quotedText.isNullOrBlank() ||
+                io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(source.content).take(200) != quotedText
+            ) return reject(R.string.delegation_source_unavailable)
+        }
+        val current = delegationRecipient() ?: return false
+        if (current != recipient || sessionId in deletingChatSessions) return reject(R.string.delegation_source_unavailable)
+        val botId = _state.value.currentAssistant?.id ?: "default"
+        var outbox: Deferred<Boolean>? = null
+        generationController.enqueueSend(
+            text = goal,
+            images = emptyList(),
+            sessionId = sessionId,
+            preserveComposer = true,
+            replyToMessageId = quotedMessageId,
+            delegation = io.zer0.muse.tools.ExplicitDelegation(target, goal, spaceId, botId, quotedMessageId, quotedText),
+            onOutboxAccepted = { outbox = it },
+        ) ?: return reject(R.string.delegation_submit_failed)
+        // 只有请求已持久化才可收起编辑框，防止队列写入失败后目标丢失。
+        return composerWriteSucceeded(outbox) || reject(R.string.common_save_failed)
+    }
+
+    private suspend fun dispatchExplicitDelegation(request: SendRequest): Boolean {
+        val delegation = request.delegation ?: return false
+        val koin = org.koin.core.context.GlobalContext.get()
+        val taskRepository = koin.get<io.zer0.muse.data.agentbot.AgentBotRepository>()
+        val messageId = request.userMessage.id.toString()
+        val origin = io.zer0.muse.tools.ExplicitDelegationOrigin(
+            botId = delegation.originBotId,
+            sessionId = request.sessionId,
+            turnId = request.assistantMessageId.toString(),
+            branchId = messageId,
+            messageId = messageId,
+            spaceId = delegation.originSpaceId,
+        )
+        taskRepository.acceptExplicitChatDelegation(origin, delegation, request.outboxId, request.storageGeneration) ?: return false
+        koin.get<io.zer0.muse.data.agentbot.BotTaskScheduler>().requestImmediateTick()
+        return true
+    }
+
+    internal fun observeExplicitDelegations(botId: String, sessionId: String?) =
+        sessionId?.let {
+            org.koin.core.context.GlobalContext.getOrNull()
+                ?.getOrNull<io.zer0.muse.data.agentbot.AgentBotRepository>()
+                ?.observeExplicitTasks(botId, sessionId)
+        } ?: kotlinx.coroutines.flow.flowOf(emptyMap())
+
+    internal fun observeAssistantReactions(sessionId: String) = sessionRepository.observeAssistantReactions(sessionId)
+
+    internal fun sendComposerSpeech(expectedRecipient: String?, text: String): Boolean {
+        if (expectedRecipient == null || composerRecipient() != expectedRecipient) return false
+        val session = displayedSessionId() ?: return false
+        if (session in deletingChatSessions) return false
+        val assistant = _state.value.currentAssistant?.id ?: "default"
+        return generationController.enqueueVoiceTurn(session, assistant, text) != null
     }
 
     internal fun sendVoiceTurn(origin: VoiceConversationOrigin, text: String): String? =
-        generationController.enqueueVoiceTurn(origin.sessionId, origin.assistantId, text)
+        if (origin.sessionId in deletingChatSessions) null else generationController.enqueueVoiceTurn(origin.sessionId, origin.assistantId, text)
 
     internal fun stopVoiceTurn(origin: VoiceConversationOrigin, replyId: String) =
         generationController.stopVoiceTurn(origin.sessionId, replyId)
+
+    internal val livePersistenceScope get() = viewModelScope
+
+    internal val failedCallReceipts = CallReceiptRetries(PendingCallReceiptStore(appContext))
+
+    init {
+        viewModelScope.launch(AppDispatchers.io) {
+            _state.map { if (it.isSwitchingSession) null else effectiveChatSessionId(it) }
+                .distinctUntilChanged().collect { id ->
+                    if (id.isNullOrBlank() || ProcessWriteGate.restoring) return@collect
+                    val generation = ProcessWriteGate.generation
+                    resultOf {
+                        val session = sessionRepository.getSessionById(id) ?: return@resultOf
+                        if (session.deletedAt == null && generation == ProcessWriteGate.generation && !ProcessWriteGate.restoring) {
+                            failedCallReceipts.restorePending(id, generation, session.assistantId)
+                        }
+                    }.onError { _, e -> Logger.w("ChatVM", "Pending receipt read failed: " + e?.javaClass?.simpleName) }
+                }
+        }
+    }
+
+    internal fun retryLiveReceipt(item: PendingCallReceipt) {
+        if (!io.zer0.muse.ui.speech.voiceConversationMatches(_state.value, item.origin) ||
+            _state.value.isSwitchingSession || !failedCallReceipts.take(item)
+        ) return
+        viewModelScope.launch { persistLiveCallReceipt(item.origin, item.receipt) }
+    }
+
+    internal suspend fun persistLiveCallReceipt(origin: VoiceConversationOrigin, receipt: CallReceipt): Boolean {
+        if (origin.sessionId in deletingChatSessions || origin.restoreGeneration != ProcessWriteGate.generation ||
+            ProcessWriteGate.restoring
+        ) return false
+        return failedCallReceipts.save(PendingCallReceipt(origin, receipt)) {
+            if (appendCallReceipt(origin, receipt)) return@save true
+            // 原会话已删除或被恢复替换时，不应再向新会话补写。
+            origin.sessionId in deletingChatSessions || origin.restoreGeneration != ProcessWriteGate.generation ||
+                sessionRepository.getSessionById(origin.sessionId)?.let { it.deletedAt != null || it.assistantId != origin.assistantId } != false
+        }
+    }
+
+    private suspend fun appendCallReceipt(origin: VoiceConversationOrigin, receipt: CallReceipt): Boolean {
+        val stored = sessionRepository.appendLiveCallReceipt(origin.sessionId, origin.assistantId, receipt, origin.restoreGeneration)
+            ?: return false
+        sessionMemoryCache.remove(origin.sessionId)
+        if (io.zer0.muse.ui.speech.voiceConversationMatches(state.value, origin) && !state.value.isSwitchingSession &&
+            origin.sessionId !in deletingChatSessions && _messages.value.none { it.id == stored.id }
+        ) {
+            _messages.update { existing -> existing + stored }
+            messageController.rebuildConversationTree()
+        }
+        return true
+    }
+
+    /**
+     * 仅移除通话回执的逐字稿，保留时长、摘要与已确认任务。
+     * 与删除消息不同，这里只收回原话留存；写入前校验会话、写入代次与同消息版本。
+     */
+    internal suspend fun removeLiveCallTranscript(origin: VoiceConversationOrigin, messageId: Uuid): Boolean {
+        val sessionId = origin.sessionId
+        val state = _state.value
+        if (!io.zer0.muse.ui.speech.voiceConversationMatches(state, origin) || state.isSwitchingSession ||
+            ProcessWriteGate.restoring || sessionId in deletingChatSessions
+        ) return false
+        val source = _messages.value.firstOrNull { it.id == messageId } ?: return false
+        val receipt = source.callReceipt ?: return false
+        if (!receipt.hasRemovableTranscript()) return false
+        val switchToken = switchGuard.currentToken()
+        val generation = ProcessWriteGate.generation
+        fun current() = isReplyArtifactContextCurrent(sessionId, switchToken, generation) &&
+            !_state.value.isSwitchingSession && sessionId !in deletingChatSessions &&
+            io.zer0.muse.ui.speech.voiceConversationMatches(_state.value, origin)
+        return withContext(NonCancellable) {
+            val stored = resultOf { sessionRepository.getMessageAsUiMessage(sessionId, messageId.toString()) }
+                .onError { _, error -> Logger.w("ChatVM", "Could not read the call receipt before removing its transcript", error) }
+                .getOrNull()
+            if (!current() || !callReceiptRemovalVersionMatches(receipt, source.content, stored?.callReceipt, stored?.content.orEmpty())) {
+                return@withContext false
+            }
+            val updatedReceipt = receipt.withoutTranscript()
+            val updated = updatedReceipt.toHistoryMessage()
+            val saved = resultOf {
+                sessionRepository.removeCallTranscript(sessionId, origin.assistantId, source, generation)
+            }.onError { _, error -> Logger.w("ChatVM", "Could not remove the call transcript", error) }.getOrNull() == true
+            if (!saved) return@withContext false
+            sessionMemoryCache.remove(sessionId)
+            if (current()) {
+                _messages.update { list -> list.map { if (it.id == messageId) it.copy(callReceipt = updatedReceipt, content = updated.content) else it } }
+                messageController.rebuildConversationTree()
+            }
+            true
+        }
+    }
+
+    /** 把通话已确认的任务存为卡片，复用卡片库幂等 id；完成或失败都给用户明确反馈。 */
+    internal fun saveLiveCallOutputCard(origin: VoiceConversationOrigin, messageId: Uuid, output: CallOutput) {
+        val sessionId = origin.sessionId
+        val current = _state.value
+        val content = output.toCardContent()
+        if (!io.zer0.muse.ui.speech.voiceConversationMatches(current, origin) || current.isSwitchingSession ||
+            sessionId in deletingChatSessions || content.isBlank() ||
+            _messages.value.none { it.id == messageId && it.callReceipt != null }
+        ) {
+            MuseToast.show(appContext.getString(R.string.artifact_save_failed))
+            return
+        }
+        viewModelScope.launch {
+            val saved = resultOf {
+                artifactRepository.upsert(
+                    ArtifactEntity(
+                        id = io.zer0.muse.ui.artifact.RichCardArtifacts.id(messageId.toString(), "markdown", content),
+                        sessionId = sessionId,
+                        messageId = messageId.toString(),
+                        title = output.title.ifBlank { appContext.getString(R.string.call_receipt_saved_checklists) },
+                        type = "rich_card",
+                        content = content,
+                        language = "markdown",
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }.onError { _, error -> Logger.w("ChatVM", "Could not save a confirmed call task as a card", error) }
+            if (saved.isSuccess) {
+                MuseToast.show(appContext.getString(R.string.artifact_saved_to_library))
+            } else {
+                MuseToast.show(appContext.getString(R.string.artifact_save_failed))
+            }
+        }
+    }
+
+    internal fun keepLiveCallInDraft(origin: VoiceConversationOrigin, messageId: Uuid, text: String): Boolean {
+        val current = state.value
+        if (!io.zer0.muse.ui.speech.voiceConversationMatches(current, origin) || current.isSwitchingSession ||
+            origin.sessionId in deletingChatSessions || isComposerQueueChanging || text.isBlank() ||
+            _messages.value.none { it.id == messageId && it.callReceipt != null }
+        ) return false
+        val updated = listOf(current.input, text).filter(String::isNotBlank).joinToString("\n\n")
+        updateInput(updated)
+        return true
+    }
 
     /** v1.28: send 的内部实现(发消息 + 启动流式)。 */
 
@@ -4477,18 +6015,29 @@ class ChatViewModel(
      * 返回 true 表示已路由并填充 assistant 占位消息，调用方应跳过 launchStream。
      */
     private suspend fun maybeAutoRoute(text: String, assistantMessageId: Uuid, sessionId: String): Boolean {
-        if (!settings.multiAgentConfigCache.autoRoutingEnabled) return false
-        val currentId = currentAssistantId()
+        val config = settings.multiAgentConfigCache
+        if (!config.enabled || !config.autoRoutingEnabled) return false
+        val sourceState = _state.value
+        if (effectiveChatSessionId(sourceState) != sessionId || sourceState.isSwitchingSession) return false
+        val history = _messages.value.filterNot { it.id == assistantMessageId }
+        val restoreGeneration = ProcessWriteGate.generation
+        val sourceIds = history.mapTo(mutableSetOf()) { it.id.toString() }
+        if (sessionRepository.getVisibleMessageIds(sessionId, sourceIds) != sourceIds) return false
+        val currentId = sessionRepository.getAssistantId(sessionId)
         // v2.x: LLM 语义路由开关开启时走 routeWithLlm,否则走规则路由。
         // routeWithLlm 内部会在 chatService 未注入或异常时自动降级到规则路由。
-        val config = settings.multiAgentConfigCache
         val route =
             if (config.llmRoutingEnabled) {
                 agentRouter.routeWithLlm(text, excludeAssistantId = currentId)
             } else {
                 agentRouter.route(text, excludeAssistantId = currentId)
             }
-        if (route.confidence < AUTO_ROUTE_CONFIDENCE_THRESHOLD || route.targetId.isNullOrBlank()) return false
+        val routing = settings.multiAgentConfigCache
+        if (!routing.enabled || !routing.autoRoutingEnabled || ProcessWriteGate.restoring ||
+            ProcessWriteGate.generation != restoreGeneration || effectiveChatSessionId(_state.value) != sessionId ||
+            currentAssistantId() != currentId
+        ) return false
+        if (route.confidence < AgentRouter.AUTO_DELEGATION_MIN_CONFIDENCE || route.targetId.isNullOrBlank()) return false
         if (route.targetId == currentId) return false
 
         val targetType =
@@ -4499,13 +6048,25 @@ class ChatViewModel(
 
         val request =
             DelegationContract.DelegationRequest(
-                requestId = "auto-${System.currentTimeMillis()}",
+            requestId = "auto-$assistantMessageId",
                 task = text,
                 targetType = targetType,
                 targetId = route.targetId,
+                parentSessionId = sessionId,
+                callerAssistantId = currentId,
+                requireApproval = routing.pausePolicy.pauseOnHighRisk,
+                origin = io.zer0.muse.tools.DelegationOrigin(
+                    surface = io.zer0.muse.tools.DelegationOrigin.Surface.CHAT,
+                    sessionId = sessionId,
+                    assistantId = currentId,
+                    turnId = history.lastOrNull { it.role == MessageRole.USER }?.id?.toString()
+                        ?: assistantMessageId.toString(),
+                    anchorMessageId = assistantMessageId.toString(),
+                    runId = "auto-$assistantMessageId",
+                ),
                 contextMessages =
                 DelegationContextBuilder.build(
-                    sessionMessages = _messages.value,
+                    sessionMessages = history,
                     maxMessages = DelegationContextBuilder.DEFAULT_MAX_MESSAGES,
                     includeImages = false,
                 ),
@@ -4520,23 +6081,59 @@ class ChatViewModel(
                 "\n\n" + resolveAuditStateString(R.string.chat_process_delegating, arrayOf(routeTargetName))
         updateAssistant(assistantMessageId, pendingText, "", null, null, null, true)
 
-        val result = skillExecutor.delegateAgent(request)
+        val result = skillExecutor.delegateAgent(request, policy = routing.pausePolicy) {
+            !ProcessWriteGate.restoring && ProcessWriteGate.generation == restoreGeneration &&
+                settings.multiAgentConfigCache.enabled && settings.multiAgentConfigCache.autoRoutingEnabled &&
+                sessionRepository.getAssistantId(sessionId) == currentId &&
+                sessionRepository.getVisibleMessageIds(sessionId, sourceIds) == sourceIds
+        }
         val output =
             buildString {
                 appendLine(appContext.getString(R.string.chat_auto_route_prefix, route.targetName ?: route.targetId))
                 appendLine()
-                if (result.success) {
-                    append(result.resultText)
-                } else {
-                    append(result.error ?: appContext.getString(R.string.skill_unknown_error))
+                when {
+                    result.success -> append(result.resultText)
+                    result.hasSuccessfulMembers -> append(result.resultText)
+                    else -> append(result.error ?: appContext.getString(R.string.skill_unknown_error))
                 }
             }
 
         updateAssistant(assistantMessageId, output, "", null, null, null, false)
-        _state.update { it.copy(isStreaming = false) }
+        _state.update { if (effectiveChatSessionId(it) == sessionId) it.copy(isStreaming = false) else it }
         // B-1: 会话已删除则跳过落盘,防止删后"复活"。
-        if (!generationController.isSessionWritesSuppressed(sessionId)) {
-            persistCurrentAssistant(sessionId, assistantMessageId)
+        if (!generationController.isSessionWritesSuppressed(sessionId) &&
+            !ProcessWriteGate.restoring && ProcessWriteGate.generation == restoreGeneration
+        ) {
+            val finalReply = _messages.value.firstOrNull { it.id == assistantMessageId }
+                ?.copy(content = output)
+                ?: UIMessage(id = assistantMessageId, role = MessageRole.ASSISTANT, content = output)
+            val card = UIMessage(
+                role = MessageRole.ASSISTANT,
+                content = "",
+                parentMessageId = assistantMessageId.toString(),
+                parentGroupId = assistantMessageId.toString(),
+                toolCallInfo = io.zer0.ai.core.ToolCallInfo(
+                    toolName = "delegate_agent",
+                    arguments = "{}",
+                    result = "",
+                    isSuccess = result.success,
+                    delegationMembers = if (targetType == DelegationContract.DelegationRequest.TargetType.TEAM) {
+                        result.memberReceipts()
+                    } else {
+                        result.memberReceipts(text, routeTargetName, route.targetId)
+                    },
+                ),
+            )
+            resultOf {
+                sessionRepository.saveAutoDelegationMessages(sessionId, finalReply, card, restoreGeneration)
+            }.onError { _, error ->
+                Logger.w("ChatViewModel", "保存自动委派回执失败", error)
+            }.onSuccess {
+                if (effectiveChatSessionId(_state.value) == sessionId && !_state.value.isSwitchingSession) {
+                    updateMessages { messages -> messages + card }
+                    messageController.rebuildConversationTree()
+                }
+            }
         }
         return true
     }
@@ -4546,12 +6143,121 @@ class ChatViewModel(
 
     internal fun composerRecipient(): String? {
         val state = _state.value
-        if (state.isSwitchingSession || ProcessWriteGate.restoring) return null
+        if (isComposerQueueChanging || state.isSwitchingSession || ProcessWriteGate.restoring || mirrored(state)) return null
         return "$composerOwner/${switchGuard.currentToken()}/$composerDraftGeneration/${ProcessWriteGate.generation}/" +
-            "${state.isAgentMode}/${displayedSessionId(state).orEmpty()}/${state.currentAssistant?.id.orEmpty()}"
+            "${state.isAgentMode}/${displayedSessionId(state).orEmpty()}/${state.currentAssistant?.id.orEmpty()}/" +
+            _conversationTree.value.draftBranchId
+    }
+
+    internal fun ownsComposerDraft(source: ChatUiState, branchId: String): Boolean {
+        val live = snapshot
+        return !live.isSwitchingSession && !ProcessWriteGate.restoring && !mirrored(live) &&
+            displayedSessionId(live) == displayedSessionId(source) &&
+            live.isAgentMode == source.isAgentMode && live.currentAssistant?.id == source.currentAssistant?.id &&
+            _conversationTree.value.draftBranchId == branchId
     }
 
     internal fun visualAttachmentRecipient(): String? = composerRecipient()?.takeUnless { _state.value.isStreaming }
+
+    private fun visualAttachmentsStillImporting(): Boolean {
+        if (!imageGenCoordinator.isImportingVisualAttachments(composerRecipient())) return false
+        MuseToast.show(appContext.getString(R.string.chat_visual_attachments_reading))
+        return true
+    }
+
+    internal fun prepareScheduledComposerDraft(): ScheduledComposerDraft? {
+        val state = _state.value
+        val sessionId = state.currentSessionId ?: return null
+        val recipient = composerRecipient() ?: return null
+        if (state.isAgentMode || state.isDrawMode || state.isStreaming || sessionId in deletingChatSessions) return null
+        if (visualAttachmentsStillImporting()) return null
+        if (state.input.isBlank() || state.pendingImages.isNotEmpty() || state.pendingDocuments.isNotEmpty() ||
+            state.replyingTo != null || SlashCommand.isSlashCommand(state.input) ||
+            io.zer0.muse.ui.plugin.shouldQueryPluginCommands(state.input)
+        ) {
+            MuseToast.show(appContext.getString(R.string.chat_schedule_message_text_only))
+            return null
+        }
+        return ScheduledComposerDraft(sessionId, recipient, state.input)
+    }
+
+    internal suspend fun scheduleComposerDraft(
+        manager: io.zer0.muse.data.schedule.PendingMessageManager,
+        draft: ScheduledComposerDraft,
+        sendAtMillis: Long,
+    ): Boolean {
+        if (composerRecipient() != draft.recipient || draft.sessionId in deletingChatSessions) return false
+        val session = sessionRepository.getSessionById(draft.sessionId) ?: return false
+        if (session.archived || session.deletedAt != null || session.externalA2aSession ||
+            composerRecipient() != draft.recipient || draft.sessionId in deletingChatSessions
+        ) return false
+        manager.scheduleIfAvailable(draft.text.trim(), draft.sessionId, session.assistantId, sendAtMillis) {
+            val current = sessionRepository.getSessionById(draft.sessionId)
+            current != null && current.createdAt == session.createdAt && current.assistantId == session.assistantId &&
+                current.deletedAt == null && !current.archived && !current.externalA2aSession
+        } ?: return false
+        val current = _state.value
+        if (composerRecipient() == draft.recipient && current.input == draft.text &&
+            current.pendingImages.isEmpty() && current.pendingDocuments.isEmpty() && current.replyingTo == null
+        ) {
+            composerDraftGeneration += 1
+            _state.update { it.copy(input = "", hasDraft = false, inputHistoryIndex = null) }
+            persistDraftDebounced("", immediate = true)
+        }
+        return true
+    }
+
+    internal suspend fun onScheduledMessageDelivered(pending: io.zer0.muse.data.schedule.PendingMessage) {
+        sessionMemoryCache.remove(pending.sessionId)
+        val token = switchGuard.currentToken()
+        if (displayedSessionId() != pending.sessionId || _state.value.isSwitchingSession) return
+        val message = sessionRepository.getMessageAsUiMessage(pending.deliveredMessageId.toString()) ?: return
+        if (switchGuard.isStale(token) || displayedSessionId() != pending.sessionId || _state.value.isSwitchingSession) return
+        updateMessages { existing ->
+            if (existing.any { it.id == message.id }) existing else existing + message
+        }
+        messageController.rebuildConversationTree()
+    }
+
+    internal suspend fun cancelScheduledMessage(
+        manager: io.zer0.muse.data.schedule.PendingMessageManager,
+        pending: io.zer0.muse.data.schedule.PendingMessage,
+    ): Boolean = manager.cancelMessage(pending.sessionId, pending.id) { entry ->
+        sessionRepository.getMessageById(entry.deliveredMessageId.toString()) != null
+    }
+
+    internal suspend fun rescheduleMessage(
+        manager: io.zer0.muse.data.schedule.PendingMessageManager,
+        pending: io.zer0.muse.data.schedule.PendingMessage,
+        sendAtMillis: Long,
+    ): Boolean = manager.rescheduleMessage(pending.sessionId, pending.id, sendAtMillis) { entry ->
+        sessionRepository.getMessageById(entry.deliveredMessageId.toString()) != null
+    }
+
+    internal fun beginImageAnnotation(source: String): (suspend (String) -> Boolean)? {
+        val recipient = visualAttachmentRecipient() ?: return null
+        if (source !in _state.value.pendingImages) return null
+        return save@{ copy ->
+            val current = _state.value
+            if (visualAttachmentRecipient() != recipient || source !in current.pendingImages) return@save false
+            val sessionId = displayedSessionId(current) ?: return@save false
+            val draft = ChatInputDraft.capture(current, current.inputHistoryDraft ?: current.input)
+            applyComposerQueueChange {
+                storeAnnotationCopy(
+                    current.pendingImages, copy,
+                    save = { images ->
+                        composerWriteSucceeded(enqueueComposerDraftWrite(sessionId, draft, images, immediate = true))
+                    },
+                    publish = { images ->
+                        if (visualAttachmentRecipient() == recipient && displayedSessionId() == sessionId && _state.value.pendingImages == current.pendingImages) {
+                            _state.update { it.copy(pendingImages = images) }
+                            true
+                        } else false
+                    },
+                )
+            }
+        }
+    }
 
     internal fun applySystemVoiceDraft(expectedRecipient: String?, spoken: String) {
         val text = spoken.trim()
@@ -4566,70 +6272,123 @@ class ChatViewModel(
         if (composerRecipient() == expectedRecipient) persistDraftDebounced(_state.value.input)
     }
 
-    fun pickImage(uri: Uri, context: Context, asOcr: Boolean) {
-        val recipient = visualAttachmentRecipient() ?: return
-        pickVisualAttachments(VisualAttachmentRequest(recipient, asOcr), listOf(uri), context)
-    }
-
-    internal fun pickVisualAttachments(request: VisualAttachmentRequest, uris: List<Uri>, context: Context) {
-        imageGenCoordinator.pickVisualAttachments(
+    internal fun pickVisualAttachments(request: VisualAttachmentRequest, uris: List<Uri>, context: Context): Job {
+        val sessionId = displayedSessionId()
+        val app = context.applicationContext
+        val isCurrent = { request.belongsTo(composerRecipient()) }
+        return imageGenCoordinator.pickVisualAttachments(
+            recipient = request.recipient,
             uris = uris,
-            context = context.applicationContext,
+            context = app,
             asOcr = request.asOcr,
-            recipientStillCurrent = { request.belongsTo(visualAttachmentRecipient()) },
+            recipientStillCurrent = isCurrent,
             reportError = ::reportError,
+            importVideo = { uri -> documentCoordinator.importAttachment(uri, app, ::reportError, sessionId, isCurrent) },
+            onComposerChanged = { persistDraftDebounced(_state.value.input, immediate = true) },
         )
     }
 
     /** Phase 8.6: 移除指定索引的待发送图片。v1.105: 委托至 [ImageGenCoordinator]。 */
     fun removePendingImage(index: Int) {
+        if (isComposerQueueChanging) return
         imageGenCoordinator.removePendingImage(index)
+        persistDraftDebounced(_state.value.input, immediate = true)
     }
 
-    /**
-     * P5-G + Phase 10.2: 生成图片。
-     *
-     * 按 Provider 类型分支:
-     *  - OpenAI 兼容: 走 ImageService(独立 /images/generations 端点,返回 URL)
-     *  - Gemini:      走 streamChat 多模态路径(responseModalities 含 image,收集 ImageDelta base64)
-     *  - Anthropic:   不支持(Claude 无原生图像生成能力)
-     *
-     * Gemini 绘图结果以 data URI 存入 imageUrls(便于 MessageBubble 用 AsyncImage 渲染),
-     * 同时存入 imageBase64List(多模态输入回传)。
-     */
-    private fun generateImage(prompt: String, sessionId: String) {
-        imageGenCoordinator.generateImage(
-            prompt,
-            sessionId,
-            ::addError,
-        ) { id, content, reasoning, b64, urls, streaming ->
-            updateAssistant(id, content, reasoning, b64, urls, null, streaming)
+    internal fun movePendingImage(expected: List<String>, from: Int, to: Int): Boolean {
+        if (composerRecipient() == null) return false
+        val reordered = expected.movePendingImage(from, to) ?: return false
+        val edited = _state.updateAndGet { state ->
+            if (state.pendingImages == expected) state.copy(pendingImages = reordered) else state
         }
+        if (edited.pendingImages !== reordered) return false
+        persistDraftDebounced(edited.input, immediate = true)
+        return true
     }
 
-    /**
-     * P5-E: 选取文档后解析文本,追加到输入框(以分隔符隔开)。
-     * 支持 TXT / Markdown / PDF(原生 PdfRenderer)。
-     *
-     * v1.105: 委托至 [ChatDocumentCoordinator.pickDocument]。
-     */
-    fun pickDocument(uri: Uri, context: Context) {
-        documentCoordinator.pickDocument(uri, context, ::reportError)
+    /** 草稿提交与普通发送共享写入顺序，后续编辑必须等待当前提交完成。 */
+    private fun generateImage(prompt: String, sessionId: String) {
+        val owner = drawingOwner()?.takeIf { it.sessionId == sessionId } ?: return
+        val submitted = snapshot
+        fun current() = !snapshot.isSwitchingSession && drawingOwner() == owner && !ProcessWriteGate.restoring
+        imageGenCoordinator.generateImage(
+            prompt, owner, _conversationTree.value.continuationParentId, submitted.imageGenParams, drawingDefaults,
+            isCurrent = ::current,
+            submit = { user ->
+                val submission = viewModelScope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                    val saved = resultOf {
+                        draftWriteMutex.withLock {
+                            val raw = sessionRepository.readComposerDraft(sessionId)
+                            val draft = ChatInputDraft.decode(raw)
+                            val expected = raw.takeIf { draft.branchId == null || draft.branchId == owner.branch }
+                            sessionRepository.submitDrawing(sessionId, user, expected, owner.generation)
+                        }
+                    }.onError { _, cause -> Logger.w("ChatVM", "Could not submit drawing", cause) }.isSuccess
+                    if (drawingOwner() == owner && !ProcessWriteGate.restoring) {
+                        if (saved) {
+                            sessionMemoryCache.remove(sessionId)
+                            _messages.update { messages -> if (messages.any { it.id == user.id }) messages else messages + user }
+                            messageController.rebuildConversationTree()
+                        } else {
+                            if (snapshot.input.isEmpty() && !snapshot.hasPendingComposerDraft()) {
+                                _state.update { state ->
+                                    val unchanged = state.imageGenParams == submitted.imageGenParams.copy(referenceImageUri = null)
+                                    state.copy(
+                                        input = submitted.input,
+                                        replyingTo = submitted.replyingTo,
+                                        replyQuoteOverride = submitted.replyQuoteOverride,
+                                        imageGenParams = if (state.isDrawMode && unchanged) submitted.imageGenParams else state.imageGenParams,
+                                    )
+                                }
+                            }
+                            MuseToast.show(appContext.getString(R.string.common_save_failed))
+                        }
+                    }
+                    saved
+                }
+                registerComposerSubmission(sessionId, submission)
+                _state.update {
+                    it.copy(
+                        input = "", inputHistoryDraft = null, inputHistoryIndex = null, hasDraft = false,
+                        replyingTo = null, replyQuoteOverride = null, errors = emptyList(),
+                        imageGenParams = it.imageGenParams.copy(referenceImageUri = null),
+                    )
+                }
+                submission.start()
+                submission
+            },
+            rebuild = { messageController.rebuildConversationTree() },
+            addError = ::addError,
+            onPersisted = {
+                // 切换可能正在读取旧页，提交界面后再作废离开会话时写回的缓存。
+                sessionMemoryCache.remove(sessionId)
+                if (snapshot.isSwitchingSession) {
+                    _state.first { !it.isSwitchingSession }
+                    sessionMemoryCache.remove(sessionId)
+                }
+            },
+        )
+    }
+
+    internal fun pickDocument(request: VisualAttachmentRequest, uri: Uri) {
+        documentCoordinator.pickDocument(
+            uri,
+            appContext,
+            isRecipientCurrent = { request.belongsTo(visualAttachmentRecipient()) },
+            reportError = ::reportError,
+            onComposerChanged = { persistDraftDebounced(_state.value.input, immediate = true) },
+        )
     }
 
     /** v1.136 T10: 移除待发送文档(用户在 InputBar 芯片上点击移除)。 */
-    fun removePendingDocument(index: Int) {
-        val docs = _state.value.pendingDocuments.toMutableList()
-        if (index in docs.indices) {
-            val removed = docs.removeAt(index)
-            _state.update { state ->
-                state.copy(
-                    pendingDocuments = docs,
-                    hasDraft = state.hasDraft && ChatInputDraft.capture(state.input, docs).hasContent,
-                )
-            }
-            if (removed.persistWithDraft) persistDraftDebounced(_state.value.input, immediate = true)
+    fun removePendingDocument(document: PendingDocument) {
+        if (isComposerQueueChanging) return
+        var removed = false
+        _state.update { state ->
+            removed = document in state.pendingDocuments
+            state.withoutPendingDocument(document)
         }
+        if (removed) persistDraftDebounced(_state.value.input, immediate = true)
     }
 
     /**
@@ -4639,8 +6398,14 @@ class ChatViewModel(
      * 文件走同一条通道：原件落工作区，消息里只留一行引用，正文不再塞进本轮上下文。
      * 不清空输入框(保留用户已输入的其他内容)。
      */
-    fun addPastedTextAsDocument(text: String) {
-        documentCoordinator.addPastedText(text, appContext, ::reportError)
+    suspend fun addPastedTextAsDocument(text: String): Boolean {
+        val recipient = visualAttachmentRecipient() ?: return false
+        return documentCoordinator.addPastedText(
+            text,
+            appContext,
+            isRecipientCurrent = { visualAttachmentRecipient() == recipient },
+            onComposerChanged = { persistDraftDebounced(_state.value.input, immediate = true) },
+        )
     }
 
     /**
@@ -4657,68 +6422,177 @@ class ChatViewModel(
         translationCoordinator.translate(messageId, targetLanguage, style)
     }
 
-    /**
-     * 应用用户编辑（P0 对话树）：把修改后的文本保存为新用户变体，
-     * 保留旧提问/旧助手回复，新建用户版本并启动新回复流。
-     */
-    fun applyUserEdit(messageId: String, newContent: String) {
-        if (_state.value.isStreaming) return
-        val sessionId = displayedSessionId() ?: return
-        val tree = _conversationTree.value
-        val target =
-            tree.userNodes.asSequence()
-                .flatMap { it.variants.asSequence() }
-                .map { it.message }
-                .firstOrNull { it.id.toString() == messageId && it.role == MessageRole.USER }
-                ?: return
-        val edit = tree.editUserMessage(target.id, newContent) ?: return
-        _conversationTree.value = edit.tree
-        // 列表是 ConversationTree 的投影，此处必须整体替换；改成合并式会造出树中不存在的消息，
-        // 被 mergeRebuildMessages 当分支补回，撕裂变体结构。
-        _messages.value = edit.tree.displayMessages
-        _state.update {
-            it.copy(
-                input = "",
-                hasDraft = false,
-                errors = emptyList(),
-                isStreaming = true,
-                isWaitingFirstToken = true,
-            )
+    internal fun openUserMessageEdit(message: UIMessage): UserMessageEditRequest? {
+        val sessionId = displayedSessionId() ?: return null
+        val state = _state.value
+        if (message.role != MessageRole.USER || state.isStreaming || state.isSwitchingSession || ProcessWriteGate.restoring) return null
+        return UserMessageEditRequest(message, sessionId, switchGuard.currentToken(), ProcessWriteGate.generation)
+    }
+
+    internal fun isUserMessageEditCurrent(request: UserMessageEditRequest): Boolean =
+        !_state.value.isSwitchingSession && isReplyArtifactContextCurrent(request.sessionId, request.switchToken, request.storageGeneration)
+
+    internal suspend fun applyUserEdit(request: UserMessageEditRequest, draft: String): Boolean {
+        val sessionId = request.sessionId
+        if (!isUserMessageEditCurrent(request) || _state.value.isStreaming || sessionId in chatGenerationManager.activeGenerations.value) {
+            return false
         }
-        sessionMemoryCache.remove(sessionId)
-        edit.newAssistantPlaceholder?.let { placeholder ->
-            // 分支消息必须先落库成功，再启动流，避免 turn commit 先于 parent/user variant 写入。
-            viewModelScope.launch {
-                val persisted =
-                    withContext(Dispatchers.IO) {
-                        runCatching {
-                            edit.newUserMessage?.let { sessionRepository.upsertMessage(sessionId, it) }
-                            sessionRepository.upsertMessage(sessionId, placeholder)
-                            edit.newUserMessage?.variantGroupId?.let { groupId ->
-                                edit.newUserMessage?.variantCount?.let { count ->
-                                    sessionRepository.updateVariantCount(groupId, count)
-                                }
-                            }
-                        }.onFailure { e -> Logger.e("ChatVM", "applyUserEdit persist failed", e) }.isSuccess
-                    }
-                if (persisted) {
-                    launchStream(placeholder.id, sessionId, isNewBranch = true)
-                } else {
-                    _state.update { it.copy(isStreaming = false, isWaitingFirstToken = false) }
-                }
+        val content = request.editedContent(draft) ?: return false
+        val tree = _conversationTree.value
+        val edit = tree.editUserMessage(request.source.id, content) ?: return false
+        val streamSerial = generationState.streamGenerationSerial
+        _state.update { it.copy(isStreaming = true, isWaitingFirstToken = true) }
+        return withContext(NonCancellable) {
+            val saved = resultOf {
+                sessionRepository.saveEditedQuestion(sessionId, request.source, edit, request.storageGeneration)
+            }.onError { _, error -> Logger.w("ChatVM", "Could not save the edited question", error) }.getOrNull() == true
+            if (!isUserMessageEditCurrent(request) || generationState.streamGenerationSerial != streamSerial) return@withContext saved
+            if (!saved || _conversationTree.value != tree) {
+                _state.update { it.copy(isStreaming = false, isWaitingFirstToken = false) }
+                if (saved) refreshDisplayedSessionFromDatabase()
+                return@withContext saved
             }
+            val display = edit.tree.displayMessages
+            val placeholder = edit.newAssistantPlaceholder
+            if (!switchBranchComposer(sessionId, tree, edit.tree)) {
+                if (isUserMessageEditCurrent(request)) {
+                    _state.update { it.copy(isStreaming = false, isWaitingFirstToken = false) }
+                    refreshDisplayedSessionFromDatabase()
+                }
+                return@withContext true
+            }
+            _conversationTree.value = edit.tree
+            _messages.value = display
+            _state.update { it.copy(errors = emptyList()) }
+            messageController.persistTreeSelection(edit.tree)
+            sessionMemoryCache.remove(sessionId)
+            generationController.launchStream(
+                placeholder.id,
+                sessionId,
+                isNewBranch = true,
+                questionEditHistory = display.takeWhile { it.id != placeholder.id },
+            )
+            true
         }
     }
 
-    fun editAssistantMessage(messageId: Uuid, newContent: String) = messageController.editAssistantMessage(messageId, newContent)
+    internal fun retryChatError(errorId: String) {
+        val state = snapshot
+        val target = state.errors.firstOrNull { it.id == errorId }
+            ?.availableRetry(state, _conversationTree.value.lastDisplayedQuestion?.id) ?: return
+        if (target.sessionId in deletingChatSessions) return
+        val replyId = target.editedReplyId
+        when {
+            replyId != null -> retryEditedQuestion(target.sessionId, target.questionId, replyId, errorId)
+            target.pendingSendId != null -> viewModelScope.launch {
+                generationController.requeueOutboxForSession(target.sessionId, retryErrorId = errorId)
+            }
+            else -> generationController.regenerateLastAssistant(target.sessionId, target.questionId, target)
+        }
+    }
 
-    /**
-     * B7-04: 流式打断后继续生成。
-     *
-     * 复用最后一条带 [已中断] 标记的 assistant 消息,去掉标记后以
-     * resumeFromText 方式从断点续写,不新增消息。
-     */
-    fun continueGeneration() = generationController.continueGeneration()
+    private fun retryEditedQuestion(sessionId: String, questionId: Uuid, replyId: Uuid, errorId: String) {
+        val switchToken = switchGuard.currentToken()
+        val storageGeneration = ProcessWriteGate.generation
+        fun canRetry(): Boolean {
+            val state = _state.value
+            return state.errors.any { it.id == errorId } && sessionId !in deletingChatSessions &&
+                state.streamState.failedEditedQuestionId == questionId && !state.isStreaming &&
+                !state.isSwitchingSession && isReplyArtifactContextCurrent(sessionId, switchToken, storageGeneration) &&
+                sessionId !in chatGenerationManager.activeGenerations.value
+        }
+        if (!canRetry()) return
+        viewModelScope.launch {
+            val pending = resultOf { sessionRepository.getPendingEditedQuestion(sessionId) }
+                .onError { _, error -> Logger.w("ChatVM", "Could not load the edited question", error) }
+                .getOrNull()?.takeIf {
+                    it.userMessageId == questionId.toString() && it.assistantMessageId == replyId.toString()
+                } ?: return@launch
+            val original = _conversationTree.value
+            val tree = if (original.userNodes.any { node -> node.variants.any { it.message.id == questionId } }) {
+                original
+            } else {
+                val messages = resultOf { sessionRepository.getAllMessagesForWarmup(sessionId) }
+                    .onError { _, error -> Logger.w("ChatVM", "Could not load the edited question history", error) }
+                    .getOrNull() ?: return@launch
+                ConversationTree.build(messages, original)
+            }
+            if (!canRetry()) return@launch
+            val question = tree.userNodes.firstOrNull { node -> node.variants.any { it.message.id == questionId } } ?: return@launch
+            val index = question.variants.indexOfFirst { it.message.id == questionId }
+            val selected = tree.selectUserVariant(question.userId, index)
+            val reply = selected.selectedUserNode?.currentVariant?.assistantNodes
+                ?.firstNotNullOfOrNull { node -> node.variants.firstOrNull { it.id.toString() == pending.assistantMessageId } }
+                ?: return@launch
+            val display = selected.displayMessages
+            if (display.none { it.id == reply.id }) return@launch
+            if (!switchBranchComposer(sessionId, original, selected) || !canRetry()) return@launch
+            _conversationTree.value = selected
+            _messages.value = display
+            _state.update { it.copy(isStreaming = true, isWaitingFirstToken = true, errors = emptyList()) }
+            sessionMemoryCache.remove(sessionId)
+            generationController.launchStream(
+                reply.id,
+                sessionId,
+                isNewBranch = true,
+                questionEditHistory = display.takeWhile { it.id != reply.id },
+            )
+        }
+    }
+
+    internal fun openAssistantMessageEdit(message: UIMessage): AssistantMessageEditRequest? {
+        val sessionId = displayedSessionId() ?: return null
+        val state = _state.value
+        if (!canEditAssistantReply(message) || state.isStreaming || state.isSwitchingSession || ProcessWriteGate.restoring) return null
+        return AssistantMessageEditRequest(message, sessionId, switchGuard.currentToken(), ProcessWriteGate.generation)
+    }
+
+    internal fun isAssistantMessageEditCurrent(request: AssistantMessageEditRequest): Boolean =
+        !_state.value.isSwitchingSession && isReplyArtifactContextCurrent(request.sessionId, request.switchToken, request.storageGeneration)
+
+    internal suspend fun applyAssistantEdit(request: AssistantMessageEditRequest, draft: String): Boolean {
+        val sessionId = request.sessionId
+        if (!isAssistantMessageEditCurrent(request) || _state.value.isStreaming || sessionId in chatGenerationManager.activeGenerations.value) {
+            return false
+        }
+        val content = request.editedContent(draft) ?: return false
+        val tree = _conversationTree.value
+        val edit = tree.editAssistantMessage(request.source.id, content) ?: return false
+        val message = edit.newMessage ?: return false
+        val updatePreview = tree.displayMessages.lastOrNull()?.id == request.source.id
+        return withContext(NonCancellable) {
+            val saved = resultOf {
+                sessionRepository.saveEditedAssistantReply(sessionId, request.source, message, request.storageGeneration, updatePreview)
+            }.onError { _, error -> Logger.w("ChatVM", "Could not save the edited reply", error) }.getOrNull() == true
+            if (!saved) return@withContext false
+            sessionMemoryCache.remove(sessionId)
+            if (isAssistantMessageEditCurrent(request)) {
+                if (_conversationTree.value == tree && !_state.value.isStreaming && switchBranchComposer(sessionId, tree, edit.tree)) {
+                    _conversationTree.value = edit.tree
+                    _messages.value = edit.tree.displayMessages
+                    messageController.persistTreeSelection(edit.tree)
+                } else if (!_state.value.isStreaming) {
+                    refreshDisplayedSessionFromDatabase()
+                }
+            }
+            true
+        }
+    }
+
+    fun continueGeneration(sessionId: String, expectedAssistantId: Uuid) {
+        val state = _state.value
+        if (state.isSwitchingSession || ProcessWriteGate.restoring || effectiveGenerationSessionId(state) != sessionId ||
+            sessionId in deletingChatSessions
+        ) return
+        val last = messages.value.lastOrNull()?.takeIf { it.id == expectedAssistantId }
+        if (!canContinueGeneration(state.isStreaming, last)) return
+        val recovery = state.streamState.toolRecovery.firstOrNull { it.assistantId == expectedAssistantId.toString() }
+        if (recovery != null) {
+            resumePendingToolCalls(sessionId, recovery.key)
+        } else {
+            generationController.continueGeneration(expectedAssistantId)
+        }
+    }
     /**
      * 重生成最后一条 assistant 回复: 保留旧回复作为分支,创建新分支并重新请求。
      * 仅当最后一条是 assistant 且非流式时可用。
@@ -4728,22 +6602,96 @@ class ChatViewModel(
      * 重生成当前用户变体下的最后一条 assistant 回复（P0 对话树）。
      * 保留旧回复为助手变体,在当前用户变体下新建助手变体并重新请求。
      */
-    fun regenerateLastAssistant() = generationController.regenerateLastAssistant()
+    fun regenerateLastAssistant(sessionId: String, expectedMessageId: Uuid) {
+        if (sessionId !in deletingChatSessions) generationController.regenerateLastAssistant(sessionId, expectedMessageId)
+    }
 
-    /**
-     * 切换消息分支:用户通过 BranchSelector 左右箭头切换同一位置的多版本 assistant 回复。
-     */
+    internal fun stepMessageVersion(sessionId: String, messageId: Uuid, direction: Int) {
+        if (ProcessWriteGate.restoring || sessionId in deletingChatSessions || sessionId in chatGenerationManager.activeGenerations.value) return
+        val previous = _conversationTree.value
+        messageController.stepMessageVersion(sessionId, messageId, direction) { selected ->
+            viewModelScope.launch {
+                if (switchBranchComposer(sessionId, previous, selected)) {
+                    messageController.publishTreeSelection(selected)
+                    _state.update { state -> state.copy(errors = state.errors.filterNot { it.retryTarget != null }) }
+                }
+            }
+        }
+    }
 
-    /**
-     * 切换用户提问变体（P0 对话树）。
-     */
-    fun selectUserVariant(userGroupId: String, variantIndex: Int) = messageController.selectUserVariant(userGroupId, variantIndex)
+    internal suspend fun selectReplyVersion(sessionId: String, anchorId: Uuid, targetId: Uuid): Boolean {
+        val state = snapshot
+        val token = switchGuard.currentToken()
+        val generation = ProcessWriteGate.generation
+        val before = _conversationTree.value
+        fun canSwitch() =
+            isReplyArtifactContextCurrent(sessionId, token, generation) &&
+                !snapshot.isSwitchingSession && !snapshot.isStreaming && !snapshot.selectionMode &&
+                sessionId !in deletingChatSessions && sessionId !in chatGenerationManager.activeGenerations.value &&
+                _conversationTree.value == before
+        if (state.isAgentMode || !canSwitch() || messages.value.none { it.id == anchorId }) return false
+        val comparison = before.replyVersionsFor(anchorId) ?: return false
+        if (comparison.replies.none { it.id == targetId }) return false
+        if (targetId == comparison.selectedId) return true
+        if (!sessionRepository.messageExistsInSession(sessionId, targetId.toString()) || !canSwitch()) return false
+        val selected = before.selectMessageVersion(targetId) ?: return false
+        if (selected.displayMessages.none { it.id == targetId } || !switchBranchComposer(sessionId, before, selected)) return false
+        if (!canSwitch()) return false
+        messageController.publishTreeSelection(selected)
+        _state.update { it.copy(errors = it.errors.filterNot { error -> error.retryTarget != null }) }
+        return true
+    }
 
-    /**
-     * 切换助手回复变体（P0 对话树）：作用域仅限当前用户变体下的指定助手组。
-     */
-    fun selectAssistantVariant(userGroupId: String, assistantGroupId: String, index: Int) =
-        messageController.selectAssistantVariant(userGroupId, assistantGroupId, index)
+    private suspend fun switchBranchComposer(sessionId: String, before: ConversationTree, after: ConversationTree): Boolean {
+        if (displayedSessionId() != sessionId || ProcessWriteGate.restoring) return false
+        if (before.draftBranchId == after.draftBranchId) return _conversationTree.value == before
+        val store = treeSnapshotStore ?: return false
+        val token = switchGuard.currentToken()
+        val generation = ProcessWriteGate.generation
+        val source = _state.value
+        val draft = ChatInputDraft.capture(source).copy(branchId = before.draftBranchId)
+        fun stillCurrent() = isReplyArtifactContextCurrent(sessionId, token, generation) && _conversationTree.value == before &&
+            ChatInputDraft.capture(_state.value) == draft.copy(branchId = null) && _state.value.pendingImages == source.pendingImages
+        if (!stillCurrent()) return false
+        composerSubmissions[sessionId]?.join()
+        draftWrites[sessionId]?.join()
+        val restored = draftWriteMutex.withLock {
+            if (!stillCurrent()) return@withLock null
+            resultOf {
+                val refs = sessionRepository.persistQueueImages(sessionId, source.pendingImages)
+                val outgoing = draft.copy(imageRefs = refs).withRevision()
+                val next = ChatInputDraft.decode(store.readBranchDraft(sessionId, after.draftBranchId))
+                val visible = after.displayMessages.mapTo(HashSet()) { it.id }
+                val safeDraft = next.forBranch(after.draftBranchId, visible)
+                val images = sessionRepository.readDraftImages(safeDraft.imageRefs)
+                if (!stillCurrent()) return@resultOf null
+                store.writeBranchDraft(sessionId, before.draftBranchId, outgoing.encode())
+                if (!stillCurrent()) return@resultOf null
+                sessionRepository.saveInputDraft(sessionId, safeDraft.encode())
+                safeDraft to images
+            }.onError { _, error -> Logger.w("ChatVM", "Could not switch composer branch", error) }.getOrNull()
+        } ?: return false
+        if (!stillCurrent()) return false
+        val (incoming, images) = restored
+        composerDraftGeneration += 1
+        sessionMemoryCache.remove(sessionId)
+        io.zer0.muse.transformer.CompressionSummaryStore.clear(sessionId)
+        _state.update {
+            it.copy(
+                isDrawMode = false,
+                imageGenParams = drawingParams(),
+                input = incoming.text,
+                hasDraft = incoming.hasContent,
+                pendingDocuments = incoming.documents,
+                pendingImages = images,
+                replyingTo = incoming.reply?.toSourceMessage(),
+                replyQuoteOverride = incoming.reply?.customText,
+                inputHistoryDraft = null,
+                inputHistoryIndex = null,
+            )
+        }
+        return true
+    }
 
     /**
      * 审批工具调用:用户批准待审批的工具调用。
@@ -4794,13 +6742,103 @@ class ChatViewModel(
      */
     fun setSessionPermissionMode(mode: SessionPermissionMode) = toolController.setSessionPermissionMode(mode)
 
+    private suspend fun persistDeferredCompletion(sessionId: String, task: DeferredResultStore.DeferredTask) {
+        val generation = ProcessWriteGate.generation
+        if (ProcessWriteGate.restoring) return
+        if (sessionId != task.parentSessionId || sessionId.isBlank()) return
+        if (!withContext(Dispatchers.IO) { deferredResultStore.prepareDelivery(task.taskId, sessionId) }) return
+        val terminal = task.terminal
+        val space = if (terminal != null) settings.currentSpaceIdFlow.first() else ""
+        fun terminalCurrent() = terminal == null || (
+            terminal.owns(task, sessionId, _state.value.currentAssistant?.id, space) &&
+                displayedSessionId() == sessionId && !_state.value.isSwitchingSession &&
+                !_state.value.isStreaming && sessionId !in chatGenerationManager.activeGenerations.value &&
+                messages.value.any { it.id.toString() == task.origin?.anchorMessageId }
+            )
+        fun canDeliver() = !ProcessWriteGate.restoring && generation == ProcessWriteGate.generation &&
+            terminalCurrent() && deferredResultStore.shouldWakeSession(task.taskId)
+        suspend fun acknowledge() = withContext(Dispatchers.IO) {
+            if (canDeliver()) deferredResultStore.markDeliveredOnce(task.taskId, sessionId, requireActiveWaiter = true)
+        }
+        val receiptId = task.receiptMessageId
+        val origin = task.origin
+        if (origin != null && origin.sessionId != sessionId) return
+        val existing = sessionRepository.deferredReceipt(sessionId, receiptId, origin, generation) ?: return
+        if (!canDeliver()) return
+        if (existing.removed) {
+            acknowledge()
+            return
+        }
+        val existingOwner = existing.owner
+        val prefix = task.label?.let { "[$it] " }.orEmpty()
+        val content = if (terminal != null) {
+            if (settings.currentSpaceIdFlow.first() != space || !canDeliver()) return
+            when (terminal.outcome) {
+                io.zer0.muse.terminal.TerminalJobOutcome.EXITED_OK ->
+                    resolveAuditStateString(R.string.terminal_wait_zero, emptyArray())
+                io.zer0.muse.terminal.TerminalJobOutcome.EXITED_NONZERO ->
+                    resolveAuditStateString(R.string.ux91_wake_terminal_failed, arrayOf(checkNotNull(terminal.exitCode)))
+                io.zer0.muse.terminal.TerminalJobOutcome.STOPPED_BY_USER ->
+                    resolveAuditStateString(R.string.terminal_wait_stopped, emptyArray())
+                io.zer0.muse.terminal.TerminalJobOutcome.RESULT_UNKNOWN_LOST, null ->
+                    resolveAuditStateString(R.string.terminal_wait_unknown, emptyArray())
+            }
+        } else if (task.status == DeferredResultStore.TaskStatus.RESOLVED) {
+            prefix + resolveAuditStateString(R.string.code_more_subagent_completed, arrayOf(task.result.orEmpty()))
+        } else {
+            prefix + resolveAuditStateString(R.string.code_more_subagent_failed, arrayOf(task.error.orEmpty()))
+        }
+        val message = UIMessage(id = Uuid.parse(receiptId), role = MessageRole.ASSISTANT, content = content)
+        if (origin != null) {
+            val anchored = message.asDelegationReceipt(origin.anchorMessageId)
+            if (!sessionRepository.appendAnchoredDelegationReceipt(anchored, origin, generation, ::canDeliver)) return
+            if (canDeliver()) {
+                if (existingOwner == null && displayedSessionId() == sessionId && !_state.value.isSwitchingSession) {
+                    _conversationTree.update { previous ->
+                        if (previous.allFlatMessages.any { it.id == anchored.id }) return@update previous
+                        ConversationTree.build(previous.allFlatMessages + anchored, previous)
+                    }
+                    updateMessages { messages ->
+                        if (messages.any { it.id == anchored.id }) return@updateMessages messages
+                        val index = messages.indexOfFirst { it.id.toString() == origin.anchorMessageId }
+                        if (index < 0) messages else messages.toMutableList().apply { add(index + 1, anchored) }
+                    }
+                }
+                acknowledge()
+            }
+            return
+        }
+        commitDeferredReceipt(
+            sessionId = sessionId,
+            unowned = false,
+            existingOwner = existingOwner,
+            commit = {
+                if (!canDeliver()) {
+                    false
+                } else {
+                    sessionRepository.appendMessageWithTransaction(sessionId, message) {
+                        check(canDeliver())
+                    } == receiptId
+                }
+            },
+            acknowledge = {
+                if (canDeliver()) {
+                    if (existingOwner == null && displayedSessionId() == sessionId && !_state.value.isSwitchingSession) {
+                        updateMessages { messages -> if (messages.any { it.id == message.id }) messages else messages + message }
+                    }
+                    acknowledge()
+                }
+            },
+        )
+    }
+
     /**
      * v1.x: 获取当前用于工具审批的会话 id(Agent 模式取 agentSessionId,否则取 currentSessionId)。
      *
      * 用于会话级临时允许缓存的键,与 [setSessionPermissionMode] 的会话判定逻辑保持一致。
      */
     private fun currentSessionIdForApproval(): String? {
-        return if (_state.value.isAgentMode) _state.value.agentSessionId else _state.value.currentSessionId
+        return effectiveChatSessionId(_state.value)
     }
 
     /**
@@ -4825,12 +6863,6 @@ class ChatViewModel(
      */
     fun allowToolForSession(toolCallId: String) = toolController.allowToolForSession(toolCallId)
 
-    /** 待审批调用所属会话,避免切换会话后审批结果串到当前会话。 */
-    private val toolApprovalSessions = java.util.concurrent.ConcurrentHashMap<String, String>()
-
-    /** 后台等待中的审批记录,回到对应会话时恢复 UI 卡片。 */
-    private val pendingToolApprovalRecords = java.util.concurrent.ConcurrentHashMap<String, PendingToolApproval>()
-
     /**
      * CHAT-08: 审批超时是否暂停(用户折叠阅读「N 项待审批」期间为 true)。
      * 暂停时 [requestToolApprovalForSession] 的 30s 倒计时冻结,避免审批在用户阅读时被自动拒绝。
@@ -4845,56 +6877,35 @@ class ChatViewModel(
         approvalTimeoutPaused = paused
     }
 
-    /** 取消所有待审批的工具调用(应用级停止或测试清理使用)。 */
-    private fun cancelAllPendingApprovals() {
-        _state.update { it.copy(pendingToolApprovals = emptyList()) }
-        for ((toolCallId, deferred) in toolApprovalResults) {
-            deferred.complete(ToolApprovalState.Denied("Generation stopped", source = DenySource.SYSTEM))
-            viewModelScope.launch {
-                resultOf { PendingToolCallStore.updateState(toolCallId, "ABORTED", "generation_stopped") }
-                    .onError { msg, _ -> Logger.w("ChatVM", "审批取消状态落盘失败: $msg") }
-            }
-            toolApprovalSessions.remove(toolCallId)
-            pendingToolApprovalRecords.remove(toolCallId)
-        }
-        toolApprovalResults.clear()
-    }
-
     private fun cancelPendingApprovalsForSession(sessionId: String?) {
-        if (sessionId.isNullOrBlank()) {
-            cancelAllPendingApprovals()
-            return
-        }
-        val ids =
-            toolApprovalSessions
-                .filterValues { it == sessionId }
-                .keys
-                .toList()
-        _state.update { state ->
-            state.copy(
-                pendingToolApprovals = state.pendingToolApprovals.filterNot { it.toolCallId in ids },
-            )
-        }
-        ids.forEach { toolCallId ->
-            toolApprovalResults.remove(toolCallId)?.complete(
-                ToolApprovalState.Denied("Generation stopped", source = DenySource.SYSTEM),
-            )
-            viewModelScope.launch {
-                resultOf { PendingToolCallStore.updateState(toolCallId, "ABORTED", "generation_stopped") }
-                    .onError { msg, _ -> Logger.w("ChatVM", "审批取消状态落盘失败: $msg") }
+        _state.value.taskCards.values.filter { sessionId == null || it.retryOrigin?.sessionId == sessionId }
+            .forEach { taskCardCoordinator.cancelRetry(it.id) }
+        synchronized(toolApprovalResults) {
+            val ids = toolApprovalSessions.filterValues { sessionId.isNullOrBlank() || it == sessionId }.keys
+            _state.update { state ->
+                state.copy(pendingToolApprovals = state.pendingToolApprovals.filterNot { it.requestId in ids })
             }
-            toolApprovalSessions.remove(toolCallId)
-            pendingToolApprovalRecords.remove(toolCallId)
+            ids.forEach { id ->
+                pendingToolApprovalRecords.remove(id)
+                toolApprovalSessions.remove(id)
+                toolApprovalResults.remove(id)?.complete(
+                    ToolApprovalState.Denied("Generation stopped", source = DenySource.CANCELLED),
+                )
+            }
         }
     }
 
-    private fun restorePendingApprovalsForSession(sessionId: String) {
-        val records =
-            pendingToolApprovalRecords
-                .filter { (toolCallId, _) -> toolApprovalSessions[toolCallId] == sessionId }
-                .values
-                .toList()
-        _state.update { it.copy(pendingToolApprovals = records) }
+    private fun restorePendingApprovalsForSession(sessionId: String, focus: String? = null) {
+        _state.update { state ->
+            if (displayedSessionId(state) != sessionId) return@update state
+            val records = pendingToolApprovalRecords.values.mapNotNull { record ->
+                val id = record.requestId
+                if (toolApprovalSessions[id] != sessionId || toolApprovalResults[id]?.isActive != true) return@mapNotNull null
+                val current = state.pendingToolApprovals.firstOrNull { it.requestId == id } ?: record
+                if (focus != null) current.copy(focusFromNotification = id == focus) else current
+            }.sortedByDescending { it.focusFromNotification }
+            state.copy(pendingToolApprovals = records)
+        }
     }
 
     /**
@@ -4915,7 +6926,130 @@ class ChatViewModel(
         val sessionId =
             currentSessionIdForApproval()
                 ?: return ToolApprovalState.Denied("No active chat session", source = DenySource.SYSTEM)
-        return requestToolApprovalForSession(sessionId, toolName, toolCallId, argsPreview, args)
+        val pluginApproval = kotlin.coroutines.coroutineContext[io.zer0.muse.data.plugin.ToolPkgToolApproval] != null
+        val origin = kotlin.coroutines.coroutineContext[io.zer0.muse.data.plugin.PluginSessionContext]
+        if (pluginApproval && origin?.sessionId != sessionId) {
+            return ToolApprovalState.Denied("Plugin tool approval belongs to another chat", source = DenySource.POLICY)
+        }
+        val scope = approvalScopeForSession(sessionId, toolName, args)
+            ?: return ToolApprovalState.Denied(appContext.getString(R.string.chat_approval_target_unconfirmed), source = DenySource.POLICY)
+        val approval = requestScopedToolApproval(
+            scope = scope,
+            toolName = toolName,
+            toolCallId = toolCallId,
+            argsPreview = argsPreview,
+            args = args,
+            confirmRetry = pluginApproval,
+        )
+        return if (pluginApproval && currentSessionIdForApproval() != sessionId) {
+            ToolApprovalState.Denied("Plugin tool approval belongs to another chat", source = DenySource.POLICY)
+        } else approval
+    }
+
+    override suspend fun requestToolApproval(
+        toolName: String,
+        toolCallId: String,
+        argsPreview: String,
+        args: Map<String, Any?>,
+        scope: ToolApprovalScope,
+    ): ToolApprovalState = requestScopedToolApproval(
+        scope = scope,
+        toolName = toolName,
+        toolCallId = toolCallId,
+        argsPreview = argsPreview,
+        args = args,
+        confirmRetry = kotlin.coroutines.coroutineContext[io.zer0.muse.data.plugin.ToolPkgToolApproval] != null,
+    )
+
+    override suspend fun isToolApprovalScopeCurrent(
+        toolName: String,
+        toolCallId: String,
+        scope: ToolApprovalScope,
+    ): Boolean {
+        val sessionId = currentSessionIdForApproval() ?: return false
+        if (scope.sessionId != sessionId || scope.assistantId != currentAssistantId()) return false
+        val origin = kotlin.coroutines.coroutineContext[io.zer0.muse.data.plugin.PluginSessionContext]
+        if (origin != null) {
+            if (origin.sessionId != scope.sessionId) return false
+            val originAssistant = origin.assistantId ?: origin.execution?.assistantId
+            if (!originAssistant.isNullOrBlank() && originAssistant != scope.assistantId) return false
+        }
+        val pendingArgs = pendingApprovalArgs(scope.sessionId, toolCallId)
+        return if (pendingArgs == null) {
+            toolApprovalCoordinator.approvalScopeIdentityCurrent(scope, toolName)
+        } else {
+            toolApprovalCoordinator.approvalScopeCurrent(scope, toolName, pendingArgs)
+        }
+    }
+
+    private suspend fun requestScopedToolApproval(
+        scope: ToolApprovalScope,
+        toolName: String,
+        toolCallId: String,
+        argsPreview: String,
+        args: Map<String, Any?>,
+        allowAutonomous: Boolean = false,
+        confirmRetry: Boolean = false,
+        onWaitingForUser: suspend () -> Unit = {},
+    ): ToolApprovalState {
+        val sessionId = currentSessionIdForApproval()
+            ?: return ToolApprovalState.Denied("No active chat session", source = DenySource.SYSTEM)
+        if (scope.sessionId != sessionId) {
+            return ToolApprovalState.Denied("The conversation changed", source = DenySource.POLICY)
+        }
+        val pluginApproval = kotlin.coroutines.coroutineContext[io.zer0.muse.data.plugin.ToolPkgToolApproval] != null
+        val origin = kotlin.coroutines.coroutineContext[io.zer0.muse.data.plugin.PluginSessionContext]
+        if (pluginApproval && origin?.sessionId != sessionId) {
+            return ToolApprovalState.Denied("Plugin tool approval belongs to another chat", source = DenySource.POLICY)
+        }
+        if (origin != null) {
+            if (origin.sessionId != scope.sessionId) {
+                return ToolApprovalState.Denied("Plugin tool approval belongs to another chat", source = DenySource.POLICY)
+            }
+            val originAssistant = origin.assistantId ?: origin.execution?.assistantId
+            if (!originAssistant.isNullOrBlank() && originAssistant != scope.assistantId) {
+                return ToolApprovalState.Denied("Plugin tool approval belongs to another assistant", source = DenySource.POLICY)
+            }
+        }
+        return toolApprovalCoordinator.requestToolApprovalForScope(
+            scope = scope,
+            toolName = toolName,
+            toolCallId = toolCallId,
+            argsPreview = argsPreview,
+            args = args,
+            allowAutonomous = allowAutonomous,
+            confirmRetry = confirmRetry || pluginApproval,
+            onWaitingForUser = onWaitingForUser,
+        )
+    }
+
+    private suspend fun approvalScopeForSession(
+        sessionId: String,
+        toolName: String,
+        args: Map<String, Any?>,
+    ): ToolApprovalScope? {
+        val session = sessionRepository.getSessionById(sessionId)
+        if (session?.deletedAt != null || session?.archived == true ||
+            session?.isMiniPhone == true || session?.externalA2aSession == true
+        ) {
+            return null
+        }
+        val assistantId = session?.assistantId?.takeIf(String::isNotBlank)
+            ?: currentAssistantId().takeIf { currentSessionIdForApproval() == sessionId }
+            ?: return null
+        return ToolApprovalScopeFactory.create(assistantId, sessionId, toolName, args)
+    }
+
+    private suspend fun pendingApprovalArgs(sessionId: String, toolCallId: String): Map<String, Any?>? {
+        val pending = synchronized(toolApprovalResults) {
+            pendingToolApprovalRecords.values.firstOrNull {
+                it.sessionId == sessionId && it.toolCallId == toolCallId
+            }
+        }
+        if (pending != null) return pending.argumentsFull
+        val stored = PendingToolCallStore.getForChat(sessionId).firstOrNull { it.toolCallId == toolCallId }
+            ?: return null
+        return parseToolArgs(stored.arguments)
     }
 
     /**
@@ -4928,13 +7062,23 @@ class ChatViewModel(
         toolCallId: String,
         argsPreview: String,
         args: Map<String, Any?>,
-    ): ToolApprovalState = toolApprovalCoordinator.requestToolApprovalForSession(
-        sessionId,
-        toolName,
-        toolCallId,
-        argsPreview,
-        args,
-    )
+        allowAutonomous: Boolean = false,
+        onWaitingForUser: suspend () -> Unit = {},
+        confirmRetry: Boolean = false,
+    ): ToolApprovalState {
+        val scope = approvalScopeForSession(sessionId, toolName, args)
+            ?: return ToolApprovalState.Denied(appContext.getString(R.string.chat_approval_target_unconfirmed), source = DenySource.POLICY)
+        return requestScopedToolApproval(
+            scope = scope,
+            toolName = toolName,
+            toolCallId = toolCallId,
+            argsPreview = argsPreview,
+            args = args,
+            allowAutonomous = allowAutonomous,
+            confirmRetry = confirmRetry,
+            onWaitingForUser = onWaitingForUser,
+        )
+    }
 
     /**
      * v0.29 P0-3: 导出当前会话为 Markdown 文本(用于分享/导出)。
@@ -4981,6 +7125,48 @@ class ChatViewModel(
         return exportCoordinator.exportSessionAsPdf(context)
     }
 
+    internal fun captureSessionExport(): ChatSessionExportRequest? {
+        val state = snapshot
+        val sessionId = effectiveChatSessionId(state) ?: return null
+        val title = state.sessions.firstOrNull { it.id == sessionId }?.title.orEmpty()
+        if (state.isSwitchingSession) return null
+        return ChatSessionExportRequest(sessionId, title, switchGuard.currentToken(), ProcessWriteGate.generation, _conversationTree.value)
+    }
+
+    internal fun isSessionExportCurrent(
+        request: ChatSessionExportRequest,
+        selection: ConversationTree = _conversationTree.value,
+    ): Boolean =
+        !snapshot.isSwitchingSession &&
+            isReplyArtifactContextCurrent(request.sessionId, request.switchToken, request.generation) &&
+            selection.displayMessages == request.selection.displayMessages
+
+    internal val sessionShareTemplate by lazy {
+        settings.shareTemplateFlow.catch { failure ->
+            Logger.w("ChatShare", "Could not read share settings: " + failure.javaClass.simpleName)
+            emit(io.zer0.muse.data.ShareTemplateConfig())
+        }
+    }
+
+    internal suspend fun previewSessionShare(
+        request: ChatSessionExportRequest,
+        format: io.zer0.muse.data.export.ExportFormat,
+        template: io.zer0.muse.data.ShareTemplateConfig,
+    ): ChatSessionSharePreview? = withContext(Dispatchers.IO) {
+        if (!isSessionExportCurrent(request)) return@withContext null
+        exportCoordinator.previewSessionShare(request, snapshot, format, template)
+            ?.takeIf(::isSessionSharePreviewCurrent)
+    }
+
+    internal fun isSessionSharePreviewCurrent(preview: ChatSessionSharePreview): Boolean =
+        isSessionExportCurrent(preview.request) && exportCoordinator.isSessionShareStateCurrent(preview, snapshot)
+
+    internal suspend fun prepareSessionShare(
+        context: Context,
+        preview: ChatSessionSharePreview,
+        handOff: (android.content.Intent) -> Boolean,
+    ): Boolean = exportCoordinator.prepareSessionShare(context, preview, { isSessionSharePreviewCurrent(preview) }, handOff)
+
     /**
      * 启动流式请求。history 取当前 messages 去掉占位 assistant。
      * memory 注入 + ticker 通知在此统一处理,供 send / regenerate 复用。
@@ -4999,9 +7185,6 @@ class ChatViewModel(
      *  - 按 Assistant.memoryEnabled / enableTimeReminder 控制 Transformer 管道开关
      *  - 通过 TemplateTransformer 处理 Assistant.messageTemplate 的 {{var}} 变量
      */
-    private fun launchStream(assistantId: Uuid, sessionId: String, isNewBranch: Boolean = false, continueFrom: UIMessage? = null) =
-        generationController.launchStream(assistantId, sessionId, isNewBranch, continueFrom)
-
     // v1.0.27 Phase 4-A.1: StreamRunState 抽到 chat/StreamRunState.kt (internal class)
     // 由 ChatStreamCoordinator 与本类共享,catch 块仍可访问 state.builder / state.unmaskPii
 
@@ -5064,94 +7247,58 @@ class ChatViewModel(
     private fun detachStreaming() = streamCoordinator.detachStreaming()
 
     /** 用户点"停止"。 */
-    fun stop() = generationController.stop()
+    fun stopTaskCard(cardId: String) {
+        if (!taskCardCoordinator.cancelRetry(cardId)) generationController.stop()
+    }
+
+    fun stop() {
+        taskCardCoordinator.cancelRetries()
+        if (drawingOwner()?.let { imageGenCoordinator.cancelImageGeneration(it) } == true) {
+            translationCoordinator.cancel()
+            return
+        }
+        generationController.stop()
+    }
 
     /**
      * A8 流式插话:打断当前生成并立即用输入框内容重定向生成。
      *
-     * stop() 同步清 isStreaming(见上),随后 send() 的 canStartGeneration 检查
-     * (text 非空 && !isStreaming)即可通过;打断前已生成的内容由流式
-     * catch(CancellationException) 块以 [已中断] 标记持久化保留。
+     * 等旧回复的持久化收尾结束后再发送，期间切页或继续修改草稿都会放弃本次插话。
      */
     fun interject() {
-        stop()
-        send()
-    }
-
-    /**
-     * 断点续传:恢复指定会话的未完成工具调用。
-     *
-     * 触发场景:用户在上次对话中手动停止流式 / App 崩溃 / 进程被杀,
-     * 导致 LLM 已决策的 tool_calls 未执行完毕。下次进入此会话时由 Banner 提示,
-     * 用户点"恢复执行"按钮触发本函数。
-     *
-     * 执行流程:
-     *  1. 从 [PendingToolCallStore] 取该会话的全部 pending(按 createdAt 升序)
-     *  2. 依次执行(skill 走 SkillExecutor,本地工具走 ToolRegistry)
-     *     - 复用 [TOOL_TIMEOUT_MS] 超时;完整工具结果会持久化,长结果按上下文预算处理
-     *  3. 每个工具结果构造为 TOOL 消息(保留原始 [PendingToolCallStore.PendingToolCall.toolCallId],
-     *     让 LLM 能对应上),持久化到 DB 并追加到 [_messages.value]
-     *  4. 全部执行完成后,从 PendingToolCallStore 清理本会话的 pending 记录
-     *  5. 追加一个空的 ASSISTANT 占位消息,调 [launchStream] 让 LLM 基于工具结果继续回复
-     *
-     * 失败容忍:单个工具执行失败不影响其他工具,失败结果仍构造为 TOOL 消息回填给 LLM,
-     * 让 LLM 自行决定是否重试或换方案(与正常流式工具调用一致)。
-     *
-     * @param chatId 会话 id(应等于 [_state.value.currentSessionId])
-     */
-
-    /**
-     * P0-6: 断点恢复前对单个待恢复工具调用重跑审批。
-     *
-     * 背景:持久化时"保存后、写审批态前"被杀的调用,其 [PendingToolCallStore.PendingToolCall.executionState]
-     * 仍是默认 EXECUTING(而非 APPROVAL_PENDING),旧实现恢复时直接执行 → 高危工具绕过审批。
-     * 这里重跑 [ToolPermissionResolver](会话模式 + 参数化策略 + 风险等级),语义与在线调用一致:
-     *  - 判 Pending → 重新走审批卡(await 用户决策)
-     *  - 判 Denied → 直接丢弃并记录
-     *  - 判 Auto/Approved → 放行执行
-     *
-     * @return null 表示放行执行;非 null 为"不允许执行"的终态(Denied/Answered),调用方丢弃记录并跳过
-     */
-    private suspend fun recheckApprovalForResume(chatId: String, pending: PendingToolCallStore.PendingToolCall): ToolApprovalState? {
-        val args = parseToolArgs(pending.arguments)
-        if (pending.toolName == io.zer0.muse.tools.PluginMarketToolsRegistrar.TOOL_MARKET_INSTALL) {
-            return requestToolApprovalForSession(
-                sessionId = chatId,
-                toolName = pending.toolName,
-                toolCallId = pending.toolCallId,
-                argsPreview = pending.arguments.take(MAX_TOOL_APPROVAL_ARGS_CHARS),
-                args = args,
-            )
-        }
-        // P0-6: 风险取 ToolPermissionResolver.riskLevelFor(显式表 + 前缀推断的单一真源,
-        // P0-3),不取注册台账值 —— 注册值与显式表脱节时(如 TRUSTED 模式下 HIGH 工具注册为
-        // NORMAL)仍会走 Auto,恢复重审形同虚设。
-        val risk = ToolPermissionResolver.riskLevelFor(pending.toolName)
-        val perToolPolicy = toolConfigStore?.getConfiguredPolicy(pending.toolName)
-        val displayedSessionId = currentSessionIdForApproval()
-        val mode =
-            if (displayedSessionId == chatId) {
-                _state.value.sessionPermissionMode
-            } else {
-                sessionPermissionStore.getMode(chatId, settings.defaultSessionPermissionModeFlow.first())
-            }
-        val resolved = ToolPermissionResolver.resolve(pending.toolName, risk, mode, perToolPolicy, args)
-        return when (resolved) {
-            is ToolApprovalState.Pending -> {
-                // P0-6: 重新走审批卡 — 复用在线审批链路(await 用户决策)
-                requestToolApprovalForSession(
-                    sessionId = chatId,
-                    toolName = pending.toolName,
-                    toolCallId = pending.toolCallId,
-                    argsPreview = pending.arguments.take(MAX_TOOL_APPROVAL_ARGS_CHARS),
-                    args = args,
-                )
-            }
-            is ToolApprovalState.Denied, is ToolApprovalState.Answered -> resolved
-            is ToolApprovalState.Auto, is ToolApprovalState.Approved -> null
+        val sessionId = displayedSessionId() ?: return
+        if (sessionId in deletingChatSessions || !generationController.canInterject()) return
+        val recipient = composerRecipient() ?: return
+        val original = snapshot
+        val previousJob = sessionManager.runtime(sessionId)?.generationJob
+        val settled = generationController.stop()
+        viewModelScope.launch {
+            if (settled?.await() == false) return@launch
+            previousJob?.join()
+            val current = snapshot
+            if (composerRecipient() == recipient &&
+                current.input == original.input && current.pendingImages == original.pendingImages &&
+                current.pendingDocuments == original.pendingDocuments && current.replyingTo == original.replyingTo &&
+                current.replyQuoteOverride == original.replyQuoteOverride
+            ) send()
         }
     }
 
+    private suspend fun recheckApprovalForResume(
+        chatId: String,
+        pending: PendingToolCallStore.PendingToolCall,
+    ): ToolApprovalState {
+        if (toolApprovalCoordinator.isClosedForRecovery(chatId, pending)) {
+            return ToolApprovalState.Denied(appContext.getString(R.string.chat_tool_resume_approval_stopped), source = DenySource.SYSTEM)
+        }
+        return requestToolApprovalForSession(
+            sessionId = chatId,
+            toolName = pending.toolName,
+            toolCallId = pending.toolCallId,
+            argsPreview = pending.arguments.take(MAX_TOOL_APPROVAL_ARGS_CHARS),
+            args = parseToolArgs(pending.arguments),
+        )
+    }
     /** P0-6: 解析工具参数 JSON 为 Map<String, String>(参数化策略只读字符串值)。 */
     private fun parseToolArgs(arguments: String): Map<String, Any?> = runCatching {
         val element = io.zer0.common.AppJson.parseToJsonElement(arguments)
@@ -5160,28 +7307,35 @@ class ChatViewModel(
         } ?: emptyMap()
     }.getOrNull() ?: emptyMap()
 
-    /**
-     * v2.x 重构 S5: 待恢复工具调用已提取到 [io.zer0.muse.ui.chat.ChatToolResumeCoordinator]。
-     * 原实现(4467-4657)原样搬入新类,此处保留委托 —— 纯抽取,行为不变。
-     */
-    fun resumePendingToolCalls(chatId: String) = toolResumeCoordinator.resumePendingToolCalls(chatId)
-
-    /**
-     * 断点续传:丢弃指定会话的全部未完成工具调用。
-     *
-     * 用户在 Banner 上点"丢弃"按钮时触发。清理 PendingToolCallStore 中该会话的记录,
-     * 不执行任何工具,Banner 隐藏。已持久化的 ASSISTANT tool_calls 消息保留在 DB 中
-     * (作为对话历史的一部分),LLM 下次回复时可能看到自己曾发出 tool_calls 但无对应
-     * TOOL 响应 — 这是用户主动丢弃的预期行为,LLM 通常会自行换方案继续。
-     *
-     * @param chatId 会话 id(应等于 [_state.value.currentSessionId])
-     */
-    fun discardPendingToolCalls(chatId: String) {
-        viewModelScope.launch {
-            resultOf { PendingToolCallStore.clearForChat(chatId) }
-                .onError { msg, t -> Logger.w("ChatVM", "discardPendingToolCalls 失败: $msg", t) }
-            _state.update { it.copy(pendingToolCallCount = 0) }
+    internal fun resumePendingToolCalls(chatId: String, key: io.zer0.muse.chat.ToolRecoveryKey) {
+        val token = switchGuard.currentToken()
+        val generation = ProcessWriteGate.generation
+        if (chatId in deletingChatSessions) return
+        toolResumeCoordinator.resumePendingToolCalls(chatId, key) {
+            isReplyArtifactContextCurrent(chatId, token, generation) && chatId !in deletingChatSessions
         }
+    }
+
+    internal fun discardPendingToolCalls(chatId: String, key: io.zer0.muse.chat.ToolRecoveryKey) {
+        val token = switchGuard.currentToken()
+        val generation = ProcessWriteGate.generation
+        if (!isReplyArtifactContextCurrent(chatId, token, generation) || snapshot.isStreaming || snapshot.isSwitchingSession) return
+        toolResumeCoordinator.discard(chatId, key) {
+            isReplyArtifactContextCurrent(chatId, token, generation)
+        }
+    }
+
+    internal suspend fun readToolRecovery(
+        chatId: String,
+        key: io.zer0.muse.chat.ToolRecoveryKey,
+    ): List<PendingToolCallStore.PendingToolCall>? {
+        val token = switchGuard.currentToken()
+        val generation = ProcessWriteGate.generation
+        if (!isReplyArtifactContextCurrent(chatId, token, generation)) return null
+        return resultOf { loadChatToolRecovery(sessionRepository, chatId, reconcile = false) }
+            .onError { _, error -> Logger.w("ChatToolResume", "Could not read saved tool results", error) }
+            .getOrNull()?.firstOrNull { it.summary.key == key }?.calls
+            ?.takeIf { isReplyArtifactContextCurrent(chatId, token, generation) }
     }
 
     override fun onCleared() {
@@ -5267,6 +7421,7 @@ class ChatViewModel(
 
     /** 从 Room 刷新当前查看会话，不修改导航焦点，也不取消后台生成。 */
     private fun refreshDisplayedSessionFromDatabase() {
+        if (_state.value.isSwitchingSession) return
         val sessionId = displayedSessionId() ?: return
         val switchToken = switchGuard.begin()
         sessionMemoryCache.remove(sessionId)
@@ -5278,7 +7433,7 @@ class ChatViewModel(
             if (switchGuard.isStale(switchToken) || displayedSessionId() != sessionId) {
                 return@launch
             }
-            val (messages, hasMore) = loaded
+            val messages = loaded.messages
             val isBackgroundStreaming = chatGenerationManager.isStreaming(sessionId)
             val restoredAgentPlans =
                 messageController.restoreAgentPlansForSession(
@@ -5289,13 +7444,15 @@ class ChatViewModel(
             if (switchGuard.isStale(switchToken) || displayedSessionId() != sessionId) {
                 return@launch
             }
+            val treeSnapshot = withContext(Dispatchers.IO) { treeSnapshotStore?.load(sessionId) }
+            if (switchGuard.isStale(switchToken) || displayedSessionId() != sessionId) return@launch
             updateMessages { messages }
             _state.update { state ->
                 if (displayedSessionId(state) != sessionId) {
                     state
                 } else {
                     state.copy(
-                        hasMoreHistory = hasMore,
+                        hasMoreHistory = loaded.older != null,
                         isLoadingMore = false,
                         memoryCacheHit = false,
                         agentPlans = restoredAgentPlans,
@@ -5308,10 +7465,8 @@ class ChatViewModel(
                     )
                 }
             }
-            val treeSnapshot = withContext(Dispatchers.IO) { treeSnapshotStore?.load(sessionId) }
-            if (displayedSessionId() == sessionId) {
-                messageController.rebuildConversationTree(previousOverride = treeSnapshot)
-            }
+            messageController.adoptHistoryPage(sessionId, loaded)
+            messageController.rebuildConversationTree(previousOverride = treeSnapshot)
         }
     }
 
@@ -5324,68 +7479,7 @@ class ChatViewModel(
      * 的降级场景),完全去掉 runBlocking。
      */
     private fun notifySessionEndForCurrent() {
-        // v1.0.52 P2-3: 会话结束/切换前触发 AI 记忆自动保存(非阻塞,后台执行)
-        triggerMemoryAutoSaveIfNeeded()
         streamCoordinator.notifySessionEndForCurrent()
-    }
-
-    /**
-     * v1.0.52 P2-3: 触发 AI 记忆自动保存(会话结束/切换时)。
-     *
-     * 把当前会话的对话历史交给 [MemoryAutoSaveScheduler],由其在后台 scope 中
-     * 调 LLM 提取实体/关系/合并/分类,非阻塞,不影响 UI。
-     *
-     * 仅在 [memoryAutoSaveScheduler] 非空时触发;
-     * 历史为空或过短(<2 条)时跳过。
-     */
-    private fun triggerMemoryAutoSaveIfNeeded() {
-        val scheduler = memoryAutoSaveScheduler ?: return
-        val sessionId = displayedSessionId() ?: return
-        // v1.0.54: 30 秒内同会话去重 — 切 Tab/切会话/重启上下文会反复触发
-        //   notifySessionEndForCurrent,每次排队一个 autoSave;网络慢时堆积十几次,
-        //   用户感知"回复后一直不停下"(后台持续调用 completeText)。
-        val now = System.currentTimeMillis()
-        if (sessionId == lastAutoSaveSessionId && now - lastAutoSaveAt < 30_000L) return
-        lastAutoSaveSessionId = sessionId
-        lastAutoSaveAt = now
-        val uiHistory = _messages.value
-        if (uiHistory.size < 2) return
-        val assistantId = _state.value.currentAssistant?.id ?: "default"
-        val scope = if (assistantId == "default") "main" else assistantId
-        val locale = "zh-CN"
-        // 在排队前捕获当前空间，不能把后台提取永远写入 default；
-        // 之后用户切换空间也不会改变这次 session 的归属。
-        viewModelScope.launch(Dispatchers.IO) {
-            // 记忆提取不能受聊天页首屏分页限制;优先读取完整持久历史,
-            // 再补上尚未落库的 UI 消息(例如切换/进程边界上的最后一轮)。
-            val dbHistory =
-                if (settings.memoryConfigCache.conversationRecallEnabled) {
-                    resultOf { sessionRepository.getAllMessagesForWarmup(sessionId) }
-                        .onError { msg, t -> Logger.w("ChatVM", "memory full history load failed: $msg", t) }
-                        .getOrNull()
-                        .orEmpty()
-                } else {
-                    emptyList()
-                }
-            val dbIds = dbHistory.mapTo(HashSet()) { it.id }
-            val history = if (dbHistory.isEmpty()) {
-                uiHistory
-            } else {
-                dbHistory + uiHistory.filter { it.id !in dbIds }
-            }
-            if (history.size < 2) return@launch
-            val spaceId = settings.currentSpaceIdFlow.firstOrNull().orEmpty().ifBlank { "default" }
-            // model 传 null,MemoryLlmClient 实现侧用 Provider 配置的默认模型
-            scheduler.scheduleAutoSave(
-                sessionId = sessionId,
-                history = history,
-                assistantId = assistantId,
-                spaceId = spaceId,
-                scope = scope,
-                model = null,
-                locale = locale,
-            )
-        }
     }
 
     /**
@@ -5519,7 +7613,7 @@ class ChatViewModel(
      * - stepId = "ALL_FAILED":重试全部失败步骤
      * - stepId = 具体 step id:重试单个失败步骤
      *
-     * 注意:重试仅更新 UI 状态(FAILED → RUNNING → SUCCESS/FAILED),
+     * 重试保留独立工具回执，
      * 不重新请求 LLM(工具参数已在步骤中保留)。
      * 若需要让 LLM 基于新结果继续,用户应手动重生成。
      */
@@ -5527,122 +7621,83 @@ class ChatViewModel(
 
     // ── Phase 8.2: Assistant 多人格管理 ─────────────────────────────────────
 
-    /**
-     * v1.0.54: Agent Tab 切换助手 = 切换该助手的 Agent 对话房间。
-     *
-     * 设计约束(吸取 8-01 污染教训):
-     * - 仅 Agent 模式(isAgentMode=true)有效;任务 Tab 请用 [setSessionAssistant]
-     * - 只操作 agentSessionId,绝不碰 currentSessionId(任务会话完全隔离)
-     * - 不走 switchSession(绕开其缓存 put/get 与 currentSessionId 更新),
-     *   直接 loadMessagesPaged 查 DB,天然避免缓存键污染/空缓存自命中
-     * - 切换前停止全部后台生成(旧会话的 Agent Loop 不得继续跑)
-     */
+    /** Choose the room belonging to the selected Agent assistant. */
+    internal suspend fun openDrawerAssistant(assistantId: String): Boolean {
+        if (ProcessWriteGate.restoring) return false
+        val generation = ProcessWriteGate.generation
+        val token = resultOf {
+            val bound = sessionRepository.getBoundAgentConversation(assistantId)
+            sessionController.switchToAgentAssistant(assistantId, bound?.id)
+        }.onError { _, cause -> Logger.w("ChatVM", "Could not open the assistant conversation", cause) }
+            .getOrNull() ?: return false
+        val current = _state.value
+        return current.isAgentMode && current.currentAssistant?.id == assistantId && !current.isSwitchingSession &&
+            !switchGuard.isStale(token) && !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation
+    }
+
     fun switchAgentAssistant(assistantId: String) {
-        if (!_state.value.isAgentMode) return
-        val targetId = assistantId.ifBlank { "default" }
-        // v2.x: 切换序号 — 过期(被更新的切换取代)的异步加载结果在提交前丢弃,防止串会话
-        val switchToken = switchGuard.begin()
-        // 停止所有后台生成 + 脱离 UI 流式 + 停 TTS/ASR,与 switchSession 一致
-        chatGenerationManager.stop()
-        runCatching { io.zer0.muse.schedule.ChatGenerationService.stop(appContext) }
-        if (_state.value.isStreaming) detachStreaming()
-        stopTts()
-        disposeAsr()
-        notifySessionEndForCurrent()
+        val origin = captureAssistantSwitch()?.takeIf { it.isAgentMode } ?: return
         viewModelScope.launch {
-            // 取 2 条并排除当前会话:命中历史房间则恢复,否则新建
-            val recent = sessionRepository.getRecentAgentByAssistant(targetId, 2)
-            val current = _state.value.agentSessionId
-            val target = recent.firstOrNull { it.id != current }
-            val sessionId = target?.id ?: sessionRepository.createAgentSession(assistantId = targetId)
-            if (target != null) {
-                io.zer0.common.Logger.i("ChatVM", "switchAgentAssistant: 命中历史房间 ${target.id}(assistant=$targetId)")
-            } else {
-                io.zer0.common.Logger.i("ChatVM", "switchAgentAssistant: 新建房间 $sessionId(assistant=$targetId)")
+            if (!applyConversationAssistant(origin, assistantId.ifBlank { "default" })) {
+                MuseToast.show(appContext.getString(R.string.common_save_failed))
             }
-            // 不再静默篡改主动消息已显式绑定的发送助手，仅在主动消息未绑定任何助手时兜底同步
-            runCatching {
-                val cfg = settings.proactiveMessageConfigFlow.first()
-                if (cfg.agentId.isBlank()) {
-                    settings.saveProactiveMessageConfig(cfg.copy(agentId = targetId))
-                }
-            }
-            // 切换会话引用计数(与 setAgentMode 一致)
-            // v2.6.0 (AUD-UI-F4): 旧会话引用在**读取后立即快照并释放**,避免
-            // “读旧值”与“释放”之间被另一次切换插入 —— 原实现两行紧邻但都在
-            // 协程内,快速 A→B 连续切换时 B 可能 release 掉 A 刚 acquire 的新会话,
-            // 引用计数被多减,5s idle reaper 会把仍在使用的会话资源清掉。
-            val previousAgentSessionId = _state.value.agentSessionId
-            sessionManager.acquire(sessionId)
-            if (previousAgentSessionId != null && previousAgentSessionId != sessionId) {
-                sessionManager.release(previousAgentSessionId)
-            }
-            // 预加载消息(直接查 DB,不读缓存),一次性更新状态
-            val (messages, hasMore) = messageController.loadMessagesPaged(sessionId)
-            if (switchGuard.isStale(switchToken)) {
-                // 已被更新的切换取代:释放本次 acquire,丢弃加载结果
-                sessionManager.release(sessionId)
-                Logger.i("ChatVM", "switchAgentAssistant 结果过期,丢弃: $sessionId")
-                return@launch
-            }
-            val permissionMode =
-                sessionPermissionStore.getMode(
-                    sessionId,
-                    settings.defaultSessionPermissionModeFlow.first(),
-                )
-            val assistant =
-                assistantRepository.getById(targetId)
-                    ?: assistantRepository.getById("default")
-            val restoredAgentPlans =
-                messageController.restoreAgentPlansForSession(
-                    sessionId,
-                    messages,
-                    // 切换助手已停止生成，旧计划应收尾，不要留下转圈卡。
-                    settleUnfinished = true,
-                )
-            // 跨会话装载，新旧列表无可合并关系，禁止改成合并式；已有 SessionSwitchGuard 双检。
-            _messages.value = messages
-            _state.update {
-                it.copy(
-                    agentSessionId = sessionId,
-                    currentAssistant = assistant,
-                    errors = emptyList(),
-                    hasMoreHistory = hasMore,
-                    isLoadingMore = false,
-                    lastHistoryLoadCount = 0,
-                    isStreaming = false,
-                    // v1.0.72 fix: 切换助手清空引用(防跨会话污染)
-                    replyingTo = null,
-                    replyQuoteOverride = null,
-                    taskCards = emptyMap(),
-                    toolCallHistory = emptyList(),
-                    agentPlans = restoredAgentPlans,
-                    visionAssistedMessageIds = emptySet(),
-                    visionProgress = null,
-                    sessionPermissionMode = permissionMode,
-                    listFirstVisibleItemIndex = messages.lastIndex.coerceAtLeast(0),
-                    listFirstVisibleItemScrollOffset = 0,
-                )
-            }
-            refreshContextInfo()
         }
     }
 
-    /**
-     * 切换当前会话绑定的 Assistant。
-     * - 持久化到 sessions.assistantId
-     * - 更新 currentAssistant 状态(影响下一次 launchStream)
-     * - 不重新发消息(避免误触发);用户可手动重生成
-     */
-    fun setSessionAssistant(assistantId: String) {
-        val sessionId = displayedSessionId() ?: return
-        viewModelScope.launch {
-            sessionRepository.setSessionAssistant(sessionId, assistantId)
-            val assistant =
-                assistantRepository.getById(assistantId)
-                    ?: assistantRepository.getById("default")
-            _state.update { it.copy(currentAssistant = assistant) }
+    private val assistantChangeMutex = Mutex()
+
+    internal fun captureAssistantSwitch(): AssistantSwitchOrigin? {
+        val state = _state.value
+        val sessionId = displayedSessionId(state) ?: return null
+        if (state.isSwitchingSession || ProcessWriteGate.restoring) return null
+        return AssistantSwitchOrigin(sessionId, state.isAgentMode, ProcessWriteGate.generation)
+    }
+
+    private fun canChangeConversationAssistant(origin: AssistantSwitchOrigin): Boolean {
+        val current = _state.value
+        return !current.isSwitchingSession && !current.isStreaming && current.isAgentMode == origin.isAgentMode &&
+            displayedSessionId(current) == origin.sessionId && !ProcessWriteGate.restoring &&
+            ProcessWriteGate.generation == origin.generation
+    }
+
+    internal suspend fun switchToMessageHandoffAssistant(assistantId: String, sessionId: String? = null): Boolean {
+        val token = sessionController.switchToAgentAssistant(assistantId, sessionId) ?: return false
+        val current = _state.value
+        return !switchGuard.isStale(token) && !current.isSwitchingSession && current.isAgentMode &&
+            current.currentAssistant?.id == assistantId
+    }
+
+    /** Rebind the same conversation without moving its composer or messages. */
+    internal suspend fun applyConversationAssistant(origin: AssistantSwitchOrigin, assistantId: String): Boolean =
+        assistantChangeMutex.withLock {
+            if (!canChangeConversationAssistant(origin)) return@withLock false
+            if (_state.value.currentAssistant?.id == assistantId) return@withLock true
+            resultOf {
+                val assistant = assistantRepository.getById(assistantId)?.takeIf { it.enabled } ?: return@resultOf false
+                if (!canChangeConversationAssistant(origin)) return@resultOf false
+                if (origin.isAgentMode) return@resultOf openAgentAssistant(origin, assistant.id)
+                val saved = sessionRepository.setSessionAssistant(origin.sessionId, assistant.id, origin.generation)
+                if (!saved || !canChangeConversationAssistant(origin)) return@resultOf false
+                _state.update { it.copy(currentAssistant = assistant) }
+                true
+            }.onError { _, cause -> Logger.w("ChatVM", "Could not change the conversation assistant", cause) }.getOrNull() == true
         }
+
+    private suspend fun openAgentAssistant(origin: AssistantSwitchOrigin, assistantId: String): Boolean {
+        val token = sessionController.switchToAgentAssistant(assistantId) ?: return false
+        val current = _state.value
+        if (switchGuard.isStale(token) || current.isSwitchingSession || !current.isAgentMode || current.currentAssistant?.id != assistantId ||
+            ProcessWriteGate.restoring || ProcessWriteGate.generation != origin.generation
+        ) return false
+        viewModelScope.launch {
+            resultOf {
+                val config = settings.proactiveMessageConfigFlow.first()
+                if (config.agentId != assistantId && _state.value.currentAssistant?.id == assistantId) {
+                    settings.saveProactiveMessageConfig(config.copy(agentId = assistantId))
+                }
+            }.onError { _, cause -> Logger.w("ChatVM", "Could not save the default Agent assistant", cause) }
+        }
+        return true
     }
 
     /** 新增 Assistant。返回新 id。 */
@@ -5695,28 +7750,27 @@ class ChatViewModel(
      * @param onDeleteDefaultBlocked 删除被拒绝（只剩一个助手）时的回调，用于 UI 提示。
      */
     fun deleteAssistant(id: String, onDeleteDefaultBlocked: ((String) -> Unit)? = null) {
-        if (_state.value.currentAssistant?.id == id) return
         viewModelScope.launch {
             val assistants = assistantRepository.getAll()
+            if (_state.value.currentAssistant?.id == id) {
+                onDeleteDefaultBlocked?.invoke(appContext.getString(R.string.persona_switch_before_delete))
+                return@launch
+            }
             if (assistants.size < 2) {
                 onDeleteDefaultBlocked?.invoke(appContext.getString(R.string.err_chat_assistant_delete_last))
                 return@launch
             }
-            val defaultId = settings.getDefaultAssistantId()
-            // 删除的是默认助手 → 先把指针切到另一个助手（保证任意时刻都有默认助手）
-            if (id == defaultId || id == "default") {
-                val successor = assistants.firstOrNull { it.id != id }
-                if (successor == null) {
-                    onDeleteDefaultBlocked?.invoke(appContext.getString(R.string.err_chat_assistant_delete_last))
-                    return@launch
-                }
-                settings.saveDefaultAssistantId(successor.id)
-                Logger.i("ChatVM", "deleteAssistant: 默认助手 $id 将被删除，默认指针切至 ${successor.id}")
+            if (assistants.none { it.enabled && it.id != id } &&
+                (assistants.any { it.id == id && it.enabled } || settings.getDefaultAssistantId() == id)
+            ) {
+                onDeleteDefaultBlocked?.invoke(appContext.getString(R.string.persona_enable_another))
+                return@launch
             }
             resultOf { assistantRepository.delete(id) }
                 .onError { msg, t ->
                     Logger.e("ChatVM", "deleteAssistant failed", t)
-                    reportError(appContext.getString(R.string.err_chat_assistant_delete_failed, msg))
+                    val message = appContext.getString(R.string.err_chat_assistant_delete_failed, msg)
+                    if (onDeleteDefaultBlocked != null) onDeleteDefaultBlocked(message) else reportError(message)
                 }
         }
     }
@@ -5730,117 +7784,200 @@ class ChatViewModel(
      * (FavoritesScreen 点掉非当前会话的收藏)会因 target==null 直接 return,完全失效。
      * 改为:先查 currentSession messages,找不到再查 favoriteMessages(跨会话收藏列表)。
      */
-    fun toggleFavorite(messageId: Uuid) {
-        // v1.0.88 (S-4): 收藏变更同步失效内存缓存 — 否则会话缓存里消息的
-        // favorite 状态陈旧(气泡收藏图标与收藏面板不一致)。
-        displayedSessionId()?.let { sessionMemoryCache.remove(it) }
-        miscCoordinator.toggleFavorite(messageId)
+    private val favoriteWrites = Mutex()
+
+    internal fun retainedFavorites() = sessionRepository.observeRetainedFavorites()
+
+    internal suspend fun changeRetainedFavorite(item: RetainedFavorite, generation: Long, delete: Boolean): Boolean {
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return false
+        return resultOf {
+            if (delete) {
+                sessionRepository.deleteRetainedFavorite(item, generation)
+            } else {
+                sessionRepository.restoreRetainedFavorite(item, generation)
+            }
+        }.onError { _, error -> Logger.w("ChatVM", "Could not update a retained original", error) }.getOrNull() == true
     }
 
-    /**
-     * 把收藏状态改成指定值（外部入口用：网页端长按菜单）。
-     *
-     * 与 [toggleFavorite] 共用同一套乐观更新与回滚，区别只是目标状态由调用方给定，
-     * 重复设置到同一状态不会翻转。
-     */
     fun setMessageFavorite(messageId: Uuid, favorite: Boolean) {
-        displayedSessionId()?.let { sessionMemoryCache.remove(it) }
-        miscCoordinator.setFavorite(messageId, favorite)
+        val session = displayedSessionId() ?: return
+        viewModelScope.launch {
+            writeFavorites(setOf(messageId.toString()), MessageFavoriteChange.SetFavorite(favorite), activeSession = session)
+        }
+    }
+
+    internal suspend fun updateFavorites(ids: Set<Uuid>, change: MessageFavoriteChange): Boolean {
+        val keys = ids.mapTo(linkedSetOf()) { it.toString() }
+        val originals = _state.value.favoriteStorageIds.filterKeys { it in keys }
+        if (originals.size != keys.size) return false
+        val result = writeFavorites(keys, change, originals) ?: return false
+        val missing = ids.size - result.messages.size
+        if (missing > 0) MuseToast.show(appContext.getString(R.string.chat_favorite_selected_unavailable, missing))
+        return result.messages.isNotEmpty()
+    }
+
+    private suspend fun writeFavorites(
+        ids: Set<String>,
+        change: MessageFavoriteChange,
+        addresses: Map<String, FavoriteAddress> = emptyMap(),
+        activeSession: String? = null,
+    ): MessageFavoriteResult? {
+        if (ids.isEmpty() || ProcessWriteGate.restoring) return null
+        val generation = ProcessWriteGate.generation
+        return favoriteWrites.withLock {
+            withContext(NonCancellable) {
+                val result = resultOf {
+                    sessionRepository.changeMessageFavorites(ids, change, generation, addresses, activeSession)
+                }
+                    .onError { _, error -> Logger.w("ChatVM", "Could not update message favorites", error) }.getOrNull()
+                if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withContext null
+                if (result == null) {
+                    MuseToast.show(appContext.getString(R.string.common_save_failed))
+                    return@withContext null
+                }
+                result.messages.mapTo(HashSet()) { it.sessionId }.forEach(sessionMemoryCache::remove)
+                val displayKeys = addresses.entries.associate { it.value.messageId to it.key }
+                val byId = result.messages.associateBy { displayKeys[it.id] ?: it.id }
+                if (byId.isNotEmpty()) {
+                    val updateFavorite: (UIMessage) -> UIMessage = { message ->
+                        byId[message.id.toString()]?.let { message.copy(favorite = it.favorite, favoriteTag = it.favoriteTag) } ?: message
+                    }
+                    _messages.update { messages -> messages.map(updateFavorite) }
+                    _conversationTree.update { tree -> tree.mapMessages(updateFavorite) }
+                }
+                result
+            }
+        }
     }
 
     /**
      * 删除一批消息（外部入口用：网页端多选删除）。
      *
      * 与 [deleteMessage] 的区别：不停掉该会话的在途生成、不抑制后续落盘 ——
-     * 外部删的是历史消息，不该顺手把手机端正在跑的回复掐了。逐条走
-     * [ChatMiscCoordinator.deleteMessage]，消息列表、对话树与 DB 三处保持一致。
+     * 外部删的是历史消息，当前回复仍可生成。删除集合由同一数据库事务提交。
      */
     fun deleteMessages(messageIds: List<Uuid>) {
-        if (messageIds.isEmpty()) return
-        displayedSessionId()?.let { sessionMemoryCache.remove(it) }
-        messageIds.forEach { id ->
-            miscCoordinator.deleteMessage(id)
-            _conversationTree.value = _conversationTree.value.removeMessage(id)
-        }
+        deleteChatMessages(messageIds.mapTo(linkedSetOf()) { it.toString() }, stopGeneration = false)
     }
 
-    /** 功能1: 设置消息表情回应(null = 取消)。 */
+    /** 功能1: 设置消息表情回应(null = 取消)。写入失败时回滚乐观更新，不让界面留下未落盘的回应。 */
     fun setReaction(messageId: Uuid, reaction: String?) {
         val messageIdStr = messageId.toString()
+        val next = reaction?.takeIf { it.isNotEmpty() }
+        val previous = messagesSnapshot.firstOrNull { it.id == messageId }?.reaction
+        updateMessages { list ->
+            list.map { msg -> if (msg.id == messageId) msg.copy(reaction = next) else msg }
+        }
         viewModelScope.launch {
-            sessionRepository.setMessageReaction(messageIdStr, reaction?.takeIf { it.isNotEmpty() })
-            // 乐观更新 UI
-            updateMessages { list ->
-                list.map { msg ->
-                    if (msg.id == messageId) msg.copy(reaction = reaction?.takeIf { it.isNotEmpty() }) else msg
+            val saved = resultOf { sessionRepository.setMessageReaction(messageIdStr, next) }
+                .onError { message, error -> Logger.w("ChatVM", "设置消息回应失败: $message", error) }
+                .isSuccess
+            if (!saved) {
+                // 写入失败或掉线：恢复原值，重试不会叠加出第二个回应。
+                updateMessages { list ->
+                    list.map { msg -> if (msg.id == messageId) msg.copy(reaction = previous) else msg }
                 }
             }
         }
     }
 
-    /**
-     * v1.104 U7: 设置收藏分组标签(null = 移到未分组)。
-     *
-     * 乐观更新 favoriteMessages(立即改 tag,UI 立即响应);
-     * favoriteTags 列表由 DAO Flow 自动重新发射,无需手动维护。
-     * DB 写失败时回滚 favoriteMessages 中的 tag 字段。
-     */
-    fun setMessageFavoriteTag(messageId: Uuid, tag: String?) = miscCoordinator.setMessageFavoriteTag(messageId, tag)
-
-    /**
-     * v1.104 U7: 设置当前收藏夹的分组筛选条件。
-     *
-     *  - null = 显示全部
-     *  - 非空字符串 = 仅显示该 tag
-     *  - [FAVORITE_TAG_UNGROUPED] = 仅显示未分组
-     *
-     * FavoritesScreen 顶部 FilterChip 点击时调用。
-     */
-    fun setFavoriteTagFilter(tag: String?) = miscCoordinator.setFavoriteTagFilter(tag)
-
-    /**
-     * v1.48: 删除单条消息(长按菜单"删除消息")。
-     *
-     * 乐观更新 UI,失败时回滚并提示。
-     */
-    fun deleteMessage(messageId: Uuid) {
-        // v1.0.85 (T-2): 删除消息同步失效会话内存缓存 — 否则切走再切回时命中
-        // 删除前的旧快照,已删消息"复活"(用户反馈:删了重进还在)。
-        val sessionId =
-            displayedSessionId()
-        sessionId?.let { sessionMemoryCache.remove(it) }
-        // B-1: 删除前停止该会话在途生成并禁止后续落盘,防止已删消息被流式"复活"。
-        generationController.stopGenerationForSession(sessionId)
-        generationController.suppressSessionWrites(sessionId)
-        miscCoordinator.deleteMessage(messageId)
-        // v1.0.80 (T-4): 同步对话树 — 删除后若树仍保留被删消息,切回会话时
-        // rebuildConversationTree 会用 mergeRebuildMessages 把旧树消息合并回来,
-        // 再经 healBranchCounts 写回 DB,导致已删消息"复活"且旧消息时序错乱。
-        _conversationTree.value = _conversationTree.value.removeMessage(messageId)
-        val tree = _conversationTree.value
-        val sid = sessionId
-        if (sid != null) {
-            viewModelScope.launch(Dispatchers.IO) { treeSnapshotStore?.save(sid, tree) }
-        }
+    fun setFavoriteTagFilter(tag: FavoriteTagFilter) {
+        _state.update { it.copy(favoriteTagFilter = tag) }
     }
 
-    /**
-     * U-16: 删除目标消息及其后全部消息(截断语义)。
-     * 文档 §4 承诺"只删这条,或连同后续一起删"。数据层走 sessionRepository.truncateFrom,
-     * UI 层由 [ChatMiscCoordinator.deleteMessagesFrom] 乐观更新并于失败回滚。
-     */
-    fun deleteMessageWithFollowing(messageId: Uuid) {
-        val sessionId =
-            displayedSessionId() ?: return
-        sessionMemoryCache.remove(sessionId)
-        // B-1: 删除前停止该会话在途生成并禁止后续落盘,防止已删消息被流式"复活"。
-        generationController.stopGenerationForSession(sessionId)
-        generationController.suppressSessionWrites(sessionId)
-        miscCoordinator.deleteMessagesFrom(messageId, sessionId)
-        // 同步对话树:移除该消息节点(后续节点由 DB 截断,切回时 rebuild 纠正)
-        _conversationTree.value = _conversationTree.value.removeMessage(messageId)
-        val tree = _conversationTree.value
-        viewModelScope.launch(Dispatchers.IO) { treeSnapshotStore?.save(sessionId, tree) }
+    private val deletingChatSessions = mutableSetOf<String>()
+
+    fun deleteMessage(messageId: Uuid, sessionId: String? = displayedSessionId()) =
+        deleteChatMessages(setOf(messageId.toString()), expectedSessionId = sessionId)
+
+    fun deleteMessageWithFollowing(messageId: Uuid, sessionId: String? = displayedSessionId()) =
+        deleteChatMessages(setOf(messageId.toString()), includeFollowing = true, expectedSessionId = sessionId)
+
+    private fun deleteChatMessages(
+        messageIds: Set<String>,
+        includeFollowing: Boolean = false,
+        stopGeneration: Boolean = true,
+        fromSelection: Boolean = false,
+        expectedSessionId: String? = displayedSessionId(),
+        allHistory: Boolean = false,
+        onSuccess: () -> Unit = {},
+    ) {
+        val sessionId = displayedSessionId() ?: return
+        if (sessionId != expectedSessionId || (messageIds.isEmpty() && !allHistory) || ProcessWriteGate.restoring || _state.value.isSwitchingSession ||
+            !deletingChatSessions.add(sessionId)
+        ) return
+        messageController.invalidateHistoryLoad()
+        val sourceTree = _conversationTree.value
+        val switchToken = switchGuard.currentToken()
+        val storageGeneration = ProcessWriteGate.generation
+        val failureMessage = appContext.getString(R.string.chat_message_delete_failed)
+        val stoppedJob = sessionManager.runtime(sessionId)?.generationJob.takeIf { stopGeneration }
+        val activeAssistantId = chatGenerationManager.activeGenerations.value[sessionId]?.assistantId.takeIf { stopGeneration }
+        val stoppedSend = if (stopGeneration) generationController.beginMessageDeletion(sessionId) else null
+        viewModelScope.launch {
+            try {
+                stoppedJob?.join()
+                awaitComposerQueueChange(sessionId)
+                // An accepted send can still be writing its outbox. Wait before choosing the deletion scope.
+                stoppedSend?.control?.settled?.join()
+                val removed = withContext(NonCancellable) {
+                    resultOf {
+                        sessionRepository.deleteChatMessages(
+                            sessionId, messageIds, includeFollowing, sourceTree, storageGeneration,
+                            stoppedOutboxId = stoppedSend?.outboxId,
+                            stoppedAssistantId = stoppedSend?.assistantMessageId?.toString() ?: activeAssistantId,
+                            allHistory = allHistory,
+                        )
+                    }.onError { _, error -> Logger.w("ChatVM", "Could not delete chat messages", error) }.getOrNull()
+                }
+                if (removed == null) {
+                    if (isReplyArtifactContextCurrent(sessionId, switchToken, storageGeneration) &&
+                        _state.value.errors.none { it.message == failureMessage }
+                    ) {
+                        addError(ChatErrorType.UNKNOWN, failureMessage, isRecoverable = false, showMessageAsSummary = true)
+                    }
+                    return@launch
+                }
+                if (allHistory && ProcessWriteGate.generation == storageGeneration && !ProcessWriteGate.restoring) {
+                    failedCallReceipts.forgetSession(sessionId)
+                    resultOf { PendingToolCallStore.clearForChat(sessionId) }
+                        .onError { _, error -> Logger.w("ChatVM", "Could not clear unfinished calls for the reset conversation", error) }
+                    cancelPendingApprovalsForSession(sessionId)
+                }
+                sessionMemoryCache.remove(sessionId)
+                state.first { displayedSessionId(it) != sessionId || !it.isSwitchingSession }
+                if (displayedSessionId() != sessionId || ProcessWriteGate.generation != storageGeneration || ProcessWriteGate.restoring) return@launch
+
+                val tree = _conversationTree.value.removeMessages(removed)
+                _conversationTree.value = tree
+                _messages.update { messages -> messages.filterNot { it.id in removed } }
+                messageController.rebuildConversationTree(previousOverride = tree)
+                val removedTexts = sourceTree.allFlatMessages.asSequence()
+                    .filter { it.id in removed && it.role == MessageRole.USER }
+                    .mapTo(HashSet()) { it.content }
+                val resetReply = allHistory || _state.value.replyingTo?.id in removed
+                _state.update { current ->
+                    val ids = removed.mapTo(HashSet()) { it.toString() }
+                    val selected = current.selectedMessageIds - ids - (if (fromSelection) messageIds else emptySet())
+                    current.afterMessageRemoval(removed, removedTexts, allHistory).copy(
+                        errors = current.errors.filterNot {
+                            it.message == failureMessage || it.retryTarget?.questionId in removed ||
+                                it.retryTarget?.editedReplyId in removed
+                        },
+                        selectionMode = !allHistory && current.selectionMode && (selected.isNotEmpty() || !fromSelection),
+                        selectedMessageIds = if (allHistory) emptySet() else selected,
+                        pendingToolCallCount = if (allHistory) 0 else current.pendingToolCallCount,
+                        hasMoreHistory = !allHistory && current.hasMoreHistory,
+                        lastHistoryLoadCount = if (allHistory) 0 else current.lastHistoryLoadCount,
+                    )
+                }
+                if (resetReply) persistDraftDebounced(_state.value.input, immediate = true)
+                if (switchGuard.currentToken() == switchToken) onSuccess()
+            } finally {
+                if (stopGeneration) generationController.endMessageDeletion(sessionId)
+                deletingChatSessions.remove(sessionId)
+            }
+        }
     }
 
     // ── B7-01: 消息多选批量操作 ──────────────────────────────────────────
@@ -5885,59 +8022,80 @@ class ChatViewModel(
         }
     }
 
-    fun deleteSelectedMessages() {
-        val ids = _state.value.selectedMessageIds
-        if (ids.isEmpty()) return
-        ids.forEach { id ->
-            runCatching { Uuid.parse(id) }.getOrNull()?.let { deleteMessage(it) }
-        }
-        _state.update { it.copy(selectionMode = false, selectedMessageIds = emptySet()) }
-    }
+    fun deleteSelectedMessages(
+        ids: Set<String> = _state.value.selectedMessageIds,
+        sessionId: String? = displayedSessionId(),
+    ) = deleteChatMessages(ids, fromSelection = true, expectedSessionId = sessionId)
 
-    /**
-     * v2.6.9（用户反馈）: 批量收藏选中的消息。
-     *
-     * 用户原话：“那个选择对话我本来以为就是收藏，没想到居然是长按复制”。
-     * 多选条以前只有全选/复制/删除/导出，确实没有收藏。
-     *
-     * P3-10: 写库收敛到 [ChatMiscCoordinator.favoriteMessages]（与单条 toggle
-     * 同一套乐观更新 + 失败回滚），这里只负责选中态清理与结果反馈。
-     */
     fun favoriteSelectedMessages() {
         val ids = _state.value.selectedMessageIds
         if (ids.isEmpty()) return
-        _state.update { it.copy(selectionMode = false, selectedMessageIds = emptySet()) }
-        val uuids = ids.mapNotNull { id -> runCatching { Uuid.parse(id) }.getOrNull() }
-        // 收藏影响气泡星标与会话缓存，与 toggleFavorite 一致地让缓存失效。
-        displayedSessionId()?.let { sessionMemoryCache.remove(it) }
+        val sessionId = displayedSessionId() ?: return
+        val token = switchGuard.currentToken()
         viewModelScope.launch {
-            val added = miscCoordinator.favoriteMessages(uuids)
-            miscCoordinator.reportBatchFavorite(added = added, total = ids.size)
+            val result = writeFavorites(ids, MessageFavoriteChange.SetFavorite(true), activeSession = sessionId) ?: return@launch
+            if (displayedSessionId() != sessionId || switchGuard.isStale(token)) return@launch
+            _state.update { current ->
+                val remaining = current.selectedMessageIds - ids
+                current.copy(selectionMode = current.selectionMode && remaining.isNotEmpty(), selectedMessageIds = remaining)
+            }
+            val total = result.messages.size
+            val added = result.changed
+            val saved = when {
+                total == 0 -> null
+                added == 0 -> appContext.getString(R.string.chat_favorite_selected_all_exist, total)
+                added == total -> appContext.getString(R.string.chat_favorite_selected_ok, added)
+                else -> appContext.getString(R.string.chat_favorite_selected_partial, added, total - added)
+            }
+            val unavailable = (ids.size - total).takeIf { it > 0 }?.let {
+                appContext.getString(R.string.chat_favorite_selected_unavailable, it)
+            }
+            MuseToast.show(listOfNotNull(saved, unavailable).joinToString("\n"))
         }
     }
 
     // ── Phase 9.1 (M13): 文件夹分组 CRUD ──────────────────────────────────
 
     /** 新建文件夹。 */
-    fun createFolder(name: String) = miscCoordinator.createFolder(name, ::reportError)
+    internal suspend fun createFolder(name: String) = miscCoordinator.createFolder(name)
+
+    internal suspend fun moveFolder(id: String, parentId: String?) = miscCoordinator.moveFolder(id, parentId)
 
     /** 重命名文件夹。 */
-    fun renameFolder(id: String, name: String) = miscCoordinator.renameFolder(id, name, ::reportError)
+    internal suspend fun renameFolder(id: String, name: String) = miscCoordinator.renameFolder(id, name)
 
     /** 删除文件夹(关联会话移到未分组)。 */
-    fun deleteFolder(id: String) = miscCoordinator.deleteFolder(id, ::reportError)
+    internal suspend fun deleteFolder(id: String) = miscCoordinator.deleteFolder(id)
 
     /** 切换文件夹展开/折叠状态。 */
     fun toggleFolderExpanded(id: String, expanded: Boolean) = miscCoordinator.toggleFolderExpanded(id, expanded)
 
     /** 移动会话到文件夹(folderId=null = 移到未分组)。 */
-    fun moveSessionToFolder(sessionId: String, folderId: String?) = miscCoordinator.moveSessionToFolder(sessionId, folderId, ::reportError)
+    internal suspend fun moveSessionToFolder(sessionId: String, sourceFolderId: String, destinationFolderId: String?) =
+        miscCoordinator.moveSessionToFolder(sessionId, sourceFolderId, destinationFolderId)
 
-    /** P0-1 修复: 切换会话置顶状态。 */
-    fun togglePinned(sessionId: String) = miscCoordinator.togglePinned(sessionId, ::reportError)
+    internal val conversationListActions = ConversationListActions(
+        rename = { id, title ->
+            resultOf { sessionRepository.renameTaskConversation(id, title) }
+                .onError { _, error -> Logger.w("ChatVM", "Could not rename the task conversation", error) }
+                .getOrNull() == true
+        },
+        setPinned = { id, pinned ->
+            resultOf { sessionRepository.setSessionPinned(id, pinned) }
+                .onError { _, error -> Logger.w("ChatVM", "Could not change the conversation pin", error) }
+                .getOrNull() == true
+        },
+        move = ::moveSessionToFolder,
+        edit = { operation, id ->
+            viewModelScope.async { id in sessionController.applyTaskSessionEdit(operation, setOf(id)) }.await()
+        },
+        reorder = ::reorderPinnedSessions,
+    )
 
-    /** B7-05: 持久化置顶会话拖拽后的新顺序。 */
-    fun reorderPinnedSessions(ids: List<String>) = miscCoordinator.reorderPinnedSessions(ids, ::reportError)
+    private suspend fun reorderPinnedSessions(ids: List<String>): Boolean =
+        resultOf { sessionRepository.reorderPinnedSessions(ids) }
+            .onError { _, error -> Logger.w("ChatVM", "Could not save the pinned conversation order", error) }
+            .getOrNull() == true
 
     /**
      * Phase 8.4: 切换联网搜索开关(InputBar 上的图标按钮)。
@@ -5945,16 +8103,43 @@ class ChatViewModel(
      */
     fun toggleWebSearch() = settingsController.toggleWebSearch()
 
+    fun setWebSearchEnabled(enabled: Boolean) = settingsController.setWebSearchEnabled(enabled)
+
     /** v0.39: 切换深度思考开关(仅运行时状态,不持久化,下次进入会话恢复助手默认)。 */
     fun toggleDeepThinking() = settingsController.toggleDeepThinking()
 
-    /**
-     * v1.0.47 P5-6: 循环深度思考级别(LOW → MEDIUM → HIGH → XHIGH → LOW)。
-     *
-     * 仅在 [ChatUiState.deepThinkingEnabled]=true 时由 UI 级别胶囊调用。
-     * 不含 OFF/OFF 由 toggleDeepThinking 负责;此处只调档位。
-     */
-    fun cycleDeepThinkingLevel() = settingsController.cycleDeepThinkingLevel()
+    internal fun setConversationReasoning(level: ReasoningLevel?, expectedSessionId: String?) {
+        _state.update { snapshot ->
+            val session = effectiveGenerationSessionId(snapshot) ?: return@update snapshot
+            if (session != expectedSessionId || snapshot.isSwitchingSession || snapshot.isStreaming ||
+                snapshot.isDrawMode
+            ) return@update snapshot
+            val key = snapshot.reasoningKey(session)
+            snapshot.copy(
+                reasoningSelections = if (level == null) snapshot.reasoningSelections - key
+                    else snapshot.reasoningSelections + (key to level),
+            )
+        }
+    }
+
+    internal fun acceptsImagesDirectly(model: io.zer0.ai.core.Model): Boolean = visionBridge.supportsVision(model)
+
+    internal fun previewConversationReasoning(snapshot: ChatUiState): io.zer0.muse.data.ReasoningDecision {
+        val session = effectiveGenerationSessionId(snapshot)
+        val binding = streamCoordinator.resolveModelBinding(
+            snapshot = snapshot,
+            assistant = snapshot.currentAssistant,
+            modelOverride = session?.let(generationState.sessionModelOverrides::get),
+            providerOverride = session?.let(generationState.sessionProviderOverrides::get),
+            fallbackModelId = generationState.globalSelectedModelId,
+            fallbackProviderId = generationState.globalActiveProviderId,
+        )
+        return io.zer0.muse.data.ThinkingPolicyResolver.resolve(
+            requestedReasoning(snapshot, snapshot.currentAssistant),
+            binding.model,
+            binding.providerConfig,
+        )
+    }
 
     /** v1.43: 选中产物卡片,打开 ArtifactViewerDialog。 */
     fun selectArtifact(artifact: io.zer0.muse.data.artifact.ArtifactEntity) = mediaController.selectArtifact(artifact)
@@ -5962,27 +8147,140 @@ class ChatViewModel(
     /** v1.43: 关闭产物卡片查看弹窗。 */
     fun dismissArtifactViewer() = mediaController.dismissArtifactViewer()
 
-    internal fun saveReplyChecklist(messageId: String) {
+    internal data class ReplyChecklistDraft(
+        val source: MessageEntity,
+        val items: List<ArtifactChecklistItem>,
+        val switchToken: Int,
+        val generation: Long,
+    )
+
+    private val _replyChecklistDraft = MutableStateFlow<ReplyChecklistDraft?>(null)
+    internal val replyChecklistDraft = _replyChecklistDraft.asStateFlow()
+    private var replyChecklistRequest: Job? = null
+
+    internal fun prepareReplyChecklist(messageId: String) {
         val sessionId = displayedSessionId() ?: return
-        viewModelScope.launch {
+        val switchToken = switchGuard.currentToken()
+        val generation = ProcessWriteGate.generation
+        replyChecklistRequest?.cancel()
+        _replyChecklistDraft.value = null
+        replyChecklistRequest = viewModelScope.launch {
             resultOf {
                 val source = sessionRepository.getMessageById(messageId)
-                if (source == null || source.sessionId != sessionId || !source.role.equals(MessageRole.ASSISTANT.name, ignoreCase = true)) {
-                    return@resultOf null
+                if (!isReplyArtifactContextCurrent(sessionId, switchToken, generation)) return@launch
+                if (source == null || source.sessionId != sessionId || source.superseded || source.deletedAt != null ||
+                    !source.role.equals(MessageRole.ASSISTANT.name, ignoreCase = true)
+                ) {
+                    MuseToast.show(appContext.getString(R.string.artifact_checklist_source_unavailable))
+                    return@launch
                 }
-                val reply = io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(source.content)
-                artifactRepository.createChecklist(sessionId, messageId, appContext.getString(R.string.artifact_type_checklist), reply)
-            }.onSuccess { artifact ->
-                if (artifact == null) {
+                val existing = artifactRepository.replyChecklist(sessionId, messageId)
+                if (!isReplyArtifactContextCurrent(sessionId, switchToken, generation)) return@launch
+                if (existing != null) {
+                    selectArtifact(existing)
+                    return@launch
+                }
+                val items = ArtifactChecklist.initialItems(InternalMarkupSanitizer.exportContent(source.content))
+                if (items.isEmpty()) {
                     MuseToast.show(appContext.getString(R.string.artifact_checklist_empty_reply))
-                } else if (displayedSessionId() == sessionId) {
-                    selectArtifact(artifact)
+                } else {
+                    _replyChecklistDraft.value = ReplyChecklistDraft(source, items, switchToken, generation)
                 }
-            }.onError { _, error ->
-                Logger.w("ChatVM", "Could not create checklist: " + error?.javaClass?.simpleName)
-                MuseToast.show(appContext.getString(R.string.artifact_checklist_save_error))
+            }.onError { _, cause ->
+                Logger.w("ChatVM", "Could not prepare reply checklist: " + cause?.javaClass?.simpleName)
+                if (isReplyArtifactContextCurrent(sessionId, switchToken, generation)) {
+                    MuseToast.show(appContext.getString(R.string.artifact_checklist_save_error))
+                }
             }
         }
+    }
+
+    internal fun dismissReplyChecklist(draft: ReplyChecklistDraft) {
+        _replyChecklistDraft.compareAndSet(draft, null)
+    }
+
+    internal fun isReplyChecklistContextCurrent(draft: ReplyChecklistDraft): Boolean =
+        isReplyArtifactContextCurrent(draft.source.sessionId, draft.switchToken, draft.generation)
+
+    private fun isReplyArtifactContextCurrent(sessionId: String, switchToken: Int, generation: Long): Boolean =
+        displayedSessionId() == sessionId && switchGuard.currentToken() == switchToken &&
+            !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation
+
+    internal suspend fun confirmReplyChecklist(
+        draft: ReplyChecklistDraft,
+        title: String,
+        items: List<ArtifactChecklistItem>,
+    ): Boolean {
+        if (_replyChecklistDraft.value !== draft || !isReplyChecklistContextCurrent(draft)) return false
+        val saved = artifactRepository.createChecklist(draft.source, title, items, draft.generation) ?: return false
+        if (_replyChecklistDraft.compareAndSet(draft, null) && isReplyChecklistContextCurrent(draft)) {
+            selectArtifact(saved)
+        }
+        return true
+    }
+
+    internal data class ReplyPresentationDraft(
+        val source: MessageEntity,
+        val preview: ArtifactEntity,
+        val switchToken: Int,
+        val generation: Long,
+    )
+
+    private val _replyPresentationDraft = MutableStateFlow<ReplyPresentationDraft?>(null)
+    internal val replyPresentationDraft = _replyPresentationDraft.asStateFlow()
+    private var replyPresentationRequest: Job? = null
+
+    internal fun prepareReplyPresentation(messageId: String) {
+        val sessionId = displayedSessionId() ?: return
+        val switchToken = switchGuard.currentToken()
+        val generation = ProcessWriteGate.generation
+        replyPresentationRequest?.cancel()
+        _replyPresentationDraft.value = null
+        replyPresentationRequest = viewModelScope.launch {
+            resultOf {
+                val source = sessionRepository.getMessageById(messageId)
+                if (!isReplyArtifactContextCurrent(sessionId, switchToken, generation)) return@launch
+                if (source == null || source.sessionId != sessionId || source.superseded || source.deletedAt != null ||
+                    !source.role.equals(MessageRole.ASSISTANT.name, ignoreCase = true)
+                ) {
+                    MuseToast.show(appContext.getString(R.string.deck_source_unavailable))
+                    return@launch
+                }
+                val existing = artifactRepository.replyPresentation(sessionId, messageId)
+                if (!isReplyArtifactContextCurrent(sessionId, switchToken, generation)) return@launch
+                if (existing != null) {
+                    selectArtifact(existing)
+                    return@launch
+                }
+                val deck = PresentationDeck.fromOutline(
+                    InternalMarkupSanitizer.exportContent(source.content),
+                    appContext.getString(R.string.deck_title),
+                )
+                if (deck == null) {
+                    MuseToast.show(appContext.getString(R.string.deck_outline_invalid))
+                } else {
+                    val preview = deck.asReplyArtifact(sessionId, messageId)
+                    _replyPresentationDraft.value = ReplyPresentationDraft(source, preview, switchToken, generation)
+                }
+            }.onError { _, cause ->
+                Logger.w("ChatVM", "Could not prepare reply presentation: " + cause?.javaClass?.simpleName)
+                if (isReplyArtifactContextCurrent(sessionId, switchToken, generation)) {
+                    MuseToast.show(appContext.getString(R.string.deck_prepare_failed))
+                }
+            }
+        }
+    }
+
+    internal fun dismissReplyPresentation(draft: ReplyPresentationDraft) {
+        _replyPresentationDraft.compareAndSet(draft, null)
+    }
+
+    internal fun isReplyPresentationContextCurrent(draft: ReplyPresentationDraft): Boolean =
+        isReplyArtifactContextCurrent(draft.source.sessionId, draft.switchToken, draft.generation)
+
+    internal suspend fun confirmReplyPresentation(draft: ReplyPresentationDraft, deck: PresentationDeck): ArtifactEntity? {
+        if (_replyPresentationDraft.value !== draft || !isReplyPresentationContextCurrent(draft)) return null
+        return artifactRepository.createReplyPresentation(draft.source, deck, draft.generation)
     }
 
     /** v1.43: 观察某条消息关联的产物卡片列表。 */
@@ -6015,13 +8313,14 @@ class ChatViewModel(
     fun toggleMessageReasoningExpanded(messageId: String) = messageController.toggleMessageReasoningExpanded(messageId)
 
     /** v1.64: 切换指定消息 reflection 块的展开/折叠状态。 */
-    fun toggleMessageReflectionExpanded(messageId: String) = messageController.toggleMessageReflectionExpanded(messageId)
+    fun toggleMessageReflectionExpanded(messageId: String, defaultExpanded: Boolean? = null) =
+        messageController.toggleMessageReflectionExpanded(messageId, defaultExpanded)
 
     /** v2.4.6: 切换指定消息译文块的展开/折叠状态。 */
     fun toggleMessageTranslationExpanded(messageId: String) = messageController.toggleMessageTranslationExpanded(messageId)
 
     /**
-     * Phase 8.7 / v3.0: 切换或合成微信式语音条。
+     * 播放或暂停已有语音条，或为消息合成新语音条。
      *
      *  - 若消息已绑定可用语音条 → 直接点按播放/暂停；
      *  - 若未绑定 → 后台合成为本地语音条后静默展示（默认点按才播，不再直接后台干念）。
@@ -6065,12 +8364,19 @@ class ChatViewModel(
                 messageId = messageId,
                 rawContent = speakable,
                 notifyReady = false,
+                voice = assistantRepository.getById(assistantId)?.roleVoiceSettings()?.speech?.takeIf { it.valid },
             )
         }
     }
 
     /** 将本轮回复末尾模型判断需要主动跟进的 `<proactive_thought>` 写入牵挂账本（含可选定时唤醒）。 */
-    private fun persistExtractedProactiveThoughts(assistantId: String, messageId: Uuid, rawContent: String) {
+    private fun persistExtractedProactiveThoughts(
+        memoryScope: io.zer0.memory.runtime.MemoryScopeKey,
+        sessionId: String,
+        messageId: Uuid,
+        rawContent: String,
+        isAuthorized: () -> Boolean,
+    ) {
         val repo = proactiveThoughtRepository ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val scheduler = org.koin.core.context.GlobalContext.getOrNull()
@@ -6078,9 +8384,12 @@ class ChatViewModel(
             io.zer0.muse.proactive.ProactiveThoughtRecorder.persistFromModelOutput(
                 repo = repo,
                 scheduler = scheduler,
-                assistantId = assistantId,
+                assistantId = memoryScope.assistantId,
                 sourceIdPrefix = "turn_$messageId",
                 rawContent = rawContent,
+                memoryScope = memoryScope,
+                sessionId = sessionId,
+                isAuthorized = isAuthorized,
             )
         }
     }
@@ -6231,41 +8540,44 @@ class ChatViewModel(
     // ── Phase 8.5: QuickMessages / Lorebook / PromptInjection ────────────
 
     /**
-     * Phase 8.5: 切换当前模式(用于 PromptInjection)。
-     * "default" 表示无注入;其他模式触发对应 PromptInjection 条目。
-     */
-    fun setMode(mode: String) {
-        // v1.80 (M-CVM5): 原子更新
-        _state.update { it.copy(currentMode = mode) }
-    }
-
-    /** Phase 8.5: 取当前可用的模式列表(预置 + 数据库中已有的)。 */
-    fun getAvailableModes(): List<Pair<String, String>> = promptInjectionRepository.presetModes
-
-    /**
      * Phase 8.5: 插入快捷消息到输入框。
      * 支持 {{input}} / {{clipboard}} / {{date}} 模板变量替换。
      * 若模板包含 {{input}},替换为当前输入框内容;否则追加到输入框末尾。
      */
     fun insertQuickMessage(quickMessage: QuickMessageEntity, clipboardText: String = "") {
         val currentInput = _state.value.input
-        val rendered =
-            quickMessageRepository.renderTemplate(
-                template = quickMessage.content,
-                currentInput = currentInput,
-                clipboard = clipboardText,
-            )
-        // 若模板原文包含 {{input}},rendered 已替换;否则把渲染结果作为新输入
-        val newInput =
-            if (quickMessage.content.contains("{{input}}")) {
-                rendered
-            } else if (currentInput.isBlank()) {
-                rendered
-            } else {
-                "$currentInput\n\n$rendered"
-            }
-        // v1.80 (M-CVM5): 原子更新
-        _state.update { it.copy(input = newInput) }
+        val newInput = quickMessageRepository.insertInDraft(quickMessage.content, currentInput, clipboardText)
+        if (currentInput != newInput) updateInput(newInput)
+    }
+
+    internal suspend fun insertCurrentQuickMessage(
+        shown: QuickMessageEntity,
+        recipient: String,
+        readClipboard: suspend () -> String,
+    ): Boolean {
+        fun isEligible(entry: QuickMessageEntity): Boolean {
+            val assistant = snapshot.currentAssistant
+            val boundIds = assistant?.let { parseIdList(it.quickMessageIdsJson) }.orEmpty().map(String::trim)
+                .filter(String::isNotBlank).toSet()
+            return composerRecipient() == recipient && displayedSessionId() !in deletingChatSessions &&
+                entry == shown && entry.enabled && entry.isInQuickMessageScope(assistant?.id ?: "default", boundIds)
+        }
+
+        val live = quickMessageRepository.getById(shown.id) ?: return false
+        if (!isEligible(live)) return false
+        val clipboard = if (quickMessageUsesClipboard(live.content)) {
+            val text = readClipboard()
+            val checked = quickMessageRepository.getById(live.id) ?: return false
+            if (!isEligible(checked)) return false
+            text
+        } else {
+            ""
+        }
+        val input = snapshot.input
+        val filled = quickMessageRepository.insertInDraft(live.content, input, clipboard)
+        if (filled.isBlank()) return false
+        if (filled != input) updateInput(filled)
+        return true
     }
 
     internal fun applyChatDraft(
@@ -6275,6 +8587,7 @@ class ChatViewModel(
         replaceInput: String?,
         imageBase64: String? = null,
     ): Boolean {
+        if (isComposerQueueChanging) return false
         val current = _state.value
         if (current.isAgentMode != isAgentMode || displayedSessionId(current) != sessionId) return false
         if (replaceInput != null && current.input != replaceInput) return false
@@ -6288,40 +8601,42 @@ class ChatViewModel(
     private fun parseIdList(json: String): List<String> = runCatching { idListJson.decodeFromString<List<String>>(json) }
         .getOrDefault(emptyList())
 
-    // ── Phase 8.5: Lorebook / PromptInjection / QuickMessage CRUD(管理页用) ──
-
-    /**
-     * v1.97 (P1-1): 懒加载全部 Lorebook 条目(管理页进入时调用)。
-     * 替代原 init 中的常驻 Flow 收集器,减少聊天主流程的无谓 DB 观察开销。
-     */
-    fun refreshLorebooks() = miscCoordinator.refreshLorebooks()
-
     /** ST-01: 收藏列表加载失败后的重试入口。 */
     fun retryLoadFavorites() = loadFavorites()
 
     /** ST-01: 归档会话列表加载失败后的重试入口。 */
     fun retryLoadArchivedSessions() = loadArchivedSessions()
 
-    /** ST-01: 世界书列表加载失败后的重试入口。 */
-    fun retryLoadLorebooks() = miscCoordinator.refreshLorebooks()
-
     /** ST-01: 观察跨会话收藏消息,失败时记录 [favoritesError] 供收藏页错误态展示。 */
     private fun loadFavorites() {
-        viewModelScope.launch {
+        favoriteObserverJob?.cancel()
+        _state.update { it.copy(isFavoritesLoading = true, favoritesError = null) }
+        favoriteObserverJob = viewModelScope.launch {
             try {
-                sessionRepository.observeAllFavorites().collect { favs ->
-                    _state.update { it.copy(favoriteMessages = favs, isFavoritesLoading = false, favoritesError = null) }
-                    // §11-4: 标注旧版本收藏(重新生成后收藏指向旧行)。查询失败不能拖垮列表展示。
-                    _staleFavoriteIds.value = runCatching { sessionRepository.staleFavoriteIds(favs) }
-                        .getOrDefault(emptySet())
+                sessionRepository.observeAllFavorites().collect { (favs, olderVersionIds, originalIds) ->
+                    val tags = favs.mapNotNull { it.favoriteTag }.distinct().sorted()
+                    _state.update { current ->
+                        val filter = current.favoriteTagFilter.takeIf { group -> favs.any { group.matches(it.favoriteTag) } }
+                            ?: FavoriteTagFilter.All
+                        current.copy(
+                            favoriteMessages = favs,
+                            staleFavoriteIds = olderVersionIds,
+                            favoriteStorageIds = originalIds,
+                            favoriteTags = tags,
+                            favoriteTagFilter = filter,
+                            isFavoritesLoading = false,
+                            favoritesError = null,
+                        )
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                Logger.w("ChatVM", "Could not read message favorites", e)
                 _state.update {
                     it.copy(
                         isFavoritesLoading = false,
-                        favoritesError = e.message ?: appContext.getString(R.string.common_load_failed),
+                        favoritesError = appContext.getString(R.string.common_load_failed),
                     )
                 }
             }
@@ -6330,46 +8645,24 @@ class ChatViewModel(
 
     /** ST-01: 观察已归档会话,失败时记录 [archivedSessionsError] 供归档页错误态展示。 */
     private fun loadArchivedSessions() {
-        viewModelScope.launch {
+        archivedObserverJob?.cancel()
+        _state.update { it.copy(isArchivedSessionsLoading = true, archivedSessionsError = null) }
+        archivedObserverJob = viewModelScope.launch {
             try {
                 sessionRepository.observeArchived().collect { archived ->
-                    _state.update { it.copy(archivedSessions = archived, archivedSessionsError = null) }
+                    _state.update { it.copy(archivedSessions = archived, isArchivedSessionsLoading = false, archivedSessionsError = null) }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(archivedSessionsError = e.message ?: appContext.getString(R.string.common_load_failed)) }
+                Logger.w("ChatVM", "Could not load archived conversations", e)
+                _state.update {
+                    it.copy(isArchivedSessionsLoading = false, archivedSessionsError = appContext.getString(R.string.common_load_failed))
+                }
             }
         }
     }
 
-    /** Lorebook: 新增或更新。 */
-    fun saveLorebook(entity: LorebookEntity) = miscCoordinator.saveLorebook(entity)
-
-    /** Lorebook: 删除。 */
-    fun deleteLorebook(id: String) = miscCoordinator.deleteLorebook(id)
-
-    /**
-     * v1.97 (P1-1): 懒加载全部 PromptInjection 条目(管理页进入时调用)。
-     */
-    fun refreshPromptInjections() = miscCoordinator.refreshPromptInjections()
-
-    /** PromptInjection: 新增或更新。 */
-    fun savePromptInjection(entity: PromptInjectionEntity) = miscCoordinator.savePromptInjection(entity)
-
-    /** PromptInjection: 删除。 */
-    fun deletePromptInjection(id: String) = miscCoordinator.deletePromptInjection(id)
-
-    /**
-     * v1.97 (P1-1): 懒加载全部 QuickMessage 条目(管理页进入时调用)。
-     */
-    fun refreshAllQuickMessages() = miscCoordinator.refreshAllQuickMessages()
-
-    /** QuickMessage: 新增或更新。 */
-    fun saveQuickMessage(entity: QuickMessageEntity) = miscCoordinator.saveQuickMessage(entity)
-
-    /** QuickMessage: 删除。 */
-    fun deleteQuickMessage(id: String) = miscCoordinator.deleteQuickMessage(id)
     private suspend fun persistCheckpointAndReleaseOutbox(
         state: StreamRunState,
         sessionId: String,
@@ -6379,7 +8672,7 @@ class ChatViewModel(
         createdAt: Long,
     ) {
         val pendingOutboxId = state.outboxId
-        val checkpointPersisted = resultOf {
+        val checkpoint = resultOf {
             if (pendingOutboxId != null) {
                 sessionRepository.upsertGenerationCheckpointAndDeleteOutbox(
                     sessionId = sessionId,
@@ -6396,11 +8689,39 @@ class ChatViewModel(
                     assistantMessageId = assistantMessageId,
                     content = content,
                     createdAt = createdAt,
+                    isRegeneratedReply = state.isRegeneratedReply && assistantMessageId == state.assistantId.toString(),
                 )
             }
-        }.onError { msg, _ -> Logger.w("ChatVM", "generation checkpoint 写入失败: $msg") }.isSuccess
-        if (checkpointPersisted && pendingOutboxId != null) {
+        }.onError { msg, _ -> Logger.w("ChatVM", "generation checkpoint 写入失败: $msg") }
+        if (pendingOutboxId != null) {
+            // The provider or a tool may have side effects once generation starts.
+            checkpoint.onError { message, cause -> throw ChatCheckpointWriteFailure(cause ?: IllegalStateException(message)) }
             state.outboxId = null
         }
     }
+}
+
+internal suspend fun commitDeferredReceipt(
+    sessionId: String,
+    unowned: Boolean,
+    existingOwner: String?,
+    commit: suspend () -> Boolean,
+    acknowledge: suspend () -> Unit,
+) {
+    val committed = if (existingOwner == null) commit() else unowned || existingOwner == sessionId
+    if (committed) acknowledge()
+}
+
+internal fun delegationProblem(state: ChatUiState, recipient: String?): Int? {
+    if (state.isDrawMode) return R.string.bot_exit_draw_first
+    if (state.isStreaming || state.isSwitchingSession || recipient == null) return R.string.bot_chat_busy
+    if (state.isAgentMode || state.currentSessionId.isNullOrBlank()) return R.string.delegation_source_unavailable
+    return null
+}
+
+internal suspend fun composerWriteSucceeded(write: Deferred<Boolean>?): Boolean = try {
+    write?.await() == true
+} catch (cancelled: kotlinx.coroutines.CancellationException) {
+    if (!kotlinx.coroutines.currentCoroutineContext().isActive) throw cancelled
+    false
 }

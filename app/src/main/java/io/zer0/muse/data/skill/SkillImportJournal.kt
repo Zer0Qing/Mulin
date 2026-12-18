@@ -30,13 +30,12 @@ class SkillImportJournal(private val root: File) {
     /**
      * 写入前登记目标，失败后调用方可以在改动目录前终止导入。
      */
-    fun begin(skillId: String, target: File): Boolean =
-        runCatching {
-            root.mkdirs()
-            markerFor(skillId).writeText("${target.absolutePath}\n${System.currentTimeMillis()}")
-        }.onFailure { e ->
-            Logger.w(TAG, "无法登记技能导入 skillId=$skillId", e)
-        }.isSuccess
+    fun begin(skillId: String, target: File): Boolean = runCatching {
+        root.mkdirs()
+        markerFor(skillId).writeText("${target.absolutePath}\n${System.currentTimeMillis()}")
+    }.onFailure { e ->
+        Logger.w(TAG, "无法登记技能导入 skillId=$skillId", e)
+    }.isSuccess
 
     /** 删不掉时保留标记，恢复时先核对数据库记录。 */
     fun commit(skillId: String) {

@@ -1,12 +1,26 @@
 package io.zer0.muse.ui.settings
 
+import android.app.Application
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.R
 import io.zer0.muse.data.proactive.ProactiveIntensity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,7 +39,7 @@ import org.robolectric.annotation.GraphicsMode
  *    多出来的就是重复渲染。
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33], qualifiers = "zh-rCN")
+@Config(sdk = [33], application = Application::class, qualifiers = "zh-rCN")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ProactiveIntensityRowTest {
 
@@ -59,6 +73,7 @@ class ProactiveIntensityRowTest {
     @Test
     fun `五个档位名各出现一次不重复`() {
         show(ProactiveIntensity.STANDARD)
+        assertEquals(listOf("安静", "克制", "标准", "主动", "黏人"), labels())
         val counts = labels().associateWith { countOf(it) }
         assertEquals(
             "每个档位名都必须且只能出现一次（重复=同一行画了两遍）：$counts",
@@ -89,6 +104,29 @@ class ProactiveIntensityRowTest {
     @Test
     fun `较热一档下文字总数仍等于档位数`() {
         assertLabelTotal(ProactiveIntensity.ACTIVE)
+    }
+
+    @Test
+    @Config(qualifiers = "ru-rRU-w320dp-h680dp-mdpi")
+    fun russianLargeTextUsesSeparateSelectableRows() {
+        val current = mutableStateOf(ProactiveIntensity.STANDARD)
+        composeTestRule.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale = 1.6f)) {
+                MaterialTheme {
+                    Box(Modifier.width(280.dp)) {
+                        IntensityRow(current = current.value, onSelect = { current.value = it })
+                    }
+                }
+            }
+        }
+        val reserved = composeTestRule.onNodeWithText("Сдержанный")
+        val standard = composeTestRule.onNodeWithText("Обычный")
+        val clingy = composeTestRule.onNodeWithText("Навязчивый")
+        standard.assertIsSelected()
+        assertTrue(clingy.getUnclippedBoundsInRoot().top > reserved.getUnclippedBoundsInRoot().bottom)
+        clingy.performClick().assertIsSelected()
+        composeTestRule.runOnIdle { assertEquals(ProactiveIntensity.CLINGY, current.value) }
     }
 
     private fun assertLabelTotal(level: ProactiveIntensity) {

@@ -7,8 +7,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.R
-import io.zer0.muse.diagnostic.DiagnosticExporter
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.update.UpdateCheckResult
 import io.zer0.muse.update.UpdateNotifier
@@ -30,10 +32,16 @@ data class SettingsActionHost(
 @Composable
 internal fun rememberSettingsActionHost(): SettingsActionHost {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val updateNotifier: UpdateNotifier = koinInject()
     val scope = rememberCoroutineScope()
     var busyAction by remember { mutableStateOf<SettingsActionId?>(null) }
 
+    val diagnosticPreview = remember { DiagnosticSharePreview89() }
+    DiagnosticSharePreviewDialog(diagnosticPreview)
+
+    var release by remember { mutableStateOf<io.zer0.muse.update.UpdateChecker.ReleaseInfo?>(null) }
+    release?.let { UpdateDownloadDialog(it) { release = null } }
     val run: (SettingsActionId) -> Unit = { id ->
         when (id) {
             SettingsActionId.CHECK_UPDATE -> if (busyAction == null) {
@@ -45,18 +53,31 @@ internal fun rememberSettingsActionHost(): SettingsActionHost {
                         busyAction = null
                     }
                     when (result) {
-                        is UpdateCheckResult.NewVersion -> MuseToast.show(context.getString(R.string.update_found_new))
-                        UpdateCheckResult.UpToDate -> MuseToast.show(context.getString(R.string.update_already_latest))
+                        is UpdateCheckResult.NewVersion -> release = result.release
+                        UpdateCheckResult.UpToDate -> MuseToast.show(localizedResources.getString(R.string.update_already_latest))
                         is UpdateCheckResult.Failed -> MuseToast.show(
-                            context.getString(R.string.settings_about_update_check_failed, result.message),
+                            localizedResources.getString(R.string.settings_about_update_check_failed, result.message),
                         )
                         UpdateCheckResult.Skipped -> Unit
                     }
                 }
             }
 
-            // 导出包含 WorkManager 队列查询与 zip 写入，放到协程里等结果，不阻塞点击回调。
-            SettingsActionId.EXPORT_DIAGNOSTICS -> scope.launch { DiagnosticExporter.share(context) }
+            SettingsActionId.EXPORT_DIAGNOSTICS -> if (
+                busyAction == null && diagnosticPreview.pending == null && !diagnosticPreview.isSharing
+            ) {
+                busyAction = id
+                scope.launch {
+                    try {
+                        resultOf { diagnosticPreview.openZip(context) }.onError { _, _ ->
+                            Logger.w("SettingsActionHost", "Could not capture the diagnostic export preview")
+                            MuseToast.show(localizedResources.getString(R.string.settings_diagnostics_export_failed))
+                        }
+                    } finally {
+                        busyAction = null
+                    }
+                }
+            }
         }
     }
 

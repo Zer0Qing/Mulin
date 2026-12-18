@@ -2,34 +2,63 @@ package io.zer0.ai
 
 import io.zer0.ai.anthropic.AnthropicProvider
 import io.zer0.ai.core.AbortSignal
+import io.zer0.ai.core.AcceptedModelRequestObserver
 import io.zer0.ai.core.ChatCompletion
 import io.zer0.ai.core.ChatRequest
 import io.zer0.ai.core.ChatRequestMode
 import io.zer0.ai.core.ChatStreamEvent
+import io.zer0.ai.core.ConversationContextAuthorization
 import io.zer0.ai.core.DEFAULT_FIRST_EVENT_TIMEOUT_MS
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
-import io.zer0.ai.core.ModelAbility
 import io.zer0.ai.core.ModelOutputPolicy
 import io.zer0.ai.core.Provider
 import io.zer0.ai.core.ProviderCompat
-import io.zer0.ai.core.ProviderCompatRules
 import io.zer0.ai.core.ProviderConfig
+import io.zer0.ai.core.ProviderRequestPolicy
+import io.zer0.ai.core.ProviderSpecificConfig
 import io.zer0.ai.core.ProviderType
 import io.zer0.ai.core.ReasoningLevel
+import io.zer0.ai.core.STREAM_IDLE_TIMEOUT_MS
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.ai.core.UIMessage
+import io.zer0.ai.core.UtilityPurpose
+import io.zer0.ai.core.UtilityRequestOrigin
+import io.zer0.ai.core.UtilityRequestTrace
+import io.zer0.ai.core.UtilityTrigger
 import io.zer0.ai.core.abortedOnCancel
+import io.zer0.ai.core.awaitCompletion
+import io.zer0.ai.core.completeWithRetry
+import io.zer0.ai.decorator.dispatchCheckedCompletion
+import io.zer0.ai.core.dispatchChatStream
 import io.zer0.ai.core.firstEventTimeoutMs
+import io.zer0.ai.core.hasCurrentToolResult
+import io.zer0.ai.core.hasProviderCredentials
+import io.zer0.ai.core.isToolPkgProvider
+import io.zer0.ai.core.isToolPkgProviderId
+import io.zer0.ai.core.mayExecuteCustomTools
+import io.zer0.ai.core.reasoningControl
+import io.zer0.ai.core.reasoningReplayIdentity
+import io.zer0.ai.core.streamWithRetry
+import io.zer0.ai.core.toEventSequence
+import io.zer0.ai.core.toProviderException
 import io.zer0.ai.core.withFirstEventWatchdog
 import io.zer0.ai.core.withIdleWatchdog
+import io.zer0.ai.decorator.ProviderRateLimitGates
+import io.zer0.ai.decorator.RateLimitDecorator
 import io.zer0.ai.gemini.GeminiProvider
 import io.zer0.ai.openai.OpenAIProvider
 import io.zer0.ai.registry.ModelRegistry
 import io.zer0.common.ErrorCode
 import io.zer0.common.Logger
 import io.zer0.common.toMessage
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onStart
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Provider 注册表。根据 [ProviderConfig.type] 动态构造对应 [Provider] 实例。
@@ -41,6 +70,24 @@ object ProviderRegistry {
     private class CachedProvider(val config: ProviderConfig, val provider: Provider)
     private val cache = java.util.concurrent.ConcurrentHashMap<String, CachedProvider>()
 
+    @Volatile
+    private var toolPkgFactory: ((ProviderConfig) -> Provider)? = null
+
+    @Synchronized
+    fun installToolPkgFactory(factory: (ProviderConfig) -> Provider): AutoCloseable {
+        val previous = toolPkgFactory
+        toolPkgFactory = factory
+        clearCache()
+        return AutoCloseable {
+            synchronized(this) {
+                if (toolPkgFactory === factory) {
+                    toolPkgFactory = previous
+                    clearCache()
+                }
+            }
+        }
+    }
+
     fun create(config: ProviderConfig): Provider {
         return cache.compute(config.id) { _, current ->
             current?.takeIf { it.config == config } ?: CachedProvider(config, createForDiagnostics(config))
@@ -48,20 +95,27 @@ object ProviderRegistry {
     }
 
     fun createForDiagnostics(config: ProviderConfig): Provider {
-        val base = when (config.type) {
-            ProviderType.OPENAI, ProviderType.OPENAI_RESPONSES -> OpenAIProvider(config)
-            ProviderType.ANTHROPIC -> AnthropicProvider(config)
-            ProviderType.GEMINI -> GeminiProvider(config)
+        val base = if (config.isToolPkgProvider) {
+            require(config.toolPkg?.matches(config.id) == true) { "Invalid ToolPkg provider binding" }
+            checkNotNull(toolPkgFactory) { "ToolPkg providers are unavailable" }(config)
+        } else {
+            when (config.type) {
+                ProviderType.OPENAI, ProviderType.OPENAI_RESPONSES -> OpenAIProvider(config)
+                ProviderType.ANTHROPIC -> AnthropicProvider(config)
+                ProviderType.GEMINI -> GeminiProvider(config)
+            }
         }
         if (config.requestLimitPerMinute <= 0 && config.maxConcurrentRequests <= 0) return base
-        return io.zer0.ai.decorator.RateLimitDecorator(
+        // 按 provider ID 共享限流状态：配置切换/凭证轮换/跨模型/诊断探测都复用同一在途计数与 RPM 窗口。
+        return RateLimitDecorator(
             delegate = base,
             requestLimitPerMinute = config.requestLimitPerMinute,
             maxConcurrentRequests = config.maxConcurrentRequests,
+            gate = ProviderRateLimitGates.forProvider(config.id),
         )
     }
 
-    /** 清除所有缓存(配置删除/重置时调用)。 */
+    /** 清除所有缓存(配置删除/重置时调用)。共享限流状态不随之销毁，避免在途请求归还的名额丢失。 */
     fun clearCache() {
         cache.clear()
     }
@@ -114,20 +168,11 @@ internal fun normalizeTemperature(temperature: Float?, compat: ProviderCompat): 
  */
 internal fun shouldSendTools(model: Model, config: ProviderConfig, tools: List<ToolDefinition>?): Boolean {
     if (tools.isNullOrEmpty()) return false
-    val sends =
-        when {
-            // 1) 用户显式编辑过能力 → 用户配置最高,以其声明为准。
-            model.userEdited -> ModelAbility.TOOL in model.abilities
-            // 2) 明确声明支持工具 → 发送。
-            ModelAbility.TOOL in model.abilities -> true
-            // 3) 未声明 / 部分声明 → 兼容矩阵终裁;未知 ≠ 不支持。
-            else ->
-                ProviderCompatRules.resolve(
-                    providerType = config.type,
-                    baseUrl = config.resolvedBaseUrl(),
-                    modelId = model.id,
-                ).supportsToolCalling
-        }
+    if (config.isToolPkgProvider) return config.toolPkg?.shareTools == true
+    val sends = when {
+        model.catalogUnavailable -> false
+        else -> model.allowsToolCalling(model.supportsToolCalling() || config.resolvedCompat(model.id).supportsToolCalling)
+    }
     if (!sends) {
         Logger.w(
             "ChatService",
@@ -138,6 +183,13 @@ internal fun shouldSendTools(model: Model, config: ProviderConfig, tools: List<T
         )
     }
     return sends
+}
+
+/** Applies a turn-local projection after the model's existing context fit. */
+class ChatRequestMessageProjection(
+    val project: (messages: List<UIMessage>, firstSystemPrefix: String) -> List<UIMessage>,
+) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ChatRequestMessageProjection>
 }
 
 /**
@@ -167,6 +219,12 @@ class ChatService(
         resumeFromText: String? = null,
         topP: Float? = null,
         sessionId: String? = null,
+        privateFacts: (suspend () -> String?)? = null,
+        utilityPurpose: UtilityPurpose = UtilityPurpose.UNCLASSIFIED,
+        utilityTrigger: UtilityTrigger? = null,
+        singleAttempt: Boolean = false,
+        requireCurrentBinding: Boolean = false,
+        beforeDispatch: (suspend () -> Unit)? = null,
     ): Flow<ChatStreamEvent> {
         // C-11 ②: 续传能力与 Provider 能力绑定 — 仅当 Provider 声明 supportsResumeFromText 时,
         // 才把已产出文本作为"末尾 assistant 消息"注入,让模型从中断处续写。
@@ -179,7 +237,7 @@ class ChatService(
         } else {
             messages
         }
-        val (provider, request) = buildProviderRequest(
+        val (provider, request, policy, validateReplay) = buildProviderRequest(
             effectiveMessages,
             model,
             temperature,
@@ -192,6 +250,9 @@ class ChatService(
             mode,
             topP,
             sessionId,
+            requireCurrentBinding = requireCurrentBinding,
+            privateFacts = privateFacts,
+            singleAttempt = singleAttempt || !resumeFromText.isNullOrBlank(),
         )
         // B3-01: SSE 建立后长时间无首事件(默认 45s,推理/超长上下文档 90s),自动降级为非流式重试一次
         // v2.x: 15s→45s — 慢模型首 token 常在 15s 之后,过早降级导致“整段弹出”+ 双倍等待
@@ -200,15 +261,76 @@ class ChatService(
         // 帧间看门狗挂在**原始流**上、首事件看门狗之内：
         // 外层的非流式回退可以合法地几分钟不吐事件(callTimeout 600s),
         // 套在外面会把正常回退误杀成死流 —— 顺序是有意的。
-        return provider.streamChat(request).withIdleWatchdog().withFirstEventWatchdog(
+        val origin = request.utilityOrigin(utilityPurpose, utilityTrigger)
+        if (!request.model.supportsStreaming || !policy.streamReplies) {
+            return flow {
+                val response = request.abortSignal.awaitCompletion {
+                    policy.completeWithRetry(request, validateReplay) { attempt ->
+                        completeProviderRequest(provider, attempt) {
+                            beforeDispatch?.invoke()
+                            origin?.let { UtilityRequestTrace.record(it, stream = false) }
+                        }
+                    }
+                }
+                for (event in response.toEventSequence()) emit(event)
+            }.abortedOnCancel(request.abortSignal)
+        }
+
+        fun dispatch(
+            attempt: ChatRequest,
+            wrap: (Flow<ChatStreamEvent>) -> Flow<ChatStreamEvent> = { it },
+        ): Flow<ChatStreamEvent> {
+            val stream = when {
+                provider is RateLimitDecorator -> provider.streamChat(attempt, beforeDispatch, wrap)
+                beforeDispatch == null -> wrap(provider.dispatchChatStream(attempt))
+                else -> flow {
+                    beforeDispatch()
+                    emitAll(wrap(provider.dispatchChatStream(attempt)))
+                }
+            }
+            return if (origin == null) stream else stream.onStart { UtilityRequestTrace.record(origin, stream = true) }
+        }
+
+        if (request.model.providerId.isToolPkgProviderId()) {
+            return dispatch(request).abortedOnCancel(request.abortSignal)
+        }
+        if (policy.timeoutSeconds != null || policy.retryCount != null) {
+            val idleMs = policy.timeoutSeconds?.times(1_000L) ?: STREAM_IDLE_TIMEOUT_MS
+            return policy.streamWithRetry(request, validateReplay) { attempt ->
+                dispatch(attempt) { stream ->
+                    stream.withIdleWatchdog(idleMs, reportEarlyTimeoutAsError = true)
+                        .withFirstEventWatchdog(
+                            timeoutMs = Long.MAX_VALUE,
+                            fallback = null,
+                            abortCheck = { attempt.abortSignal.aborted },
+                        )
+                }
+            }.abortedOnCancel(request.abortSignal)
+        }
+        // A request without a terminal event may already have reached the provider.
+        val fallbackAllowed = !request.singleAttempt && request.privateFacts == null &&
+            request.tools.isNullOrEmpty() && !request.nativeWebSearch
+        val fallback: (suspend () -> ChatCompletion)? = if (!fallbackAllowed) {
+            null
+        } else {
+            suspend {
+                request.abortSignal.awaitCompletion {
+                    origin?.let {
+                        UtilityRequestTrace.record(UtilityRequestOrigin(it.purpose, UtilityTrigger.FIRST_EVENT_FALLBACK), stream = false)
+                    }
+                    completeProviderRequest(provider, request.copy(singleAttempt = true), beforeDispatch)
+                }
+            }
+        }
+        return dispatch(request).withIdleWatchdog().withFirstEventWatchdog(
             timeoutMs = model?.firstEventTimeoutMs() ?: DEFAULT_FIRST_EVENT_TIMEOUT_MS,
-            fallback = { provider.completeText(request) },
+            fallback = fallback,
             abortCheck = { request.abortSignal.aborted },
         ).abortedOnCancel(request.abortSignal)
     }
 
     /**
-     * C-11: 查询 [ProviderCompatRules] 判定该 Provider 是否支持 resumeFromText 续传。
+     * C-11: 查询 [ProviderConfig.resolvedCompat] 判定该 Provider 是否支持 resumeFromText 续传。
      *
      * 按 providerType + baseUrl(host) + modelId 三层解析(与请求体参数构造一致的能力矩阵)。
      * Provider 未声明时保守返回 true,行为与未接入续传门控前一致。
@@ -216,8 +338,10 @@ class ChatService(
     private suspend fun supportsResumeFromText(providerConfig: ProviderConfig?, model: Model?): Boolean {
         // providerConfig 由调用方显式传入通常直接命中;缺省回退 configStore(与 buildProviderRequest 同源)。
         // 取不到配置时保守放行续传:不放行会静默跳过续传,比可能重答的危害更隐蔽,故让 Provider 能力矩阵兜底。
-        val config = providerConfig ?: runCatching { configStore.get() }.getOrNull() ?: return true
-        return ProviderCompatRules.resolve(config.type, config.resolvedBaseUrl(), model?.id).supportsResumeFromText
+        val config = providerConfig ?: model?.let { chosen ->
+            configStore.getAllProviders().firstOrNull { it.id == chosen.providerId }
+        } ?: configStore.get() ?: return true
+        return !config.isToolPkgProvider && config.resolvedCompat(model?.id).supportsResumeFromText
     }
 
     /**
@@ -240,8 +364,14 @@ class ChatService(
         mode: ChatRequestMode = ChatRequestMode.UTILITY,
         topP: Float? = null,
         sessionId: String? = null,
+        requireCurrentBinding: Boolean = false,
+        beforeDispatch: (suspend () -> Unit)? = null,
+        privateFacts: (suspend () -> String?)? = null,
+        utilityPurpose: UtilityPurpose = UtilityPurpose.UNCLASSIFIED,
+        utilityTrigger: UtilityTrigger? = null,
+        singleAttempt: Boolean = false,
     ): ChatCompletion {
-        val (provider, request) = buildProviderRequest(
+        val (provider, request, policy, validateReplay) = buildProviderRequest(
             messages,
             model,
             temperature,
@@ -254,8 +384,94 @@ class ChatService(
             mode,
             topP,
             sessionId,
+            requireCurrentBinding = requireCurrentBinding,
+            privateFacts = privateFacts,
+            singleAttempt = singleAttempt,
         )
-        return provider.completeText(request)
+        val origin = request.utilityOrigin(utilityPurpose, utilityTrigger)
+        return request.abortSignal.awaitCompletion {
+            val dispatch: (suspend () -> Unit)? = if (origin == null) {
+                beforeDispatch
+            } else {
+                {
+                    beforeDispatch?.invoke()
+                    UtilityRequestTrace.record(origin, stream = false)
+                }
+            }
+            policy.completeWithRetry(request, validateReplay) { attempt ->
+                completeProviderRequest(provider, attempt, dispatch)
+            }
+        }
+    }
+
+    private suspend fun ChatRequest.utilityOrigin(purpose: UtilityPurpose, trigger: UtilityTrigger?): UtilityRequestOrigin? {
+        if (mode != ChatRequestMode.UTILITY) return null
+        val inherited = currentCoroutineContext()[UtilityRequestOrigin]
+        return UtilityRequestOrigin(inherited?.purpose ?: purpose, trigger ?: inherited?.trigger ?: UtilityTrigger.INITIAL)
+    }
+
+    private suspend fun completeProviderRequest(
+        provider: Provider,
+        request: ChatRequest,
+        beforeDispatch: (suspend () -> Unit)? = null,
+    ): ChatCompletion {
+        return provider.dispatchCheckedCompletion(request, beforeDispatch)
+    }
+
+    private fun hasCurrentCatalogBinding(config: ProviderConfig?, modelId: String): Boolean =
+        config?.enabled == true && config.models.any { it.id == modelId } && config.hasProviderCredentials(modelId)
+
+    private suspend fun resolveProviderModel(
+        model: Model?,
+        providerConfig: ProviderConfig?,
+        requireCurrentBinding: Boolean,
+    ): Triple<ProviderConfig, Model, ProviderConfig> {
+        val providers = configStore.getAllProviders()
+        val requestedProviderId = model?.providerId?.takeIf(String::isNotBlank)
+        val preferred = if (model == null) configStore.getPreferredModel() else null
+        val selectedConfig = providerConfig ?: when {
+            requestedProviderId != null -> providers.firstOrNull { it.id == requestedProviderId }
+                ?: configStore.get()?.takeIf { it.id == requestedProviderId }
+            preferred?.providerId?.isToolPkgProviderId() == true -> providers.firstOrNull { it.id == preferred.providerId }
+            preferred != null -> providers.firstOrNull { it.id == preferred.providerId && it.enabled } ?: configStore.get()
+            else -> configStore.get()
+        }
+            ?: error(ErrorCode.NO_PROVIDER_CONFIGURED.toMessage())
+        if (requestedProviderId != null && (requestedProviderId.isToolPkgProviderId() || selectedConfig.isToolPkgProvider)) {
+            check(requestedProviderId == selectedConfig.id) { "The selected ToolPkg model no longer belongs to this provider." }
+        }
+        val catalogProvider = providers.firstOrNull { it.id == selectedConfig.id }
+        check(selectedConfig.enabled && catalogProvider?.enabled != false) {
+            "The selected provider is disabled. Enable it or choose another provider."
+        }
+        if (requireCurrentBinding && model != null) {
+            check(hasCurrentCatalogBinding(catalogProvider, model.id)) {
+                "The selected model is unavailable. Choose a replacement."
+            }
+        }
+        val config = configStore.prepareProviderForRequest(selectedConfig)
+        // v2.2.1: 首选回退改为 store 声明的"用户当前选中模型"(默认实现 null 保持旧行为)。
+        // 原先直接取 config.models.firstOrNull():当激活 Provider 首个模型不可用/非对话模型时,
+        // 所有未传 model 的后台任务(主动消息/日记/日报/翻译等)都会静默跑错模型。
+        val resolvedModel = resolveRequestedModel(model, preferred, config, catalogProvider)
+        // Phase 2C:通过 ModelRegistry 自动适配模型能力
+        val enhancedModel = ModelRegistry.enhanceForProvider(resolvedModel, config)
+        check(!enhancedModel.catalogUnavailable && enhancedModel.id !in config.hiddenModelIds) {
+            "The selected model is unavailable. Choose a replacement."
+        }
+        val snapshot = catalogProvider ?: selectedConfig
+        return Triple(config.copy(requestPolicy = snapshot.requestPolicy), enhancedModel, snapshot)
+    }
+
+    private fun resolveRequestedModel(model: Model?, preferred: Model?, config: ProviderConfig, catalogProvider: ProviderConfig?): Model {
+        val currentRequested = model?.let { requested ->
+            config.models.firstOrNull { it.id == requested.id }
+                ?: catalogProvider?.models?.firstOrNull { it.id == requested.id }
+                ?: requested
+        }
+        return currentRequested ?: preferred?.takeIf { it.providerId == config.id }
+            ?: config.models.firstOrNull { "text" in it.inputModalities && "text" in it.outputModalities }
+            ?: error(ErrorCode.NO_MODEL_SELECTED.toMessage())
     }
 
     /**
@@ -276,20 +492,18 @@ class ChatService(
         mode: ChatRequestMode = ChatRequestMode.CHAT,
         topP: Float? = null,
         sessionId: String? = null,
-    ): Pair<Provider, ChatRequest> {
-        val config = providerConfig ?: configStore.get()
-            ?: error(ErrorCode.NO_PROVIDER_CONFIGURED.toMessage())
-        // v2.2.1: 首选回退改为 store 声明的"用户当前选中模型"(默认实现 null 保持旧行为)。
-        // 原先直接取 config.models.firstOrNull():当激活 Provider 首个模型不可用/非对话模型时,
-        // 所有未传 model 的后台任务(主动消息/日记/日报/翻译等)都会静默跑错模型。
-        val resolvedModel = model ?: configStore.getPreferredModel() ?: config.models.firstOrNull()
-            ?: error(ErrorCode.NO_MODEL_SELECTED.toMessage())
-        // Phase 2C:通过 ModelRegistry 自动适配模型能力
-        val enhancedModel = ModelRegistry.enhanceModel(resolvedModel)
+        requireCurrentBinding: Boolean = false,
+        privateFacts: (suspend () -> String?)? = null,
+        singleAttempt: Boolean = false,
+    ): PreparedRequest {
+        val (config, enhancedModel, snapshot) = resolveProviderModel(model, providerConfig, requireCurrentBinding)
+        val policy = if (config.isToolPkgProvider) ProviderRequestPolicy() else config.requestPolicy.normalized()
         // 未声明能力的自定义/中转模型不能当成“不支持工具”;交给 Provider 能力矩阵判断。
         val effectiveTools = tools.takeIf { shouldSendTools(enhancedModel, config, it) }
         val guidance = configStore.getOutputGuidance()
-        val guidedMessages = if (guidance.isBlank()) messages else {
+        val guidedMessages = if (guidance.isBlank()) {
+            messages
+        } else {
             val first = messages.firstOrNull()
             if (first?.role == MessageRole.SYSTEM) {
                 listOf(first.copy(content = "$guidance\n\n${first.content}")) + messages.drop(1)
@@ -297,12 +511,27 @@ class ChatService(
                 listOf(UIMessage(role = MessageRole.SYSTEM, content = guidance)) + messages
             }
         }
-        val estimatedInputTokens = ModelOutputPolicy.estimateInputTokens(guidedMessages, effectiveTools)
+        val reserveTokens = enhancedModel.contextWindow?.takeIf { it > 0 }?.let { minOf(1_024, it / 8) } ?: 1_024
+        val imageProtocol = config.reasoningReplayIdentity(enhancedModel.id).protocol
+        val imageInput = if (config.isToolPkgProvider) {
+            io.zer0.ai.core.ChatImageInput(guidedMessages, null)
+        } else {
+            io.zer0.ai.core.prepareChatImageInput(guidedMessages, enhancedModel, imageProtocol)
+        }
+        val fittedMessages = ModelOutputPolicy.fitContext(
+            imageInput.messages, effectiveTools, enhancedModel, reserveTokens, fitImages = !config.isToolPkgProvider,
+        )
+        imageInput.notifyAfterFitting(fittedMessages, currentCoroutineContext()[io.zer0.ai.core.ChatImageInputObserver])
+        currentCoroutineContext()[io.zer0.ai.core.ToolResultRequestObserver]?.observe?.invoke(
+            fittedMessages.filter { it.role == MessageRole.TOOL },
+        )
+        val estimatedInputTokens = ModelOutputPolicy.estimateInputTokens(fittedMessages, effectiveTools)
         val regularMaxTokens = ModelOutputPolicy.resolve(maxTokens, enhancedModel)
         val effectiveMaxTokens = ModelOutputPolicy.resolveForContext(
             requestedMaxTokens = maxTokens,
             model = enhancedModel,
             inputTokens = estimatedInputTokens,
+            reserveTokens = reserveTokens,
         )
         if (effectiveMaxTokens != regularMaxTokens || ModelOutputPolicy.wasClamped(maxTokens, enhancedModel)) {
             Logger.w(
@@ -322,14 +551,28 @@ class ChatService(
         val effectiveReasoningLevel = if (mode == ChatRequestMode.UTILITY) {
             ReasoningLevel.OFF
         } else {
-            reasoningLevel
+            config.reasoningControl(enhancedModel).requestLevel(reasoningLevel)
         }
         // v2.4.5: 温度出口归一 — 与 topP 同位置收口。
         //  应用内温度滑块上限为 2.0、第三方角色卡导入值可任意,而部分供应商对
         //  temperature 走开区间(如商汤 [0.0, 2.0),2.0 非法)。
         val effectiveTemperature = normalizeTemperature(temperature, compat)
+        val messageProjection = currentCoroutineContext()[ChatRequestMessageProjection]
+        val requestMessages = if (messageProjection != null && !config.isToolPkgProvider &&
+            config.specific !is ProviderSpecificConfig.Custom &&
+            (config.resolvedSpecific() as? ProviderSpecificConfig.OpenAI)?.customBody.isNullOrEmpty()
+        ) {
+            val firstSystemPrefix = if (guidance.isNotBlank() && messages.firstOrNull()?.role == MessageRole.SYSTEM) {
+                "$guidance\n\n"
+            } else {
+                ""
+            }
+            messageProjection.project(fittedMessages, firstSystemPrefix)
+        } else {
+            fittedMessages
+        }
         val request = ChatRequest(
-            messages = guidedMessages,
+            messages = requestMessages,
             model = enhancedModel,
             temperature = effectiveTemperature,
             maxTokens = effectiveMaxTokens,
@@ -339,10 +582,13 @@ class ChatService(
                 ?.takeIf { effectiveTools != null },
             // 原生搜索仅由明确支持其协议的 Provider 接管；其他类型 fail closed，
             // 防止把 google_search / web_search_preview 字段误发给兼容层导致 400。
-            nativeWebSearch = nativeWebSearch && config.type in setOf(
-                ProviderType.GEMINI,
-                ProviderType.OPENAI_RESPONSES,
-            ),
+            nativeWebSearch = nativeWebSearch && (
+                config.isToolPkgProvider || when (config.type) {
+                    ProviderType.GEMINI, ProviderType.OPENAI_RESPONSES -> true
+                    ProviderType.OPENAI -> (config.resolvedSpecific() as? io.zer0.ai.core.ProviderSpecificConfig.OpenAI)?.useResponseApi == true
+                    else -> false
+                }
+                ),
             reasoningLevel = effectiveReasoningLevel,
             mode = mode,
             topP = topP?.coerceIn(0f, 1f),
@@ -351,14 +597,49 @@ class ChatService(
             // Provider 里几十处 aborted 判定恒为 false。这里给一个真值，由 streamChat 在
             // 下游取消时置位（见 abortedOnCancel）。
             abortSignal = AbortSignal(),
+            acceptedRequestObserver = currentCoroutineContext()[AcceptedModelRequestObserver],
+            singleAttempt = singleAttempt,
+            privateFacts = privateFacts.takeIf { mode == ChatRequestMode.CHAT && !nativeWebSearch && !config.isToolPkgProvider },
+            conversationContextAuthorization = currentCoroutineContext()[ConversationContextAuthorization],
         )
-        return Pair(provider, request)
+        val suppressReplay = request.nativeWebSearch || messages.hasCurrentToolResult() || config.mayExecuteCustomTools() ||
+            imageInput.currentImageMessage != null || requestMessages.any { it.imageBase64List.isNotEmpty() } ||
+            (policy.retryCount != null && request.privateFacts != null)
+        val checkedRequest = request.copy(singleAttempt = request.singleAttempt || suppressReplay)
+        return PreparedRequest(provider, checkedRequest, policy) {
+            validateReplayBinding(snapshot, enhancedModel.id)
+        }
     }
+
+    private suspend fun validateReplayBinding(snapshot: ProviderConfig, modelId: String) {
+        val current = configStore.getAllProviders().firstOrNull { it.id == snapshot.id }
+            ?: configStore.get()?.takeIf { it.id == snapshot.id }
+            ?: throw ErrorCode.PRECONDITION_FAILED.toProviderException()
+        val samePolicy = current.requestPolicy.normalized() == snapshot.requestPolicy.normalized()
+        val sameConnection = current.type == snapshot.type && current.resolvedBaseUrl() == snapshot.resolvedBaseUrl() &&
+            current.resolvedSpecific() == snapshot.resolvedSpecific()
+        val authorized = current.enabled && current.apiKey == snapshot.apiKey && current.oauthBinding == snapshot.oauthBinding &&
+            current.oauthConfig == snapshot.oauthConfig && current.hasProviderCredentials(modelId)
+        val modelAvailable = modelId !in current.hiddenModelIds &&
+            (snapshot.models.none { it.id == modelId } || current.models.any { it.id == modelId && !it.catalogUnavailable })
+        if (!samePolicy || !sameConnection || !authorized || !modelAvailable) {
+            throw ErrorCode.PRECONDITION_FAILED.toProviderException()
+        }
+    }
+
+    private data class PreparedRequest(
+        val provider: Provider,
+        val request: ChatRequest,
+        val policy: ProviderRequestPolicy,
+        val validateReplay: suspend () -> Unit,
+    )
 }
 
 /** Provider 配置存取抽象,由 app 模块基于 DataStore 实现。 */
 interface ProviderConfigStore {
     suspend fun getOutputGuidance(): String = ""
+
+    suspend fun prepareProviderForRequest(config: ProviderConfig): ProviderConfig = config
 
     /** 当前生效的 Provider 配置,null 表示未配置。 */
     suspend fun get(): ProviderConfig?

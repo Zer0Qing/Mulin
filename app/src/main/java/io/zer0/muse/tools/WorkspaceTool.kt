@@ -109,6 +109,8 @@ object WorkspaceTool {
             "返回每行一条：name | type(dir/file) | size | lastModified。" + PATH_HINT,
         parameters = mapOf(
             "path" to "目录路径,空串或 \"/\" 表示默认工作区根目录",
+            "cursor" to "上一页返回的下一页首项标识；插入/删除其他文件后仍从同一项继续",
+            "anchor" to "回到目标文件用的资源标识（listKey）；返回目标附近的一页",
         ),
         required = emptySet(),
         category = "built-in",
@@ -218,7 +220,7 @@ object WorkspaceTool {
         val blocked: String? = when {
             transcriber == null -> "读不到语音识别设置"
             !transcriber.supportsTranscription() ->
-                "当前语音识别引擎不支持整段音频转写（需 OpenAI Whisper 兼容端点，设置 → 语音 → 语音识别）"
+                manager.mediaContext.getString(io.zer0.muse.R.string.audio_workspace_engine)
 
             media.sizeBytes > WorkspaceMediaReport.AUDIO_MAX_BYTES ->
                 "文件 ${WorkspaceMediaReport.formatBytes(media.sizeBytes)}，超过转写上限 " +
@@ -226,23 +228,46 @@ object WorkspaceTool {
 
             else -> null
         }
-        val bytes = if (blocked == null) {
-            media.uri?.let { uri ->
-                runCatching {
-                    manager.mediaContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                }.getOrNull()
+        val bytes = if (blocked == null && media.uri != null) {
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val decoded = WorkspaceWave()
+                    io.zer0.muse.asr.local.RecordingAudioDecoder().read(
+                        context = manager.mediaContext,
+                        uri = checkNotNull(media.uri),
+                        onPcm = decoded::append,
+                        onSegment = {},
+                        onProgress = { _, _ -> },
+                    )
+                    decoded.finish()
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Logger.w(TAG, "Audio decode failed (${failure.javaClass.simpleName})")
+                null
             }
         } else {
             null
         }
         val transcript = if (bytes != null && transcriber != null) {
-            runCatching { transcriber.transcribe(bytes) }.getOrNull()
+            try {
+                transcriber.transcribe(bytes)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Logger.w(TAG, "Transcription failed (${failure.javaClass.simpleName})")
+                null
+            }
         } else {
             null
         }
         val missing = when {
             blocked != null -> blocked
-            bytes == null -> "音频读不出来"
+            bytes == null -> manager.mediaContext.getString(
+                io.zer0.muse.R.string.audio_workspace_decode,
+                WorkspaceMediaReport.formatBytes(WorkspaceMediaReport.AUDIO_MAX_BYTES),
+            )
             transcript.isNullOrBlank() -> "转写未返回文字（引擎拒答或音频格式不支持）"
             else -> null
         }
@@ -286,8 +311,8 @@ object WorkspaceTool {
             "PDF/压缩包/可执行文件只回类型与大小。类型按内容判定，不信扩展名。" + PATH_HINT,
         parameters = mapOf(
             "path" to "文件路径",
-            "offset_chars" to "字符起始游标;继续读取时使用上次返回的 offset_chars。",
-            "length_chars" to "单页字符数,最大 ${io.zer0.muse.tools.TOOL_OUTPUT_READ_PAGE_CHARS}。",
+            "offset_chars" to "UTF-16 字符起始位置；续读使用上次返回的 next_offset_chars。",
+            "length_chars" to "单页字符数，受工具正文预算和路径长度限制。",
         ),
         required = setOf("path"),
         category = "built-in",
@@ -427,22 +452,44 @@ object WorkspaceTool {
         stepId: String? = null,
         stageWorkspaceArtifact: (suspend (stepId: String, targetPath: String, content: String, baseContent: String?) -> String?)? = null,
     ): String = runBlocking {
+        val routed = when (name) {
+            NAME_READ -> {
+                // 文档里的绝对路径属于原设备，不当作工作区路径自动打开。
+                val path = args["path"]
+                if (!path.isNullOrBlank() &&
+                    io.zer0.muse.workspace.WorkspaceReadContract.isAbsoluteDocumentReference(path)
+                ) return@runBlocking "Error: 文档内绝对路径不会自动打开，请改用工作区相对路径或挂载前缀"
+                if (path.isNullOrBlank()) args else args + ("path" to manager.sessionWorkspaceToolPath(sessionId, path))
+            }
+            NAME_MOVE, NAME_COPY -> args.toMutableMap().apply {
+                for (key in listOf("from", "to")) {
+                    val path = args[key]
+                    if (!path.isNullOrBlank()) put(key, manager.sessionWorkspaceToolPath(sessionId, path))
+                }
+            }
+            NAME_LIST, NAME_GREP -> args + ("path" to manager.sessionWorkspaceToolPath(sessionId, args["path"].orEmpty()))
+            NAME_WRITE, NAME_EDIT, NAME_DELETE, NAME_MKDIR -> {
+                val path = args["path"]
+                if (path.isNullOrBlank()) args else args + ("path" to manager.sessionWorkspaceToolPath(sessionId, path))
+            }
+            else -> args
+        }
         val scope = manager.sessionMountIds(sessionId)
         if (resourceScope != null && name in MUTATING_TOOL_NAMES) {
             val mountIds = manager.mounts().mapTo(mutableSetOf()) { it.id }
-            resourceScopeError(name, args, resourceScope, mountIds)?.let { return@runBlocking "Error: $it" }
+            resourceScopeError(name, routed, resourceScope, mountIds)?.let { return@runBlocking "Error: $it" }
         }
         when (name) {
             NAME_MOUNTS -> renderMounts(manager.mounts())
-            NAME_LIST -> executeList(args, manager, scope)
-            NAME_READ -> executeRead(args, manager, scope)
-            NAME_WRITE -> executeWrite(args, manager, scope, stepId, stageWorkspaceArtifact)
-            NAME_EDIT -> executeEdit(args, manager, scope, stepId, stageWorkspaceArtifact)
-            NAME_DELETE -> executeDelete(args, manager, scope)
-            NAME_MKDIR -> executeMkdir(args, manager, scope)
-            NAME_MOVE -> executeMove(args, manager, scope)
-            NAME_COPY -> executeCopy(args, manager, scope)
-            NAME_GREP -> executeGrep(args, manager, scope)
+            NAME_LIST -> executeList(routed, manager, scope)
+            NAME_READ -> executeRead(routed, manager, scope)
+            NAME_WRITE -> executeWrite(routed, manager, scope, sessionId, stepId, stageWorkspaceArtifact)
+            NAME_EDIT -> executeEdit(routed, manager, scope, sessionId, stepId, stageWorkspaceArtifact)
+            NAME_DELETE -> executeDelete(routed, manager, scope)
+            NAME_MKDIR -> executeMkdir(routed, manager, scope)
+            NAME_MOVE -> executeMove(routed, manager, scope)
+            NAME_COPY -> executeCopy(routed, manager, scope)
+            NAME_GREP -> executeGrep(routed, manager, scope)
             else -> "Error: 未知工具名 $name"
         }
     }
@@ -504,12 +551,20 @@ object WorkspaceTool {
         val path = args["path"]?.trim() ?: ""
         return when (val r = manager.listDir(path, scope)) {
             is WorkspaceManager.ListResult.Success -> {
-                // 目录大时截断并说明还有多少项：一次列几千项会把上下文吃光
-                val lines = r.entries.map { e ->
+                // 按资源标识分页：目录变动（插入/删除）后游标与锚点仍指同一项，不整库重排重载。
+                val entries = r.entries.map { e ->
                     val type = if (e.isDirectory) "dir" else "file"
-                    "${e.relativePath} | $type | ${e.size} | ${e.lastModified}"
+                    io.zer0.muse.workspace.WorkspaceListContract.Entry(
+                        key = e.listKey,
+                        line = "${e.relativePath} | $type | ${e.size} | ${e.lastModified}",
+                    )
                 }
-                io.zer0.muse.workspace.WorkspaceListContract.render(lines).text
+                val page = io.zer0.muse.workspace.WorkspaceListContract.page(
+                    entries = entries,
+                    cursor = args["cursor"]?.takeIf { it.isNotBlank() },
+                    anchor = args["anchor"]?.takeIf { it.isNotBlank() },
+                )
+                io.zer0.muse.workspace.WorkspaceListContract.renderPage(page).text
             }
             is WorkspaceManager.ListResult.Error -> "Error: ${r.message}"
         }
@@ -520,7 +575,9 @@ object WorkspaceTool {
         val path = args["path"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: return "Error: 参数 path 必填"
         val offsetChars = args["offset_chars"]?.toIntOrNull()
-        val lengthChars = args["length_chars"]?.toIntOrNull()
+        val lengthChars = io.zer0.muse.workspace.WorkspaceReadContract.inlinePageLength(
+            path, args["length_chars"]?.toIntOrNull(), SMALL_TOOL_RESULT_INLINE_CHARS,
+        ) ?: return "Error: 路径过长，无法返回文件正文"
         return when (val r = manager.readFilePage(path, offsetChars, lengthChars, scope)) {
             is WorkspaceManager.ReadResult.Success -> io.zer0.muse.workspace.WorkspaceReadContract.render(
                 meta = io.zer0.muse.workspace.WorkspaceReadContract.Meta(
@@ -529,6 +586,7 @@ object WorkspaceTool {
                     offsetChars = r.offsetChars,
                     returnedChars = r.content.length,
                     totalChars = r.totalChars,
+                    nextOffsetChars = r.nextOffsetChars,
                 ),
                 content = r.content,
             )
@@ -543,6 +601,7 @@ object WorkspaceTool {
         args: Map<String, String>,
         manager: WorkspaceManager,
         scope: Set<String>?,
+        sessionId: String?,
         stepId: String?,
         stageWorkspaceArtifact: (suspend (String, String, String, String?) -> String?)?,
     ): String {
@@ -564,12 +623,7 @@ object WorkspaceTool {
                 ?: return "Error: 候选未能暂存，目标未修改"
             return "OK: 候选已暂存 $path ($id)，目标尚未修改"
         }
-        val r = if (append) {
-            manager.appendFile(path, content, scope)
-        } else {
-            manager.writeFile(path, content, scope)
-        }
-        return when (r) {
+        return when (val r = manager.writeExistingToolText(path, content, append, scope, sessionId)) {
             is WorkspaceManager.OpResult.Success ->
                 "OK: 已${if (append) "追加" else "写入"} $path(${content.length} 字符)"
             is WorkspaceManager.OpResult.Error -> "Error: ${r.message}"
@@ -581,6 +635,7 @@ object WorkspaceTool {
         args: Map<String, String>,
         manager: WorkspaceManager,
         scope: Set<String>?,
+        sessionId: String?,
         stepId: String?,
         stageWorkspaceArtifact: (suspend (String, String, String, String?) -> String?)?,
     ): String {
@@ -613,7 +668,7 @@ object WorkspaceTool {
         // 读与写被包在同一把路径锁里完成（[WorkspaceManager.editFile]）：
         // 只锁写等于没锁——两个并发调用会各自读到旧内容再各自写回，丢一次更新。
         return when (
-            val r = manager.editFile(path, scope) { original ->
+            val r = manager.editFileForSession(path, scope, sessionId) { original ->
                 when (val plan = planEdit(original, oldString, newString, path)) {
                     is EditPlan.Rejected -> WorkspaceManager.EditDecision.Abort(plan.message)
                     is EditPlan.Applied -> WorkspaceManager.EditDecision.Commit(plan.updated)
@@ -860,4 +915,20 @@ internal sealed class EditPlan {
 
     /** 可落盘：换好的全文 + 回执要用的 diff。 */
     data class Applied(val updated: String, val diff: EditDiff) : EditPlan()
+}
+
+internal class WorkspaceWave(private val limit: Long = WorkspaceMediaReport.AUDIO_MAX_BYTES) {
+    private val pcm = java.io.ByteArrayOutputStream()
+    private var rate = 0
+
+    fun append(samples: ShortArray, sampleRate: Int) {
+        require(sampleRate > 0 && (rate == 0 || rate == sampleRate))
+        require(44L + pcm.size() + samples.size * 2L <= limit)
+        rate = sampleRate
+        val buffer = java.nio.ByteBuffer.allocate(samples.size * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        buffer.asShortBuffer().put(samples)
+        pcm.write(buffer.array())
+    }
+
+    fun finish(): ByteArray? = if (pcm.size() == 0) null else io.zer0.muse.asr.PcmWavConverter.toWav(pcm.toByteArray(), rate)
 }

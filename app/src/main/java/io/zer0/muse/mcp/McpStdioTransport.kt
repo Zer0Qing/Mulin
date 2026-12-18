@@ -8,6 +8,7 @@ import io.zer0.muse.runtime.ProotRuntime
 import io.zer0.muse.runtime.RuntimeBridge
 import io.zer0.muse.runtime.RuntimeId
 import io.zer0.muse.runtime.RuntimeStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
@@ -113,8 +114,11 @@ class McpStdioTransport(
                             ?.let(onMessage)
                     }
                 }
-            } catch (_: Exception) {
-                // 进程结束时 readLine 抛出/EOF,静默退出循环
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 进程结束时 readLine 抛出/EOF,退出循环；只记异常类型
+                Logger.d(TAG, "[${config.id}] stdout 读取循环结束 (${e.javaClass.simpleName})")
             }
         }
     }

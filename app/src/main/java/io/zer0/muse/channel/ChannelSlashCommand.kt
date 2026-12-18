@@ -35,18 +35,14 @@ object ChannelSlashCommandParser {
  *
  * 私聊始终放行；群聊按 [ChannelConfig.groupTriggerMode] 决定是否触发 AI 自动回复：
  *  - `all`: 群里所有文本都触发；
- *  - `mention`: 需要 `@机器人` 提及标记或正文中出现 `@botDisplayName`；
+     *  - `mention`: 需要平台确认本机器人的提及标记；
  *  - `keyword`: 正文包含任意配置关键词（大小写不敏感）。
  */
 object ChannelGroupTriggerPolicy {
     fun shouldRespond(config: ChannelConfig, isGroup: Boolean, isMentioned: Boolean, text: String): Boolean {
         if (!isGroup) return true
         return when (config.groupTriggerMode) {
-            ChannelConfig.GROUP_TRIGGER_MENTION -> {
-                if (isMentioned) return true
-                val botName = config.botDisplayName.trim().removePrefix("@")
-                botName.isNotBlank() && text.contains("@$botName", ignoreCase = true)
-            }
+            ChannelConfig.GROUP_TRIGGER_MENTION -> isMentioned
             ChannelConfig.GROUP_TRIGGER_KEYWORD ->
                 config.triggerKeywords.any { kw ->
                     val cleaned = kw.trim()

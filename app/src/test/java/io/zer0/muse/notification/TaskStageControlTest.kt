@@ -3,74 +3,86 @@ package io.zer0.muse.notification
 import android.content.Context
 import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
-import kotlinx.coroutines.launch
+import io.mockk.mockk
+import io.mockk.verify
+import io.zer0.muse.schedule.ChatGenerationManager
+import io.zer0.muse.session.ConversationSessionManager
+import io.zer0.muse.session.GenerationIdentity
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/**
- * 通知栏「停止」→ 生成链路（对比清单 P2-03）。
- *
- * 分工是刻意的：通知层只发信号 + 收通知，**不直接取消协程** ——
- * 取消必须由持有它的那一层做，否则会出现"通知没了但任务还在跑"。
- */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class TaskStageControlTest {
+    private val context get() = ApplicationProvider.getApplicationContext<Context>()
+    private val notifications = mockk<MuseNotificationManager>(relaxed = true)
+    private fun stage(id: String) = TaskStageControl(id, "call", GenerationIdentity(id, "turn", "generation", "stream"))
 
     @Test
-    fun `a stop request reaches the listener`() = runTest {
-        var received = 0
-        val job = launch { TaskStageControl.stopRequests.collect { received++ } }
-        yield()
-
-        TaskStageControl.requestStop()
-        yield()
-
-        assertEquals(1, received)
-        job.cancel()
-    }
-
-    @Test
-    fun `the stop action is delivered through the receiver`() {
-        var received = 0
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val receiver = TaskStageActionReceiver()
-        val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch {
-            TaskStageControl.stopRequests.collect { received++ }
+    fun stopOnlyCancelsTheOriginGenerationEvenAfterSwitchingSessions() = runTest {
+        val manager = ChatGenerationManager(backgroundScope, ConversationSessionManager(backgroundScope))
+        val gate = CompletableDeferred<Unit>()
+        for (id in listOf("a", "b")) {
+            manager.launchGeneration(id, "assistant", id, generationId = "generation") { gate.await() }
         }
-        kotlinx.coroutines.runBlocking { yield() }
-
-        receiver.onReceive(context, Intent(TaskStageActionReceiver.ACTION_STOP))
-
-        assertTrue("停止动作必须能送达: received=$received", received >= 1)
-        job.cancel()
-    }
-
-    @Test
-    fun `an unrelated action is ignored`() {
-        var received = 0
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val receiver = TaskStageActionReceiver()
-        val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch {
-            TaskStageControl.stopRequests.collect { received++ }
+        val task = stage("a")
+        val stop = TaskStageActionReceiver.stopIntent(context, task.id)
+        task.track {
+            task.update(notifications, "running", false)
+            TaskStageControl.dispatch(stop, manager::stopGeneration)
+            assertEquals(setOf("b"), manager.activeGenerations.value.keys)
         }
-        kotlinx.coroutines.runBlocking { yield() }
-
-        receiver.onReceive(context, Intent("android.intent.action.SOMETHING_ELSE"))
-
-        assertEquals("别的广播不能触发停止", 0, received)
-        job.cancel()
+        TaskStageControl.dispatch(stop) { _, _ -> error("An expired stop must be ignored") }
+        gate.complete(Unit)
     }
 
     @Test
-    fun `the receiver shares the notification id used by the manager`() {
-        // 两个 ID 分叉时，停止按钮会把通知留在原地 —— 用户会以为没停掉
+    fun parallelStagesHaveDistinctTargetsAndCleanup() = runTest {
+        val first = stage("a")
+        val second = stage("a")
+        assertNotEquals(first.id, second.id)
+        second.track {
+            second.update(notifications, "running", false)
+            first.track { first.update(notifications, "waiting", true) }
+            verify(exactly = 1) {
+                notifications.updateTaskStage(null, match { it.requestKey == "tool-stage:" + first.id })
+            }
+            verify(exactly = 0) {
+                notifications.updateTaskStage(null, match { it.requestKey == "tool-stage:" + second.id })
+            }
+            val stops = mutableListOf<String>()
+            TaskStageControl.dispatch(TaskStageActionReceiver.stopIntent(context, second.id)) { id, _ -> stops.add(id) }
+            assertEquals(listOf("a"), stops)
+        }
+        verify(exactly = 1) {
+            notifications.updateTaskStage(null, match { it.requestKey == "tool-stage:" + second.id })
+        }
+    }
+
+    @Test
+    fun unscopedOrUnrelatedRequestsAreIgnored() = runTest {
+        val task = stage("a")
+        task.track {
+            task.update(notifications, "running", false)
+            val invalid = listOf(
+                Intent(TaskStageActionReceiver.ACTION_STOP),
+                TaskStageActionReceiver.stopIntent(context, "unknown"),
+                TaskStageActionReceiver.stopIntent(context, task.id).setAction("unrelated"),
+            )
+            invalid.forEach { intent ->
+                TaskStageControl.dispatch(intent) { _, _ -> error("Unexpected cancellation") }
+            }
+        }
+    }
+
+    @Test
+    fun receiverSharesNotificationId() {
         assertEquals(1005, TaskStageActionReceiver.NOTIF_ID_TASK_STAGE)
     }
 }

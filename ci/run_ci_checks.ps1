@@ -5,10 +5,19 @@ param(
     [string] $Lane,
     # P4-9: 消费 pr_check 的 lanes 输出 — CI 传入受影响作用域(逗号分隔)。
     # 为空 = 未知/全量(tag、push、本地),所有脚本都跑,保持向后兼容。
-    [string] $ChangedScopes = ''
+    [string] $ChangedScopes = '',
+    [ValidateSet('Commit', 'Worktree')]
+    [string] $Source = 'Commit',
+    [string] $WorktreeBase = 'HEAD'
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Source -eq 'Worktree' -and ($Lane -ne 'lanes' -or $ChangedScopes)) {
+    throw '-Source Worktree is only supported with -Lane lanes and derives its own scopes.'
+}
+if ($Source -ne 'Worktree' -and $PSBoundParameters.ContainsKey('WorktreeBase')) {
+    throw '-WorktreeBase requires -Source Worktree.'
+}
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $root
 
@@ -47,9 +56,12 @@ switch ($Lane) {
             'ci/test/test_release_preflight.py',
             'ci/test/test_check_ktlint_report.py',
             'ci/test/test_check_detekt_debt.py',
+            'ci/test/test_run_gates.py',
+            'ci/test/test_global_wipe_owner.py',
             'ci/test/test_baseline_fail_closed.py',
             'ci/test/test_perf_hotspots.py',
             'ci/test/test_check_localizations.py',
+            'ci/test/test_compute_node_asset_parity.py',
             'ci/test/test_repo_hygiene.py',
             'ci/test/test_migration_coverage.py',
             # CMP-11 / I18N-02 / A11Y-03 护栏脚本的单测
@@ -65,18 +77,25 @@ switch ($Lane) {
     'lanes' {
         # tag 发布没有 PR base；与 origin/main 比较会把已发布提交误报为整批变更。
         # tag 仍执行下面全部仓库质量脚本，只跳过只对 PR 变更有意义的路由分析。
-        if ($env:GITHUB_REF_TYPE -ne 'tag') {
+        $scopes = @()
+        if ($Source -eq 'Worktree') {
+            $routeJson = & $python 'ci/script/pr_check.py' '--worktree' '--base' $WorktreeBase '--output' 'json'
+            if ($LASTEXITCODE -ne 0) { throw 'Could not route worktree changes.' }
+            $route = ($routeJson -join "`n") | ConvertFrom-Json
+            if (-not $route.fingerprint) { throw 'Worktree route did not report a fingerprint.' }
+            Write-Host ($route | ConvertTo-Json -Depth 5)
+            $scopes = @($route.scopes)
+        } elseif ($env:GITHUB_REF_TYPE -ne 'tag') {
             Invoke-Checked $python @('ci/script/pr_check.py', '--base', 'origin/main', '--output', 'json')
         } else {
             Write-Host 'tag build: skip PR diff routing, keep repository lane checks'
         }
         # P4-9: 按 pr_check 作用域路由 — 只跑受影响类别;未传作用域(=全量)全部跑。
-        $scopes = @()
-        if (-not [string]::IsNullOrWhiteSpace($ChangedScopes)) {
+        if ($Source -eq 'Commit' -and -not [string]::IsNullOrWhiteSpace($ChangedScopes)) {
             $scopes = $ChangedScopes.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }
         }
         function Test-ScopeAny([string[]]$Need) {
-            if ($scopes.Count -eq 0) { return $true }  # 未知 → 全跑
+            if ($scopes.Count -eq 0) { return $Source -eq 'Commit' }
             foreach ($n in $Need) { if ($scopes -contains $n) { return $true } }
             return $false
         }
@@ -90,15 +109,26 @@ switch ($Lane) {
         # 快速卫生检查:无论变更什么都要跑
         @(
             'check_repo_hygiene.py',
-            'check_engineering_discipline.py',
             'check_hardcoded_cjk.py'
         ) | ForEach-Object {
             Invoke-Checked $python @("ci/script/$_")
         }
+        if ($Source -eq 'Worktree') {
+            Invoke-Checked $python @('ci/script/check_engineering_discipline.py', '--worktree', '--base', $WorktreeBase, '--expect-fingerprint', $route.fingerprint)
+        } else {
+            $disciplineBase = if ($env:GITHUB_BASE_REF) { "origin/$env:GITHUB_BASE_REF" } else { 'origin/main' }
+            $disciplineHead = git rev-parse HEAD
+            $disciplineBaseSha = git rev-parse $disciplineBase
+            if ($env:GITHUB_REF_TYPE -eq 'tag' -or $disciplineHead -eq $disciplineBaseSha) { $disciplineBase = 'HEAD^' }
+            Invoke-Checked $python @('ci/script/check_engineering_discipline.py', '--diff', '--base', $disciplineBase)
+        }
         Invoke-LaneScript 'check_localizations.py' @('localization')
+        Invoke-LaneScript 'check_strings_domain_hygiene.py' @('localization', 'android_resources', 'android_full')
         Invoke-LaneScript 'check_migration_coverage.py' @('android_jvm', 'android_full', 'script')
+        Invoke-LaneScript 'check_global_wipe_owner.py' @('android_jvm', 'android_full', 'script')
         Invoke-LaneScript 'check_design_tokens.py' @('android_jvm', 'android_resources', 'android_full')
         Invoke-LaneScript 'check_hardcoded_font_size.py' @('android_jvm', 'android_resources', 'android_full')
+        Invoke-LaneScript 'check_ui_copy_budget.py' @('android_jvm', 'android_resources', 'android_full')
         Invoke-LaneScript 'check_icon_content_description.py' @('android_jvm', 'android_resources', 'android_full')
         Invoke-LaneScript 'check_touch_target.py' @('android_jvm', 'android_resources', 'android_full')
         Invoke-LaneScript 'check_horizontal_inset.py' @('android_jvm', 'android_resources', 'android_full')
@@ -108,6 +138,9 @@ switch ($Lane) {
         # v2.6.2 的必崩回归（设置→聊天整页 IllegalFormatConversionException）
         # 类型合法、lint/编译器都拓不到,只有真机组合期才炸,所以必须门禁。
         Invoke-LaneScript 'check_string_resource_args.py' @('android_jvm', 'android_resources', 'android_full')
+        if ($Source -eq 'Worktree') {
+            Invoke-Checked $python @('ci/script/pr_check.py', '--worktree', '--base', $WorktreeBase, '--expect-fingerprint', $route.fingerprint)
+        }
     }
     'static' {
         Invoke-Checked $gradle (@(

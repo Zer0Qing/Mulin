@@ -67,8 +67,20 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MuseApp : Application(), ImageLoaderFactory {
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
+        val recoveryStart = android.os.SystemClock.elapsedRealtime()
         try {
-            io.zer0.muse.backup.AutoBackupDatabaseRecovery.recoverPending(base)
+            // 启动快照安全检查：本地库版本高于当前应用时拒绝降级打开，不改动任何文件。
+            io.zer0.muse.backup.AutoBackupDatabaseRecovery.verifyStartupDatabaseVersions(base)
+            io.zer0.muse.backup.AutoBackupDatabaseRecovery.recoverPending(base) { cleanup ->
+                val duration = android.os.SystemClock.elapsedRealtime() - recoveryStart
+                Logger.i("MuseApp", "本机快照启动检查与恢复耗时 ${duration}ms，异步清理已退役副本")
+                appScope.launch { cleanup() }
+            }
+        } catch (error: io.zer0.muse.backup.BackupService.LocalDatabaseVersionTooNewException) {
+            Logger.e("MuseApp", "本机数据库版本高于当前应用，拒绝降级打开: ${error.message}", error)
+            val reason = runCatching { base.getString(R.string.finish_c_database_newer_than_app) }
+                .getOrDefault("本机数据库由更高版本的应用创建，请更新应用后再打开。")
+            MuseCrashHandler.markSafeMode(base, reason)
         } catch (error: Exception) {
             Logger.e("MuseApp", "本机快照恢复未完成，保留恢复副本并进入安全模式", error)
             MuseCrashHandler.markSafeMode(base, "本机快照恢复未完成，恢复副本已保留。请联系支持人员处理。")
@@ -123,6 +135,7 @@ class MuseApp : Application(), ImageLoaderFactory {
 
     // v1.98: 云备份自动定时上传调度器
     private val cloudBackupScheduler: io.zer0.muse.schedule.CloudBackupScheduler by inject()
+    private val materialSyncCoordinator: io.zer0.muse.computenode.MaterialSyncCoordinator by inject()
     private val ttsManager: TtsManager by inject()
     private val webSearchService: WebSearchService by inject()
 
@@ -210,6 +223,7 @@ class MuseApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         // Phase 8.10: CrashHandler 必须最先安装(在 startKoin 之前,避免 Koin 初始化崩溃漏捕获)
         MuseCrashHandler.install(this)
+        registerActivityLifecycleCallbacks(io.zer0.muse.data.plugin.PluginScheduleVisibility)
         // v2.5.3 (P1-2): 暴露 Application Context 给 DataStore 损坏备份逻辑,
         // 使 muse_settings 文件损坏时能在重建前备份现场。
         io.zer0.muse.data.SettingsStoreContextHolder.applicationContext = applicationContext
@@ -218,6 +232,8 @@ class MuseApp : Application(), ImageLoaderFactory {
         // 工具调用断点续传的落盘位置。不初始化的话所有读写都静默跳过,
         // 日志里只剩一串 "fileRef 未初始化",重启后也恢复不出中断的调用。
         io.zer0.muse.chat.PendingToolCallStore.init(applicationContext)
+        // 模型真实调用结果需要跨进程保留；设置页/Agent 工作台据此区分未检查与失败。
+        io.zer0.muse.data.routing.ModelCallHealthStore.initialize(applicationContext)
         // Phase 11.3: 文件日志(便于真机验证后回捞,cacheDir 卸载自动清理)
         Logger.initFileLog(this)
         appScope.launch { io.zer0.muse.backup.BackupPreviewFiles.removeInterrupted(cacheDir) }
@@ -241,6 +257,7 @@ class MuseApp : Application(), ImageLoaderFactory {
             io.zer0.muse.debug.DebugLogStore.log(level, tag, msg, t)
         }
         Logger.i("MuseApp", "onCreate: muse 启动")
+        appScope.launch { io.zer0.muse.launcher.LauncherIconManager.restore(applicationContext) }
         // H1: Safe Mode 检查 — 上次崩溃后跳过全部服务启动,仅保留 CrashHandler + Logger。
         // MainActivity.onCreate 会再次检查并展示 SafeModeScreen,这里提前 return 防止
         // Koin/后台 Runner 再次触发同一崩溃,导致用户无法抵达 SafeModeScreen
@@ -279,8 +296,24 @@ class MuseApp : Application(), ImageLoaderFactory {
             MuseCrashHandler.markSafeMode(this)
             return
         }
+        io.zer0.muse.data.agentbot.BotLiveFeatures.initialize(this)
+        val botLiveGraph = org.koin.core.context.GlobalContext.get()
+        io.zer0.muse.computenode.BotLiveNodeControl.initialize(this, botLiveGraph.get(), botLiveGraph.get())
+        io.zer0.muse.auth.OAuthManager.init(
+            org.koin.core.context.GlobalContext.get().get<io.zer0.muse.auth.SecureCredentialStore>(),
+        )
         val incompleteRestore = restoreJournal.incompleteEntry()
         val initializeRuntime: MuseApp.() -> Unit = {
+            appScope.launch {
+                try {
+                    org.koin.core.context.GlobalContext.get()
+                        .get<io.zer0.muse.data.analytics.LocalAnalyticsTracker>().trackLaunch()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.w("MuseApp", "Local launch counter unavailable, continuing startup")
+                }
+            }
             // 强制实例化全部工具注册器，让 100+ 工具在启动后即可用
             toolRegistrarBootstrapper
             // v2.6.7: 待办落库出口 —— 此前只写进程内存，切会话即丢。
@@ -364,6 +397,13 @@ class MuseApp : Application(), ImageLoaderFactory {
             appScope.launch {
                 resultOf { folderRepository.reconcileSessionCounts() }
                     .onError { msg, t -> Logger.w("MuseApp", "文件夹计数校准失败: $msg", t) }
+            }
+            appScope.launch {
+                while (true) {
+                    resultOf { sessionRepository.purgeOldDeletedSessions() }
+                        .onError { _, cause -> Logger.w("MuseApp", "Expired conversation cleanup deferred", cause) }
+                    kotlinx.coroutines.delay(60L * 60 * 1000)
+                }
             }
             // B5-01: 启动时恢复被强杀的中断生成(已产出内容 + [已中断] 标记)
             appScope.launch {
@@ -451,7 +491,9 @@ class MuseApp : Application(), ImageLoaderFactory {
                     }
                     resultOf {
                         val db = koin.get<io.zer0.muse.data.session.MuseDb>()
-                        if (db.agentWatcherDao().listActive().isNotEmpty()) {
+                        if (db.agentWatcherDao().listActive().isNotEmpty() ||
+                            db.agentWatcherDao().listPendingRemoteRevocation().isNotEmpty()
+                        ) {
                             koin.get<io.zer0.muse.data.agentbot.AgentWatcherEngine>()
                         }
                         if (db.cardEntityDao().observePinnedSpaces().first().isNotEmpty()) {
@@ -533,9 +575,13 @@ class MuseApp : Application(), ImageLoaderFactory {
             // Phase 8.2: 确保默认 Assistant 存在(fire-and-forget,失败不阻塞启动)
             appScope.launch {
                 // v2.x（用户反馈）: 优先使用用户设置的默认助手指针（删除默认助手后会指向另一个助手）
+                val tools = org.koin.core.context.GlobalContext.get().get<io.zer0.muse.tools.ToolRegistry>()
+                resultOf {
+                    io.zer0.muse.automation.AutomationInitializer.initialize(applicationContext, tools)
+                }.onError { _, error -> Logger.w("MuseApp", "DeviceCapabilityHook 注册失败", error) }
                 resultOf {
                     val preferred = settings.getDefaultAssistantId()
-                    assistantRepository.ensureDefaultExists(preferred)
+                    assistantRepository.ensureDefaultExists(preferred, tools.defaultAssistantToolIds())
                 }
                     .onError { msg, t -> Logger.w("MuseApp", "ensureDefaultExists 失败", t) }
                 // P1-4: 注册楼层式上下文限制 Hook
@@ -621,16 +667,14 @@ class MuseApp : Application(), ImageLoaderFactory {
                             io.zer0.ai.plugin.ProviderPluginRegistry::class.java,
                         ),
                     )
-                    appScope.launch { providerSync.sync() }
                     appScope.launch { pluginManager.revisionFlow.collect { providerSync.sync() } }
-                    // 定时任务：只在应用进程存活时按间隔触发（不假装支持后台唤醒）
-                    // 从 Koin 取（带落盘存储的实例），与后台唤醒用的是同一个
+                    // 轮询与 Worker 共用同一个领取器，来源之外还需判定在线 Activity。
                     val scheduleRunner = org.koin.java.KoinJavaComponent.get<
                         io.zer0.muse.data.plugin.PluginScheduleRunner,
                         >(io.zer0.muse.data.plugin.PluginScheduleRunner::class.java)
                     appScope.launch {
                         while (true) {
-                            runCatching { scheduleRunner.tick() }
+                            runCatching { scheduleRunner.tick(io.zer0.muse.data.plugin.PluginScheduleSource.POLL) }
                                 .onFailure { Logger.w("MuseApp", "插件定时任务 tick 失败: ${it.message}") }
                             kotlinx.coroutines.delay(scheduleTickMs)
                         }
@@ -639,40 +683,6 @@ class MuseApp : Application(), ImageLoaderFactory {
                 // v2.x（诊断导出项目 A）: 生成链路轨迹记录仪初始化（纯观察者，异常内部吞）
                 resultOf { io.zer0.muse.diagnostic.GenerationTrace.init(applicationContext) }
                     .onError { msg, t -> Logger.w("MuseApp", "GenerationTrace init 失败: $msg", t) }
-                // v2.x Agent 化: 异步初始化自动化模块，再注册设备能力档案 Hook。
-                resultOf {
-                    val toolRegistry =
-                        org.koin.java.KoinJavaComponent.get<io.zer0.muse.tools.ToolRegistry>(
-                            io.zer0.muse.tools.ToolRegistry::class.java,
-                        )
-                    io.zer0.muse.automation.AutomationInitializer.initialize(applicationContext, toolRegistry)
-                    if (io.zer0.muse.automation.AutomationInitializer.isInitialized) {
-                        hookRegistry.register(
-                            io.zer0.muse.automation.capability.DeviceCapabilityHook(
-                                automationManager = io.zer0.muse.automation.AutomationInitializer.manager,
-                                // 虚拟屏的权限门与 ShellExecutor 同源:有 Shizuku 或 Root 即可建屏
-                                // (见 VirtualDisplayServerManager.channelState 的同款判定)。
-                                virtualDisplayProbe = {
-                                    val st = io.zer0.muse.automation.AutomationInitializer.manager.permissionState.value
-                                    st.shellEnabled || st.rootEnabled
-                                },
-                                // 注意:此处在 appScope.launch 内,`this` 是 CoroutineScope,
-                                // 必须显式传 Application context。
-                                nodeRuntimeProbe = {
-                                    io.zer0.muse.runtime.MuseRuntime.isReady(applicationContext)
-                                },
-                                // 自动化总闸：关掉时让档案第一句就说明，避免模型白试。
-                                automationEnabledProbe = {
-                                    runCatching {
-                                        org.koin.java.KoinJavaComponent.get<io.zer0.muse.data.SettingsRepository>(
-                                            io.zer0.muse.data.SettingsRepository::class.java,
-                                        ).automationEnabled()
-                                    }.getOrDefault(true)
-                                },
-                            ),
-                        )
-                    }
-                }.onError { msg, t -> Logger.w("MuseApp", "DeviceCapabilityHook 注册失败: $msg", t) }
             }
             // Phase 8.8: 初始化内置 Skills(缺失则插入;已存在仅刷新定义字段,保留用户启停)
             // P0-11: 不用 upsert(REPLACE)——避免用 seed 的 enabled 覆盖用户关闭的选择。
@@ -762,7 +772,6 @@ class MuseApp : Application(), ImageLoaderFactory {
                 appScope.launch {
                     if (settings.keepAliveEnabledFlow.first()) {
                         io.zer0.muse.schedule.KeepAliveService.start(this@MuseApp)
-                        Logger.i("MuseApp", "已恢复常驻保活服务")
                     }
                 }
             }.onError { msg, t -> Logger.w("MuseApp", "恢复常驻保活失败: $msg", t) }
@@ -826,9 +835,8 @@ class MuseApp : Application(), ImageLoaderFactory {
             // 模型能力目录:先注入现有目录(缓存/内置)保证立即可用,再静默刷新一次;
             // 刷新成功后重新注入(拉取失败绝不动现有缓存)。
             appScope.launch {
-                io.zer0.ai.registry.ModelRegistry.installCatalog(modelCatalogRepository.current())
+                modelCatalogRepository.current()
                 resultOf { modelCatalogRepository.refresh() }
-                    .onSuccess { io.zer0.ai.registry.ModelRegistry.installCatalog(modelCatalogRepository.current()) }
                     .onError { msg, t -> Logger.w("MuseApp", "模型目录刷新失败", t) }
                 // B14-4: 本地模型目录（ModelCatalogStore）远端层。
                 // 默认关闭：remoteUrl 为空时 refreshRemote 立即返回、不发任何请求；
@@ -913,6 +921,10 @@ class MuseApp : Application(), ImageLoaderFactory {
             // KEEP 策略:已存在则保留旧 schedule(避免重复注册);与 ScheduledTaskWorker 兜底对齐
             resultOf { cloudBackupScheduler.registerWorkManagerFallback(this) }
                 .onError { msg, t -> Logger.w("MuseApp", "CloudBackupWorker 注册失败", t) }
+            appScope.launch {
+                resultOf { materialSyncCoordinator.recoverScheduling() }
+                    .onError { _, failure -> Logger.w("MuseApp", "Unable to restore material relay scheduling", failure) }
+            }
             // v1.134 P1-1: 自动本地备份 Worker — 每日 1 次 WAL checkpoint + 复制 muse.db 到 backups/
             // 接入原 v1.107 孤儿组件 AutoBackupHelper,App 被杀后由 WorkManager 拉起
             resultOf {
@@ -946,9 +958,9 @@ class MuseApp : Application(), ImageLoaderFactory {
                 combine(
                     settings.keepAwakeFlow,
                     chatGenerationManager.activeGenerations,
-                    groupChatScheduler.activeGroupGeneration,
+                    groupChatScheduler.generationProgress,
                 ) { keepAwake, chat, group ->
-                    keepAwake && (chat.isNotEmpty() || group?.isResponding == true)
+                    keepAwake && (chat.isNotEmpty() || group.isNotEmpty())
                 }.collect { active -> updateWakeLock(active) }
             }
             startThemeScheduler()
@@ -985,7 +997,9 @@ class MuseApp : Application(), ImageLoaderFactory {
             // ReminderStore 里却仍有「未触发」条目。冷启动补一次重排，未来提醒重新排期、
             // 错过的提醒补发一次，避免用户以为还在、实际永远不响。fire-and-forget。
             appScope.launch {
-                resultOf { io.zer0.muse.tools.reminder.ReminderStore(this@MuseApp).rescheduleAll() }
+                resultOf { io.zer0.muse.quicktask.QuickTaskStore(this@MuseApp).reconcileReminders() }
+                    .onError { _, error -> Logger.w("MuseApp", "任务提醒对账失败", error) }
+                resultOf { io.zer0.muse.tools.reminder.ReminderStore(this@MuseApp, quickNoteDao).rescheduleAll() }
                     .onSuccess { s ->
                         Logger.i(
                             "MuseApp",
@@ -997,7 +1011,12 @@ class MuseApp : Application(), ImageLoaderFactory {
             // v1.x: 启动时清理超过 24 小时的工具输出文件(fire-and-forget,失败不影响应用启动)。
             // 超出上下文窗口的完整结果保存在 filesDir/tool_outputs/ 并由 read_file 分页读取。
             appScope.launch {
-                resultOf { io.zer0.muse.tools.cleanupOldToolOutputs(this@MuseApp) }
+                resultOf {
+                    io.zer0.muse.tools.cleanupOldToolOutputs(
+                        context = this@MuseApp,
+                        activeTasks = chatGenerationManager.activeGenerations.value.size,
+                    )
+                }
                     .onError { msg, t -> Logger.w("MuseApp", "工具输出文件清理失败: ${t?.message ?: msg}", t) }
             }
             // v2.6.7 fix (AUDIT F23): 清理过期的 workflow 断点日志。
@@ -1072,6 +1091,7 @@ class MuseApp : Application(), ImageLoaderFactory {
                 val state = io.zer0.muse.backup.RestoreStartupCoordinator.runRestore(
                     acquireGate = { acquired },
                     recoverAndInitialize = {
+                        io.zer0.muse.intent.TaskerRunStore.invalidateForRestore(applicationContext)
                         backupService.recoverIncompleteRestore(gateAlreadyHeld = true)
                         this@MuseApp.initializeRuntime()
                     },
@@ -1096,6 +1116,9 @@ class MuseApp : Application(), ImageLoaderFactory {
         _startupReady.value = true
         if (_restoreStartupState.value == io.zer0.muse.backup.RestoreStartupCoordinator.StartupState.Ready) {
             appScope.launch(Dispatchers.IO) {
+                resultOf { io.zer0.muse.intent.TaskerRunWorker.recoverPending(applicationContext) }
+                    .onError { _, error -> Logger.w("MuseApp", "Tasker 旧收件恢复调度失败", error) }
+                io.zer0.muse.workspace.WorkspaceLocation.recoverLocationChanges(applicationContext)
                 resultOf { workspaceManager.recoverFileReferences() }
                     .onError { _, error -> Logger.w("MuseApp", "无法恢复工作区产物引用", error) }
             }
@@ -1105,9 +1128,7 @@ class MuseApp : Application(), ImageLoaderFactory {
     private fun startThemeScheduler() {
         appScope.launch(GlobalCoroutineExceptionHandler) {
             var firstReconcile = true
-            combine(settings.baseThemeModeFlow, settings.themeScheduleFlow) { baseMode, schedule ->
-                baseMode to schedule
-            }.distinctUntilChanged().collect { (baseMode, schedule) ->
+            settings.appearance.themeSettingsFlow.collect { (baseMode, schedule) ->
                 val reason = if (firstReconcile) {
                     firstReconcile = false
                     io.zer0.muse.ui.theme.ThemeReconcileReason.APP_START
@@ -1252,6 +1273,9 @@ class MuseApp : Application(), ImageLoaderFactory {
      * 失败容忍: 目录不存在或读取异常时静默跳过(记一条 Logger.w),不阻塞启动。
      */
     private suspend fun seedDevDocs() {
+        resultOf {
+            org.koin.core.context.GlobalContext.get().get<io.zer0.muse.knowledge.ingest.KnowledgeImportService>().recover()
+        }.onError { _, error -> Logger.w("MuseApp", "Could not resume knowledge imports", error) }
         builtInKnowledgeDocSeeder.ensureSeeded()
     }
 
@@ -1268,8 +1292,7 @@ class MuseApp : Application(), ImageLoaderFactory {
      *  - 已迁移过的用户:标志为 true → 跳过
      *  - 新装用户:JSON 文件不存在,[QuickNoteStore.migrateToRoom] 返回 0,仍置 true
      *
-     * 幂等性:[QuickNoteDao.upsert] 用 OnConflictStrategy.REPLACE,即使标志丢失
-     * 重复调用也不会产生重复记录。但为避免每次启动都遍历 JSON 文件,仍用标志保证只执行一次。
+     * 迁移中断后只补缺失的条目，保留已写入的修改。
      *
      * 迁移完成后不删除 JSON 文件,作为本地备份保留(用户可手动清理)。
      */

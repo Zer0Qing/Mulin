@@ -55,11 +55,9 @@ class StreamingAsrCoordinator(
 
     fun shouldUseApiRecording(): Boolean = configProvider().provider.usesMuseRecorder()
 
-    private fun AsrProviderType.usesMuseRecorder(): Boolean =
-        this != AsrProviderType.SYSTEM && this != AsrProviderType.DASHSCOPE_FILE
+    private fun AsrProviderType.usesMuseRecorder(): Boolean = this != AsrProviderType.SYSTEM && this != AsrProviderType.DASHSCOPE_FILE
 
-    fun startStreamingAsr(isCurrent: () -> Boolean = { true }): Boolean =
-        startDraftCapture(inputProvider, updateInput, isCurrent)
+    fun startStreamingAsr(isCurrent: () -> Boolean = { true }): Boolean = startDraftCapture(inputProvider, updateInput, isCurrent)
 
     internal fun startDraftCapture(
         readDraft: () -> String,
@@ -77,11 +75,7 @@ class StreamingAsrCoordinator(
     fun startVoiceConversationListening(onTranscript: (String) -> Unit): Boolean =
         startCapture(isCurrent = { true }, onTranscript = onTranscript)
 
-    private fun startCapture(
-        isCurrent: () -> Boolean,
-        onTranscript: (String) -> Unit,
-        rollback: (() -> Unit)? = null,
-    ): Boolean {
+    private fun startCapture(isCurrent: () -> Boolean, onTranscript: (String) -> Unit, rollback: (() -> Unit)? = null): Boolean {
         if (active != null || !isCurrent()) return false
         val config = configProvider()
         if (!config.provider.usesMuseRecorder()) return false

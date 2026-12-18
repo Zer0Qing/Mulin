@@ -10,24 +10,34 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.zer0.muse.R
+import io.zer0.material3.MuseDropdownMenu
+import io.zer0.material3.MuseDropdownOption
 import io.zer0.common.resultOf
+import io.zer0.muse.R
 import io.zer0.muse.data.MediaConfig
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.SpeechModelPurpose
@@ -37,14 +47,15 @@ import io.zer0.muse.data.assistant.VoiceReplyPolicyStore
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
-import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseChipRole
+import io.zer0.muse.ui.common.form.MuseChoiceRow
 import io.zer0.muse.ui.common.form.MuseSecretTextField
 import io.zer0.muse.ui.common.form.MuseSelectionSheet
-import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.settings.SettingsSliderRow
 import io.zer0.muse.ui.common.settings.SettingsSwitchRow
 import io.zer0.muse.ui.common.surface.CardGroup
@@ -52,13 +63,14 @@ import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
+import io.zer0.muse.ui.speech.PlaybackStatus
 import io.zer0.muse.ui.speech.TtsEngineSwitch
 import io.zer0.muse.ui.speech.TtsManager
 import io.zer0.muse.ui.speech.VoiceInfo
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
-import kotlinx.coroutines.delay
+import java.util.UUID
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -77,70 +89,152 @@ fun MediaSettingsPage(
     onOpenVoiceCloning: () -> Unit = {},
     /** 模型候选为空时的出口：供应商统一管模型，得回到那页去加。 */
     onOpenProviderSettings: () -> Unit = {},
+    onOpenMediaGeneration: (() -> Unit)? = null,
 ) {
     val settings: SettingsRepository = koinInject()
     val ttsManager: TtsManager = koinInject()
     val config by settings.mediaConfigFlow.collectAsStateWithLifecycle(initialValue = MediaConfig())
     val scope = rememberCoroutineScope()
 
-    // 页内草稿分散在几组字段里(Key/接口地址/音色/高级参数),填完直接返回等于白填。
-    // 与供应商编辑页同一保护:任一组有未保存草稿,离开前先确认。各组把脏标记上报到这里。
-    var dirtyGroups by remember { mutableStateOf(emptySet<String>()) }
-    var showDiscardConfirm by remember { mutableStateOf(false) }
-    val reportDirty: (String, Boolean) -> Unit = { group, isDirty ->
-        dirtyGroups = if (isDirty) dirtyGroups + group else dirtyGroups - group
+    // 草稿随页面存活，滚出可视区不会丢失，也不把凭据放进 saved state。
+    val connection = remember(config.ttsEngine, config.ttsApiKey, config.ttsEndpoint, config.ttsVoice) {
+        SpeechConnectionDraft(config)
     }
-    val requestBack: () -> Unit = {
-        if (dirtyGroups.isNotEmpty()) showDiscardConfirm = true else onBack()
+    val advanced = remember(
+        config.ttsEngine,
+        config.ttsStability,
+        config.ttsSimilarityBoost,
+        config.ttsEmotion,
+        config.ttsCloudSpeed,
+        config.ttsResponseFormat,
+    ) { AdvancedSpeechDraft(config) }
+    val unsaved = connection.dirty(config) || advanced.dirty(config)
+    var pendingNavigation by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingEngine by remember(config.ttsEngine) { mutableStateOf<String?>(null) }
+    val resetLabel = stringResource(R.string.settings_media_tts_voice_reset)
+    val failureLabel = stringResource(R.string.output_setting_save_failed)
+    val previewId = remember { "media-system-preview-${UUID.randomUUID()}" }
+    val playback by ttsManager.playbackState.collectAsStateWithLifecycle()
+    val systemPreviewActive = playback.utteranceId == previewId && playback.isActive
+    val previewSample = stringResource(R.string.tts_preview_sample_text)
+    val previewFailure = stringResource(R.string.voice_clone_error_preview)
+    DisposableEffect(ttsManager, previewId) {
+        onDispose { ttsManager.stopUtterance(previewId) }
     }
-    BackHandler(enabled = dirtyGroups.isNotEmpty()) { showDiscardConfirm = true }
-    if (showDiscardConfirm) {
+    LaunchedEffect(playback.utteranceId, playback.status) {
+        if (playback.utteranceId == previewId && playback.status == PlaybackStatus.Failed) {
+            MuseToast.show(previewFailure)
+        }
+    }
+    fun switchTo(target: String) {
+        ttsManager.stopUtterance(previewId)
+        val source = config.ttsEngine
+        scope.launch {
+            var reset = false
+            resultOf {
+                settings.updateMediaConfig { current ->
+                    check(current.ttsEngine == source)
+                    TtsEngineSwitch.apply(current, target).also { reset = it.voiceReset }.config
+                }
+            }.onSuccess {
+                if (reset) MuseToast.show(resetLabel, 2500)
+            }.onError { _, _ -> MuseToast.show(failureLabel) }
+        }
+    }
+    fun requestNavigation(destination: () -> Unit) {
+        if (unsaved) pendingNavigation = destination else destination()
+    }
+    val requestBack = { requestNavigation(onBack) }
+    BackHandler(enabled = unsaved, onBack = requestBack)
+    if (pendingNavigation != null || pendingEngine != null) {
+        val dismiss = {
+            pendingNavigation = null
+            pendingEngine = null
+        }
         MuseDialog(
-            onDismissRequest = { showDiscardConfirm = false },
+            onDismissRequest = dismiss,
             title = stringResource(R.string.settings_unsaved_changes_title),
             content = { Text(stringResource(R.string.settings_unsaved_changes_content)) },
             confirmText = stringResource(R.string.settings_unsaved_discard),
             onConfirm = {
-                showDiscardConfirm = false
-                onBack()
+                val target = pendingEngine
+                val destination = pendingNavigation
+                dismiss()
+                if (target == null) destination?.invoke() else switchTo(target)
             },
             dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { showDiscardConfirm = false },
+            onDismiss = dismiss,
             destructive = true,
         )
     }
 
     SettingsSubPageScaffold(title = stringResource(R.string.settings_media_page_title), onBack = requestBack) {
-        // ── 1. 语音播报(TTS) ──
+        item(key = "media_cloud_tts") {
+            CloudTtsConfigSection(
+                config = config,
+                settings = settings,
+                ttsManager = ttsManager,
+                onOpenProviderSettings = { requestNavigation(onOpenProviderSettings) },
+                draft = connection,
+                onSwitch = { target ->
+                    if (target != config.ttsEngine) {
+                        if (!unsaved) switchTo(target) else pendingEngine = target
+                    }
+                },
+            )
+        }
+
         item(key = "media_tts_core") {
-            var speechRateDraft by remember { mutableStateOf(config.ttsSpeechRate) }
-            var pitchDraft by remember { mutableStateOf(config.ttsPitch) }
-            LaunchedEffect(config.ttsSpeechRate) {
-                if (config.ttsSpeechRate != speechRateDraft) speechRateDraft = config.ttsSpeechRate
-            }
-            LaunchedEffect(config.ttsPitch) {
-                if (config.ttsPitch != pitchDraft) pitchDraft = config.ttsPitch
-            }
-            LaunchedEffect(speechRateDraft, pitchDraft) {
-                if (speechRateDraft != config.ttsSpeechRate || pitchDraft != config.ttsPitch) {
-                    delay(400)
-                    settings.saveMediaConfig(
-                        config.copy(ttsSpeechRate = speechRateDraft, ttsPitch = pitchDraft),
-                    )
-                }
-            }
-            val voices = remember { ttsManager.getAvailableVoices() }
-            var voiceExpanded by remember { mutableStateOf(false) }
+            val speechRateDraft = config.ttsSpeechRate
+            val pitchDraft = config.ttsPitch
+            val systemReady by ttsManager.isReady.collectAsStateWithLifecycle()
+            val systemInitFailed by ttsManager.initFailedState.collectAsStateWithLifecycle()
+            val voices = rememberSystemVoices(ttsManager)
+            val canPickVoice = voices.isNotEmpty()
+            var voiceExpanded by rememberSaveable(canPickVoice) { mutableStateOf(false) }
             val defaultVoiceLabel = stringResource(R.string.settings_media_tts_voice_default)
-            val voiceDisplay = if (voices.isEmpty()) {
-                stringResource(R.string.settings_media_tts_voice_empty)
-            } else if (config.ttsVoiceName.isNotBlank()) {
-                config.ttsVoiceName
-            } else {
-                defaultVoiceLabel
+            val voiceDisplay = when {
+                systemInitFailed -> stringResource(R.string.settings_media_tts_system_failed)
+                !systemReady -> stringResource(R.string.tts_not_ready)
+                !canPickVoice -> stringResource(R.string.settings_media_tts_voice_empty)
+                else -> voices.firstOrNull { it.name == config.ttsVoiceName }?.name ?: defaultVoiceLabel
             }
+            val voiceTitle = stringResource(R.string.settings_media_tts_voice_selector)
 
             CardGroup(title = { Text(stringResource(R.string.settings_media_tts_section)) }) {
+                item(
+                    key = "tts_system_voice",
+                    modifier = if (canPickVoice) Modifier else Modifier.semantics(mergeDescendants = true) { disabled() },
+                    headlineContent = {
+                        val colors = MaterialTheme.colorScheme
+                        Text(voiceTitle, color = if (canPickVoice) colors.onSurface else colors.onSurfaceVariant)
+                    },
+                    supportingContent = { Text(voiceDisplay) },
+                    leadingContent = {
+                        Icon(
+                            MuseIcons.microphone,
+                            null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MuseIconSizes.iconMedium),
+                        )
+                    },
+                    trailingContent = if (canPickVoice) ({ ChevronRight() }) else null,
+                    onClick = if (canPickVoice) ({ voiceExpanded = true }) else null,
+                )
+                if (config.ttsEngine == "system") {
+                    actionItem(
+                        key = "tts_system_preview",
+                        title = stringResource(if (systemPreviewActive) R.string.voice_clone_stop_preview else R.string.tts_preview_action),
+                        enabled = systemReady || systemPreviewActive,
+                        onClick = {
+                            if (systemPreviewActive) {
+                                ttsManager.stopUtterance(previewId)
+                            } else if (!ttsManager.speak(previewSample, previewId)) {
+                                MuseToast.show(previewFailure)
+                            }
+                        },
+                    )
+                }
                 content(key = "tts_rate") {
                     SettingsSliderRow(
                         icon = MuseIcons.microphone,
@@ -149,7 +243,7 @@ fun MediaSettingsPage(
                         valueRange = 0.5f..2.0f,
                         steps = 14,
                         valueText = "%.1fx".format(speechRateDraft),
-                        onValueChange = { speechRateDraft = it },
+                        onValueChange = { settings.saveSpeechControls(rate = it) },
                     )
                 }
                 content(key = "tts_pitch") {
@@ -160,33 +254,20 @@ fun MediaSettingsPage(
                         valueRange = 0.5f..2.0f,
                         steps = 14,
                         valueText = "%.1fx".format(pitchDraft),
-                        onValueChange = { pitchDraft = it },
+                        onValueChange = { settings.saveSpeechControls(pitch = it) },
                     )
                 }
-                navigationItem(
-                    key = "tts_system_voice",
-                    title = stringResource(R.string.settings_media_tts_voice_selector),
-                    subtitle = voiceDisplay,
-                    leadingContent = {
-                        Icon(
-                            MuseIcons.microphone,
-                            null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
-                    onClick = { if (voices.isNotEmpty()) voiceExpanded = true },
-                )
+
             }
-            if (voiceExpanded) {
+            if (voiceExpanded && canPickVoice) {
                 MuseSelectionSheet(
-                    title = stringResource(R.string.settings_media_tts_voice_selector),
+                    title = voiceTitle,
                     onDismissRequest = { voiceExpanded = false },
                 ) {
                     MuseListItem(
                         headlineContent = { Text(defaultVoiceLabel) },
                         onClick = {
-                            scope.launch { settings.saveMediaConfig(config.copy(ttsVoiceName = "")) }
+                            scope.launch { settings.updateMediaConfig { it.copy(ttsVoiceName = "") } }
                             voiceExpanded = false
                         },
                     )
@@ -194,7 +275,7 @@ fun MediaSettingsPage(
                         MuseListItem(
                             headlineContent = { Text(voice.name) },
                             onClick = {
-                                scope.launch { settings.saveMediaConfig(config.copy(ttsVoiceName = voice.name)) }
+                                scope.launch { settings.updateMediaConfig { it.copy(ttsVoiceName = voice.name) } }
                                 voiceExpanded = false
                             },
                         )
@@ -205,35 +286,12 @@ fun MediaSettingsPage(
 
         globalVoiceFrequencySection()
 
-        // ── 2. 云端 TTS 引擎 ──
-        item(key = "media_cloud_tts") {
-            CloudTtsConfigSection(
-                config = config,
-                settings = settings,
-                ttsManager = ttsManager,
-                onOpenProviderSettings = onOpenProviderSettings,
-                reportDirty = reportDirty,
-            )
-        }
-
-        // ── 云端 TTS 高级参数（仅云端引擎显示）──
-        if (config.ttsEngine != "system" && hasAdvancedParams(config.ttsEngine)) {
-            item(key = "media_cloud_tts_advanced") {
-                AdvancedTtsParamsSection(
-                    config = config,
-                    settings = settings,
-                    reportDirty = reportDirty,
-                )
-            }
-        }
-
         // ── 语音克隆入口 ──
         item(key = "media_voice_cloning") {
             CardGroup {
                 navigationItem(
                     key = "voice_cloning_entry",
                     title = stringResource(R.string.voice_clone_picker_title),
-                    subtitle = stringResource(R.string.voice_clone_picker_hint),
                     leadingContent = {
                         Icon(
                             MuseIcons.microphone,
@@ -242,10 +300,50 @@ fun MediaSettingsPage(
                             modifier = Modifier.size(MuseIconSizes.iconMedium),
                         )
                     },
-                    onClick = onOpenVoiceCloning,
+                    onClick = { requestNavigation(onOpenVoiceCloning) },
                 )
+                if (onOpenMediaGeneration != null) {
+                    navigationItem(
+                        key = "ui106_handoff_media_generation",
+                        title = stringResource(R.string.settings_media_gen_models_title),
+                        leadingContent = {
+                            Icon(
+                                MuseIcons.video,
+                                null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(MuseIconSizes.iconMedium),
+                            )
+                        },
+                        onClick = { requestNavigation(onOpenMediaGeneration) },
+                    )
+                }
             }
         }
+        // ── 云端 TTS 高级参数（仅云端引擎显示）──
+        if (config.ttsEngine != "system" && hasAdvancedParams(config.ttsEngine)) {
+            item(key = "media_cloud_tts_advanced") {
+                var expanded by rememberSaveable { mutableStateOf(false) }
+                val label = stringResource(R.string.settings_media_tts_advanced_section)
+                CardGroup {
+                    item(
+                        key = "advanced_tts_options",
+                        onClick = { expanded = !expanded },
+                        headlineContent = { Text(label) },
+                        trailingContent = {
+                            Icon(
+                                if (expanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
+                                contentDescription = null,
+                                modifier = Modifier.size(MuseIconSizes.iconMedium),
+                            )
+                        },
+                    )
+                }
+                if (expanded) {
+                    AdvancedTtsParamsSection(config = config, settings = settings, draft = advanced)
+                }
+            }
+        }
+
     }
 }
 
@@ -266,14 +364,12 @@ private fun CloudTtsConfigSection(
     settings: SettingsRepository,
     ttsManager: TtsManager,
     onOpenProviderSettings: () -> Unit,
-    reportDirty: (String, Boolean) -> Unit = { _, _ -> },
+    onSwitch: (String) -> Unit,
+    draft: SpeechConnectionDraft,
 ) {
     val scope = rememberCoroutineScope()
     val systemLabel = stringResource(R.string.settings_media_tts_engine_system)
     val savedToast = stringResource(R.string.settings_media_tts_saved)
-    val fetchFailedLabel = stringResource(R.string.settings_media_tts_voice_fetch_failed)
-    val voiceResetLabel = stringResource(R.string.settings_media_tts_voice_reset)
-    val pickLabel = stringResource(R.string.settings_media_tts_voice_pick)
 
     var engineExpanded by remember { mutableStateOf(false) }
     val matchedResId = TtsManager.CLOUD_TTS_ENGINES.firstOrNull { it.first == config.ttsEngine }?.second
@@ -284,15 +380,12 @@ private fun CloudTtsConfigSection(
     }
     val ttsProviders by settings.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val unsetLabel = stringResource(R.string.settings_speech_follow_unset)
-    var providerExpanded by remember { mutableStateOf(false) }
+    val canPickProvider = ttsProviders.isNotEmpty()
+    var providerExpanded by remember(canPickProvider, config.ttsFollowProvider, config.ttsEngine) { mutableStateOf(false) }
 
-    var apiKey by remember(config.ttsEngine) { mutableStateOf(config.ttsApiKey) }
-    var voice by remember(config.ttsEngine) { mutableStateOf(config.ttsVoice) }
-    var endpoint by remember(config.ttsEngine) { mutableStateOf(config.ttsEndpoint) }
-    var fetchedVoices by remember(config.ttsEngine) { mutableStateOf<List<VoiceInfo>>(emptyList()) }
-    var isFetching by remember(config.ttsEngine) { mutableStateOf(false) }
-    var fetchError by remember(config.ttsEngine) { mutableStateOf(false) }
-    var voicePickerExpanded by remember { mutableStateOf(false) }
+    var apiKey by draft.apiKey
+    var voice by draft.voice
+    var endpoint by draft.endpoint
     val resolved = remember(config, ttsProviders) { SpeechProviderResolver.resolveMedia(config, ttsProviders) }
     val usesManualConnection = !config.ttsFollowProvider || resolved.isProviderFallback
     val probeConfig = config.copy(
@@ -300,60 +393,58 @@ private fun CloudTtsConfigSection(
         ttsEndpoint = if (usesManualConnection) endpoint.trim() else config.ttsEndpoint,
         ttsVoice = voice.trim(),
     )
+    val voiceConnection = remember(probeConfig, ttsProviders) { SpeechProviderResolver.resolveMedia(probeConfig, ttsProviders) }
     val probeScope = key(probeConfig, ttsProviders) { rememberCoroutineScope() }
     var checkingSpeech by remember(probeConfig, ttsProviders) { mutableStateOf(false) }
     var speechCheckPassed by remember(probeConfig, ttsProviders) { mutableStateOf<Boolean?>(null) }
     val sample = stringResource(R.string.tts_preview_sample_text)
-
-    LaunchedEffect(apiKey, endpoint, voice, config) {
-        val isCloud = config.ttsEngine != "system"
-        reportDirty(
-            "connection",
-            isCloud && (apiKey.trim() != config.ttsApiKey || endpoint.trim() != config.ttsEndpoint),
-        )
-        reportDirty("voice", isCloud && voice.trim() != config.ttsVoice)
+    val saveFailed = stringResource(R.string.output_setting_save_failed)
+    fun saveVoiceConnection(voiceId: String) {
+        scope.launch {
+            resultOf {
+                settings.updateMediaConfig { current ->
+                    check(
+                        current.ttsEngine == config.ttsEngine && current.ttsFollowProvider == config.ttsFollowProvider &&
+                            current.ttsProviderId == config.ttsProviderId && current.ttsApiKey == config.ttsApiKey &&
+                            current.ttsEndpoint == config.ttsEndpoint,
+                    )
+                    current.copy(ttsApiKey = probeConfig.ttsApiKey, ttsEndpoint = probeConfig.ttsEndpoint, ttsVoice = voiceId)
+                }
+            }.onSuccess { MuseToast.show(savedToast) }.onError { _, _ -> MuseToast.show(saveFailed) }
+        }
     }
 
-    CardGroup(title = { Text(stringResource(R.string.settings_media_cloud_tts_section)) }) {
-        content(key = "cloud_tts_engine") {
-            Box {
-                MuseListItem(
-                    onClick = { engineExpanded = true },
-                    leadingContent = {
-                        Icon(
-                            MuseIcons.cloud,
-                            null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
-                    headlineContent = { Text(stringResource(R.string.settings_media_tts_engine)) },
-                    supportingContent = { Text(currentLabel) },
-                    trailingContent = { io.zer0.muse.ui.common.settings.ChevronRight() },
-                )
-                MuseAnchoredMenu(
-                    expanded = engineExpanded,
-                    onDismissRequest = { engineExpanded = false },
-                ) {
-                    val switchEngine: (String) -> Unit = { engineId ->
-                        val switched = TtsEngineSwitch.apply(config, engineId)
-                        scope.launch { settings.saveMediaConfig(switched.config) }
+    if (engineExpanded) {
+        MuseSelectionSheet(
+            title = stringResource(R.string.ui106_media_speech_source),
+            onDismissRequest = { engineExpanded = false },
+        ) {
+            val engines = listOf("system" to R.string.settings_media_tts_engine_system) + TtsManager.CLOUD_TTS_ENGINES
+            engines.forEach { (engineId, labelRes) ->
+                MuseChoiceRow(
+                    title = stringResource(labelRes),
+                    modifier = Modifier.fillMaxWidth(),
+                    selected = config.ttsEngine == engineId,
+                    onClick = {
                         engineExpanded = false
-                        if (switched.voiceReset) MuseToast.show(voiceResetLabel, 2500)
-                    }
-                    MuseListItem(
-                        onClick = { switchEngine("system") },
-                        headlineContent = { Text(systemLabel) },
-                    )
-                    TtsManager.CLOUD_TTS_ENGINES.forEach { (engineId, labelRes) ->
-                        MuseListItem(
-                            onClick = { switchEngine(engineId) },
-                            headlineContent = { Text(stringResource(labelRes)) },
-                        )
-                    }
-                }
+                        onSwitch(engineId)
+                    },
+                )
             }
         }
+    }
+
+    CardGroup {
+        item(
+            key = "cloud_tts_engine",
+            onClick = { engineExpanded = true },
+            leadingContent = {
+                Icon(MuseIcons.volume, contentDescription = null, modifier = Modifier.size(MuseIconSizes.iconMedium))
+            },
+            headlineContent = { Text(stringResource(R.string.ui106_media_speech_source)) },
+            supportingContent = { Text(currentLabel) },
+            trailingContent = { io.zer0.muse.ui.common.settings.ChevronRight() },
+        )
 
         if (config.ttsEngine != "system") {
             switchItem(
@@ -361,7 +452,11 @@ private fun CloudTtsConfigSection(
                 title = stringResource(R.string.settings_media_tts_follow_provider),
                 checked = config.ttsFollowProvider,
                 onCheckedChange = { follow ->
-                    scope.launch { settings.saveMediaConfig(config.copy(ttsFollowProvider = follow)) }
+                    scope.launch {
+                        settings.updateMediaConfig {
+                            if (it.ttsEngine == config.ttsEngine) it.copy(ttsFollowProvider = follow) else it
+                        }
+                    }
                 },
                 leadingContent = {
                     Icon(
@@ -377,7 +472,7 @@ private fun CloudTtsConfigSection(
                 content(key = "tts_follow_provider_picker") {
                     Box {
                         MuseListItem(
-                            onClick = { providerExpanded = true },
+                            onClick = if (canPickProvider) ({ providerExpanded = true }) else null,
                             leadingContent = {
                                 Icon(
                                     MuseIcons.server,
@@ -388,20 +483,21 @@ private fun CloudTtsConfigSection(
                             },
                             headlineContent = { Text(stringResource(R.string.common_provider)) },
                             supportingContent = { Text(selectedProvider?.displayName ?: unsetLabel) },
-                            trailingContent = { io.zer0.muse.ui.common.settings.ChevronRight() },
+                            trailingContent = if (canPickProvider) ({ Icon(MuseIcons.chevronDown, null) }) else null,
                         )
-                        MuseAnchoredMenu(
+                        MuseDropdownMenu(
                             expanded = providerExpanded,
                             onDismissRequest = { providerExpanded = false },
                         ) {
                             ttsProviders.forEach { provider ->
-                                MuseListItem(
-                                    headlineContent = { Text(provider.displayName) },
+                                MuseDropdownOption(
+                                    text = { Text(provider.displayName) },
+                                    selected = provider.id == config.ttsProviderId,
                                     onClick = {
                                         scope.launch {
-                                            settings.saveMediaConfig(
-                                                config.copy(ttsProviderId = provider.id, ttsModelId = ""),
-                                            )
+                                            settings.updateMediaConfig {
+                                                if (it.ttsEngine == config.ttsEngine) it.selectSpeechProvider(provider.id) else it
+                                            }
                                         }
                                         providerExpanded = false
                                     },
@@ -425,7 +521,7 @@ private fun CloudTtsConfigSection(
                         if (resolved.isProviderFallback) {
                             Text(
                                 text = stringResource(
-                                    R.string.settings_speech_follow_fallback_notice,
+                                    if (resolved.requiresReplacement) R.string.provider_edit_speech_unavailable else R.string.settings_speech_follow_fallback_notice,
                                     stringResource(speechFollowFallbackReasonRes(resolved.fallbackReason)),
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
@@ -459,61 +555,27 @@ private fun CloudTtsConfigSection(
                         singleLine = true,
                         enabled = usesManualConnection,
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                    ) {
-                        MuseTextField(
-                            value = voice,
-                            onValueChange = { voice = it },
-                            label = { Text(stringResource(R.string.settings_media_tts_voice)) },
-                            placeholder = { Text(stringResource(R.string.settings_media_tts_voice_placeholder)) },
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                        )
-                        MuseTactileButton(
-                            icon = MuseIcons.refresh,
-                            onClick = {
-                                scope.launch {
-                                    isFetching = true
-                                    fetchError = false
-                                    val result = ttsManager.listCloudVoices()
-                                    if (result.isEmpty()) {
-                                        fetchError = true
-                                    } else {
-                                        fetchedVoices = result
-                                    }
-                                    isFetching = false
-                                }
-                            },
-                            contentDescription = pickLabel,
-                            enabled = !isFetching,
-                            compact = true,
-                        )
-                    }
-                    if (fetchError) {
-                        Text(
-                            text = fetchFailedLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    if (fetchedVoices.isNotEmpty()) {
-                        MuseCapsuleButton(
-                            text = pickLabel,
-                            onClick = { voicePickerExpanded = true },
-                            variant = IosCapsuleButtonVariant.Text,
-                            fillWidth = false,
-                        )
-                    }
+                    CloudTtsVoiceField(
+                        engine = config.ttsEngine,
+                        connection = voiceConnection,
+                        voice = voice,
+                        onVoiceChange = { voice = it },
+                        loadVoices = { ttsManager.listCloudVoices(config.ttsEngine, voiceConnection) },
+                        onPickVoice = { voiceId ->
+                            voice = voiceId
+                            saveVoiceConnection(voiceId)
+                        },
+                    )
                 }
             }
 
             content(key = "cloud_tts_model") {
                 val modelProvider = remember(ttsProviders, config.ttsProviderId, config.ttsFollowProvider) {
-                    if (config.ttsFollowProvider) ttsProviders.firstOrNull { it.id == config.ttsProviderId }
-                    else SpeechModelPicker.candidateProvider(ttsProviders, config.ttsProviderId)
+                    if (config.ttsFollowProvider) {
+                        ttsProviders.firstOrNull { it.id == config.ttsProviderId }
+                    } else {
+                        SpeechModelPicker.candidateProvider(ttsProviders, config.ttsProviderId)
+                    }
                 }
                 val currentModelId = if (config.ttsFollowProvider) config.ttsModelId else config.ttsModel
                 SpeechModelSection(
@@ -521,9 +583,19 @@ private fun CloudTtsConfigSection(
                     currentModelId = currentModelId,
                     provider = modelProvider,
                     purpose = SpeechModelPurpose.PLAYBACK,
-                    emptyLabel = stringResource(R.string.settings_media_tts_model_placeholder),
+                    emptyLabel = unsetLabel,
                     onPick = { modelId ->
-                        scope.launch { settings.saveMediaConfig(SpeechModelPicker.applyToTts(config, modelId)) }
+                        scope.launch {
+                            settings.updateMediaConfig {
+                                if (it.ttsEngine == config.ttsEngine && it.ttsProviderId == config.ttsProviderId &&
+                                    it.ttsFollowProvider == config.ttsFollowProvider
+                                ) {
+                                    SpeechModelPicker.applyToTts(it, modelId)
+                                } else {
+                                    it
+                                }
+                            }
+                        }
                     },
                     onOpenProviders = onOpenProviderSettings,
                 )
@@ -563,49 +635,37 @@ private fun CloudTtsConfigSection(
             actionItem(
                 key = "cloud_tts_save_all",
                 title = stringResource(R.string.settings_media_tts_save_connection),
-                onClick = {
-                    scope.launch {
-                        settings.saveMediaConfig(
-                            config.copy(
-                                ttsApiKey = probeConfig.ttsApiKey,
-                                ttsEndpoint = probeConfig.ttsEndpoint,
-                                ttsVoice = voice.trim(),
-                            ),
-                        )
-                        MuseToast.show(savedToast)
-                    }
-                },
+                onClick = { saveVoiceConnection(voice.trim()) },
             )
         }
     }
+}
 
-    if (voicePickerExpanded) {
-        MuseSelectionSheet(
-            title = pickLabel,
-            onDismissRequest = { voicePickerExpanded = false },
-        ) {
-            fetchedVoices.forEach { v ->
-                MuseListItem(
-                    headlineContent = { Text(v.name) },
-                    supportingContent = v.description?.takeIf { it.isNotBlank() }?.let { desc ->
-                        {
-                            Text(
-                                desc,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    },
-                    onClick = {
-                        voice = v.id
-                        scope.launch {
-                            settings.saveMediaConfig(config.copy(ttsVoice = v.id))
-                            MuseToast.show(savedToast)
-                        }
-                        voicePickerExpanded = false
-                    },
-                )
-            }
+@Composable
+internal fun CloudVoiceSelectionSheet(
+    title: String,
+    voices: List<VoiceInfo>,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    MuseSelectionSheet(title = title, onDismissRequest = onDismiss) {
+        val locale = LocalConfiguration.current.locales[0]
+        voices.forEach { voice ->
+            val nameRes = voice.localizedName?.takeIf { locale.language == "zh" || voice.id.isEmpty() }
+            val voiceName = nameRes?.let { stringResource(it) } ?: voice.name
+            MuseListItem(
+                headlineContent = { Text(voiceName) },
+                supportingContent = voice.description?.takeIf { it.isNotBlank() }?.let { description ->
+                    {
+                        Text(
+                            description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                onClick = { onPick(voice.id) },
+            )
         }
     }
 }
@@ -626,19 +686,20 @@ private fun ResponseFormatRow(current: String, onPicked: (String) -> Unit) {
             },
             headlineContent = { Text(stringResource(R.string.settings_media_tts_response_format)) },
             supportingContent = { Text(current) },
-            trailingContent = { io.zer0.muse.ui.common.settings.ChevronRight() },
+            trailingContent = { Icon(MuseIcons.chevronDown, null) },
         )
-        MuseAnchoredMenu(
+        MuseDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
             listOf("mp3", "opus", "aac", "flac", "wav").forEach { fmt ->
-                MuseListItem(
+                MuseDropdownOption(
+                    text = { Text(fmt) },
+                    selected = fmt == current,
                     onClick = {
-                        onPicked(fmt)
                         expanded = false
+                        onPicked(fmt)
                     },
-                    headlineContent = { Text(fmt) },
                 )
             }
         }
@@ -671,25 +732,19 @@ internal fun speechFollowFallbackReasonRes(reason: String?): Int = when (reason)
 }
 
 @Composable
-private fun AdvancedTtsParamsSection(
-    config: MediaConfig,
-    settings: SettingsRepository,
-    reportDirty: (String, Boolean) -> Unit = { _, _ -> },
-) {
+private fun AdvancedTtsParamsSection(config: MediaConfig, settings: SettingsRepository, draft: AdvancedSpeechDraft) {
     val scope = rememberCoroutineScope()
     val savedToast = stringResource(R.string.settings_media_tts_saved)
+    val saveFailed = stringResource(R.string.output_setting_save_failed)
     val engine = config.ttsEngine
 
-    var stability by remember(engine) { mutableStateOf(config.ttsStability) }
-    var similarity by remember(engine) { mutableStateOf(config.ttsSimilarityBoost) }
-    var emotion by remember(engine) { mutableStateOf(config.ttsEmotion) }
-    var speed by remember(engine) { mutableStateOf(config.ttsCloudSpeed) }
-    var responseFormat by remember(engine) { mutableStateOf(config.ttsResponseFormat.ifBlank { "mp3" }) }
-    LaunchedEffect(stability, similarity, emotion, speed, responseFormat, config) {
-        reportDirty("advanced", advancedTtsDraftDirty(config, stability, similarity, emotion, speed, responseFormat))
-    }
+    var stability by draft.stability
+    var similarity by draft.similarity
+    var emotion by draft.emotion
+    var speed by draft.speed
+    var responseFormat by draft.responseFormat
 
-    CardGroup(title = { Text(stringResource(R.string.settings_media_tts_advanced_section)) }) {
+    CardGroup {
         if (engine == "elevenlabs") {
             content(key = "tts_stability") {
                 SettingsSliderRow(
@@ -759,16 +814,18 @@ private fun AdvancedTtsParamsSection(
             title = stringResource(R.string.settings_media_tts_save_advanced),
             onClick = {
                 scope.launch {
-                    settings.saveMediaConfig(
-                        config.copy(
-                            ttsStability = stability,
-                            ttsSimilarityBoost = similarity,
-                            ttsEmotion = emotion.trim(),
-                            ttsCloudSpeed = speed,
-                            ttsResponseFormat = responseFormat,
-                        ),
-                    )
-                    MuseToast.show(savedToast)
+                    resultOf {
+                        settings.updateMediaConfig { current ->
+                            check(current.ttsEngine == engine)
+                            current.copy(
+                                ttsStability = stability,
+                                ttsSimilarityBoost = similarity,
+                                ttsEmotion = emotion.trim(),
+                                ttsCloudSpeed = speed,
+                                ttsResponseFormat = responseFormat,
+                            )
+                        }
+                    }.onSuccess { MuseToast.show(savedToast) }.onError { _, _ -> MuseToast.show(saveFailed) }
                 }
             },
         )
@@ -820,13 +877,14 @@ private fun GlobalVoiceFrequencySection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 FlowRow(
-                    modifier = Modifier
+                    modifier = Modifier.selectableGroup()
                         .fillMaxWidth()
                         .padding(top = MuseSpacing.sm),
                     horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
                 ) {
                     VoiceReplyFrequency.entries.forEach { level ->
                         MuseChip(
+                            chipRole = MuseChipRole.RadioButton,
                             label = labels.getValue(level),
                             selected = level == current,
                             onClick = { if (level != current) onSelect(level) },
@@ -839,10 +897,44 @@ private fun GlobalVoiceFrequencySection(
             SettingsSwitchRow(
                 icon = MuseIcons.microphone,
                 title = stringResource(R.string.voice_reply_auto_bar_title),
-                subtitle = stringResource(R.string.voice_reply_auto_bar_desc),
                 checked = autoVoiceBar,
                 onCheckedChange = onToggleAutoVoiceBar,
             )
         }
     }
+}
+
+internal class SpeechConnectionDraft(config: MediaConfig) {
+    val apiKey = mutableStateOf(config.ttsApiKey)
+    val voice = mutableStateOf(config.ttsVoice)
+    val endpoint = mutableStateOf(config.ttsEndpoint)
+
+    fun dirty(current: MediaConfig) = current.ttsEngine != "system" &&
+        (
+            apiKey.value.trim() != current.ttsApiKey || voice.value.trim() != current.ttsVoice ||
+                endpoint.value.trim() != current.ttsEndpoint
+            )
+}
+
+internal class AdvancedSpeechDraft(config: MediaConfig) {
+    val stability = mutableStateOf(config.ttsStability)
+    val similarity = mutableStateOf(config.ttsSimilarityBoost)
+    val emotion = mutableStateOf(config.ttsEmotion)
+    val speed = mutableStateOf(config.ttsCloudSpeed)
+    val responseFormat = mutableStateOf(config.ttsResponseFormat.ifBlank { "mp3" })
+
+    fun dirty(current: MediaConfig) = hasAdvancedParams(current.ttsEngine) &&
+        advancedTtsDraftDirty(current, stability.value, similarity.value, emotion.value, speed.value, responseFormat.value)
+}
+
+@Composable
+internal fun rememberSystemVoices(manager: TtsManager): List<android.speech.tts.Voice> {
+    val ready by manager.isReady.collectAsStateWithLifecycle()
+    var voices by remember(manager, ready) {
+        mutableStateOf(if (ready) manager.getAvailableVoices() else emptyList())
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (ready) voices = manager.getAvailableVoices()
+    }
+    return voices
 }

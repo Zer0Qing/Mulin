@@ -35,6 +35,30 @@ class AutomationSettingsGrantAndLedgerTest {
     }
 
     @Test
+    fun staleGrantOrUnsavedPlanNeverReplacesPersistedScope() = runTest {
+        val store = AutomationSettingsStore(ApplicationProvider.getApplicationContext<Context>())
+        val window = io.zer0.muse.automation.core.AutonomousAccessibilityWindow(allowedPackages = setOf("example.app"))
+        val original = AutonomousAccessibilityGrant(
+            sessionId = "session",
+            packageName = "example.app",
+            taskFingerprint = "task:original",
+            confirmedAtMillis = 1L,
+        )
+        store.saveAutonomousAccessibilityWindow(window)
+        store.saveAutonomousAccessibilityGrant(original)
+        val replacement = original.copy(confirmedAtMillis = 2L)
+        assertTrue(!store.confirmTask(replacement, window.copy(enabled = true), original))
+        assertTrue(!store.confirmTask(replacement.copy(packageName = "example.other"), window, original))
+        assertEquals(original, store.autonomousAccessibilityGrantFlow.first())
+        assertEquals(window, store.autonomousAccessibilityWindowFlow.first())
+        assertTrue(store.confirmTask(replacement, window, original))
+        assertTrue(!store.clearAutonomousAccessibilityGrant(original))
+        assertTrue(!store.confirmTask(original, window, original))
+        assertEquals(replacement, store.autonomousAccessibilityGrantFlow.first())
+        assertTrue(store.clearAutonomousAccessibilityGrant(replacement))
+    }
+
+    @Test
     fun `daily ledger increments only on a new local day and never leaks task text`() = runTest {
         val store = AutomationSettingsStore(ApplicationProvider.getApplicationContext<Context>())
 

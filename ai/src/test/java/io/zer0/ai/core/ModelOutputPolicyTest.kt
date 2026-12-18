@@ -7,6 +7,26 @@ import org.junit.Test
 
 /** 模型能力上限与本次请求预算的归一化测试。 */
 class ModelOutputPolicyTest {
+    @Test
+    fun `submission budget removes whole earlier turns and keeps the latest tool pair`() {
+        val system = UIMessage(role = MessageRole.SYSTEM, content = "Guidance")
+        val old = UIMessage(role = MessageRole.USER, content = "x".repeat(8_000))
+        val latest = UIMessage(role = MessageRole.USER, content = "inspect", imageBase64List = listOf("image"))
+        val call = UIMessage(role = MessageRole.ASSISTANT, content = "", toolCalls = listOf(ToolCall("call", "inspect", "{}")))
+        val result = UIMessage(role = MessageRole.TOOL, content = "result", toolCallId = "call")
+        val target = model().copy(contextWindow = 1_500)
+        assertEquals(
+            listOf(system, latest, call, result),
+            ModelOutputPolicy.fitContext(listOf(system, old, latest, call, result), null, target, 128),
+        )
+    }
+
+    @Test(expected = ModelInputBudgetException::class)
+    fun `submission blocks when the current media and tools alone exceed the window`() {
+        val latest = UIMessage(role = MessageRole.USER, content = "inspect", imageBase64List = listOf("image"))
+        val tool = ToolDefinition("inspect", "x".repeat(600), "{}")
+        ModelOutputPolicy.fitContext(listOf(latest), listOf(tool), model().copy(contextWindow = 1_200), 100)
+    }
 
     private fun model(maxOutputTokens: Int? = null) = Model(
         id = "test-model",

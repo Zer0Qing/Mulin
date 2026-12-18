@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui106_mini_title">미니폰</string>
+    <string name="ui106_mini_recent">최근</string>
+    <string name="ui106_mini_search_messages">채팅 검색</string>
+    <string name="ui106_mini_search_contacts">연락처 검색</string>
+    <string name="ui106_mini_clear_search">검색어 지우기</string>
+    <string name="ui106_mini_no_message_matches">일치하는 채팅이 없습니다</string>
+    <string name="ui106_mini_no_contact_matches">일치하는 연락처가 없습니다</string>
+    <string name="ui106_mini_other_features">기능 더 보기</string>
+    <string name="ui106_mini_moments_hint">게시물을 보고 좋아요를 누르거나 댓글을 남길 수 있어요</string>
+    <string name="ui106_mini_messages_and_moments">메시지와 게시물</string>
+    <string name="ui106_mini_management">관리</string>
+    <string name="ui106_mini_proactive_hint">방해 금지 시간 외에는 캐릭터가 먼저 메시지를 보낼 수 있어요</string>
+    <string name="ui106_mini_decrease_hour">%1$s 한 시간 앞당기기</string>
+    <string name="ui106_mini_increase_hour">%1$s 한 시간 늦추기</string>
+    <string name="ui106_mini_pinned">고정됨</string>
+</resources>

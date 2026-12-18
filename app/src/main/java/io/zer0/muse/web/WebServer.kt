@@ -40,17 +40,17 @@ import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.web.a2a.A2aAgentExtension
 import io.zer0.muse.web.a2a.A2aConnection
 import io.zer0.muse.web.a2a.A2aConnectionStore
-import io.zer0.muse.web.a2a.A2aPhoneTask
 import io.zer0.muse.web.a2a.A2aJsonRpc
-import io.zer0.muse.web.a2a.A2aWorkflowResultResolver
-import io.zer0.muse.web.a2a.A2aWorkflowRunService
+import io.zer0.muse.web.a2a.A2aPhoneTask
 import io.zer0.muse.web.a2a.A2aRpcEndpoint
 import io.zer0.muse.web.a2a.A2aV1Wire
+import io.zer0.muse.web.a2a.A2aWorkflowResultResolver
+import io.zer0.muse.web.a2a.A2aWorkflowRunService
 import io.zer0.muse.web.a2a.PHONE_TASK_EXTENSION
-import io.zer0.muse.web.a2a.PhoneTaskState
-import io.zer0.muse.web.a2a.PhoneTaskAccess
 import io.zer0.muse.web.a2a.PhoneRoutineDecision
 import io.zer0.muse.web.a2a.PhoneRoutinePreview
+import io.zer0.muse.web.a2a.PhoneTaskAccess
+import io.zer0.muse.web.a2a.PhoneTaskState
 import io.zer0.muse.web.a2a.WorkflowResultPreview
 import io.zer0.muse.web.a2a.WorkflowShareDecision
 import io.zer0.muse.web.a2a.a2aIdentityDigest
@@ -127,7 +127,10 @@ class WebServer(
         null
     }
     private val a2aEndpoint = A2aRpcEndpoint(
-        a2aHandler, connectionStore.phoneTasks, supportsWorkflowResults = workflowResults != null, workflowRuns = workflowRuns,
+        a2aHandler,
+        connectionStore.phoneTasks,
+        supportsWorkflowResults = workflowResults != null,
+        workflowRuns = workflowRuns,
     )
 
     internal val a2aLocalWorkflowRuns = workflowRuns?.observeLocalRuns() ?: flowOf(emptyList())
@@ -137,37 +140,42 @@ class WebServer(
         workflowRuns?.wakeScheduler()
     }
 
+    // 本地权限编辑与列表共用持久化身份，冷启动时服务可能从未运行。
+    private suspend fun storedSigningScope(): String = a2aIdentityDigest(settings.webServerConfigFlow.first().jwtSecret)
+
     internal suspend fun setA2aPhoneTaskAccess(
-        id: String, enabled: Boolean, access: PhoneTaskAccess = PhoneTaskAccess.APP_LAUNCH,
+        id: String,
+        enabled: Boolean,
+        access: PhoneTaskAccess = PhoneTaskAccess.APP_LAUNCH,
     ): Boolean = a2aHandler.updateConnections {
-        val changed = connectionStore.setPhoneTaskAccess(id, connectionSigningScope, enabled, access)
+        val changed = connectionStore.setPhoneTaskAccess(id, storedSigningScope(), enabled, access)
         if (changed && !enabled && access == PhoneTaskAccess.WORKFLOW_RUN) workflowRuns?.wakeScheduler()
         changed
     }
 
     internal suspend fun denyA2aPhoneTask(task: A2aPhoneTask): Boolean = a2aHandler.updateConnections {
-        connectionStore.phoneTasks.settlePending(task.owner, connectionSigningScope, task.id, PhoneTaskState.DENIED) != null
+        connectionStore.phoneTasks.settlePending(task.owner, storedSigningScope(), task.id, PhoneTaskState.DENIED) != null
     }
 
-    internal suspend fun approveA2aPhoneTask(task: A2aPhoneTask, launch: (String) -> Boolean): Boolean? =
-        a2aHandler.updateConnections {
-            if (!isRunning.value || ProcessWriteGate.restoring) return@updateConnections null
-            val generation = ProcessWriteGate.generation
-            // Once the launch is claimed, finish its receipt even if Android backgrounds this page.
-            withContext(NonCancellable) {
-                connectionStore.phoneTasks.launch(task.owner, connectionSigningScope, task.id) { packageName ->
-                    isRunning.value && !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation && launch(packageName)
-                }
+    internal suspend fun approveA2aPhoneTask(task: A2aPhoneTask, launch: (String) -> Boolean): Boolean? = a2aHandler.updateConnections {
+        if (!isRunning.value || ProcessWriteGate.restoring) return@updateConnections null
+        val generation = ProcessWriteGate.generation
+        // Once the launch is claimed, finish its receipt even if Android backgrounds this page.
+        withContext(NonCancellable) {
+            connectionStore.phoneTasks.launch(task.owner, connectionSigningScope, task.id) { packageName ->
+                isRunning.value && !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation && launch(packageName)
             }
         }
+    }
 
     internal suspend fun previewA2aWorkflowResult(task: A2aPhoneTask): WorkflowResultPreview? {
         val request = task.shareRequest ?: return null
         val signingScope = connectionSigningScope
         if (!isRunning.value || !connectionStore.phoneTasks.isPendingShare(task, signingScope)) return null
         val preview = workflowResults?.preview(request) ?: return null
-        return preview.takeIf { isRunning.value && connectionSigningScope == signingScope &&
-            connectionStore.phoneTasks.isPendingShare(task, signingScope)
+        return preview.takeIf {
+            isRunning.value && connectionSigningScope == signingScope &&
+                connectionStore.phoneTasks.isPendingShare(task, signingScope)
         }
     }
 
@@ -181,7 +189,9 @@ class WebServer(
         val generation = ProcessWriteGate.generation
         if (!isRunning.value || ProcessWriteGate.restoring || !isPhoneReady() ||
             !connectionStore.phoneTasks.isPendingShare(task, signingScope)
-        ) return@updateConnections WorkflowShareDecision.UNAVAILABLE
+        ) {
+            return@updateConnections WorkflowShareDecision.UNAVAILABLE
+        }
         val current = workflowResults?.preview(request)
         if (current != preview) return@updateConnections WorkflowShareDecision.CHANGED
         if (!isPhoneReady()) return@updateConnections WorkflowShareDecision.UNAVAILABLE
@@ -200,20 +210,25 @@ class WebServer(
         if (task.routineRequest == null || !isRunning.value || !connectionStore.phoneTasks.isPending(task, signingScope)) return null
         val input = connectionStore.phoneTasks.readRoutineInput(task) ?: return null
         val preview = workflow.preview(task, input) ?: return null
-        return preview.takeIf { isRunning.value && connectionSigningScope == signingScope &&
-            connectionStore.phoneTasks.isPending(task, signingScope)
+        return preview.takeIf {
+            isRunning.value && connectionSigningScope == signingScope &&
+                connectionStore.phoneTasks.isPending(task, signingScope)
         }
     }
 
     internal suspend fun approveA2aWorkflowRun(
-        task: A2aPhoneTask, preview: PhoneRoutinePreview, isPhoneReady: () -> Boolean,
+        task: A2aPhoneTask,
+        preview: PhoneRoutinePreview,
+        isPhoneReady: () -> Boolean,
     ): PhoneRoutineDecision = a2aHandler.updateConnections {
         val workflow = workflowRuns ?: return@updateConnections PhoneRoutineDecision.UNAVAILABLE
         val signingScope = connectionSigningScope
         val generation = ProcessWriteGate.generation
         if (task.routineRequest == null || !isRunning.value || ProcessWriteGate.restoring || !isPhoneReady() ||
             !connectionStore.phoneTasks.isPending(task, signingScope)
-        ) return@updateConnections PhoneRoutineDecision.UNAVAILABLE
+        ) {
+            return@updateConnections PhoneRoutineDecision.UNAVAILABLE
+        }
         val input = connectionStore.phoneTasks.readRoutineInput(task) ?: return@updateConnections PhoneRoutineDecision.UNAVAILABLE
         val current = workflow.preview(task, input) ?: return@updateConnections PhoneRoutineDecision.CHANGED
         if (!preview.matches(current)) return@updateConnections PhoneRoutineDecision.CHANGED
@@ -272,7 +287,10 @@ class WebServer(
                 startLocked()
             }
         } catch (t: kotlin.coroutines.cancellation.CancellationException) {
-            throw t
+            val bind = generateSequence<Throwable>(t) { it.cause }.filterIsInstance<java.net.BindException>().firstOrNull()
+                ?: throw t
+            recordStartFailure(bind.message.orEmpty(), bind)
+            false
         } catch (t: Exception) {
             // 启动边界必须把端口占用、配置解码和引擎初始化错误统一落到可见状态，不能让 fire-and-forget 协程静默失败。
             recordStartFailure(t.message ?: "配置或引擎初始化失败", t)
@@ -286,32 +304,36 @@ class WebServer(
      * 设置页原先只写入 DataStore，服务必须等到下次真正创建 Application 进程才会读取，
      * 容易出现“页面显示了地址，但 127.0.0.1 仍无法访问”的假运行状态。
      */
-    suspend fun saveAndApplyConfig(config: WebServerConfig): Boolean = applyConfigMutex.withLock {
-        val previous = settings.webServerConfigFlow.first()
-        val loginChanged = previous.password != config.password || previous.pin != config.pin
-        val applied = if (loginChanged) config.copy(jwtSecret = WebServerConfig.generateRandomJwtSecret()) else config
-        val signingKeyChanged = previous.jwtSecret != applied.jwtSecret
-        a2aHandler.updateConnections {
-            // An older settings snapshot can contain the previous signing key.
-            if (signingKeyChanged) connectionStore.revokeAll()
-            settings.saveWebServerConfig(applied)
-            if (signingKeyChanged) connectionSigningScope = a2aIdentityDigest(applied.jwtSecret)
-            if (signingKeyChanged || !applied.enabled) workflowRuns?.wakeScheduler()
+    suspend fun saveAndApplyConfig(config: WebServerConfig): Boolean {
+        check(updateConfig { config }) { "连接服务启动失败: ${lastError.value ?: "未知错误"}" }
+        return true
+    }
+
+    /** 在锁内读取最新配置，避免局域网开关用旧快照覆盖登录信息。返回 false 表示已保存但启动失败。 */
+    internal suspend fun updateConfig(change: (WebServerConfig) -> WebServerConfig): Boolean = applyConfigMutex.withLock {
+        withContext(Dispatchers.IO + NonCancellable) {
+            val restart = lifecycleMutex.withLock {
+                val previous = settings.webServerConfigFlow.first()
+                val config = change(previous)
+                val loginChanged = previous.password != config.password || previous.pin != config.pin
+                val applied = if (loginChanged) config.copy(jwtSecret = WebServerConfig.generateRandomJwtSecret()) else config
+                val signingKeyChanged = previous.jwtSecret != applied.jwtSecret
+                val bindingChanged = previous.enabled != config.enabled || previous.port != config.port ||
+                    previous.allowLan != config.allowLan || previous.httpsEnabled != config.httpsEnabled
+                if (signingKeyChanged) stopLocked()
+                a2aHandler.updateConnections {
+                    settings.saveWebServerConfig(applied)
+                    if (signingKeyChanged) {
+                        connectionSigningScope = a2aIdentityDigest(applied.jwtSecret)
+                        connectionStore.revokeAll()
+                    }
+                    if (signingKeyChanged || !applied.enabled) workflowRuns?.wakeScheduler()
+                }
+                if (!signingKeyChanged && (!config.enabled || bindingChanged)) stopLocked()
+                config.enabled && server == null
+            }
+            !restart || start()
         }
-        if (!config.enabled) {
-            stop()
-            return@withLock true
-        }
-        val bindingChanged = previous.enabled != config.enabled ||
-            previous.port != config.port ||
-            previous.allowLan != config.allowLan ||
-            previous.httpsEnabled != config.httpsEnabled
-        if (!bindingChanged && !signingKeyChanged && server != null) return@withLock true
-        stop()
-        check(start()) {
-            "连接服务启动失败: ${lastError.value ?: "未知错误"}"
-        }
-        return@withLock true
     }
 
     private suspend fun startLocked(): Boolean {
@@ -362,6 +384,12 @@ class WebServer(
             // WebServer 永远起不来。
             // 双保险:① 升级到 Ktor 3.1.3(官方修复 KTOR-7298);
             //         ② proguard-rules.pro 里 keep 住 ServiceLoader 相关类与 META-INF/services。
+            // Check the actual address before CIO starts an asynchronous acceptor. A competing
+            // listener can still win after this point, so also handle binding errors from start().
+            java.net.ServerSocket().use { socket ->
+                socket.reuseAddress = false
+                socket.bind(java.net.InetSocketAddress(bindHost, listenPort))
+            }
             val candidate = embeddedServer(
                 CIO,
                 configure = webServerEngineConfiguration(tls, bindHost, listenPort),
@@ -476,7 +504,11 @@ class WebServer(
                 realm = REALM,
                 algorithm = algorithm,
                 cookieName = TOKEN_COOKIE_NAME,
-                isAuthorized = { id -> isAuthorizedConnection(id, signingScope) },
+                isAuthorized = { id ->
+                    val connection = if (connectionSigningScope == signingScope) connectionStore.getActive(id, signingScope) else null
+                    if (connection != null) connectionStore.recordAuthenticatedAccess(connection)
+                    connection != null && isAuthorizedConnection(id, signingScope)
+                },
             )
         }
     }
@@ -534,12 +566,7 @@ class WebServer(
      * 并通过 Cookie 下发,Web 端后续请求无需再带 PIN。
      */
     @Suppress("CyclomaticComplexMethod", "LongMethod")
-    private fun Application.museRoutes(
-        password: String,
-        jwtSecret: String,
-        pin: String,
-        allowLan: Boolean,
-    ) {
+    private fun Application.museRoutes(password: String, jwtSecret: String, pin: String, allowLan: Boolean) {
         val algorithm = Algorithm.HMAC256(jwtSecret)
         val verifier = JWT.require(algorithm).build()
         val signingScope = a2aIdentityDigest(jwtSecret)
@@ -647,15 +674,19 @@ class WebServer(
                 if (call.a2aVersion() == "0.3") {
                     call.respond(card)
                 } else {
-                    val capabilities = card.capabilities.copy(extensions = listOf(A2aAgentExtension(
-                        uri = PHONE_TASK_EXTENSION,
-                        description = buildString {
-                            append("Request an Android app launch")
-                            if (workflowRuns?.isEnabled() == true) append(", a saved workflow run")
-                            if (workflowResults != null) append(", or a workflow result including a named, reviewed file")
-                            append(". Requests require approval on the phone.")
-                        },
-                    )))
+                    val capabilities = card.capabilities.copy(
+                        extensions = listOf(
+                            A2aAgentExtension(
+                                uri = PHONE_TASK_EXTENSION,
+                                description = buildString {
+                                    append("Request an Android app launch")
+                                    if (workflowRuns?.isEnabled() == true) append(", a saved workflow run")
+                                    if (workflowResults != null) append(", or a workflow result including a named, reviewed file")
+                                    append(". Requests require approval on the phone.")
+                                },
+                            ),
+                        ),
+                    )
                     call.respond(A2aV1Wire.standardAgentCard(card.copy(capabilities = capabilities)))
                 }
             }
@@ -698,8 +729,7 @@ class WebServer(
      * 返回 JSON 字符串（直写响应，避免 Ktor 序列化器对 JsonElement 的额外处理）。
      */
     @Suppress("TooGenericExceptionCaught", "CyclomaticComplexMethod", "ReturnCount")
-    private fun ApplicationCall.a2aVersion(): String? =
-        request.headers["A2A-Version"] ?: request.queryParameters["A2A-Version"]
+    private fun ApplicationCall.a2aVersion(): String? = request.headers["A2A-Version"] ?: request.queryParameters["A2A-Version"]
 
     private suspend fun isAuthorizedConnection(id: String, signingScope: String): Boolean =
         connectionSigningScope == signingScope && connectionStore.isActive(id, signingScope)
@@ -726,10 +756,13 @@ class WebServer(
             null
         }
         if (registered == null) {
-            respond(HttpStatusCode.ServiceUnavailable, ErrorResponse(
-                "connection_store_unavailable",
-                context.getString(R.string.a2a_connections_load_failed),
-            ))
+            respond(
+                HttpStatusCode.ServiceUnavailable,
+                ErrorResponse(
+                    "connection_store_unavailable",
+                    context.getString(R.string.a2a_connections_load_failed),
+                ),
+            )
             return
         }
         if (!registered) {

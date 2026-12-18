@@ -34,6 +34,36 @@ interface MemoryLinkDao {
     )
     suspend fun listBySpaceAndScope(spaceId: String, scope: String): List<MemoryLinkEntity>
 
+    // 去重只需要相邻端点。两个方向分别走各自的索引，避免加载边的标题和正文。
+    @Query(
+        """
+        SELECT target_fact_id FROM memory_links WHERE space_id = :spaceId AND scope = :scope AND source_fact_id = :factId
+        UNION
+        SELECT source_fact_id FROM memory_links WHERE space_id = :spaceId AND scope = :scope AND target_fact_id = :factId
+        """,
+    )
+    suspend fun neighborIds(spaceId: String, scope: String, factId: Long): List<Long>
+
+    @Query(
+        """
+        SELECT source_fact_id FROM memory_links WHERE space_id = :spaceId AND scope = :scope
+        UNION
+        SELECT target_fact_id FROM memory_links WHERE space_id = :spaceId AND scope = :scope
+        """,
+    )
+    suspend fun linkedFactIds(spaceId: String, scope: String): List<Long>
+
+    // 只绑定一次可见节点集合，兼容 SQLite 的 999 个参数上限。
+    @Query(
+        """
+        WITH visible AS (SELECT id FROM facts WHERE id IN (:ids))
+        SELECT * FROM memory_links WHERE space_id = :spaceId AND scope = :scope
+        AND source_fact_id IN (SELECT id FROM visible) AND target_fact_id IN (SELECT id FROM visible)
+        ORDER BY weight DESC, created_at DESC, id DESC LIMIT :maxEdges
+        """,
+    )
+    suspend fun visibleEdges(spaceId: String, scope: String, ids: List<Long>, maxEdges: Int): List<MemoryLinkEntity>
+
     /** 查询指定 Space 下所有作用域的关系，用于记忆中心“全部作用域”视图。 */
     @Query(
         """
@@ -96,6 +126,12 @@ interface MemoryLinkDao {
     /** 按 id 删除单条边。 */
     @Query("DELETE FROM memory_links WHERE id = :id")
     suspend fun deleteById(id: Long): Int
+
+    @Query("DELETE FROM memory_links WHERE id = :id AND scope = :scope AND space_id = :spaceId")
+    suspend fun deleteOwned(id: Long, scope: String, spaceId: String): Int
+
+    @Query("UPDATE memory_links SET weight = MIN(weight + 0.2, 1.0) WHERE id = :id AND scope = :scope AND space_id = :spaceId")
+    suspend fun strengthenOwned(id: Long, scope: String, spaceId: String): Int
 
     /** 清空所有边(仅用于测试/重置)。 */
     @Query("DELETE FROM memory_links")

@@ -27,9 +27,12 @@ class AcceptanceHLocaleTest {
     )
 
     private fun stringsOf(locale: String): Map<String, String> {
-        val f = File("src/main/res/" + locale + "/strings_ui_misc.xml")
-        assertTrue("缺少 locale: " + locale, f.isFile())
-        val text = f.readText()
+        val dir = File("src/main/res/$locale")
+        val files = dir.listFiles { f -> f.isFile && f.name.startsWith("strings") && f.name.endsWith(".xml") }
+            ?.sortedBy(File::getName)
+            .orEmpty()
+        assertTrue("缺少 locale: $locale", files.isNotEmpty())
+        val text = files.joinToString("\n") { it.readText() }
         // 用正则而不是 XML 解析：只要 key 与文本，不需要 DOM 开销。
         val q = Character.toString(34.toChar())
         val re = Regex("<string name=" + q + "(agent_bot_[a-z_]+)" + q + ">([^<]*)</string>")

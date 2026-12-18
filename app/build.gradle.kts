@@ -1,9 +1,16 @@
+import com.android.build.api.instrumentation.AsmClassVisitorFactory
+import com.android.build.api.instrumentation.ClassContext
+import com.android.build.api.instrumentation.ClassData
+import com.android.build.api.instrumentation.InstrumentationParameters
+import com.android.build.api.instrumentation.InstrumentationScope
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
 import org.gradle.api.tasks.testing.Test
 import java.io.FileInputStream
 import java.util.Properties
 
 val keystorePropertiesFile = rootProject.file("keystore.properties")
-
 
 plugins {
     alias(libs.plugins.android.application)
@@ -45,8 +52,63 @@ abstract class SyncA11yProviderApkTask : DefaultTask() {
     }
 }
 
+// Compose 文本选择没有公开镜窗样式参数。仅替换 API 29+ 的默认文本镜窗构造，
+// 选区坐标、手柄、更新和销毁仍由 Foundation 负责，显式配置的 magnifier 不受影响。
+abstract class TextLensVisitor : AsmClassVisitorFactory<InstrumentationParameters.None> {
+    override fun isInstrumentable(classData: ClassData) =
+        classData.className == "androidx.compose.foundation.PlatformMagnifierFactoryApi29Impl"
+
+    override fun createClassVisitor(classContext: ClassContext, nextClassVisitor: ClassVisitor): ClassVisitor =
+        object : ClassVisitor(Opcodes.ASM9, nextClassVisitor) {
+            private var replaced = false
+
+            override fun visitMethod(
+                access: Int, name: String, descriptor: String, signature: String?, exceptions: Array<out String>?,
+            ): MethodVisitor {
+                val next = super.visitMethod(access, name, descriptor, signature, exceptions)
+                if (!name.startsWith("create-") || access and Opcodes.ACC_BRIDGE != 0) return next
+                return object : MethodVisitor(Opcodes.ASM9, next) {
+                    private var constructing = false
+                    private var skipDup = false
+
+                    override fun visitTypeInsn(opcode: Int, type: String) {
+                        if (opcode == Opcodes.NEW && type == "android/widget/Magnifier") {
+                            constructing = true
+                            skipDup = true
+                        } else super.visitTypeInsn(opcode, type)
+                    }
+
+                    override fun visitInsn(opcode: Int) {
+                        if (skipDup) {
+                            check(opcode == Opcodes.DUP) { "Unexpected text magnifier allocation" }
+                            skipDup = false
+                        } else super.visitInsn(opcode)
+                    }
+
+                    override fun visitMethodInsn(opcode: Int, owner: String, method: String, desc: String, isInterface: Boolean) {
+                        if (constructing && owner == "android/widget/Magnifier" && method == "<init>") {
+                            check(!replaced && !skipDup && desc == "(Landroid/view/View;)V") { "Check Compose text lens constructor" }
+                            super.visitMethodInsn(
+                                Opcodes.INVOKESTATIC, "io/zer0/muse/ui/common/chat/TextLensFactory", "create",
+                                "(Landroid/view/View;)Landroid/widget/Magnifier;", false,
+                            )
+                            constructing = false
+                            replaced = true
+                        } else super.visitMethodInsn(opcode, owner, method, desc, isInterface)
+                    }
+                }
+            }
+
+            override fun visitEnd() {
+                check(replaced) { "Check Compose text lens factory after upgrading Foundation" }
+                super.visitEnd()
+            }
+        }
+}
+
 androidComponents {
     onVariants { variant ->
+        variant.instrumentation.transformClassesWith(TextLensVisitor::class.java, InstrumentationScope.ALL) {}
         val isRelease = variant.buildType == "release"
         val providerApk =
             rootProject.file(
@@ -158,7 +220,7 @@ android {
         //          RAG 设置页显示当前实际后端；修记忆孤儿条目、主动消息落点、广播注册崩溃与日志噪声。
         // v2.6.13: 设置页再细分为 14 组（每组 ≤5 项，搜索索引补到 78 条）；小手机对外开放；
         //          小手机可用性（联系人开聊、长按菜单、发送失败重试、会话置顶与清空）；
-        //          群聊（建群、最多两人回话、上下文互见）；朋友圈对齐微信（多图左右滑、删评论、
+        //          群聊（建群、最多两人回话、上下文互见）；朋友圈（多图左右滑、删评论、
         //          相对时间、点赞名单、封面身份牌）；朋友圈与私信改用角色自己的模型与最近对话。
         // v2.6.14: 网页版：手机开放局域网访问，其他设备扫码进 PWA（开关/地址/PIN/二维码）；
         //          移动优先的 Host 聊天壳（安全区与键盘处理、抽屉、流式光标、停止生成、审批卡、断线重连）；
@@ -206,12 +268,23 @@ android {
             ?.toIntOrNull()
             ?: System.getenv("VERSION_CODE")?.takeIf { it.isNotBlank() }?.toIntOrNull()
             // 默认值跟随当前发行线；正式构建仍显式注入并与 tag 核对。
-            ?: 292
+            ?: 325
         versionName = (project.findProperty("versionName") as? String)
             ?.takeIf { it.isNotBlank() }
             ?: System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }
             // 名称与编号保持同一发行线，防止本地构建无意产生错配。
-            ?: "2.6.28"
+            ?: "2.9.1"
+        val feedbackApiBaseUrl = providers.gradleProperty("mulinFeedbackApiBaseUrl")
+            .orElse("https://museai.ltd")
+            .get()
+            .trim()
+            .takeUnless { value -> value.any { it.isISOControl() } }
+            .orEmpty()
+        buildConfigField(
+            "String",
+            "FEEDBACK_API_BASE_URL",
+            "\"${feedbackApiBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
+        )
     }
 
     signingConfigs {
@@ -324,8 +397,8 @@ android {
         warning.add("MissingPermission")
         // Suppress unused resource warnings (many resources from auto-generated code)
         warning.add("UnusedResources")
-        // i18n: 未翻译的字符串视为 error,拦截漏翻
-        error.add("MissingTranslation")
+        // 语言包允许逐步补齐。CI 的本地化检查会拦截英语漏译与资源类型不匹配。
+        warning.add("MissingTranslation")
     }
 
     packaging {
@@ -449,9 +522,11 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.health.connect)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.webkit)
     // v1.7: 系统 SplashScreen API(androidx.core:core-splashscreen)
     implementation(libs.androidx.core.splashscreen)
     // v1.60-C: AppCompat(per-app 语言切换,支持 Android 13 以下系统)
@@ -475,11 +550,8 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
     // Tabler Icons Compose(线条图标库,补充 Material Icons)
     implementation(libs.composeIcons.tablerIcons)
-    // v2.0.1: Haze — Compose backdrop blur(设置页吸顶搜索栏的胶囊内背景模糊;API 31+ 真模糊,低版本降级)
-    implementation(libs.haze)
     // v2.6: 液态玻璃专用引擎(Compose 1.10+)。
     implementation(libs.backdrop)
-    implementation(libs.liquid)
     implementation(libs.androidx.navigation.compose)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
@@ -507,7 +579,7 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.coil.svg)
     implementation(libs.coil.gif) // Phase 11.1.6: GIF 动图解码
-    // v1.0.72: CameraX — 加号菜单"拍照预览"(Telegram 风格实时取景)
+    // CameraX 为加号菜单提供实时取景。
     implementation(libs.camera.camera2)
     implementation(libs.camera.lifecycle)
     implementation(libs.camera.view)
@@ -610,7 +682,7 @@ gradle.taskGraph.whenReady {
     if (hasReleaseTask && !skipKeystoreCheck && !keystorePropertiesFile.exists()) {
         throw GradleException("正式构建缺少 keystore.properties：请先配置 release 签名，禁止回退 debug 签名。")
     }
-    // 版本号硬约束：正式构建必须显式注入 versionName/versionCode；当前默认候选线为 292/2.6.28。
+    // 显式注入版本号，避免正式构建意外沿用本地默认版本。
     // 本地临时验证可传 -PreleaseSkipVersionCheck=true 跳过。
     val skipVersionCheck = project.findProperty("releaseSkipVersionCheck") == "true"
     val hasVersionName = project.hasProperty("versionName") || !System.getenv("VERSION_NAME").isNullOrBlank()

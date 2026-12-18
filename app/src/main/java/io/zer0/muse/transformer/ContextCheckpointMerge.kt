@@ -78,7 +78,7 @@ object ContextCheckpointMerge {
      * @param checkpoint 当前会话的有效检查点（调用方需先做有效性判定）
      */
     fun apply(messages: List<UIMessage>, checkpoint: ContextCheckpointEntity?): Result {
-        val currentCheckpoint = checkpoint ?: return Result.unchanged(messages)
+        val currentCheckpoint = checkpoint?.takeIf { it.invalidatedAt == null } ?: return Result.unchanged(messages)
         val boundaryId = currentCheckpoint.lastCoveredMessageId
         val boundaryIndex = messages.indexOfFirst { it.id.toString() == boundaryId }
         val alreadySummarized = messages.any { it.role == MessageRole.SYSTEM && it.content.startsWith(MARKER) }
@@ -122,6 +122,31 @@ object ContextCheckpointMerge {
         merged += retained
         merged += kept
         return Result(merged, applied = true)
+    }
+
+    /** 当前检查点是否仍是一份有效的模型摘要（不可被本地重建摘要覆盖）。 */
+    fun shouldPreserveExistingSummary(existing: ContextCheckpointEntity?): Boolean =
+        existing != null &&
+            existing.invalidatedAt == null &&
+            existing.strategy == ContextCheckpointEntity.STRATEGY_SUMMARY &&
+            existing.summary.isNotBlank()
+
+    /**
+     * 判断新摘要能否替换现有检查点。
+     *
+     * - 新摘要为空/空白 → 不写，避免覆盖旧摘要
+     * - 现有检查点是一份有效的模型摘要 → 只有新的模型摘要（已增量合并旧摘要）可以替换；
+     *   本地重建/硬截断降级不能覆盖已成功的摘要
+     * - 现有检查点失效或本来就不是模型摘要 → 允许写入
+     */
+    fun canReplaceExistingSummary(
+        existing: ContextCheckpointEntity?,
+        incomingSummary: String?,
+        incomingStrategy: String,
+    ): Boolean {
+        if (incomingSummary.isNullOrBlank()) return false
+        if (!shouldPreserveExistingSummary(existing)) return true
+        return incomingStrategy == ContextCheckpointEntity.STRATEGY_SUMMARY
     }
 
     private fun summaryMessage(checkpoint: ContextCheckpointEntity): UIMessage = UIMessage(

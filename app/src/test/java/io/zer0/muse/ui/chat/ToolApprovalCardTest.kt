@@ -3,12 +3,16 @@ package io.zer0.muse.ui.chat
 import android.content.Context
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.common.AppJson
 import io.zer0.muse.R
+import io.zer0.muse.data.agentbot.AgentBotUiState
+import io.zer0.muse.tools.ToolApprovalPolicy
 import io.zer0.muse.tools.toolArgsToMap
+import io.zer0.muse.ui.agentbot.AgentForegroundMcpApprovalCard
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,6 +24,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 
 /**
  * I-AUDIT(P1-2/I-P2-2): 工具审批卡语义测试。
@@ -39,6 +45,32 @@ class ToolApprovalCardTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
     @Test
+    fun replacingAnIdenticalRequestDoesNotInheritDenyConfirmation() {
+        val pending = androidx.compose.runtime.mutableStateOf(
+            listOf("one", "two", "three").map { PendingToolApproval(it, "screen_tap", "{}") },
+        )
+        composeTestRule.setContent {
+            MaterialTheme {
+                PendingApprovalsSummary(
+                    approvals = pending.value,
+                    expanded = true,
+                    onToggleExpanded = {},
+                    onApprove = {},
+                    onDeny = { _, _ -> },
+                    onPersistPolicy = { _, _ -> },
+                    onAllowThisSession = {},
+                    onReferenceImageChange = { _, _ -> },
+                    countdownPaused = true,
+                )
+            }
+        }
+        composeTestRule.onAllNodesWithText(context.getString(R.string.tool_approval_deny))[0].performClick()
+        composeTestRule.onNodeWithText(context.getString(R.string.tool_approval_confirm_deny)).assertExists()
+        composeTestRule.runOnIdle { pending.value = pending.value.drop(1) }
+        composeTestRule.onNodeWithText(context.getString(R.string.tool_approval_confirm_deny)).assertDoesNotExist()
+    }
+
+    @Test
     fun approveButton_triggersOnApproveOnce() {
         var approved = 0
         var denied: String? = null
@@ -55,6 +87,53 @@ class ToolApprovalCardTest {
         composeTestRule.onNodeWithText(context.getString(R.string.tool_approval_approve)).performClick()
         assertTrue("点击批准应触发 onApprove", approved == 1)
         assertNull("批准不应触发 onDeny", denied)
+    }
+
+    @Test
+    @Config(qualifiers = "es")
+    fun alwaysAllowNeedsTheLocalizedSecondDecision() {
+        val policies = mutableListOf<ToolApprovalPolicy>()
+        var approvals = 0
+        composeTestRule.setContent {
+            MaterialTheme {
+                ToolApprovalCard(
+                    toolName = "web_search",
+                    argumentsPreview = "{}",
+                    onApprove = { approvals++ },
+                    onDeny = { error("Unexpected denial") },
+                    onPersistPolicy = { policies.add(it) },
+                )
+            }
+        }
+        composeTestRule.onNodeWithText(context.getString(R.string.action_more)).performClick()
+        ShadowSystemClock.advanceBy(Duration.ofMillis(350))
+        composeTestRule.onNodeWithText(context.getString(R.string.tool_approval_always_approve)).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0, approvals)
+        assertTrue(policies.isEmpty())
+        ShadowSystemClock.advanceBy(Duration.ofMillis(350))
+        composeTestRule.onNodeWithText("Confirmar permiso permanente").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(listOf(ToolApprovalPolicy.ALWAYS_ALLOW), policies)
+        assertEquals(1, approvals)
+    }
+
+    @Test
+    @Config(qualifiers = "ja")
+    fun foregroundDenialDoesNotGrantAccess() {
+        var denied = 0
+        composeTestRule.setContent {
+            MaterialTheme {
+                AgentForegroundMcpApprovalCard(
+                    request = AgentBotUiState.ForegroundMcpApproval("test", null, "clipboard_read", "", "{}"),
+                    onApprove = { error("Unexpected approval") },
+                    onDeny = { denied++ },
+                )
+            }
+        }
+        composeTestRule.onNodeWithText("拒否").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, denied)
     }
 
     @Test
@@ -195,5 +274,70 @@ class ToolApprovalCardTest {
         val raw = approvalRawJson(listOf("path" to "a.md", "content" to "x"))
         assertTrue("应保留全部 key", raw != null && raw.contains("\"path\"") && raw.contains("\"content\""))
         assertNull("无条目时不应编造 JSON", approvalRawJson(emptyList()))
+    }
+
+    @Test
+    fun shortMultilineBodyOffersExpansionAfterEightLines() {
+        val text = (1..9).joinToString("\n")
+        composeTestRule.setContent {
+            MaterialTheme {
+                ToolApprovalCard(
+                    toolName = "write_file",
+                    argumentsPreview = "{}",
+                    argumentsFull = mapOf("content" to text),
+                    onApprove = {},
+                    onDeny = {},
+                )
+            }
+        }
+        composeTestRule.onNodeWithText(context.getString(R.string.tool_approval_show_full_args)).performClick()
+        composeTestRule.onNodeWithText(context.getString(R.string.tool_approval_hide_full_args)).assertExists()
+        composeTestRule.onNodeWithText(text).assertExists()
+    }
+
+    @Test
+    fun advancedDetailsRetainNestedJsonTypesAndNull() {
+        val json = """{"content":"x","obj":{"n":7},"arr":[true,null],"text":"true","flag":true,"empty":null}"""
+        val parsed = AppJson.decodeFromString(JsonObject.serializer(), json)
+        assertEquals(parsed, AppJson.parseToJsonElement(approvalTypedJson(toolArgsToMap(parsed), "{}")))
+    }
+
+    @Test
+    fun removingFirstApprovalDoesNotTransferItsDenyConfirmation() {
+        val pending = androidx.compose.runtime.mutableStateOf(
+            (1..3).map {
+                PendingToolApproval("same", "web_search", "{}", requestId = "request-$it")
+            },
+        )
+        composeTestRule.setContent {
+            MaterialTheme {
+                PendingApprovalsSummary(
+                    approvals = pending.value, expanded = true, onToggleExpanded = {}, onApprove = {},
+                    onDeny = { _, _ -> }, onPersistPolicy = { _, _ -> }, onAllowThisSession = {},
+                    onReferenceImageChange = { _, _ -> }, countdownPaused = false,
+                )
+            }
+        }
+        composeTestRule.onAllNodesWithText(context.getString(R.string.tool_approval_deny))[0].performClick()
+        val confirm = context.getString(R.string.tool_approval_confirm_deny)
+        composeTestRule.onNodeWithText(confirm).assertExists()
+        composeTestRule.runOnIdle { pending.value = pending.value.drop(1) }
+        composeTestRule.onNodeWithText(confirm).assertDoesNotExist()
+    }
+
+    @Test
+    fun threeShortTaskLinesCanExpandAndCollapse() {
+        val step = io.zer0.muse.ui.taskcard.TaskStep(
+            "s",
+            "probe",
+            status = io.zer0.muse.ui.taskcard.TaskStepStatus.SUCCESS,
+            result = "a\nb\nc",
+        )
+        composeTestRule.setContent {
+            MaterialTheme { io.zer0.muse.ui.taskcard.TaskStepRow(step = step, onRetry = {}) }
+        }
+        composeTestRule.onNodeWithText(context.getString(R.string.common_expand)).performClick()
+        composeTestRule.onNodeWithText(context.getString(R.string.action_collapse)).performClick()
+        composeTestRule.onNodeWithText(context.getString(R.string.common_expand)).assertExists()
     }
 }

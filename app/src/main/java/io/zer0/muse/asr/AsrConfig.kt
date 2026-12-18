@@ -1,6 +1,7 @@
 package io.zer0.muse.asr
 
 import io.zer0.muse.data.SecureKeyStore
+import io.zer0.muse.data.SpeechConnection
 import kotlinx.serialization.Serializable
 
 /**
@@ -67,7 +68,7 @@ enum class AsrProviderType {
  * @param hotwords 热词列表,提升专有名词识别率(支持的 Provider 才会传入:
  *   DashScope/SenseVoice/Whisper 兼容端点的 prompt 参数)
  * @param vadEnabled 是否启用本地 VAD 静音检测(默认 false,
- *   OPENAI_REALTIME 走服务端 VAD 不需要本地;DashScope/Whisper/Step 可选启用)
+ *   OPENAI_REALTIME 走服务端 VAD 不需要本地;DashScope/Whisper 可选启用)
  * @param vadThreshold VAD 能量阈值(归一化 RMS 0-1f,默认 0.05f,低于此值视为静音)
  * @param vadSilenceDurationMs VAD 静音自动停止时长(毫秒,默认 1500ms)
  * @param followProvider 是否跟随供应商配置(开启后凭据/模型取自 [providerId] + [modelId])
@@ -106,7 +107,25 @@ data class AsrConfig(
     val providerId: String = "",
     /** 跟随模式下所选模型 id(空串表示未选)。 */
     val modelId: String = "",
+    val savedConnections: Map<String, SpeechConnection> = emptyMap(),
 ) {
+    fun switchEngine(target: AsrProviderType): AsrConfig {
+        if (target == provider) return this
+        val profiles = savedConnections + (
+            provider.name to SpeechConnection(
+                apiKey, baseUrl, model, followProvider, providerId, modelId, socket = asrEndpoint,
+            )
+            )
+        val next = profiles[target.name] ?: SpeechConnection(model = AsrConfig(provider = target).defaultModel())
+        return copy(
+            provider = target, apiKey = next.key, baseUrl = next.url, model = next.model,
+            followProvider = next.follow, providerId = next.providerId, modelId = next.modelId,
+            asrEndpoint = next.socket, savedConnections = profiles - target.name,
+        )
+    }
+
+    fun selectProvider(id: String) = if (providerId == id) this else copy(providerId = id, modelId = "")
+
     /** 是否已配置可用(SYSTEM 与本地模型不依赖 apiKey;API 模式需要 apiKey)。 */
     val isConfigured: Boolean
         get() = provider == AsrProviderType.SYSTEM ||
@@ -144,6 +163,7 @@ data class AsrConfig(
      */
     suspend fun encrypted(): AsrConfig = copy(
         apiKey = SecureKeyStore.encrypt(apiKey),
+        savedConnections = savedConnections.mapValues { (_, value) -> value.copy(key = SecureKeyStore.encrypt(value.key)) },
     )
 
     /**
@@ -152,5 +172,6 @@ data class AsrConfig(
      */
     suspend fun decrypted(): AsrConfig = copy(
         apiKey = SecureKeyStore.decrypt(apiKey),
+        savedConnections = savedConnections.mapValues { (_, value) -> value.copy(key = SecureKeyStore.decrypt(value.key)) },
     )
 }

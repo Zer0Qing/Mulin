@@ -10,8 +10,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import java.io.File
+import java.io.Reader
 import java.util.UUID
 
 /**
@@ -31,9 +33,11 @@ class ProcessSkillEngine(private val context: Context) : SkillEngine {
     @Suppress("TooGenericExceptionCaught") // Node 子进程失败的统一兜底（超时/启动/IO）
     override suspend fun eval(script: String, timeoutMs: Long, scopeKey: String?, pluginConfigJson: String?): SkillEngineResult {
         val work = File(MuseRuntime.runtimeDir(context), "scripts").apply { mkdirs() }
-        val tmp = File(work, "eval-${UUID.randomUUID()}.js")
+        val executionId = UUID.randomUUID().toString()
+        val tmp = File(work, "eval-$executionId.cjs")
+        val separator = "\nMUSE_NODE_RESULT_$executionId\n"
         return try {
-            tmp.writeText(buildWrapper(script, pluginConfigJson))
+            tmp.writeText(buildWrapper(script, pluginConfigJson, separator))
             val r = MuseRuntime.execNode(
                 context,
                 args = listOf(tmp.absolutePath),
@@ -48,11 +52,17 @@ class ProcessSkillEngine(private val context: Context) : SkillEngine {
             }
             if (r.timedOut) {
                 return SkillEngineResult.Error(
-                    message = "执行超时" + listOf(r.stdout, r.stderr).filter { it.isNotBlank() }.joinToString("\n"),
+                    message = listOf("执行超时", r.stdout, r.stderr).filter { it.isNotBlank() }.joinToString("\n"),
                 )
             }
-            r.stdoutFile?.let { return parseLargeNodePayload(it, r.stdout) }
-            parseResult(r.stdout, r.stderr, r.exitCode, r.timedOut)
+            if (r.exitCode != 0) {
+                return SkillEngineResult.Error(
+                    "Node 进程退出（exit=${r.exitCode}）" + r.stderr.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty(),
+                    r.stdout.takeIf { it.isNotBlank() }?.let { listOf(it) }.orEmpty(),
+                )
+            }
+            r.stdoutFile?.let { return parseLargeNodePayload(it, r.stdout, separator) }
+            parseNodeResult(r.stdout, r.stderr, separator)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -76,7 +86,7 @@ class ProcessSkillEngine(private val context: Context) : SkillEngine {
      *  - eval 执行用户脚本（Promise 自动 await）
      *  - 输出单行 JSON 结果协议
      */
-    private fun buildWrapper(script: String, pluginConfigJson: String?): String {
+    private fun buildWrapper(script: String, pluginConfigJson: String?, separator: String): String {
         val scriptJson = JsonPrimitive(script).toString()
         val configJson = pluginConfigJson ?: "null"
         val nodeModulesHost = File(MuseRuntime.runtimeDir(context), "node_modules").absolutePath
@@ -102,6 +112,7 @@ class ProcessSkillEngine(private val context: Context) : SkillEngine {
             |}
             |module.paths.push(${JsonPrimitive(nodeModules)});
             |(async function() {
+            |  var __writeReceipt = process.stdout.write.bind(process.stdout);
             |  var __logs = [];
             |  var __fmt = function(a) {
             |    try { return typeof a === 'string' ? a : JSON.stringify(a); } catch (e) { return String(a); }
@@ -114,13 +125,16 @@ class ProcessSkillEngine(private val context: Context) : SkillEngine {
             |  var __out;
             |  try {
             |    __out = eval($scriptJson);
-            |    if (__out && typeof __out.then === 'function') { __out = await __out; }
+            |    if (__out && typeof __out.then === 'function') {
+            |      var __keepAlive = setInterval(function() {}, 1000);
+            |      try { __out = await __out; } finally { clearInterval(__keepAlive); }
+            |    }
             |    var __payload = { ok: true, value: null, logs: __logs };
             |    try { __payload.value = (__out === undefined) ? null : JSON.parse(JSON.stringify(__out)); }
             |    catch (e) { __payload.value = String(__out); }
-            |    process.stdout.write(JSON.stringify(__payload));
+            |    __writeReceipt(${JsonPrimitive(separator)} + JSON.stringify(__payload) + '\n');
             |  } catch (e) {
-            |    process.stdout.write(JSON.stringify({ ok: false, error: String((e && e.message) || e), logs: __logs }));
+            |    __writeReceipt(${JsonPrimitive(separator)} + JSON.stringify({ ok: false, error: String((e && e.message) || e), logs: __logs }) + '\n');
             |  }
             |})();
             """.trimMargin()
@@ -129,64 +143,61 @@ class ProcessSkillEngine(private val context: Context) : SkillEngine {
         return NodeCpuShim.wrap(body)
     }
 
-    private fun parseResult(stdout: String, stderr: String, exitCode: Int, timedOut: Boolean): SkillEngineResult {
-        if (timedOut) {
-            return SkillEngineResult.Error(message = "执行超时")
-        }
-        val line = stdout.lines().lastOrNull { it.trim().startsWith("{") }?.trim()
-        return if (line == null) {
-            SkillEngineResult.Error(
-                message = "无有效输出(exit=$exitCode)" +
-                    if (stderr.isNotBlank()) ": ${stderr.take(300)}" else "",
-            )
-        } else {
-            parseLine(line)
-        }
-    }
-
-    /** 解析包装协议输出行（{ ok, value, logs, error }）。 */
-    private fun parseLine(line: String): SkillEngineResult = runCatching {
-        val obj = AppJson.parseToJsonElement(line) as? JsonObject
-        if (obj == null) {
-            SkillEngineResult.Error(message = "输出解析失败: ${line.take(200)}")
-        } else {
-            val logs = (obj["logs"] as? JsonArray)
-                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
-            val ok = (obj["ok"] as? JsonPrimitive)?.content?.toBoolean() == true
-            if (ok) {
-                SkillEngineResult.Success(
-                    valueJson = obj["value"]?.toString() ?: "null",
-                    consoleLogs = logs,
-                )
-            } else {
-                SkillEngineResult.Error(
-                    message = (obj["error"] as? JsonPrimitive)?.contentOrNull ?: "未知错误",
-                    consoleLogs = logs,
-                )
-            }
-        }
-    }.getOrElse { e ->
-        SkillEngineResult.Error(message = "结果解析异常: ${e.message}")
-    }
-
     companion object {
         private const val TAG = "ProcessSkillEngine"
     }
 }
 
-internal fun parseLargeNodePayload(file: File, outputReference: String): SkillEngineResult {
+internal fun parseNodeResult(stdout: String, stderr: String, separator: String): SkillEngineResult {
+    val frameStart = stdout.indexOf(separator)
+    if (frameStart == -1) {
+        return SkillEngineResult.Error(
+            message = "Node 脚本未返回执行回执" + stderr.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty(),
+            consoleLogs = stdout.takeIf { it.isNotBlank() }?.let { listOf(it) }.orEmpty(),
+        )
+    }
+    val (line, tail) = stdout.substring(frameStart + separator.length).let {
+        it.substringBefore('\n') to it.substringAfter('\n', "")
+    }
+    val processLogs = buildList {
+        stdout.take(frameStart).lines().filter { it.isNotBlank() }.forEach { add("[stdout] $it") }
+        tail.lines().filter { it.isNotBlank() }.forEach { add("[stdout] $it") }
+        stderr.lines().filter { it.isNotBlank() }.forEach { add("[stderr] $it") }
+    }
+    return runCatching {
+        val obj = AppJson.parseToJsonElement(line) as? JsonObject
+            ?: error("Node 执行回执必须是 JSON 对象")
+        val logs = (obj["logs"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty() +
+            processLogs
+        when ((obj["ok"] as? JsonPrimitive)?.booleanOrNull) {
+            true -> SkillEngineResult.Success(valueJson = obj["value"]?.toString() ?: "null", consoleLogs = logs)
+            false -> SkillEngineResult.Error(
+                message = (obj["error"] as? JsonPrimitive)?.contentOrNull ?: "Node 脚本执行失败",
+                consoleLogs = logs,
+            )
+            null -> SkillEngineResult.Error(message = "Node 执行回执缺少状态", consoleLogs = logs)
+        }
+    }.getOrElse { e ->
+        SkillEngineResult.Error(message = "无法读取 Node 执行回执（${e.javaClass.simpleName}）", consoleLogs = processLogs)
+    }
+}
+
+internal fun parseLargeNodePayload(file: File, outputReference: String, separator: String): SkillEngineResult {
     val succeeded =
         runCatching {
             var success: Boolean? = null
-            JsonReader(file.reader(Charsets.UTF_8)).use { reader ->
-                reader.beginObject()
-                while (reader.hasNext()) {
-                    when (reader.nextName()) {
-                        "ok" -> success = reader.nextBoolean()
-                        else -> reader.skipValue()
+            file.bufferedReader(Charsets.UTF_8).use { stdout ->
+                check(seekNodeReceipt(stdout, separator)) { "Node 没有返回执行回执" }
+                JsonReader(stdout).use { reader ->
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "ok" -> success = reader.nextBoolean()
+                            else -> reader.skipValue()
+                        }
                     }
+                    reader.endObject()
                 }
-                reader.endObject()
             }
             success ?: error("Node 输出缺少 ok 状态")
         }.getOrNull()
@@ -205,5 +216,20 @@ internal fun parseLargeNodePayload(file: File, outputReference: String): SkillEn
             SkillEngineResult.Error(
                 message = "Node 输出解析失败；原始输出仍已完整保存:\n$outputReference",
             )
+    }
+}
+
+private fun seekNodeReceipt(stdout: Reader, separator: String): Boolean {
+    // Read stdout without allocating a whole line because scripts may write very large lines.
+    var matched = 0
+    while (true) {
+        val character = stdout.read()
+        if (character == -1) return false
+        matched = when (character.toChar()) {
+            separator[matched] -> matched + 1
+            separator.first() -> 1
+            else -> 0
+        }
+        if (matched == separator.length) return true
     }
 }

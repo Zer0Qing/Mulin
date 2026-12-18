@@ -67,6 +67,9 @@ class AgnesVideoProvider(
     override val providerId: String = PROVIDER_ID
     override val supportsImageToVideo: Boolean = true
     override val supportsMultiFrameToVideo: Boolean = true
+    override val supportsResolutionSelection: Boolean = false
+
+    override fun supportsDuration(seconds: Int): Boolean = seconds in 4..18
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -244,6 +247,7 @@ class AgnesVideoProvider(
                     return@use VideoPollResult(
                         status = PollStatus.PENDING,
                         errorMessage = "Agnes poll HTTP ${resp.code}: $respBody",
+                        retryAfterMs = videoPollRetryAfterMs(resp.code, resp.header("Retry-After")),
                     )
                 }
                 val root = json.parseToJsonElement(respBody).jsonObject
@@ -389,7 +393,7 @@ class AgnesVideoProvider(
     // ── HTTP 工具(与 KlingVideoProvider 一致) ───────────────────────────────
 
     private fun readBody(resp: Response): String {
-        val bytes = resp.body?.bytes() ?: return ""
+        val bytes = resp.body.bytes()
         if (bytes.size > MAX_RESPONSE_BYTES) {
             error("Agnes 响应过大: ${bytes.size} bytes")
         }

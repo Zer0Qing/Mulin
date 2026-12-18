@@ -76,13 +76,17 @@ internal fun WorkspaceOfficePreview(
             mode = ArtifactRenderMode.PlainText,
             content = current.body,
             onDismiss = onDismiss,
-            extraActions = if (onSaveCopy == null) emptyList() else listOf(
-                ReaderExtraAction(
-                    icon = MuseIcons.download,
-                    label = stringResource(R.string.workspace_export),
-                    onClick = onSaveCopy,
-                ),
-            ),
+            extraActions = if (onSaveCopy == null) {
+                emptyList()
+            } else {
+                listOf(
+                    ReaderExtraAction(
+                        icon = MuseIcons.download,
+                        label = stringResource(R.string.workspace_export),
+                        onClick = onSaveCopy,
+                    ),
+                )
+            },
         )
         is OfficePreview.Status -> MuseDialog(
             onDismissRequest = onDismiss,

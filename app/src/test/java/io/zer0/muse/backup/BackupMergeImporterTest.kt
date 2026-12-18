@@ -7,12 +7,15 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.every
 import io.mockk.mockk
+import io.zer0.ai.core.MessageRole
 import io.zer0.memory.fact.FactDb
 import io.zer0.memory.fact.FactDbProvider
 import io.zer0.memory.fact.FactStore
 import io.zer0.memory.summary.MemoryDb
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.session.CARD_FAVORITE_SESSION_MARKER
+import io.zer0.muse.data.session.LEGACY_MINI_FAVORITE_PREFIX
 import io.zer0.muse.data.session.ConversationTurnEntity
 import io.zer0.muse.data.session.MessageEntity
 import io.zer0.muse.data.session.MessageImageStore
@@ -21,6 +24,8 @@ import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.data.stats.AutoBackupLogDao
+import io.zer0.muse.ui.chat.ChatInputDraft
+import io.zer0.muse.ui.chat.ChatReplyDraft
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -28,6 +33,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -39,13 +45,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
-import java.lang.reflect.InvocationTargetException
 import java.nio.file.Files
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlin.coroutines.suspendCoroutine
+import kotlin.uuid.Uuid
 
 /**
  * 叠加导入（[BackupImportMode.MERGE]）的契约。
@@ -121,6 +122,29 @@ class BackupMergeImporterTest {
     }
 
     @Test
+    fun incompleteTaskMergeRevertsOnlyTheUncommittedFiles() = runBlocking {
+        val path = BackupStreamFiles.inboxPrefix + "d".repeat(64)
+        val file = File(context.filesDir, path)
+        file.parentFile?.mkdirs()
+        val journal = RestoreJournal(context)
+        val staging = RestoreStagingStore(context)
+        for (committed in listOf(false, true)) {
+            val id = "merged-$committed"
+            val tasks = io.zer0.muse.quicktask.QuickTaskStore(context)
+            val entry = journal.begin("merge", "fixture", 7, RestoreJournal.RecoveryFormat.TASK_MERGE)
+            staging.writeTaskMerge(entry, RestoreStagingStore.TaskMergeRecovery(tasks.backupSnapshot(), listOf(path), id))
+            journal.advance(entry, RestoreJournal.Phase.COMMITTING)
+            file.writeText("fixture")
+            if (committed) db.sessionDao().insert(SessionEntity(id, id, 1, 1))
+            assertTrue(service.recoverIncompleteRestore())
+            assertEquals(committed, file.exists())
+            assertTrue(!journal.hasIncompleteRestore())
+        }
+        file.delete()
+        Unit
+    }
+
+    @Test
     fun `merge keeps existing sessions and adds backup chats with fresh ids`() = runBlocking {
         val mine = SessionEntity(id = "mine-s1", title = "我的会话", createdAt = 10L, updatedAt = 20L)
         db.sessionDao().insert(mine)
@@ -170,6 +194,32 @@ class BackupMergeImporterTest {
         assertTrue(mergedMessages.all { it.sessionId == merged.id })
         assertTrue(mergedMessages.none { it.id == "src-m1" || it.id == "src-m2" })
         assertEquals(setOf("第一条", "第二条"), mergedMessages.map { it.content }.toSet())
+    }
+
+    @Test
+    fun `merge rekeys sent replies and quoted drafts to the same imported source`() = runBlocking {
+        val sourceId = Uuid.random()
+        val sessionId = "source-session"
+        val draft = ChatInputDraft(reply = ChatReplyDraft(sourceId, MessageRole.ASSISTANT, "Original"))
+        val session = SessionEntity(sessionId, "Imported quote", 1, 1, inputDraft = draft.encode())
+        val origin = MessageEntity(sourceId.toString(), sessionId, "ASSISTANT", "Original", createdAt = 1)
+        val reply = MessageEntity("reply", sessionId, "USER", "> Original\n\nFollow up", createdAt = 2, replyToMessageId = origin.id)
+
+        invokeMerge(
+            ndjson(
+                typeLine("session", SessionEntity.serializer(), session),
+                typeLine("message", MessageEntity.serializer(), reply),
+                typeLine("message", MessageEntity.serializer(), origin),
+            ),
+        )
+
+        val merged = db.sessionDao().observeAll().first().single()
+        val messages = db.messageDao().observeBySession(merged.id).first()
+        val remappedOrigin = messages.single { it.content == origin.content }
+        val remappedReply = messages.single { it.content == reply.content }
+        assertNotEquals(origin.id, remappedOrigin.id)
+        assertEquals(remappedOrigin.id, remappedReply.replyToMessageId)
+        assertEquals(Uuid.parse(remappedOrigin.id), ChatInputDraft.decode(merged.inputDraft).reply?.sourceId)
     }
 
     @Test
@@ -270,23 +320,153 @@ class BackupMergeImporterTest {
         assertEquals(1, db.messagePartDao().getAll().size)
     }
 
-    private suspend fun invokeMerge(lines: Sequence<String>): Pair<Int, Int> = suspendCoroutine { continuation ->
-        val method = BackupService::class.java.getDeclaredMethod(
-            "applyNdJsonMerge",
-            Sequence::class.java,
-            Continuation::class.java,
-        ).apply { isAccessible = true }
-        try {
-            val result = method.invoke(service, lines, continuation)
-            if (result !== COROUTINE_SUSPENDED) {
-                val pair = result as? Pair<*, *> ?: error("unexpected merge result: $result")
-                continuation.resume((pair.first as Int) to (pair.second as Int))
-            }
-        } catch (error: InvocationTargetException) {
-            continuation.resumeWithException(error.targetException)
-        } catch (error: Throwable) {
-            continuation.resumeWithException(error)
+    @Test
+    fun mergeCountsOnlyLegacySessionsAndTheirOwnMessages() = runBlocking {
+        val legacy = SessionEntity(id = "old", title = "旧会话", createdAt = 1L, updatedAt = 1L, isMiniPhone = true)
+        val oldSession = typeLine("session", SessionEntity.serializer(), legacy)
+        val orphan = message("orphan", "missing", "孤儿")
+        invokeMerge(ndjson(session("normal", "普通"), oldSession, message("a", "old", "一"), message("b", "old", "二"), orphan))
+        assertEquals(1, service.lastImportSummary?.skippedMiniPhoneSessions)
+        assertEquals(2, service.lastImportSummary?.skippedMiniPhoneMessages)
+        invokeMerge(ndjson(session("normal", "普通"), orphan))
+        assertEquals(0, service.lastImportSummary?.skippedMiniPhoneSessions)
+        assertEquals(0, service.lastImportSummary?.skippedMiniPhoneMessages)
+        assertTrue(runCatching { invokeMerge(ndjson(oldSession, orphan)) }.isFailure)
+        assertEquals(null, service.lastImportSummary)
+    }
+
+    private suspend fun invokeMerge(lines: Sequence<String>): Pair<Int, Int> = service.importPortableRecords(lines, BackupImportMode.MERGE)
+
+    @Test
+    fun `merge copies the packaged voice attachment and leaves the local file intact`() = runBlocking {
+        val sourcePath = "voice_messages/fixture.ogg"
+        val local = File(context.filesDir, sourcePath).apply {
+            parentFile?.mkdirs()
+            writeText("local bytes")
         }
+        val inputMessage = MessageEntity(
+            id = "old-msg",
+            sessionId = "old-session",
+            role = "USER",
+            content = "voice",
+            createdAt = 150,
+            voiceUri = "file:///data/user/99/${context.packageName}/files/$sourcePath",
+        )
+        val binary = buildJsonObject {
+            put("type", "binaryFile")
+            put("path", sourcePath)
+            put("content", java.util.Base64.getEncoder().encodeToString("packaged bytes".toByteArray()))
+        }.toString()
+
+        invokeMerge(ndjson(session("old-session", "Voice"), typeLine("message", MessageEntity.serializer(), inputMessage), binary))
+
+        val session = db.sessionDao().observeAll().first().single()
+        val imported = db.messageDao().observeBySession(session.id).first().single()
+        val restored = File(checkNotNull(imported.voiceUri).removePrefix("file://"))
+        assertEquals("packaged bytes", restored.readText())
+        assertEquals("local bytes", local.readText())
+        assertTrue(restored.canonicalPath.startsWith(context.filesDir.canonicalPath + File.separator))
+    }
+
+    @Test
+    fun mergeKeepsOnlyValidFavoriteSnapshotContainersProtected() = runBlocking {
+        val original = SessionEntity(
+            "local-cards", "Cards", 1L, 2L, archived = true, folderId = CARD_FAVORITE_SESSION_MARKER,
+        )
+        val local = MessageEntity(
+            "local-card", original.id, "ASSISTANT", "Local snapshot", createdAt = 3L,
+            favorite = true, favoriteTag = "local",
+        )
+        db.sessionDao().insert(original)
+        db.messageDao().upsert(local)
+        val archivedSnapshot = local.copy(content = "Backup snapshot", favoriteTag = "backup", superseded = true)
+        val ordinary = original.copy(id = "invalid-marker", title = "Invalid marker", archived = false)
+        val external = original.copy(id = "external-marker", title = "External marker", externalA2aSession = true)
+
+        assertEquals(3 to 1, invokeMerge(ndjson(
+            typeLine("session", SessionEntity.serializer(), original),
+            typeLine("session", SessionEntity.serializer(), ordinary),
+            typeLine("session", SessionEntity.serializer(), external),
+            typeLine("message", MessageEntity.serializer(), archivedSnapshot),
+        )))
+
+        val imported = db.messageDao().observeAllFavorites().first().map { it.entity }
+            .single { it.content == archivedSnapshot.content }
+        assertNotEquals(local.id, imported.id)
+        assertNotEquals(original.id, imported.sessionId)
+        assertEquals(archivedSnapshot.favoriteTag, imported.favoriteTag)
+        assertEquals(archivedSnapshot.createdAt, imported.createdAt)
+        assertTrue(imported.superseded)
+        assertEquals(CARD_FAVORITE_SESSION_MARKER, db.messageDao().findFavoriteMessageSource(imported.id)?.folderId)
+        assertEquals(local, db.messageDao().getByMessageId(local.id))
+        val main = db.sessionDao().observeAll().first().associateBy { it.title }
+        assertEquals(null, main.getValue(ordinary.title).folderId)
+        assertEquals(null, main.getValue(external.title).folderId)
+        val clearable = db.sessionDao().conversationIdsForDeletion()
+        assertTrue(original.id !in clearable)
+        assertTrue(imported.sessionId !in clearable)
+    }
+
+    @Test
+    fun mergeKeepsOldFavoritesAndUnstarredCopiesAcrossRepeatedCollisions() = runBlocking {
+        val source = SessionEntity("source-mini", "Private contact", 1L, 2L, isMiniPhone = true, inputDraft = "private draft")
+        val canonical = LEGACY_MINI_FAVORITE_PREFIX + source.id
+        val local = SessionEntity(canonical, "", 0L, 0L, archived = true, ignoreMemory = true,
+            folderId = CARD_FAVORITE_SESSION_MARKER)
+        val localMessage = MessageEntity("local", local.id, "USER", "On-device original", createdAt = 2L,
+            superseded = true, favorite = true)
+        db.sessionDao().insert(local)
+        db.messageDao().upsert(localMessage)
+        val raw = localMessage.copy(id = "raw", sessionId = source.id, favoriteTag = "kept",
+            parentMessageId = "ignored", reasoning = "private thought", superseded = false)
+        val unstarred = localMessage.copy(id = "unstarred", favorite = false, content = "Backup original")
+        val records = arrayOf(
+            typeLine("session", SessionEntity.serializer(), source),
+            typeLine("session", SessionEntity.serializer(), local),
+            typeLine("message", MessageEntity.serializer(), raw),
+            typeLine("message", MessageEntity.serializer(), unstarred),
+            message("ignored", source.id, "Private non-favorite"),
+        )
+        repeat(2) { assertEquals(2 to 2, invokeMerge(ndjson(*records))) }
+        val copies = db.sessionDao().observeAll().first().filter { it.id != local.id }
+        assertEquals(4, copies.size)
+        assertTrue(copies.all { it.id.startsWith(LEGACY_MINI_FAVORITE_PREFIX) && it.id.endsWith(source.id) && it.inputDraft.isEmpty() })
+        val copyMessages = db.messageDao().getByIds(db.messageDao().getAllMessageIds())
+        assertEquals(2, copyMessages.count { !it.favorite && it.superseded && it.content == unstarred.content })
+        assertEquals(2, copyMessages.count { it.favoriteTag == "kept" && it.superseded && it.parentMessageId == null })
+        assertTrue(copyMessages.none { it.content == "Private non-favorite" })
+        assertEquals(localMessage, db.messageDao().getByMessageId(localMessage.id))
+    }
+
+    @Test
+    fun mergeRemapsTheSourceOfARetainedFavoriteWithoutUnhidingItsQuestion() = runBlocking {
+        val source = SessionEntity("context-source", "Context source", 1L, 2L, isAgentSession = true)
+        val parent = MessageEntity(
+            "context-parent", source.id, "USER", "Question", createdAt = 3L, superseded = true, contextOnly = true,
+        )
+        val answer = MessageEntity(
+            "context-answer", source.id, "ASSISTANT", "Answer", createdAt = 4L, favorite = true, superseded = true,
+            parentMessageId = parent.id, parentGroupId = parent.id, replyToMessageId = parent.id,
+        )
+        db.sessionDao().insert(source)
+        db.messageDao().upsert(parent)
+        db.messageDao().upsert(answer)
+        assertEquals(1 to 2, invokeMerge(ndjson(
+            typeLine("session", SessionEntity.serializer(), source),
+            typeLine("message", MessageEntity.serializer(), answer),
+            typeLine("message", MessageEntity.serializer(), parent),
+        )))
+
+        val imported = db.sessionDao().observeAll().first().single { it.id != source.id }
+        val copied = db.messageDao().observeAllFavorites().first().map { it.entity }.single { it.sessionId == imported.id }
+        val question = checkNotNull(db.messageDao().getById(imported.id, checkNotNull(copied.parentMessageId)))
+        assertNotEquals(parent.id, question.id)
+        assertTrue(question.contextOnly && question.superseded && !question.favorite)
+        assertEquals(question.id, copied.replyToMessageId)
+        assertEquals(question.id, copied.parentGroupId)
+        assertTrue(db.messageDao().getRecentBySession(imported.id, 10).isEmpty())
+        assertTrue(db.messageDao().observeRetainedFavorites().first().isEmpty())
+        assertEquals(parent, db.messageDao().getById(source.id, parent.id))
     }
 
     private fun session(id: String, title: String): String = typeLine(
@@ -312,6 +492,15 @@ class BackupMergeImporterTest {
         put("data", json.encodeToJsonElement(serializer, value))
     }.toString()
 
-    private fun ndjson(vararg lines: String): Sequence<String> = (sequenceOf("""{"type":"meta","version":4}""") + lines.asSequence())
-        .filter { it.isNotBlank() }
+    private fun ndjson(vararg lines: String): Sequence<String> {
+        val counts = lines.map { decodeBackupRecord(it) }.groupingBy {
+            ndjsonTypeToMetaKey.getValue(it.getValue("type").jsonPrimitive.content)
+        }.eachCount()
+        val meta = buildJsonObject {
+            put("type", "meta")
+            put("version", 4)
+            (portableRequiredCounts(4) + counts.keys).forEach { put(it, counts[it] ?: 0) }
+        }
+        return sequenceOf(meta.toString()) + lines.asSequence()
+    }
 }

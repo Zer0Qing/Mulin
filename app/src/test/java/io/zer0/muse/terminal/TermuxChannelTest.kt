@@ -111,10 +111,9 @@ class TermuxChannelTest {
     }
 
     @Test
-    fun `旧版本引导指向 F-Droid 与 0_118`() {
+    fun `旧版本提示当前版本和应用的兼容要求`() {
         val text = TermuxChannel.describe(TermuxChannel.Availability.OutdatedVersion("0.101"))
         assertTrue(text.contains("0.118"))
-        assertTrue(text.contains("F-Droid"))
         assertTrue(text.contains("0.101"))
     }
 

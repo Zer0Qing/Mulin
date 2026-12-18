@@ -83,6 +83,9 @@ internal fun MiniPhoneCallScreen(
             )
             return
         }
+        if (sessionValue.kind == io.zer0.muse.miniphone.data.call.MpCallKind.VIDEO) {
+            Text(stringResource(R.string.mp_simulated_video), style = MiniPhoneTheme.typography.caption)
+        }
         CallPhaseHeader(sessionValue, minutes)
         CallNote(sessionValue)
         if (sessionValue.turns.isEmpty()) {

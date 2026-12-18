@@ -2,12 +2,10 @@ package io.zer0.muse.tools
 
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.ChatRequestMode
-import io.zer0.ai.core.ChatStreamEvent
 import io.zer0.ai.core.MessageRole
-import io.zer0.ai.core.ProviderError
-import io.zer0.ai.core.ProviderException
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
+import io.zer0.ai.core.collectCompletedText
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.transformer.stripThinkTags
@@ -52,6 +50,7 @@ class TranslateToolsImpl {
                     messages = messages,
                     reasoningLevel = ReasoningLevel.OFF,
                     mode = ChatRequestMode.UTILITY,
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.TRANSLATE,
                 )
                 stripThinkTags(completion.text).trim()
             } catch (e: UnsupportedOperationException) {
@@ -72,21 +71,13 @@ class TranslateToolsImpl {
 
     /** 流式收集翻译结果(completeText 不可用时的降级路径)。 */
     suspend fun collectTranslateStream(chatService: ChatService, messages: List<UIMessage>): String {
-        val sb = StringBuilder()
-        chatService.streamChat(
+        val result = chatService.streamChat(
             messages = messages,
             reasoningLevel = ReasoningLevel.OFF,
             mode = ChatRequestMode.UTILITY,
-        ).collect { event ->
-            when (event) {
-                is ChatStreamEvent.ContentDelta -> sb.append(event.delta)
-                is ChatStreamEvent.Error -> throw ProviderException(
-                    providerError = ProviderError.Unknown(displayMessage = event.message),
-                    cause = event.throwable,
-                )
-                else -> { /* 忽略 ReasoningDelta / ToolCallDelta / ImageDelta / Done 等 */ }
-            }
-        }
-        return stripThinkTags(sb.toString()).trim()
+            utilityPurpose = io.zer0.ai.core.UtilityPurpose.TRANSLATE,
+            utilityTrigger = io.zer0.ai.core.UtilityTrigger.STREAM_FALLBACK,
+        ).collectCompletedText()
+        return stripThinkTags(result.text).trim()
     }
 }

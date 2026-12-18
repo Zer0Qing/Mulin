@@ -44,6 +44,46 @@ class ProactivePaceWiringTest {
         }
     }
 
+    @Test
+    fun intervalAndProbabilityAreCommittedTogetherOnlyOnConfirmation() {
+        val editor = source().substringAfter("if (showIntervalPicker) {").substringBefore("if (showProbabilityPicker) {")
+        assertFalse(editor.substringBefore("onConfirm =").contains("settings.saveProactiveMessageConfig"))
+        assertTrue(editor.substringAfter("onConfirm =").contains("intervalMinutes = minutes, sendProbability = probability"))
+        assertFalse(editor.substringAfter("onDismiss =").contains("settings.saveProactiveMessageConfig"))
+    }
+
+    @Test
+    fun summaryControlsAreOutsideTheConditionalAdvancedSettings() {
+        val page = source()
+        val summary = page.indexOf("item(key = \"proactive_content_group\")")
+        val advanced = page.indexOf("item(key = \"proactive_advanced_group\")")
+        val gate = page.lastIndexOf("if (proactiveConfig.enabled) {", advanced)
+        assertTrue(summary >= 0 && summary < gate && gate < advanced)
+        val independent = page.substring(summary, gate)
+        assertTrue(independent.contains("daily_summary_toggle"))
+        assertTrue(independent.contains("daily_summary_slots"))
+    }
+
+    @Test
+    fun schedulerEditorAndChannelSheetRejectInvalidDraftsBeforeSaving() {
+        val ui = listOf(File("src/main/java/io/zer0/muse/ui"), File("app/src/main/java/io/zer0/muse/ui"))
+            .first { it.isDirectory }
+        val editor = File(ui, "schedule/ScheduledTasksScreen.kt").readText()
+        val failure = editor.substringAfter("dao.observeAll().collect").substringBefore("val assistants by")
+        assertTrue(failure.contains("value = null"))
+        assertTrue(failure.contains("tasksLoadError ="))
+        val save = editor.substringAfter("if (saving) return@MuseDialog").substringBefore("val task = ScheduledTaskEntity(")
+        assertTrue(save.contains("ScheduleInput.hour(conditionStartHour)"))
+        assertTrue(save.contains("ScheduleInput.hour(conditionEndHour)"))
+        assertTrue(save.contains("Condition.CONTAINS && conditionKeyword.isBlank()"))
+        assertTrue(File(ui, "settings/ProactiveLedgerSheet.kt").readText().contains("confirmEnabled = seed.isNotBlank()"))
+        val sheet = File(ui, "channel/ChannelConfigSheet.kt").readText()
+        assertTrue(sheet.contains("val canSave = validHours && validKeywords"))
+        assertTrue(sheet.contains("!quietHoursEnabled || validChannelHours(quietHoursStart, quietHoursEnd)"))
+        assertTrue(sheet.contains("ScheduleInput.hour(value) != null"))
+        assertTrue(sheet.contains("confirmEnabled = canSave"))
+    }
+
     private fun source(): String {
         val candidates = listOf(
             File("src/main/java/io/zer0/muse/ui/settings/AgentSettingsPage.kt"),

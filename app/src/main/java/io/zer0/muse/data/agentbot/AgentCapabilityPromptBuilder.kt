@@ -3,8 +3,10 @@ package io.zer0.muse.data.agentbot
 import io.zer0.muse.automation.capability.DeviceCapabilityProfile
 import io.zer0.muse.computenode.CloudComputerSummary
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
 import io.zer0.muse.transformer.PromptTemplateLoader
 import io.zer0.muse.transformer.SystemPromptAssembler
+import io.zer0.muse.transformer.moodFormatFallback
 import kotlinx.coroutines.flow.first
 import java.util.Locale
 
@@ -52,8 +54,9 @@ class AgentCapabilityPromptBuilder(
         assistantName: String,
         assistantSystemPrompt: String,
         activeMissions: List<ActiveMissionSummary>,
+        includeGoalDraftProtocol: Boolean = false,
     ): Pair<String, String> {
-        val displayChar = assistantName.ifBlank { "Muse" }
+        val displayChar = assistantName.ifBlank { BUILT_IN_ASSISTANT_NAME }
         val displayUser = runCatching {
             settingsRepository?.getUserProfile()?.userNickName?.trim()?.takeIf { it.isNotEmpty() }
         }.getOrNull() ?: "用户"
@@ -68,7 +71,7 @@ class AgentCapabilityPromptBuilder(
         val chatPrefs = runCatching { settingsRepository?.getChatPreferences() }.getOrNull()
         val forceMood = runCatching { settingsRepository?.experimentsFlow?.first()?.forceMoodBlock == true }
             .getOrDefault(false)
-        val includeMood = forceMood || (chatPrefs?.showMoodBlock == true)
+        val includeMood = forceMood || (chatPrefs?.agentShowMood == true)
 
         val staticPart = buildString {
             if (renderedPrompt.isNotBlank()) {
@@ -81,13 +84,17 @@ class AgentCapabilityPromptBuilder(
 
             appendLine("## 行动规则")
             appendLine("- 轻量问答直接流式回复，不建后台任务。")
+            appendLine("- 介绍产品时使用 Mulin（沐聆），自我介绍使用当前的助手名称。")
+            appendLine("- 问 Mulin（沐聆，旧称 Muse）的产品、功能、入口及权限时，提取关键词调用 `knowledge_search(internal_only=true)`。按查到的资料回答。")
             appendLine(
                 "- 只调用当前请求 `tools` 列表里真实存在的工具；用户知识库默认不自动注入，" +
                     "问及个人文档/笔记时主动用 `knowledge_search` / `knowledge_list_docs` / " +
                     "`knowledge_read_doc`。",
             )
-            appendLine("- 单步可完成的查信息或轻量动作可在前台直接调工具完成；需长链路执行、脚本或写文件时简短告知已开始并调用 `launch_mission`（前台不要用 `subagent_run` / `subagent_task`）。")
-            appendLine("- 收到任务或情绪表达时，可用 `react_message` 给用户消息贴单个 Emoji（接单 👌 / 查阅 👀 / 赞同 ❤️ / 疑问 🤔）。")
+            appendLine(
+                "- 单步查询或轻量动作可在前台调工具完成。需长链路执行、脚本或写文件时，调用 `launch_mission`（前台不要用 `subagent_run` / `subagent_task`）。工具确认后，如实交代已受理、当前进展或遇到的阻碍。",
+            )
+            appendLine("- 可以用 `react_message` 补充回应。工具轮结束后，需要回答的问题应给出用户可见的答复或可用结果。尊重用户明确要求仅用表情或无需答复。")
             appendLine("- 任务进度、是否完成和重试前的状态用 `mission_status` 确认。任务不明确时先问用户。查询状态不派新任务。")
             appendLine("- 对运行中任务补充或纠偏时，用 `steer_mission` 并填写该轮的 run_id。工具确认排队后才告诉用户；排队表示等待任务接收。")
             appendLine("- 遇阻需用户拍板时，说明原因并调用 `offer_choices` 给 2–4 个选项。")
@@ -95,6 +102,15 @@ class AgentCapabilityPromptBuilder(
             appendLine("- 其它周期性或事件触发事项用 `create_routine` 沉淀。")
             appendLine("- 只陈述下方真实环境具备的能力；缺失即如实告知。")
             appendLine()
+            if (chatPrefs?.generativeUiEnabled != false) {
+                appendLine(io.zer0.muse.quicktask.NativeTaskCard.prompt)
+                appendLine()
+            }
+
+            if (includeGoalDraftProtocol) {
+                appendLine(BotGoalPlanDraft.prompt)
+                appendLine()
+            }
 
             appendLine("## 本机环境")
             val arch = runCatching { android.os.Build.SUPPORTED_ABIS.firstOrNull().orEmpty() }
@@ -114,6 +130,12 @@ class AgentCapabilityPromptBuilder(
                 appendLine("- 渠道：${channels.joinToString("、")}")
             }
 
+            appendLine()
+            appendLine("## 执行位置")
+            appendLine("- 脚本工具可选此手机或已配对的电脑；用户选“自动分配”时，本次运行第一次实际执行使用的设备会被固定并在后续步骤沿用。")
+            appendLine("- 固定的设备离线、授权变化或运行环境变化时不会自动换机；如实说明阻塞原因，等待恢复或由用户显式改选执行位置。")
+            appendLine("- 不向用户或日志输出凭据、主机地址或私有目录。")
+
             if (squad.size > 1) {
                 appendLine(
                     "- 可协作助手：${squad.joinToString(
@@ -123,12 +145,14 @@ class AgentCapabilityPromptBuilder(
             }
 
             if (includeMood) {
-                val locale = runCatching { settingsRepository?.getLanguageSync() }.getOrNull() ?: "zh"
+                val locale = settingsRepository?.getLanguageSync()?.takeUnless { it == "system" || it.isBlank() }
+                    ?: Locale.getDefault().toLanguageTag()
+                val fallback = moodFormatFallback(locale)
                 val moodSection = promptLoader?.render(
                     name = "mood_format",
                     locale = locale,
-                    fallback = SystemPromptAssembler.MOOD_FORMAT_SECTION,
-                ) ?: SystemPromptAssembler.MOOD_FORMAT_SECTION
+                    fallback = fallback,
+                ) ?: fallback
                 if (moodSection.isNotBlank()) {
                     appendLine()
                     appendLine(moodSection.trim())
@@ -162,7 +186,12 @@ class AgentCapabilityPromptBuilder(
                     } else {
                         ""
                     }
-                    appendLine("- " + computer.name + "：" + computer.os.ifBlank { "OS 未知" } + "；" + resources + packs)
+                    val runtimeParts = listOfNotNull(
+                        computer.nodeVersion.trim().takeIf { it.isNotEmpty() }?.let { "Node $it" },
+                        computer.pythonVersion.trim().takeIf { it.isNotEmpty() }?.let { "Python $it" },
+                    )
+                    val runtime = if (runtimeParts.isNotEmpty()) "；运行时 " + runtimeParts.joinToString(" / ") else ""
+                    appendLine("- " + computer.name + "：" + computer.os.ifBlank { "OS 未知" } + "；" + resources + packs + runtime)
                 }
             }
 
@@ -179,7 +208,13 @@ class AgentCapabilityPromptBuilder(
         return staticPart to dynamicPart
     }
 
-    private companion object {
+    internal companion object {
         private const val MAX_CLOUD_COMPUTERS = 4
+        const val USER_ACTION_INSTRUCTIONS = """
+只有当前 tools 包含 request_user_action 时才可请求用户操作。用户说“给我一个示例注册表单”时，调用 kind=demo，示例只在本机演示。
+补充普通资料时用 kind=form，只选本轮所需的预定义字段。kind=website 只请求用户本人在可信原站点操作，地址由宿主核对，工具参数不传网址。
+密码、验证码、支付资料只由用户在原站点处理。勿索取或代填。网站回执只代表用户确认，网站状态未核实。
+等待用户操作时不要并行调用其他工具。回执不授权提交资料、继续网站操作、派工或执行其他工具。
+        """
     }
 }

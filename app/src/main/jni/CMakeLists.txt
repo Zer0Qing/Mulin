@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.22.1)
 project("pty")
 
-add_library(pty SHARED pty.c)
+add_library(pty SHARED pty.c workspace_export.c)
 
 # Android 15+ 16KB 页支持:显式要求 16KB 对齐
 # (4KB 页设备向后兼容;16KB 页设备缺少该对齐会 dlopen 失败)

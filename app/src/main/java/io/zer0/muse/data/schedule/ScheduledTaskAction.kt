@@ -12,8 +12,7 @@ internal sealed interface ScheduledTaskAction {
     data class ToolCall(val toolId: String, val parameters: JsonObject) : ScheduledTaskAction
 }
 
-internal fun Action.scheduledText(key: String): String? =
-    (config[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+internal fun Action.scheduledText(key: String): String? = (config[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
 internal fun decodeScheduledAction(type: String, encodedConfig: String): ScheduledTaskAction {
     if (type == Action.AI_PROMPT) return ScheduledTaskAction.ModelPrompt
@@ -23,11 +22,13 @@ internal fun decodeScheduledAction(type: String, encodedConfig: String): Schedul
 
     return when (type) {
         Action.CREATE_QUICK_NOTE -> ScheduledTaskAction.QuickNote(
-            requiredText("title"), stored.scheduledText("content").orEmpty(),
+            requiredText("title"),
+            stored.scheduledText("content").orEmpty(),
             stored.scheduledText("tags").orEmpty().split(',').map(String::trim).filter(String::isNotEmpty),
         )
         Action.NOTIFY -> ScheduledTaskAction.Notification(
-            stored.scheduledText("title")?.takeIf { it.isNotBlank() } ?: "Muse", requiredText("message"),
+            stored.scheduledText("title")?.takeIf { it.isNotBlank() } ?: "Mulin",
+            requiredText("message"),
         )
         Action.CALL_TOOL -> ScheduledTaskAction.ToolCall(
             requiredText("toolId").trim(),
@@ -46,7 +47,7 @@ internal fun ScheduledTaskEntity.decodeActionForExecution(): ScheduledTaskAction
     // 旧工具入口曾只保存动作类型。已有的任务名称和正文仍能表达速记或通知。
     if (actionConfigJson.isBlank()) {
         if (actionType == Action.CREATE_QUICK_NOTE && name.isNotBlank()) return ScheduledTaskAction.QuickNote(name, prompt, emptyList())
-        if (actionType == Action.NOTIFY && prompt.isNotBlank()) return ScheduledTaskAction.Notification(name.ifBlank { "Muse" }, prompt)
+        if (actionType == Action.NOTIFY && prompt.isNotBlank()) return ScheduledTaskAction.Notification(name.ifBlank { "Mulin" }, prompt)
     }
     return decodeScheduledAction(actionType, actionConfigJson)
 }

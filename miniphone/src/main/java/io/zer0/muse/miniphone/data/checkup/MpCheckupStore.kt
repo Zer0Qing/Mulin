@@ -1,13 +1,20 @@
 package io.zer0.muse.miniphone.data.checkup
 
+import androidx.room.withTransaction
 import io.zer0.common.Logger
 import io.zer0.muse.miniphone.api.MiniPhoneHost
 import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.MpActorType
 import io.zer0.muse.miniphone.data.db.entity.MpCheckupCaseEntity
 import io.zer0.muse.miniphone.data.db.entity.MpCheckupEvidenceEntity
+import io.zer0.muse.miniphone.data.moment.MP_LOCAL_ACTOR_ID
+import io.zer0.muse.miniphone.data.moment.MpMomentAudience
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /** 查岗方向：本机用户查角色，或角色查本机用户。落库用 [wire]。 */
@@ -62,7 +69,7 @@ internal class MpCheckupStore(
         direction: MpCheckupDirection,
         intensity: MpCheckupIntensity,
         initiatorId: String = "",
-    ): String {
+    ): String = db.withTransaction {
         val id = newId()
         val createdAt = now()
         db.checkupCaseDao().insert(
@@ -76,8 +83,8 @@ internal class MpCheckupStore(
                 createdAt = createdAt,
             ),
         )
-        collectEvidence(id, characterId, intensity, createdAt)
-        return id
+        collectEvidence(id, characterId, intensity, createdAt, direction)
+        id
     }
 
     /**
@@ -86,8 +93,19 @@ internal class MpCheckupStore(
      * 用一次结构化 JSON 调用（证据超过 [MAX_SUMMARY_EVIDENCE] 条时分批）替代逐条串行调用，
      * 避免深度查岗触发 40+ 次 LLM 请求。兼容 JSON、编号列表与纯文本三种模型输出形状。
      */
-    suspend fun interpret(caseId: String) {
-        val case = db.checkupCaseDao().get(caseId) ?: return
+    suspend fun interpret(caseId: String): Boolean {
+        try {
+            return interpretationLock.withLock { generateInterpretation(caseId) }
+        } finally {
+            withContext(NonCancellable) {
+                db.checkupCaseDao().failInterrupted(caseId, now())
+            }
+        }
+    }
+
+    private suspend fun generateInterpretation(caseId: String): Boolean {
+        val case = db.checkupCaseDao().get(caseId) ?: return false
+        val verdicts = mutableMapOf<String, String>()
         val direction = MpCheckupDirection.fromWire(case.direction)
         val evidence = db.checkupEvidenceDao().observeByCase(caseId).first()
 
@@ -107,7 +125,7 @@ internal class MpCheckupStore(
                 batch.forEachIndexed { idx, item ->
                     val verdict = parsed.verdicts[idx + 1]?.trim()
                     if (!verdict.isNullOrBlank()) {
-                        db.checkupEvidenceDao().setVerdict(item.id, verdict)
+                        verdicts[item.id] = verdict
                     }
                 }
                 if (includeSummary && !parsed.summary.isNullOrBlank()) {
@@ -116,11 +134,12 @@ internal class MpCheckupStore(
             }
         }
 
-        val finishedAt = now()
-        if (summary.isNullOrBlank()) {
-            db.checkupCaseDao().finish(caseId, STATUS_FAILED, "", finishedAt)
-        } else {
-            db.checkupCaseDao().finish(caseId, STATUS_DONE, summary.trim(), finishedAt)
+        val result = summary?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        return db.withTransaction {
+            if (db.checkupCaseDao().get(caseId) != case) return@withTransaction false
+            verdicts.forEach { (id, verdict) -> db.checkupEvidenceDao().setVerdict(id, verdict) }
+            db.checkupCaseDao().finish(caseId, STATUS_DONE, result, now())
+            true
         }
     }
 
@@ -197,11 +216,12 @@ internal class MpCheckupStore(
         val result = runCatching {
             val root = JSONObject(jsonCandidate)
             val verdicts = parseJsonVerdicts(root.optJSONArray("verdicts"), batchSize)
-            ParsedBatchResult(verdicts, root.optString("summary").trim().ifBlank { null })
+            val summary = (root.opt("summary") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            ParsedBatchResult(verdicts, summary)
         }.onFailure { e ->
             Logger.w(TAG, "查岗 JSON 解析失败，降级文本解析: ${e.message}")
         }.getOrNull()
-        return result?.takeIf { it.verdicts.isNotEmpty() || it.summary != null }
+        return result
     }
 
     private fun parseJsonVerdicts(array: org.json.JSONArray?, batchSize: Int): LinkedHashMap<Int, String> {
@@ -257,20 +277,42 @@ internal class MpCheckupStore(
         return null
     }
 
-    suspend fun deleteCase(caseId: String) {
+    suspend fun deleteCase(caseId: String) = db.withTransaction {
         db.checkupEvidenceDao().deleteByCase(caseId)
         db.checkupCaseDao().delete(caseId)
     }
 
-    private suspend fun collectEvidence(caseId: String, characterId: String, intensity: MpCheckupIntensity, createdAt: Long) {
+    private suspend fun collectEvidence(
+        caseId: String,
+        characterId: String,
+        intensity: MpCheckupIntensity,
+        createdAt: Long,
+        direction: MpCheckupDirection,
+    ) {
+        val incoming = direction == MpCheckupDirection.INCOMING
         val threads = db.threadDao().observeThreads().first()
             .filter { it.characterId == characterId || it.isGroup }
         threads.forEach { thread ->
+            val joinedAt = if (incoming && thread.isGroup) {
+                db.threadMemberDao().membersOf(thread.id).firstOrNull { it.characterId == characterId }?.joinedAt
+                    ?: return@forEach
+            } else {
+                Long.MIN_VALUE
+            }
             db.messageDao().pageMessages(thread.id, intensity.messages, 0)
-                .filter { it.sender == MpActorType.CHARACTER && it.characterId == characterId }
+                .filterNot { it.type == io.zer0.muse.miniphone.data.db.MpMessageType.IMAGE }
+                .filterNot { it.type == io.zer0.muse.miniphone.data.db.MpMessageType.LOCAL_TEXT }
+                .filter {
+                    if (incoming) {
+                        it.sender == MpActorType.USER && it.createdAt >= joinedAt
+                    } else {
+                        it.sender == MpActorType.CHARACTER && it.characterId == characterId
+                    }
+                }
                 .forEach { message -> addEvidence(caseId, KIND_MESSAGE, message.content, message.id, createdAt) }
         }
-        db.momentDao().observeByAuthor(characterId).first()
+        db.momentDao().observeByAuthor(if (incoming) MP_LOCAL_ACTOR_ID else characterId).first()
+            .filter { !incoming || (characterId != MP_LOCAL_ACTOR_ID && MpMomentAudience.decode(it.visibleToJson).visibleTo(characterId)) }
             .take(intensity.moments)
             .forEach { moment -> addEvidence(caseId, KIND_MOMENT, moment.content, moment.id, createdAt) }
         if (intensity.calls > 0) {
@@ -281,7 +323,7 @@ internal class MpCheckupStore(
                     addEvidence(caseId, kind, (call.durationMs / 1000).toString(), call.id, createdAt)
                 }
         }
-        if (intensity == MpCheckupIntensity.DEEP) {
+        if (!incoming && intensity == MpCheckupIntensity.DEEP) {
             db.memoDao().observeForCharacter(characterId).first()
                 .forEach { memo -> addEvidence(caseId, KIND_MEMO, memo.content, memo.id, createdAt) }
         }
@@ -303,6 +345,7 @@ internal class MpCheckupStore(
     }
 
     companion object {
+        private val interpretationLock = Mutex()
         private const val TAG = "MpCheckupStore"
 
         const val KIND_MESSAGE: String = "message"

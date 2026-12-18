@@ -1,19 +1,23 @@
 package io.zer0.muse.tools
 
-import io.zer0.muse.workspace.WorkspaceScriptScope
 import android.content.Context
 import io.zer0.common.Logger
 import io.zer0.muse.computenode.ComputeTarget
 import io.zer0.muse.computenode.ComputeTargetRouter
 import io.zer0.muse.computenode.ExecKind
 import io.zer0.muse.computenode.ExecRequest
+import io.zer0.muse.computenode.ExecutionRunBindingStore
+import io.zer0.muse.computenode.ExecutionRunOutcome
 import io.zer0.muse.computenode.MuseNodeException
 import io.zer0.muse.computenode.RemoteComputeRuntime
 import io.zer0.muse.computenode.TaskCategory
+import io.zer0.muse.computenode.executionRunIdentity
+import io.zer0.muse.computenode.localExecutionEnvironmentVersion
 import io.zer0.muse.runtime.NodeLauncher
 import io.zer0.muse.runtime.RuntimeMissing
 import io.zer0.muse.tools.script.ProcessSkillEngine
 import io.zer0.muse.tools.script.SkillEngineResult
+import io.zer0.muse.workspace.WorkspaceScriptScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
@@ -21,6 +25,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.File
 
 /**
  * P1-C: Node 脚本执行工具（execute_node_script）。
@@ -45,17 +50,19 @@ object NodeScriptTool {
 
     fun toolDef() = ToolRegistry.ToolDef(
         name = TOOL_NAME,
-        description = "在 Linux 沙盒运行时（按需安装）的 Node.js 环境中执行 JavaScript 脚本(完整能力:文件读写、网络、子进程;" +
-            "可 require 第三方 npm 模块)。target=auto 时有在线云端电脑优先在云端执行，local 走本机，cloud 指定云端。" +
-            "返回 JSON(result/logs/error)。超时默认 30 秒。",
+        description = "执行 Node.js 代码。target=local 时按 CommonJS 环境求值，可用 require；result 是求值结果的 JSON 文本，" +
+            "值是 Promise 时等待完成，console 和进程输出在 logs。需要 return 或 await 时用函数或 async IIFE。" +
+            "target=cloud 时由云端 Node 使用 -e 执行，result 是 stdout；用 console.log 输出结果，模块语法取决于云端 Node。" +
+            "target=auto 默认优先在线云端电脑。返回 result、logs、error，默认超时 30 秒。",
         parameters = mapOf(
-            "code" to "Node 脚本代码(表达式或语句块;可用 require/fs/fetch 等)",
+            "code" to "Node.js 源码。本机示例：1 + 2 或 (async () => { return await Promise.resolve(7); })()。云端示例：Promise.resolve(7).then(console.log)",
             "timeout_ms" to "超时毫秒数,默认 30000,最大 300000",
             "target" to "执行位置:auto(默认,有在线云端电脑时优先云端)/local(本机 proot)/cloud(指定云端电脑)",
         ),
         required = setOf("code"),
         category = "built-in",
         parameterTypes = mapOf("timeout_ms" to "integer"),
+        parameterEnums = mapOf("target" to listOf("auto", "local", "cloud")),
         riskLevel = ToolRiskLevel.HIGH,
     )
 
@@ -64,28 +71,55 @@ object NodeScriptTool {
         args: Map<String, String>,
         onRemoteExecStarted: (suspend (nodeId: String, remoteRunId: String) -> Unit)? = null,
         workspaceSessionId: String? = null,
+        executionTarget: String? = null,
+        taskId: String? = null,
+        workspaceScope: String? = null,
     ): String = WorkspaceScriptScope.execute(context, workspaceSessionId) {
-        executeAdmitted(context, args, onRemoteExecStarted)
+        executeAdmitted(context, args, onRemoteExecStarted, executionTarget, workspaceSessionId, taskId, workspaceScope)
     } ?: errorJson(WorkspaceScriptScope.EXTERNAL_OUTPUT_REFUSED)
 
     private suspend fun executeAdmitted(
         context: Context,
         args: Map<String, String>,
         onRemoteExecStarted: (suspend (nodeId: String, remoteRunId: String) -> Unit)?,
+        executionTarget: String?,
+        workspaceSessionId: String?,
+        taskId: String?,
+        workspaceScope: String?,
     ): String {
         val code = args["code"].orEmpty()
         val timeoutMs = args["timeout_ms"]?.toLongOrNull()?.coerceIn(1L, MAX_TIMEOUT_MS) ?: DEFAULT_TIMEOUT_MS
         if (code.isBlank()) return errorJson("参数 code 缺失或为空")
         if (code.length > MAX_SCRIPT_CHARS) return errorJson("脚本超过最大长度($MAX_SCRIPT_CHARS 字符)")
-        val requested = args["target"].orEmpty().trim().ifBlank { ComputeTargetRouter.TARGET_AUTO }
+        val hostTarget = executionTarget?.trim().orEmpty()
+        val requested = ComputeTargetRouter.normalizeTarget(
+            raw = hostTarget.ifBlank { args["target"].orEmpty() },
+            allowNode = hostTarget.isNotBlank(),
+        ) ?: return errorJson(if (hostTarget.isNotBlank()) "执行设备无效" else "target 只能是 auto、local 或 cloud")
         val remoteRuntime = remoteRuntimeOrNull()
         val computeTarget = try {
-            remoteRuntime?.resolve(requested, TaskCategory.NODE)
-                ?: if (requested == ComputeTargetRouter.TARGET_CLOUD) {
-                    return errorJson("云端电脑未配置")
-                } else {
-                    ComputeTarget.LocalProot
+            if (remoteRuntime != null) {
+                when (
+                    val outcome = remoteRuntime.resolveForRun(
+                        requested = requested,
+                        taskCategory = TaskCategory.NODE,
+                        identity = executionRunIdentity(taskId, workspaceSessionId, workspaceScope),
+                        explicit = hostTarget.isNotBlank(),
+                        store = ExecutionRunBindingStore.forAppFiles(context.filesDir),
+                        localEnvironmentVersion = localExecutionEnvironmentVersion(
+                            context.filesDir,
+                            File(context.applicationInfo.nativeLibraryDir),
+                        ),
+                    )
+                ) {
+                    is ExecutionRunOutcome.Ready -> outcome.target
+                    is ExecutionRunOutcome.Blocked -> return errorJson(outcome.message)
                 }
+            } else if (ComputeTargetRouter.requiresRemote(requested)) {
+                return errorJson("云端电脑未配置")
+            } else {
+                ComputeTarget.LocalProot
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: MuseNodeException) {

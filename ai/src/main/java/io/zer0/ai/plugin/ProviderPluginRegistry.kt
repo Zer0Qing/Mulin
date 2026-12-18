@@ -1,6 +1,9 @@
 package io.zer0.ai.plugin
 
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ModelAbility
 import io.zer0.ai.core.ProviderCategory
@@ -37,8 +40,9 @@ class ProviderPluginRegistry(
     private val storageDir: File? = null,
 ) {
 
-    /** 插件表:id → 插件。Compose 可观察此 map 的增删。 */
+    /** 手动导入的配置。旧版未标记来源的 JSON 也从此处加载。 */
     private val plugins = mutableStateMapOf<String, ProviderPlugin>()
+    private var packagedPlugins by mutableStateOf(emptyMap<String, ProviderPlugin>())
 
     /** JSON 解析器:容错未知字段,避免插件作者加额外元数据时崩溃。 */
     private val json = Json {
@@ -75,6 +79,7 @@ class ProviderPluginRegistry(
      * 注册插件。同 id 覆盖。
      * 若 [storageDir] 非空,同步把插件 JSON 写入 ${id}.json(覆盖式)。
      */
+    @Synchronized
     fun register(plugin: ProviderPlugin) {
         plugins[plugin.id] = plugin
         persist(plugin)
@@ -85,18 +90,29 @@ class ProviderPluginRegistry(
      * 注销插件。不存在时静默忽略。
      * 若 [storageDir] 非空,同步删除对应 ${id}.json 文件。
      */
+    @Synchronized
     fun unregister(pluginId: String) {
-        val removed = plugins.remove(pluginId)
-        if (removed != null) {
+        if (pluginId in plugins) {
             removePersistedFile(pluginId)
+            plugins.remove(pluginId)
             Logger.i(TAG, "插件已注销: $pluginId")
         }
     }
 
-    /**
-     * 列出所有已注册插件(按 id 排序,保证 UI 列表稳定)。
-     */
-    fun list(): List<ProviderPlugin> = plugins.values.sortedBy { it.id }
+    /** 相同 ID 优先使用用户主动导入的配置。 */
+    fun list(): List<ProviderPlugin> = (packagedPlugins + plugins.toMap()).values.sortedBy { it.id }
+
+    fun listImported(): List<ProviderPlugin> = plugins.toMap().values.sortedBy { it.id }
+
+    fun isImported(pluginId: String): Boolean = pluginId in plugins
+
+    /** 包内声明已随插件包保存，从当前启用状态重建即可。 */
+    fun replacePackagedPlugins(declarations: List<ProviderPlugin>): Int {
+        val next = declarations.associateBy { it.id }
+        val removed = (packagedPlugins.keys - next.keys).size
+        packagedPlugins = next
+        return removed
+    }
 
     /**
      * 加载本地 JSON 文件并注册为插件。
@@ -216,12 +232,8 @@ class ProviderPluginRegistry(
     /** v1.134 P1-3: 删除 storageDir/${id}.json(若存在)。 */
     private fun removePersistedFile(pluginId: String) {
         val dir = storageDir ?: return
-        runCatching {
-            val file = File(dir, "$pluginId.json")
-            if (file.exists()) file.delete()
-        }.onFailure { e ->
-            Logger.e(TAG, "删除插件文件失败: $pluginId", e)
-        }
+        val file = File(dir, "$pluginId.json")
+        check(!file.exists() || (file.isFile && file.delete())) { "无法删除供应商插件文件" }
     }
 
     companion object {

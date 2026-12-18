@@ -4,8 +4,8 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.data.schedule.ScheduledTaskExecutionEntity
 import kotlinx.coroutines.test.runTest
-import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -42,13 +42,15 @@ class ScheduledTaskToolsRegistrarTest {
             assertTrue(definition.parameters.getValue("condition_type").contains("battery_change"))
             assertTrue("condition_change_points" in definition.parameters)
         }
-        val result = ScheduledTaskToolsImpl(context).execScheduledTaskCreate(mapOf(
-            "name" to "Battery reminder",
-            "prompt" to "Battery changed",
-            "interval" to "once",
-            "condition_type" to "battery_change",
-            "condition_change_points" to "10",
-        ))
+        val result = ScheduledTaskToolsImpl(context).execScheduledTaskCreate(
+            mapOf(
+                "name" to "Battery reminder",
+                "prompt" to "Battery changed",
+                "interval" to "once",
+                "condition_type" to "battery_change",
+                "condition_change_points" to "10",
+            ),
+        )
         assertTrue(result.isError)
         assertTrue(result.content.contains("需要重复执行"))
     }
@@ -56,8 +58,10 @@ class ScheduledTaskToolsRegistrarTest {
     @Test
     fun executionDetailsUseTheRecordedAssistantOrOriginalSession() {
         val execution = ScheduledTaskExecutionEntity(
-            id = "exec-target", taskId = "task",
-            resultAssistantId = "owner", resultSessionId = "original-session",
+            id = "exec-target",
+            taskId = "task",
+            resultAssistantId = "owner",
+            resultSessionId = "original-session",
         )
         val owner = ToolExecutionContext("owner", "default", assistantId = "owner", sessionId = "owner-chat")
         val other = ToolExecutionContext("other", "default", assistantId = "other", sessionId = "other-chat")

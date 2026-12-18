@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
  *
  * 只做重排，不弹 Activity、不发主动消息：
  *  - 未来的提醒重排回 AlarmManager；
- *  - 已经错过的提醒补发一次通知后移除（见 [ReminderStore.rescheduleAll]）。
+ *  - 仍在投递窗口内的约定提醒可补发，已错过的保留在列表。
  */
 class ReminderBootReceiver : BroadcastReceiver() {
 
@@ -37,7 +37,9 @@ class ReminderBootReceiver : BroadcastReceiver() {
             try {
                 // 用 resultOf 而不是 catch (Exception)：广播接收器里抛出去的异常没人接，
                 // 而 catch (Exception) 会把协程取消一并吞掉（CancellationException 也是 Exception）。
-                resultOf { ReminderStore(appContext).rescheduleAll() }
+                resultOf { io.zer0.muse.quicktask.QuickTaskStore(appContext).reconcileReminders() }
+                    .onError { _, error -> Logger.w(TAG, "任务提醒对账失败", error) }
+                resultOf { ReminderStore(appContext, io.zer0.muse.data.session.MuseDb.get(appContext).quickNoteDao()).rescheduleAll() }
                     .onSuccess { summary ->
                         Logger.i(
                             TAG,

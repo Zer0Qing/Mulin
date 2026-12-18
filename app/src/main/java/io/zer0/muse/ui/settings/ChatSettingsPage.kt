@@ -1,16 +1,17 @@
 package io.zer0.muse.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -19,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -27,21 +29,24 @@ import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.SpeechGuideStore
 import io.zer0.muse.data.assistant.SpeechGuideStyle
-import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.tools.SessionPermissionMode
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseChipRole
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.SettingsSegmentedRow
 import io.zer0.muse.ui.common.settings.SettingsSliderRow
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.CardGroupScope
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
+import io.zer0.muse.ui.theme.BubbleSkinStore
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.PluginSkinSource
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -66,12 +71,16 @@ fun ChatSettingsPage(
     onOpenQuickActions: () -> Unit = {},
     /** 打开工具与权限设置页（全局默认审批策略主归属页）。 */
     onOpenToolsSettings: () -> Unit = {},
-    /** 打开表情包库独立设置页。 */
-    onOpenStickers: () -> Unit = {},
+    onOpenSessionTerms: (() -> Unit)? = null,
+    onOpenStickers: (() -> Unit)? = null,
 ) {
     val settings: SettingsRepository = koinInject()
     val prefs by settings.chatPreferencesFlow.collectAsStateWithLifecycle(initialValue = ChatPreferences())
     val scope = rememberCoroutineScope()
+    val updateModelName = rememberReplyModelNameUpdate { visible ->
+        settings.updateChatPreferences { it.copy(showModelName = visible) }
+    }
+    var choosingGlobalReasoning by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
 
     fun update(block: (ChatPreferences) -> ChatPreferences) {
         // v2.5.3 (P1-1): 不再用收集到的 prefs 快照整份回写（快速拖动 slider / 快速输入时
@@ -98,61 +107,85 @@ fun ChatSettingsPage(
     val permissionMode by settings.defaultSessionPermissionModeFlow
         .collectAsStateWithLifecycle(initialValue = SessionPermissionMode.ASK)
 
-    SettingsSubPageScaffold(title = stringResource(R.string.settings_chat_title), onBack = onBack) {
-        item(key = "chat_speech_guide") {
-            val context = LocalContext.current
-            val guide = remember(context) { SpeechGuideStore.of(context) }
-            val style by guide.snapshot.collectAsStateWithLifecycle()
-            CardGroup {
-                switchItem(
-                    key = "speech_guide_enabled",
-                    title = stringResource(R.string.speech_guide_section),
-                    subtitle = stringResource(R.string.global_speech_guide_hint),
-                    checked = style == SpeechGuideStyle.CONVERSATIONAL,
-                    onCheckedChange = { enabled ->
-                        scope.launch {
-                            guide.set(if (enabled) SpeechGuideStyle.CONVERSATIONAL else SpeechGuideStyle.OFF)
-                                .onError { _, _ ->
-                                    MuseToast.show(context.getString(R.string.output_setting_save_failed), 2500)
-                                }
+    if (choosingGlobalReasoning) {
+        io.zer0.muse.ui.common.feedback.MuseDialog(
+            onDismissRequest = { choosingGlobalReasoning = false },
+            title = stringResource(R.string.thinking_global_level),
+            content = {
+                androidx.compose.foundation.layout.Column {
+                    io.zer0.muse.ui.common.chat.visibleReasoningLevels.forEach { level ->
+                        io.zer0.muse.ui.common.chat.ReasoningLevelRow(
+                            stringResource(io.zer0.muse.ui.assistant.reasoningLevelLabelRes(level)),
+                            selected = prefs.forceReasoningLevel == level,
+                        ) {
+                            update { it.copy(forceReasoningLevel = level) }
+                            choosingGlobalReasoning = false
                         }
-                    },
-                )
-            }
-        }
-
-        // ── 0. 工具调用批准（摘要跳转至工具设置页，避免两页重复配置同一策略）──
-        item(key = "chat_tool_approval") {
-            val (modeLabelRes, modeDescRes) = when (permissionMode) {
-                SessionPermissionMode.TRUSTED ->
-                    R.string.settings_chat_tool_approval_trusted to R.string.settings_chat_tool_approval_trusted_desc
-                SessionPermissionMode.ASK ->
-                    R.string.settings_chat_tool_approval_ask to R.string.settings_chat_tool_approval_ask_desc
-                SessionPermissionMode.STRICT ->
-                    R.string.settings_chat_tool_approval_strict to R.string.settings_chat_tool_approval_strict_desc
-            }
-            CardGroup(title = { Text(stringResource(R.string.settings_chat_tool_approval_section)) }) {
-                navigationItem(
-                    key = "tool_approval_mode_nav",
-                    title = stringResource(R.string.settings_chat_tool_approval_title),
-                    subtitle = stringResource(modeDescRes),
-                    value = stringResource(modeLabelRes),
-                    onClick = onOpenToolsSettings,
+                    }
+                }
+            },
+            confirmText = stringResource(R.string.common_close),
+            onConfirm = { choosingGlobalReasoning = false },
+        )
+    }
+    val focusIndex = when (LocalSettingsSearchFocus.current) {
+        SettingsSearchFocus.ClassicConversationHeader, SettingsSearchFocus.Timestamp -> 0
+        SettingsSearchFocus.Streaming, SettingsSearchFocus.FastReply,
+        SettingsSearchFocus.AutoScroll, SettingsSearchFocus.EnterSend,
+        SettingsSearchFocus.Haptic, SettingsSearchFocus.PredictiveBack -> 1
+        SettingsSearchFocus.QuickActions -> 2
+        SettingsSearchFocus.ToolRounds -> SettingsSearchFocus.ToolRounds.card
+        else -> null
+    }
+    SettingsSubPageScaffold(
+        title = stringResource(R.string.settings_chat_title),
+        onBack = onBack,
+        focusItemIndex = focusIndex,
+    ) {
+        item(key = "chat_message_display") {
+            CardGroup(title = { Text(stringResource(R.string.settings_chat_message_display)) }) {
+                switchItem(
+                    key = "classic_conversation_header",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.ClassicConversationHeader),
+                    title = stringResource(R.string.settings_chat_classic_conversation_header),
+                    subtitle = stringResource(R.string.settings_chat_classic_conversation_header_desc),
+                    checked = prefs.useClassicConversationHeader,
+                    onCheckedChange = { enabled -> update { it.copy(useClassicConversationHeader = enabled) } },
                     leadingContent = {
                         Icon(
-                            MuseIcons.shieldCheck,
-                            contentDescription = null,
+                            MuseIcons.chat,
+                            null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(MuseIconSizes.iconMedium),
                         )
                     },
                 )
-            }
-        }
-
-        // ── 1. 消息显示 ──
-        item(key = "chat_message_display") {
-            CardGroup(title = { Text(stringResource(R.string.settings_chat_message_display)) }) {
+                switchItem(
+                    key = "show_process",
+                    title = stringResource(R.string.chat_show_process),
+                    checked = prefs.showProcess,
+                    onCheckedChange = { visible -> update { it.copy(showProcess = visible) } },
+                )
+                content(key = "assistant_bubble_presentation") {
+                    SettingsSegmentedRow(
+                        title = stringResource(R.string.ui106_conversation_assistant_style),
+                        options = listOf(
+                            stringResource(R.string.ui106_conversation_bubble),
+                            stringResource(R.string.settings_bubble_radius_bubbleless),
+                        ),
+                        selectedIndex = if (prefs.assistantBubbleless) 1 else 0,
+                        onSelectedChange = { selected ->
+                            update { it.copy(assistantBubbleless = selected == 1) }
+                        },
+                    )
+                    BubblePreviewPanel(prefs, animateGeometry = true)
+                }
+                switchItem(
+                    key = "assistant_reply_bubbles",
+                    title = stringResource(R.string.settings_chat_assistant_reply_bubbles),
+                    checked = prefs.showAssistantReplyBubbles,
+                    onCheckedChange = { enabled -> update { it.copy(showAssistantReplyBubbles = enabled) } },
+                )
                 switchItem(
                     key = "show_mood",
                     title = stringResource(R.string.settings_chat_show_mood),
@@ -182,6 +215,38 @@ fun ChatSettingsPage(
                     },
                 )
                 switchItem(
+                    key = "group_show_mood",
+                    title = stringResource(R.string.settings_chat_group_show_mood),
+                    checked = prefs.groupShowMoodBlock,
+                    onCheckedChange = { v -> update { it.copy(groupShowMoodBlock = v) } },
+                    leadingContent = {
+                        Icon(
+                            MuseIcons.moodSmile,
+                            null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MuseIconSizes.iconMedium),
+                        )
+                    },
+                )
+                switchItem(
+                    key = "group_show_reasoning",
+                    title = stringResource(R.string.settings_chat_group_show_reasoning),
+                    checked = prefs.groupShowReasoning,
+                    onCheckedChange = { v -> update { it.copy(groupShowReasoning = v) } },
+                    leadingContent = {
+                        Icon(
+                            MuseIcons.brain,
+                            null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MuseIconSizes.iconMedium),
+                        )
+                    },
+                )
+                replyProcessLayoutSetting(
+                    checked = prefs.combineThinkingAndOperations,
+                    onCheckedChange = { enabled -> update { it.copy(combineThinkingAndOperations = enabled) } },
+                )
+                switchItem(
                     key = "force_reasoning",
                     title = stringResource(R.string.settings_chat_force_reasoning),
                     checked = prefs.forceReasoning,
@@ -195,6 +260,14 @@ fun ChatSettingsPage(
                         )
                     },
                 )
+                if (prefs.forceReasoning) {
+                    navigationItem(
+                        key = "force_reasoning_level",
+                        title = stringResource(R.string.thinking_global_level),
+                        subtitle = stringResource(io.zer0.muse.ui.assistant.reasoningLevelLabelRes(prefs.forceReasoningLevel)),
+                        onClick = { choosingGlobalReasoning = true },
+                    )
+                }
                 switchItem(
                     key = "show_reflection",
                     title = stringResource(R.string.settings_chat_show_reflection),
@@ -212,8 +285,9 @@ fun ChatSettingsPage(
                 switchItem(
                     key = "show_model",
                     title = stringResource(R.string.settings_chat_show_model),
+                    titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
                     checked = prefs.showModelName,
-                    onCheckedChange = { v -> update { it.copy(showModelName = v) } },
+                    onCheckedChange = updateModelName,
                     leadingContent = {
                         Icon(
                             MuseIcons.switch,
@@ -222,6 +296,19 @@ fun ChatSettingsPage(
                             modifier = Modifier.size(MuseIconSizes.iconMedium),
                         )
                     },
+                )
+                continuation(key = "show_model_preview") {
+                    val context = LocalContext.current
+                    val pluginSkinSource: PluginSkinSource = koinInject()
+                    val skinStore = remember(context, pluginSkinSource) { BubbleSkinStore(context, pluginSkinSource) }
+                    val skin by skinStore.selectedSkinFlow.collectAsStateWithLifecycle(initialValue = null)
+                    SettingsModelNamePreview(prefs = prefs, assistantChat = false, skin = skin)
+                }
+                switchItem(
+                    key = "show_reasoning_receipt",
+                    title = stringResource(R.string.chat_show_reasoning_receipt),
+                    checked = prefs.showReasoningReceipt,
+                    onCheckedChange = { visible -> update { it.copy(showReasoningReceipt = visible) } },
                 )
                 switchItem(
                     key = "show_assistant_name",
@@ -253,6 +340,7 @@ fun ChatSettingsPage(
                 )
                 switchItem(
                     key = "show_timestamp",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Timestamp),
                     title = stringResource(R.string.settings_chat_show_timestamp),
                     checked = prefs.showTimestamp,
                     onCheckedChange = { v -> update { it.copy(showTimestamp = v) } },
@@ -268,14 +356,44 @@ fun ChatSettingsPage(
             }
         }
 
-        // ── 跨会话衔接 ──
-        item(key = "chat_carry_over") {
-            CardGroup(title = { Text(stringResource(R.string.settings_chat_carry_over_section)) }) {
+        item(key = "chat_interaction") {
+            CardGroup(title = { Text(stringResource(R.string.settings_chat_interaction)) }) {
                 switchItem(
-                    key = "carry_over_toggle",
-                    title = stringResource(R.string.settings_chat_carry_over),
-                    checked = prefs.carryOverEnabled,
-                    onCheckedChange = { v -> update { it.copy(carryOverEnabled = v) } },
+                    key = "enter_send",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.EnterSend),
+                    title = stringResource(R.string.settings_chat_enter_send),
+                    checked = prefs.enterToSend,
+                    onCheckedChange = { v -> update { it.copy(enterToSend = v) } },
+                    leadingContent = {
+                        Icon(
+                            MuseIcons.handFinger,
+                            null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MuseIconSizes.iconMedium),
+                        )
+                    },
+                )
+                switchItem(
+                    key = "auto_scroll",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.AutoScroll),
+                    title = stringResource(R.string.settings_chat_auto_scroll),
+                    checked = prefs.autoScrollToBottom,
+                    onCheckedChange = { v -> update { it.copy(autoScrollToBottom = v) } },
+                    leadingContent = {
+                        Icon(
+                            MuseIcons.arrowRight,
+                            null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MuseIconSizes.iconMedium),
+                        )
+                    },
+                )
+                switchItem(
+                    key = "stream_resp",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Streaming, requestKeyboardFocus = true),
+                    title = stringResource(R.string.settings_chat_streaming),
+                    checked = prefs.streamResponse,
+                    onCheckedChange = { v -> update { it.copy(streamResponse = v) } },
                     leadingContent = {
                         Icon(
                             MuseIcons.chat,
@@ -285,30 +403,73 @@ fun ChatSettingsPage(
                         )
                     },
                 )
-                if (prefs.carryOverEnabled) {
-                    content(key = "carry_over_slider") {
-                        SettingsSliderRow(
-                            title = stringResource(R.string.settings_chat_carry_over_count, prefs.carryOverMessageCount),
-                            subtitle = stringResource(R.string.settings_chat_carry_over_count_hint, prefs.carryOverMessageCount / 2),
-                            value = prefs.carryOverMessageCount.toFloat(),
-                            valueRange = 4f..40f,
-                            steps = 17,
-                            valueText = "${prefs.carryOverMessageCount}",
-                            onValueChange = { v ->
-                                val snapped = (v.toInt() / 2 * 2).coerceIn(4, 40)
-                                update { it.copy(carryOverMessageCount = snapped) }
-                            },
+                switchItem(
+                    key = "fast_reply",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.FastReply, requestKeyboardFocus = true),
+                    title = stringResource(R.string.settings_chat_fast_reply),
+                    checked = prefs.fastReplyMode,
+                    onCheckedChange = { v -> update { it.copy(fastReplyMode = v) } },
+                    leadingContent = {
+                        Icon(
+                            MuseIcons.arrowRight,
+                            null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MuseIconSizes.iconMedium),
                         )
-                    }
-                }
+                    },
+                )
+                switchItem(
+                    key = "volume_scroll",
+                    title = stringResource(R.string.settings_chat_volume_scroll),
+                    checked = prefs.volumeKeyScroll,
+                    onCheckedChange = { v -> update { it.copy(volumeKeyScroll = v) } },
+                    leadingContent = {
+                        Icon(
+                            MuseIcons.volume,
+                            null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MuseIconSizes.iconMedium),
+                        )
+                    },
+                )
+                switchItem(
+                    key = "haptic",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Haptic),
+                    title = stringResource(R.string.settings_chat_haptic),
+                    checked = prefs.hapticFeedback,
+                    onCheckedChange = { v -> update { it.copy(hapticFeedback = v) } },
+                    leadingContent = {
+                        Icon(
+                            MuseIcons.bolt,
+                            null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MuseIconSizes.iconMedium),
+                        )
+                    },
+                )
+                switchItem(
+                    key = "predictive_back",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.PredictiveBack),
+                    title = stringResource(R.string.settings_chat_predictive_back),
+                    checked = prefs.predictiveBackEnabled,
+                    onCheckedChange = { v -> update { it.copy(predictiveBackEnabled = v) } },
+                    leadingContent = {
+                        Icon(
+                            MuseIcons.handFinger,
+                            null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MuseIconSizes.iconMedium),
+                        )
+                    },
+                )
             }
         }
 
-        // ── 消息快捷按钮自定义 ──
         item(key = "chat_quick_actions") {
             CardGroup(title = { Text(stringResource(R.string.settings_chat_quick_actions)) }) {
                 navigationItem(
                     key = "quick_actions_entry",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.QuickActions),
                     title = stringResource(R.string.settings_chat_quick_customize),
                     leadingContent = {
                         Icon(
@@ -320,21 +481,38 @@ fun ChatSettingsPage(
                     },
                     onClick = onOpenQuickActions,
                 )
+                switchItem(
+                    key = "message_quick_actions_visible",
+                    title = stringResource(R.string.settings_chat_show_quick_actions),
+                    checked = prefs.showMessageQuickActions,
+                    onCheckedChange = { visible -> update { it.copy(showMessageQuickActions = visible) } },
+                )
+                onOpenSessionTerms?.let { open ->
+                    navigationItem(
+                        key = "session_terms_entry",
+                        title = stringResource(R.string.settings_screen_session_terms),
+                        icon = MuseIcons.bookOpen,
+                        titleMaxLines = Int.MAX_VALUE,
+                        onClick = open,
+                    )
+                }
+                onOpenStickers?.let { open ->
+                    navigationItem(
+                        key = "stickers_entry",
+                        title = stringResource(R.string.settings_chat_sticker_section),
+                        icon = MuseIcons.sticker,
+                        titleMaxLines = Int.MAX_VALUE,
+                        onClick = open,
+                    )
+                }
             }
         }
 
-        // ── 生成风格 ──
         item(key = "chat_generation_style") {
-            var temperatureDraft by remember { mutableStateOf(prefs.globalTemperature) }
-            LaunchedEffect(prefs.globalTemperature) {
-                if (prefs.globalTemperature != temperatureDraft) temperatureDraft = prefs.globalTemperature
+            val temperature = rememberSettingsDraft(prefs.globalTemperature, 400) { value ->
+                settings.updateChatPreferences { it.copy(globalTemperature = value) }
             }
-            LaunchedEffect(temperatureDraft) {
-                if (temperatureDraft != prefs.globalTemperature) {
-                    delay(400)
-                    update { it.copy(globalTemperature = temperatureDraft) }
-                }
-            }
+            val temperatureDraft = temperature.value
             val styleOptions =
                 listOf(
                     stringResource(R.string.settings_chat_style_concise),
@@ -386,7 +564,7 @@ fun ChatSettingsPage(
                         valueRange = 0f..2f,
                         steps = 19,
                         valueText = "%.1f".format(temperatureDraft),
-                        onValueChange = { temperatureDraft = it },
+                        onValueChange = { temperature.value = it },
                     )
                 }
                 content(key = "response_style") {
@@ -426,12 +604,6 @@ fun ChatSettingsPage(
             }
         }
 
-        // ── 卡片与生成式界面（从外观页归位聊天页）──
-        item(key = "chat_generative_ui") {
-            GenerativeUiSection(prefs = prefs, update = ::update)
-        }
-
-        // ── 2. 默认展开状态 ──
         item(key = "chat_default_expand") {
             CardGroup(title = { Text(stringResource(R.string.settings_chat_default_expand)) }) {
                 switchItem(
@@ -493,14 +665,62 @@ fun ChatSettingsPage(
             }
         }
 
-        // ── 3. 交互行为 ──
-        item(key = "chat_interaction") {
-            CardGroup(title = { Text(stringResource(R.string.settings_chat_interaction)) }) {
+        item(key = "chat_speech_guide") {
+            val context = LocalContext.current
+            val guide = remember(context) { SpeechGuideStore.of(context) }
+            val style by guide.snapshot.collectAsStateWithLifecycle()
+            CardGroup {
                 switchItem(
-                    key = "stream_resp",
-                    title = stringResource(R.string.settings_chat_streaming),
-                    checked = prefs.streamResponse,
-                    onCheckedChange = { v -> update { it.copy(streamResponse = v) } },
+                    key = "speech_guide_enabled",
+                    title = stringResource(R.string.speech_guide_section),
+                    checked = style == SpeechGuideStyle.CONVERSATIONAL,
+                    onCheckedChange = { enabled ->
+                        scope.launch {
+                            guide.set(if (enabled) SpeechGuideStyle.CONVERSATIONAL else SpeechGuideStyle.OFF)
+                                .onError { _, _ ->
+                                    MuseToast.show(context.getString(R.string.output_setting_save_failed), 2500)
+                                }
+                        }
+                    },
+                )
+            }
+        }
+
+        item(key = "chat_tool_approval") {
+            val (modeLabelRes, modeDescRes) = when (permissionMode) {
+                SessionPermissionMode.TRUSTED ->
+                    R.string.settings_chat_tool_approval_trusted to R.string.settings_chat_tool_approval_trusted_desc
+                SessionPermissionMode.ASK ->
+                    R.string.settings_chat_tool_approval_ask to R.string.settings_chat_tool_approval_ask_desc
+                SessionPermissionMode.STRICT ->
+                    R.string.settings_chat_tool_approval_strict to R.string.settings_chat_tool_approval_strict_desc
+            }
+            CardGroup(title = { Text(stringResource(R.string.settings_chat_tool_approval_section)) }) {
+                navigationItem(
+                    key = "tool_approval_mode_nav",
+                    title = stringResource(R.string.settings_chat_tool_approval_title),
+                    subtitle = stringResource(modeDescRes),
+                    value = stringResource(modeLabelRes),
+                    onClick = onOpenToolsSettings,
+                    leadingContent = {
+                        Icon(
+                            MuseIcons.shieldCheck,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MuseIconSizes.iconMedium),
+                        )
+                    },
+                )
+            }
+        }
+
+        item(key = "chat_carry_over") {
+            CardGroup(title = { Text(stringResource(R.string.settings_chat_carry_over_section)) }) {
+                switchItem(
+                    key = "carry_over_toggle",
+                    title = stringResource(R.string.settings_chat_carry_over),
+                    checked = prefs.carryOverEnabled,
+                    onCheckedChange = { v -> update { it.copy(carryOverEnabled = v) } },
                     leadingContent = {
                         Icon(
                             MuseIcons.chat,
@@ -510,94 +730,29 @@ fun ChatSettingsPage(
                         )
                     },
                 )
-                switchItem(
-                    key = "fast_reply",
-                    title = stringResource(R.string.settings_chat_fast_reply),
-                    checked = prefs.fastReplyMode,
-                    onCheckedChange = { v -> update { it.copy(fastReplyMode = v) } },
-                    leadingContent = {
-                        Icon(
-                            MuseIcons.arrowRight,
-                            null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
+                if (prefs.carryOverEnabled) {
+                    content(key = "carry_over_slider") {
+                        SettingsSliderRow(
+                            title = stringResource(R.string.settings_chat_carry_over_count, prefs.carryOverMessageCount),
+                            subtitle = stringResource(R.string.settings_chat_carry_over_count_hint, prefs.carryOverMessageCount / 2),
+                            value = prefs.carryOverMessageCount.toFloat(),
+                            valueRange = 4f..40f,
+                            steps = 17,
+                            valueText = "${prefs.carryOverMessageCount}",
+                            onValueChange = { v ->
+                                val snapped = (v.toInt() / 2 * 2).coerceIn(4, 40)
+                                update { it.copy(carryOverMessageCount = snapped) }
+                            },
                         )
-                    },
-                )
-                switchItem(
-                    key = "auto_scroll",
-                    title = stringResource(R.string.settings_chat_auto_scroll),
-                    checked = prefs.autoScrollToBottom,
-                    onCheckedChange = { v -> update { it.copy(autoScrollToBottom = v) } },
-                    leadingContent = {
-                        Icon(
-                            MuseIcons.arrowRight,
-                            null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
-                )
-                switchItem(
-                    key = "volume_scroll",
-                    title = stringResource(R.string.settings_chat_volume_scroll),
-                    checked = prefs.volumeKeyScroll,
-                    onCheckedChange = { v -> update { it.copy(volumeKeyScroll = v) } },
-                    leadingContent = {
-                        Icon(
-                            MuseIcons.volume,
-                            null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
-                )
-                switchItem(
-                    key = "enter_send",
-                    title = stringResource(R.string.settings_chat_enter_send),
-                    checked = prefs.enterToSend,
-                    onCheckedChange = { v -> update { it.copy(enterToSend = v) } },
-                    leadingContent = {
-                        Icon(
-                            MuseIcons.handFinger,
-                            null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
-                )
-                switchItem(
-                    key = "haptic",
-                    title = stringResource(R.string.settings_chat_haptic),
-                    checked = prefs.hapticFeedback,
-                    onCheckedChange = { v -> update { it.copy(hapticFeedback = v) } },
-                    leadingContent = {
-                        Icon(
-                            MuseIcons.bolt,
-                            null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
-                )
-                switchItem(
-                    key = "predictive_back",
-                    title = stringResource(R.string.settings_chat_predictive_back),
-                    checked = prefs.predictiveBackEnabled,
-                    onCheckedChange = { v -> update { it.copy(predictiveBackEnabled = v) } },
-                    leadingContent = {
-                        Icon(
-                            MuseIcons.handFinger,
-                            null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
-                )
+                    }
+                }
             }
         }
 
-        // ── 4. 高级 ──
+        item(key = "chat_generative_ui") {
+            GenerativeUiSection(prefs = prefs, update = ::update)
+        }
+
         item(key = "chat_advanced") {
             val titlePromptSubtitle = customTitlePrompt?.takeIf { it.isNotBlank() }
                 ?: stringResource(R.string.settings_chat_custom_title_prompt_default)
@@ -690,26 +845,17 @@ fun ChatSettingsPage(
                     },
                 )
                 if (pasteAsFileEnabled) {
-                    val thresholdOptions = listOf("1000", "2000", "5000")
-                    val thresholdIndex = when (pasteAsFileThreshold) {
-                        1000 -> 0
-                        5000 -> 2
-                        else -> 1
-                    }
+                    val thresholds = listOf(1000, 2000, 5000, pasteAsFileThreshold).distinct().sorted()
+                    val selectedIndex = thresholds.indexOf(pasteAsFileThreshold)
                     content(key = "paste_threshold") {
                         SettingsSegmentedRow(
                             icon = MuseIcons.clipboard,
                             title = stringResource(R.string.settings_chat_paste_as_file_threshold),
-                            subtitle = stringResource(R.string.settings_chat_paste_as_file_threshold_subtitle, pasteAsFileThreshold),
-                            options = thresholdOptions,
-                            selectedIndex = thresholdIndex,
-                            onSelectedChange = { idx ->
-                                val threshold = when (idx) {
-                                    0 -> 1000
-                                    2 -> 5000
-                                    else -> 2000
-                                }
-                                scope.launch { settings.savePasteAsFileThreshold(threshold) }
+                            subtitle = stringResource(R.string.settings_chat_paste_prompt_boundary),
+                            options = thresholds.map { pluralStringResource(R.plurals.settings_chat_paste_prompt_characters, it, it) },
+                            selectedIndex = selectedIndex,
+                            onSelectedChange = { index ->
+                                scope.launch { settings.savePasteAsFileThreshold(thresholds[index]) }
                             },
                         )
                     }
@@ -734,7 +880,6 @@ fun ChatSettingsPage(
             }
         }
 
-        // ── 上下文与工具轮次 ──
         item(key = "chat_context_section") {
             val roundOptions =
                 listOf(
@@ -751,26 +896,27 @@ fun ChatSettingsPage(
             }
             CardGroup(title = { Text(stringResource(R.string.settings_chat_context_section)) }) {
                 content(key = "tool_loop_rounds") {
-                    SettingsSegmentedRow(
-                        icon = MuseIcons.refresh,
-                        title = stringResource(R.string.settings_chat_tool_rounds),
-                        options = roundOptions,
-                        selectedIndex = roundIndex,
-                        onSelectedChange = { idx ->
-                            val limit = when (idx) {
-                                1 -> 100
-                                2 -> 50
-                                3 -> 25
-                                else -> 0
-                            }
-                            scope.launch { settings.saveToolLoopMaxRounds(limit) }
-                        },
-                    )
+                    Box(Modifier.settingsSearchTarget(SettingsSearchFocus.ToolRounds)) {
+                        SettingsSegmentedRow(
+                            icon = MuseIcons.refresh,
+                            title = stringResource(R.string.settings_chat_tool_rounds),
+                            options = roundOptions,
+                            selectedIndex = roundIndex,
+                            onSelectedChange = { idx ->
+                                val limit = when (idx) {
+                                    1 -> 100
+                                    2 -> 50
+                                    3 -> 25
+                                    else -> 0
+                                }
+                                scope.launch { settings.saveToolLoopMaxRounds(limit) }
+                            },
+                        )
+                    }
                 }
             }
         }
 
-        // ── 通知 ──
         item(key = "chat_notification_section") {
             CardGroup(title = { Text(stringResource(R.string.settings_memory_notification_section)) }) {
                 content(key = "notification_policy") {
@@ -779,25 +925,6 @@ fun ChatSettingsPage(
                         onChange = { v -> scope.launch { settings.saveNotificationPolicy(v) } },
                     )
                 }
-            }
-        }
-
-        // ── 表情包库 ──
-        item(key = "chat_stickers_section") {
-            CardGroup(title = { Text(stringResource(R.string.settings_chat_sticker_section)) }) {
-                navigationItem(
-                    key = "chat_stickers_nav",
-                    title = stringResource(R.string.settings_chat_sticker_section),
-                    leadingContent = {
-                        Icon(
-                            imageVector = MuseIcons.sticker,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
-                    onClick = onOpenStickers,
-                )
             }
         }
     }
@@ -890,7 +1017,7 @@ private fun NotificationPolicyRow(current: String, onChange: (String) -> Unit) {
             Icon(
                 imageVector = MuseIcons.cloudOff,
                 contentDescription = replyNotificationCd,
-                tint = MaterialTheme.colorScheme.outline,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
@@ -907,14 +1034,15 @@ private fun NotificationPolicyRow(current: String, onChange: (String) -> Unit) {
             }
         }
         Row(
-            modifier =
-            Modifier
+            modifier = Modifier
+                .selectableGroup()
                 .fillMaxWidth()
                 .padding(top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             policies.forEach { (value, labelRes) ->
                 MuseChip(
+                    chipRole = MuseChipRole.RadioButton,
                     selected = current == value,
                     onClick = { onChange(value) },
                     label = stringResource(labelRes),
@@ -957,7 +1085,7 @@ private fun SessionCacheSizeRow(settings: SettingsRepository, scope: CoroutineSc
         Icon(
             imageVector = MuseIcons.stack,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.outline,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(MuseIconSizes.iconMedium),
         )
         Column(modifier = Modifier.weight(1f)) {
@@ -972,11 +1100,12 @@ private fun SessionCacheSizeRow(settings: SettingsRepository, scope: CoroutineSc
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row(
-                modifier = Modifier.padding(top = 8.dp),
+                modifier = Modifier.selectableGroup().padding(top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 listOf(3, 5, 8, 12).forEach { size ->
                     MuseChip(
+                        chipRole = MuseChipRole.RadioButton,
                         selected = current == size,
                         onClick = { scope.launch { settings.saveSessionCacheSize(size) } },
                         label = size.toString(),
@@ -985,4 +1114,16 @@ private fun SessionCacheSizeRow(settings: SettingsRepository, scope: CoroutineSc
             }
         }
     }
+}
+
+@Composable
+internal fun CardGroupScope.replyProcessLayoutSetting(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    switchItem(
+        key = "combine_thinking_and_operations",
+        title = stringResource(R.string.ux91_fallback_combine_thinking_and_operations),
+        subtitle = stringResource(R.string.ux91_fallback_separate_process_description),
+        titleMaxLines = 2,
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+    )
 }

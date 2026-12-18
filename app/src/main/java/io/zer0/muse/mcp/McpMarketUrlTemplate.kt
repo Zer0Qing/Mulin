@@ -118,8 +118,7 @@ internal class McpMarketUrlTemplate private constructor(
         private fun JsonObject.flag(key: String): Boolean =
             (get(key) as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.booleanOrNull == true
 
-        private fun JsonObject.text(key: String): String =
-            (get(key) as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content.orEmpty()
+        private fun JsonObject.text(key: String): String = (get(key) as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content.orEmpty()
     }
 }
 

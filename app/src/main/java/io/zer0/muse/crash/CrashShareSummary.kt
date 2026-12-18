@@ -12,7 +12,8 @@ internal object CrashShareSummary {
     )
     private val type = Regex("""^(?:(Caused by|Suppressed):\s+)?([A-Za-z_$][A-Za-z0-9_$.]*)(?::.*)?$""")
     private val frame = Regex("""^at ([A-Za-z_$][A-Za-z0-9_$.<>-]*)\(([^()]*)\)$""")
-    private val obfuscatedFrame = Regex("""^[a-z][a-z0-9]{0,3}(?:\$[A-Za-z0-9]{1,5})*\.(?:[A-Za-z][A-Za-z0-9]{0,3}|invokeSuspend|<init>|<clinit>)$""")
+    private val obfuscatedFrame =
+        Regex("""^[a-z][a-z0-9]{0,3}(?:\$[A-Za-z0-9]{1,5})*\.(?:[A-Za-z][A-Za-z0-9]{0,3}|invokeSuspend|<init>|<clinit>)$""")
     private val obfuscatedSource = Regex("""^(?:SourceFile|Unknown Source|r8-map-id-[a-f0-9]{7,64})(?::[0-9]{1,7})?$""")
     private val sourceLine = Regex(""":([0-9]{1,7})$""")
     private val heap = Regex("""^Heap: used ([0-9]{1,8})MB / max ([0-9]{1,8})MB$""")
@@ -55,9 +56,7 @@ internal object CrashShareSummary {
         return if (prefix.isEmpty()) symbol else "$prefix: $symbol"
     }
 
-    private fun isShareableSymbol(symbol: String): Boolean =
-        symbol.length <= MAX_SYMBOL_CHARS && packagePrefixes.any(symbol::startsWith)
+    private fun isShareableSymbol(symbol: String): Boolean = symbol.length <= MAX_SYMBOL_CHARS && packagePrefixes.any(symbol::startsWith)
 
-    private fun String.endsWithThrowableName(): Boolean =
-        endsWith("Exception") || endsWith("Error") || endsWith("Throwable")
+    private fun String.endsWithThrowableName(): Boolean = endsWith("Exception") || endsWith("Error") || endsWith("Throwable")
 }

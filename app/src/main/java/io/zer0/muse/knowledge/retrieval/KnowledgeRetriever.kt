@@ -61,6 +61,8 @@ data class EvidenceCandidate(
     val denseScore: Float? = null,
     val fusionRank: Int? = null,
     val rerankScore: Float? = null,
+    /** 知识库版本 id（旧链路可空）；引用定位用。 */
+    val revisionId: String? = null,
 )
 
 /** 检索追踪 — 默认日志不含查询正文与文件位置(计划 R6 步骤 7)。 */
@@ -117,6 +119,7 @@ data class LexicalHit(
     val locator: String,
     val score: Float,
     val rank: Int,
+    val revisionId: String? = null,
 )
 
 /** 向量召回结果。 */
@@ -134,6 +137,7 @@ data class DenseHit(
     val locator: String,
     val score: Float,
     val rank: Int,
+    val revisionId: String? = null,
 )
 
 /** 词法检索后端合同 — R6 的真实实现走 FTS4 MATCH/matchinfo;测试可用内存实现。 */
@@ -332,6 +336,7 @@ class KnowledgeRetriever(
                     text = hit.text,
                     locator = hit.locator,
                     lexicalScore = hit.score,
+                    revisionId = hit.revisionId,
                 ),
             )
         }
@@ -346,6 +351,7 @@ class KnowledgeRetriever(
                     text = hit.text,
                     locator = hit.locator,
                     denseScore = hit.score,
+                    revisionId = hit.revisionId,
                 )
             } else {
                 candidates[hit.chunkId] = existing.copy(denseScore = hit.score)

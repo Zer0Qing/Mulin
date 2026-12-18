@@ -100,8 +100,8 @@ class MiniPhoneChatViewModelTest {
         queue.enqueue(staleId, THREAD_ID, CHARACTER_ID, "在吗", createdAt = 1_000L)
 
         val viewModel = createViewModel(FakeHost(answer = null))
-        // init 的恢复协程跑完后：库里状态改成失败、队列清空
-        mainDispatcher.scheduler.advanceUntilIdle()
+        // Wait for Room's transaction executor as well as the view model dispatcher.
+        withTimeout(TIMEOUT_MS) { queue.observeByThread(THREAD_ID).first { it.isEmpty() } }
         assertEquals(MpMessageStatus.FAILED, db.messageDao().getMessage(staleId)?.status)
         assertEquals(0, queue.observeByThread(THREAD_ID).first().size)
 

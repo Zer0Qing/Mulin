@@ -58,7 +58,7 @@ class PluginPromptInjectionTest {
     @Test
     fun `the hook returns what the bridge collected`() = runBlocking {
         val bridge: PluginActivationBridge = mockk(relaxed = true)
-        coEvery { bridge.composeSystemPromptAppend(any()) } returns "--- 来自插件 ---\n内容"
+        coEvery { bridge.composeSystemPromptAppend(any(), "s1", "a1") } returns "--- 来自插件 ---\n内容"
         val hook = PluginSystemPromptHook(bridge)
 
         val appended = hook.afterComposeSystemPrompt(context())
@@ -69,7 +69,7 @@ class PluginPromptInjectionTest {
     @Test
     fun `no plugin means no append at all`() = runBlocking {
         val bridge: PluginActivationBridge = mockk(relaxed = true)
-        coEvery { bridge.composeSystemPromptAppend(any()) } returns null
+        coEvery { bridge.composeSystemPromptAppend(any(), "s1", "a1") } returns null
 
         assertEquals("", PluginSystemPromptHook(bridge).afterComposeSystemPrompt(context()))
     }

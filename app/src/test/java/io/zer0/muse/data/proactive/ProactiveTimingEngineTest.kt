@@ -30,11 +30,15 @@ class ProactiveTimingEngineTest {
     fun overdueThoughtCanStillBeScheduledAlongsideAnotherAssistantsFutureThought() {
         val earlier = PendingThoughtEntity(id = "earlier", assistantId = "a", triggerAt = baseNow - 1_000)
         val later = PendingThoughtEntity(id = "later", assistantId = "b", triggerAt = baseNow + 600_000)
-        val config = ProactiveMessageConfig(allDayAllowed = true)
+        val config = ProactiveMessageConfig(enabled = true, allDayAllowed = true)
         assertEquals(baseNow, scheduledWakeAt(earlier, config, baseNow))
         assertEquals(later.triggerAt, scheduledWakeAt(later, config, baseNow))
+
         val expired = earlier.copy(expiresAt = baseNow)
         assertEquals(null, scheduledWakeAt(expired, config, baseNow))
+        val expiresAtTrigger = later.copy(expiresAt = later.triggerAt)
+        assertEquals(null, scheduledWakeAt(expiresAtTrigger, config, baseNow))
+        assertEquals(null, scheduledWakeAt(earlier, config.copy(enabled = false), baseNow))
     }
 
     @Test

@@ -2,6 +2,7 @@ package io.zer0.common
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.asContextElement
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -23,6 +24,19 @@ import java.util.Locale
  */
 object Logger {
     private const val DEFAULT_TAG = "Muse"
+    private val muted = ThreadLocal<Boolean>()
+
+    fun mutedContext() = muted.asContextElement(true)
+
+    fun <T> withoutLogging(block: () -> T): T {
+        val previous = muted.get()
+        muted.set(true)
+        return try {
+            block()
+        } finally {
+            if (previous == null) muted.remove() else muted.set(previous)
+        }
+    }
     private const val LOG_FILE_NAME = "muse.log"
 
     /** 约 1MB rolling。`internal` 是为了让轮转测试引用同一个数，而不是抄一份字面量。 */
@@ -97,8 +111,11 @@ object Logger {
         try {
             // level.name 直接得到 "DEBUG" / "INFO" / "WARN" / "ERROR",与 DebugLogStore 常量对齐
             sinkRef.invoke(level.name, tag, msg, t)
-        } catch (_: Throwable) {
-            // sink 失败不能影响主流程(DebugLogStore 自身 bug 不应拖垮 Logger)
+        } catch (sinkError: Throwable) {
+            // sink 失败不能影响主流程(DebugLogStore 自身 bug 不应拖垮 Logger)。
+            // 这里不能回调 Logger.w/e（会再次进入 dispatchToSink 递归），直接写 Logcat；
+            // 只记录异常类名，避免把 sink 携带的原始信息带出脱敏链路。
+            Log.w(DEFAULT_TAG, "Logger sink failed: " + sinkError.javaClass.name)
         }
     }
 
@@ -149,7 +166,7 @@ object Logger {
     internal fun sanitizePii(msg: String): String = PiiEngine.scrubForLogs(msg)
 
     fun d(tag: String = DEFAULT_TAG, msg: String) {
-        if (enabled) {
+        if (enabled && muted.get() != true) {
             val safeMsg = sanitizePii(msg)
             Log.d(tag, safeMsg)
             maybeWriteFile(Level.DEBUG, tag, safeMsg, null)
@@ -158,7 +175,7 @@ object Logger {
     }
 
     fun i(tag: String = DEFAULT_TAG, msg: String) {
-        if (enabled) {
+        if (enabled && muted.get() != true) {
             val safeMsg = sanitizePii(msg)
             Log.i(tag, safeMsg)
             maybeWriteFile(Level.INFO, tag, safeMsg, null)
@@ -167,7 +184,7 @@ object Logger {
     }
 
     fun w(tag: String = DEFAULT_TAG, msg: String, t: Throwable? = null) {
-        if (enabled) {
+        if (enabled && muted.get() != true) {
             val safeMsg = sanitizePii(msg)
             // 构造一次、三份出口共用：Logcat、muse.log、DebugLogStore（后者会转成字符串
             // 显示在 DebugScreen 并写进导出文件）。以前这三份拿的都是未脱敏的 throwable。
@@ -179,7 +196,7 @@ object Logger {
     }
 
     fun e(tag: String = DEFAULT_TAG, msg: String, t: Throwable? = null) {
-        if (enabled) {
+        if (enabled && muted.get() != true) {
             val safeMsg = sanitizePii(msg)
             val safeTrace = t?.let(::sanitizedThrowable)
             Log.e(tag, safeMsg, safeTrace)
@@ -201,17 +218,24 @@ object Logger {
      * （挂回去等于让 Android 原样打印那条未脱敏的消息）。
      */
     internal fun sanitizedThrowable(t: Throwable): Throwable {
-        val chain = buildString {
-            var cur: Throwable? = t
-            var depth = 0
-            while (cur != null && depth < MAX_CAUSE_DEPTH) {
-                if (depth > 0) append("\nCaused by: ")
-                append(sanitizePii(cur.toString()))
-                cur = cur.cause
-                depth += 1
-            }
-        }
-        return Throwable(chain).apply { stackTrace = t.stackTrace }
+        val causes = boundedCauses(t)
+        val chain = causes.joinToString("\nCaused by: ") { sanitizePii(it.toString()) }
+        return SanitizedLogThrowable(chain, causes.map { it.javaClass.name }).apply { stackTrace = t.stackTrace }
+    }
+
+    fun diagnosticExceptionTypes(throwable: Throwable): List<String> =
+        if (throwable is SanitizedLogThrowable) throwable.exceptionTypes
+        else boundedCauses(throwable).map { it.javaClass.name }
+
+    private fun boundedCauses(throwable: Throwable): List<Throwable> =
+        generateSequence(throwable) { it.cause }.take(MAX_CAUSE_DEPTH).toList()
+
+    private class SanitizedLogThrowable(
+        sanitizedMessage: String,
+        val exceptionTypes: List<String>,
+    ) : Throwable(sanitizedMessage) {
+        // Preserve the existing local text format while keeping exception types separate from message text.
+        override fun toString(): String = "${Throwable::class.java.name}: $message"
     }
 
     /** 把 throwable 转成 stack trace 字符串(便于写日志文件)。 */

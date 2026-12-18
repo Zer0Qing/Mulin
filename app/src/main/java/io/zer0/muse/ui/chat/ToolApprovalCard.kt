@@ -2,7 +2,6 @@ package io.zer0.muse.ui.chat
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -16,16 +15,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,13 +34,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.tools.ToolApprovalPolicy
+import io.zer0.muse.tools.ToolDataPrivacy
+import io.zer0.muse.ui.agentbot.safeBotApprovalValue
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
@@ -50,13 +54,33 @@ import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.common.surface.MuseSurface
+import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.MuseButtonSize
+import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
+import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.largeCard
+import io.zer0.muse.util.copyImageTo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+
+enum class ToolApprovalCardState {
+    PENDING,
+    SAVING,
+    APPROVED,
+    DENIED,
+    EXPIRED,
+    INVALIDATED,
+    CANCELLED,
+    ALREADY_DECIDED,
+    FAILED,
+}
 
 /**
  * Tool approval card.
@@ -85,6 +109,7 @@ import kotlinx.coroutines.withContext
  * surface + primary 强调色,视觉更清爽。
  */
 @Suppress("LongMethod", "LongParameterList", "CyclomaticComplexMethod")
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun ToolApprovalCard(
     toolName: String,
@@ -137,31 +162,74 @@ fun ToolApprovalCard(
     countdownPaused: Boolean = false,
     modifier: Modifier = Modifier,
     pluginInstallPreview: io.zer0.muse.data.plugin.PluginSecurityGate.InstallPreview? = null,
+    delegation: io.zer0.ai.core.DelegationCallReceipt? = null,
+    secondsLeft: kotlinx.coroutines.flow.StateFlow<Int>? = null,
+    requestKey: String? = null,
+    targetAssistant: String = "",
+    taskLabel: String = "",
+    deviceLabel: String = "",
+    scopeText: String = "",
+    external: Boolean = false,
+    /** 审批卡风险档；为空时按工具名取统一风险真源。 */
+    riskLevel: io.zer0.muse.tools.ToolRiskLevel? = null,
+    decisionState: ToolApprovalCardState = ToolApprovalCardState.PENDING,
+    onOpenTask: (() -> Unit)? = null,
 ) {
+    if (delegation != null) {
+        io.zer0.muse.ui.taskcard.DelegationReceiptsCard(
+            receipts = listOf(delegation),
+            modifier = modifier,
+            onApprove = onApprove,
+            onReject = { onDeny("") },
+        )
+        return
+    }
     if (pluginInstallPreview != null) {
         PluginInstallApprovalCard(pluginInstallPreview, onApprove, { onDeny("") }, modifier)
         return
     }
-    var showDenyReason by remember { mutableStateOf(false) }
-    var denyReason by remember { mutableStateOf("") }
+    val identity = requestKey ?: "$toolName\u0000$argumentsPreview"
+    var showDenyReason by remember(identity) { mutableStateOf(false) }
+    var denyReason by remember(identity) { mutableStateOf("") }
     // 参考图读取中标志(避免大图阻塞主线程时按钮无响应)
-    var isLoadingRefImage by remember { mutableStateOf(false) }
+    var isLoadingRefImage by remember(identity) { mutableStateOf(false) }
     // v1.x: 次级操作折叠状态(本会话允许 / 始终允许)
-    var showMoreOptions by remember { mutableStateOf(false) }
+    var showMoreOptions by remember(identity) { mutableStateOf(false) }
+    var submitted by remember(identity) { mutableStateOf(false) }
+    var confirmAlwaysAllow by remember(identity) { mutableStateOf(false) }
+    var lastDecisionMs by remember(identity) { mutableStateOf(0L) }
+    val memoryApproval = toolName == io.zer0.muse.data.plugin.ToolPkgMemoryPolicy.APPROVAL
+    val appUiApproval = toolName == io.zer0.muse.tools.AppUiVisibilityTool.NAME
+    val terminalState = decisionState != ToolApprovalCardState.PENDING &&
+        decisionState != ToolApprovalCardState.SAVING &&
+        decisionState != ToolApprovalCardState.FAILED
     // 审批超时倒计时:与 VM 的 30s 超时对齐,归零后卡片会被 VM 侧拒绝。
     // CHAT-08: countdownPaused 时倒计时冻结(折叠阅读期间),恢复后继续。
-    var remainingSeconds by remember(toolName, countdownSeconds) {
+    var localSeconds by remember(identity, toolName, countdownSeconds) {
         mutableStateOf(countdownSeconds.coerceAtLeast(0))
     }
-    LaunchedEffect(toolName, countdownSeconds, countdownPaused) {
-        while (remainingSeconds > 0) {
+    val remainingSeconds = secondsLeft?.collectAsState()?.value ?: localSeconds
+    LaunchedEffect(identity, toolName, countdownSeconds, countdownPaused, secondsLeft, terminalState) {
+        while (!terminalState && secondsLeft == null && localSeconds > 0) {
             if (countdownPaused) {
                 kotlinx.coroutines.delay(500)
             } else {
                 kotlinx.coroutines.delay(1_000)
-                remainingSeconds -= 1
+                localSeconds -= 1
             }
         }
+    }
+    LaunchedEffect(decisionState) {
+        if (decisionState == ToolApprovalCardState.FAILED) submitted = false
+    }
+    val locallyExpired = !terminalState && remainingSeconds <= 0
+    val saving = !terminalState && (submitted || decisionState == ToolApprovalCardState.SAVING)
+    val showActions = !locallyExpired && !saving && !terminalState
+
+    fun submit(block: () -> Unit) {
+        if (submitted || !showActions) return
+        submitted = true
+        block()
     }
 
     val context = LocalContext.current
@@ -170,7 +238,7 @@ fun ToolApprovalCard(
     // v1.x: 相册选择器,仅对支持参考图的工具启用
     val supportsReferenceImage = toolName in REFERENCE_IMAGE_TOOL_NAMES
     val imagePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent(),
+        contract = ChatReferenceImageContract(),
     ) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
         isLoadingRefImage = true
@@ -179,10 +247,13 @@ fun ToolApprovalCard(
             val dataUri = withContext(Dispatchers.IO) {
                 runCatching {
                     val resolver = context.contentResolver
-                    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                    require(bytes != null && bytes.size <= MAX_REF_IMAGE_BYTES) {
-                        context.getString(R.string.chat_image_too_large)
-                    }
+                    val bytes = resolver.openInputStream(uri)?.use { input ->
+                        val output = ByteArrayOutputStream()
+                        input.copyImageTo(output, MAX_REF_IMAGE_BYTES) {
+                            context.getString(R.string.chat_image_too_large)
+                        }
+                        output.toByteArray()
+                    } ?: error(context.getString(R.string.chat_image_too_large))
                     // 推断 mime;PickVisualMedia 返回的 content URI 一般有 type
                     val mime = resolver.getType(uri)?.takeIf { it.startsWith("image/") } ?: "image/png"
                     val base64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
@@ -197,32 +268,29 @@ fun ToolApprovalCard(
         }
     }
 
-    // Phase 2: 统一走项目容器基元 [MuseSurface],保留原 Card 的圆角(medium)、
-    // surface 底色、0dp 阴影与 1dp primary 边框,不改变可见尺寸。
     MuseSurface(
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-        shape = MuseShapes.medium,
+        shape = MuseShapes.largeCard,
         color = MaterialTheme.colorScheme.surface,
-        // CHAT-09: 消息内卡片统一规范 — 底色 + 1dp 描边 + 统一圆角(此前 primary 45% 边框)
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // Header: 工具图标徽标(使用语义图标) + 标题/工具名
             val visualIcon = remember(toolName) { ToolCallVisuals.iconFor(toolName) }
             // I18N-01: 标签走资源
-            val displayName = remember(toolName) { ToolCallVisuals.labelFor(toolName, context.resources) }
+            val displayName = ToolCallVisuals.labelFor(toolName, LocalResources.current)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
                     modifier = Modifier
                         .size(28.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)),
+                        .background(MaterialTheme.colorScheme.surfaceContainer),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = visualIcon,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(MuseIconSizes.iconSmall),
                     )
                 }
@@ -242,7 +310,7 @@ fun ToolApprovalCard(
                 Spacer(Modifier.weight(1f))
                 // 倒计时与风险提示:审批不会永远等待(30s 后自动拒绝)。
                 // CHAT-08: 暂停期间显示「已暂停」,不再倒计时。
-                if (countdownPaused) {
+                if (!terminalState && countdownPaused) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -259,7 +327,7 @@ fun ToolApprovalCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                } else {
+                } else if (!terminalState) {
                     Text(
                         text = stringResource(R.string.tool_approval_countdown, remainingSeconds),
                         style = MaterialTheme.typography.labelSmall,
@@ -272,35 +340,108 @@ fun ToolApprovalCard(
                 }
             }
 
+            val statusText = when {
+                saving -> R.string.agent_approval_saving_decision
+                decisionState == ToolApprovalCardState.APPROVED -> R.string.agent_history_approved
+                decisionState == ToolApprovalCardState.DENIED -> R.string.agent_history_denied
+                decisionState == ToolApprovalCardState.EXPIRED || locallyExpired -> R.string.agent_history_approval_expired
+                decisionState == ToolApprovalCardState.INVALIDATED -> R.string.agent_history_approval_invalidated
+                decisionState == ToolApprovalCardState.CANCELLED -> R.string.agent_history_approval_cancelled
+                decisionState == ToolApprovalCardState.ALREADY_DECIDED -> R.string.agent_bot_error_already_decided
+                decisionState == ToolApprovalCardState.FAILED -> R.string.agent_approval_decision_save_failed
+                else -> null
+            }
+            if (statusText != null) {
+                Text(
+                    text = stringResource(statusText),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (decisionState == ToolApprovalCardState.FAILED) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            if (targetAssistant.isNotBlank()) {
+                Text(
+                    text = stringResource(R.string.apcard_target_assistant, safeBotApprovalValue(targetAssistant)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (taskLabel.isNotBlank()) {
+                Text(
+                    text = stringResource(R.string.apcard_task, safeBotApprovalValue(taskLabel)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (deviceLabel.isNotBlank()) {
+                Text(
+                    text = stringResource(R.string.apcard_device, safeBotApprovalValue(deviceLabel)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            // 动作旁直接标出风险档：用户不需要先展开参数才能看出这是不是不可逆动作。
+            val riskText = stringResource(
+                when (riskLevel ?: io.zer0.muse.tools.ToolPermissionResolver.riskLevelFor(toolName)) {
+                    io.zer0.muse.tools.ToolRiskLevel.SAFE -> R.string.audit04_approval_risk_safe
+                    io.zer0.muse.tools.ToolRiskLevel.NORMAL -> R.string.audit04_approval_risk_normal
+                    io.zer0.muse.tools.ToolRiskLevel.HIGH -> R.string.audit04_approval_risk_high
+                },
+            )
+            Text(
+                text = riskText,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            val resolvedScope = if (scopeText.isBlank()) stringResource(R.string.apcard_scope_once) else scopeText
+            Text(
+                text = stringResource(R.string.agent_screen_approval_scope, safeBotApprovalValue(resolvedScope)),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
             // v2.x: 参数展示 — 预览 + 明确的截断提示 + 可展开看全量。
             // 审批判定用的是全量 args,但卡片过去只拿到 200 字符预览:写 4KB 正文时
             // 用户只看到开头就点了批准。预览之外必须写清还有多少字符没显示,
             // 并把完整参数放到展开入口后面(展开后按 key 分行、框内可滚动)。
-            val argumentEntries = remember(argumentsPreview, argumentsFull) {
-                approvalArgumentEntries(argumentsPreview, argumentsFull)
+            val argumentEntries = remember(toolName, argumentsPreview, argumentsFull) {
+                sanitizeApprovalEntries(toolName, approvalArgumentEntries(argumentsPreview, argumentsFull))
             }
-            val rawArguments = remember(argumentEntries) {
-                approvalRawJson(argumentEntries) ?: argumentsPreview
+            val rawArguments = remember(toolName, argumentsFull, argumentsPreview) {
+                sanitizeApprovalJson(toolName, approvalTypedJson(argumentsFull, argumentsPreview))
             }
+            val previewFallback = remember(toolName, argumentsPreview) {
+                sanitizeApprovalPreview(toolName, argumentsPreview)
+            }
+            var clipped by remember(identity, argumentsPreview, argumentsFull) { mutableStateOf(false) }
             val approvalFilePath = remember(argumentEntries) { approvalValueOf(argumentEntries, APPROVAL_FILE_KEYS) }
             val approvalContent = remember(argumentEntries) { approvalValueOf(argumentEntries, APPROVAL_CONTENT_KEYS) }
-            val extraArgs = remember(argumentEntries) { approvalExtraArguments(argumentEntries) }
+            val extraArgs = remember(argumentEntries, memoryApproval) {
+                if (memoryApproval) emptyList() else approvalExtraArguments(argumentEntries)
+            }
             // 结构化摘要(文件/内容)存在时才有「其余参数」与「高级详情」两段。
             val hasStructuredSummary = approvalFilePath != null || approvalContent != null
-            var showRawDetails by remember(argumentsPreview) { mutableStateOf(false) }
-            var showFullArguments by remember(argumentsPreview) { mutableStateOf(false) }
+            var showRawDetails by remember(identity, argumentsPreview) { mutableStateOf(false) }
+            var showFullArguments by remember(identity, argumentsPreview, memoryApproval) { mutableStateOf(memoryApproval) }
             val previewScroll = rememberScrollState()
             val rawScroll = rememberScrollState()
 
             // 预览文本和「省略了多少字符」用同一组数字,避免提示和预览各说各话。
             val previewTotalChars = approvalContent?.length ?: rawArguments.length
             val previewText = when {
+                appUiApproval -> argumentsPreview
                 approvalContent != null ->
                     if (showFullArguments) approvalContent else approvalContent.take(APPROVAL_CONTENT_PREVIEW_CHARS)
                 showFullArguments -> rawArguments
-                else -> argumentsPreview
+                else -> previewFallback
             }
-            val hiddenChars = hiddenCharacters(previewTotalChars, previewText.length)
+            val hiddenChars = if (appUiApproval) 0 else hiddenCharacters(previewTotalChars, previewText.length)
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (approvalFilePath != null) {
@@ -342,14 +483,15 @@ fun ToolApprovalCard(
                                 APPROVAL_RAW_PREVIEW_LINES
                             },
                             overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { if (!showFullArguments) clipped = it.hasVisualOverflow },
                         )
                     }
                 }
                 // 截断提示与展开入口:不告诉用户「这里被截断」,展开入口等于没做。
-                if (hiddenChars > 0) {
+                if (!showFullArguments && (hiddenChars > 0 || clipped)) {
                     ApprovalArgumentsToggle(
-                        label = stringResource(R.string.tool_approval_show_full_args) + " · " +
-                            stringResource(R.string.tool_approval_args_hidden, hiddenChars),
+                        label = stringResource(R.string.tool_approval_show_full_args) +
+                            if (hiddenChars > 0) " · " + stringResource(R.string.tool_approval_args_hidden, hiddenChars) else "",
                         expanded = false,
                         highlighted = true,
                         onClick = { showFullArguments = true },
@@ -403,68 +545,68 @@ fun ToolApprovalCard(
 
             // v1.x: 参考图选择区(仅 generate_image 等支持参考图的工具显示)
             // LLM 无法访问用户本地相册,故图生图参考图由此入口提供
-            if (supportsReferenceImage) {
+            if (supportsReferenceImage && showActions) {
+                val localizedResources = LocalResources.current
                 ReferenceImageSection(
                     referenceImageOverride = referenceImageOverride,
                     isLoading = isLoadingRefImage,
                     onPick = {
                         runCatching {
-                            imagePicker.launch(
-                                "image/*",
-                            )
+                            imagePicker.launch(referencePhotoRequest())
                         }.onFailure {
-                            MuseToast.show(context.getString(R.string.chat_ref_image_load_failed, it.message ?: ""))
+                            MuseToast.show(localizedResources.getString(R.string.chat_ref_image_load_failed, it.message ?: ""))
                         }
                     },
                     onClear = { onReferenceImageChange(null) },
                 )
             }
 
-            // 主操作行:批准(强调) + 拒绝 + 更多(折叠次级操作)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // 批准 — 主按钮,最高优先级,使用 filled 强调
-                MuseCapsuleButton(
-                    text = stringResource(R.string.tool_approval_approve),
-                    onClick = onApprove,
-                    leadingIcon = MuseIcons.check,
-                    fillWidth = false,
-                )
-
-                // 拒绝 — 次级,OutlinedButton
-                MuseCapsuleButton(
-                    text = if (showDenyReason) {
-                        stringResource(R.string.tool_approval_confirm_deny)
-                    } else {
-                        stringResource(R.string.tool_approval_deny)
-                    },
-                    onClick = {
-                        if (showDenyReason) {
-                            onDeny(denyReason)
+            // 主操作行: 窄屏/大字号自动折行，避免三个胶囊按钮横向挤压裁切。
+            if (showActions) {
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                    verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.tool_approval_approve),
+                        onClick = { submit(onApprove) },
+                        leadingIcon = MuseIcons.check,
+                        fillWidth = false,
+                        labelMaxLines = 2,
+                    )
+                    MuseCapsuleButton(
+                        text = if (showDenyReason) {
+                            stringResource(R.string.tool_approval_confirm_deny)
                         } else {
-                            showDenyReason = true
-                        }
-                    },
-                    variant = IosCapsuleButtonVariant.Secondary,
-                    leadingIcon = MuseIcons.x,
-                    fillWidth = false,
-                )
-
-                Spacer(Modifier.width(2.dp))
-
-                // 更多 — 折叠/展开次级操作
-                MuseCapsuleButton(
-                    text = stringResource(R.string.action_more),
-                    onClick = { showMoreOptions = !showMoreOptions },
-                    variant = IosCapsuleButtonVariant.Text,
-                    fillWidth = false,
-                )
+                            stringResource(R.string.tool_approval_deny)
+                        },
+                        onClick = {
+                            if (showDenyReason) {
+                                submit { onDeny(denyReason) }
+                            } else {
+                                showDenyReason = true
+                            }
+                        },
+                        variant = IosCapsuleButtonVariant.Secondary,
+                        leadingIcon = MuseIcons.x,
+                        fillWidth = false,
+                        labelMaxLines = 2,
+                    )
+                    if (!memoryApproval) {
+                        MuseCapsuleButton(
+                            text = stringResource(R.string.action_more),
+                            onClick = { showMoreOptions = !showMoreOptions },
+                            variant = IosCapsuleButtonVariant.Text,
+                            fillWidth = false,
+                            labelMaxLines = 2,
+                        )
+                    }
+                }
             }
 
             // 拒绝理由输入框(点击拒绝后展开)
-            if (showDenyReason) {
+            if (showDenyReason && showActions) {
                 MuseTextField(
                     value = denyReason,
                     onValueChange = { denyReason = it },
@@ -475,29 +617,31 @@ fun ToolApprovalCard(
             }
 
             // 次级操作(折叠区):本会话允许 / 始终允许
-            var confirmAlwaysAllow by remember(toolName, argumentsPreview) { mutableStateOf(false) }
-            var lastDecisionMs by remember(toolName, argumentsPreview) { mutableStateOf(0L) }
             AnimatedVisibility(
-                visible = showMoreOptions,
+                visible = showMoreOptions && showActions && !memoryApproval && !appUiApproval,
                 enter = MuseMotion.expandFadeEnter(),
                 exit = MuseMotion.expandFadeExit(),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    MuseDivider(startIndent = MuseElevation.none)
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                        verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         MuseCapsuleButton(
                             text = stringResource(R.string.tool_approval_allow_this_session),
+                            labelMaxLines = 3,
                             onClick = {
                                 val now = android.os.SystemClock.uptimeMillis()
                                 if (now - lastDecisionMs < 300L) return@MuseCapsuleButton
                                 lastDecisionMs = now
                                 // 把工具加入会话级临时允许缓存,并触发本次批准
-                                onAllowThisSession()
-                                onApprove()
+                                submit {
+                                    onAllowThisSession()
+                                    onApprove()
+                                }
                             },
                             variant = IosCapsuleButtonVariant.Secondary,
                             leadingIcon = MuseIcons.bookmark,
@@ -505,6 +649,7 @@ fun ToolApprovalCard(
                         )
 
                         MuseCapsuleButton(
+                            labelMaxLines = 3,
                             text = if (confirmAlwaysAllow) {
                                 stringResource(R.string.tool_approval_confirm_always)
                             } else {
@@ -518,8 +663,10 @@ fun ToolApprovalCard(
                                     confirmAlwaysAllow = true
                                 } else {
                                     // 二次确认后才持久化 ALWAYS_ALLOW 策略,并触发本次批准
-                                    onPersistPolicy(ToolApprovalPolicy.ALWAYS_ALLOW)
-                                    onApprove()
+                                    submit {
+                                        onPersistPolicy(ToolApprovalPolicy.ALWAYS_ALLOW)
+                                        onApprove()
+                                    }
                                 }
                             },
                             variant = if (confirmAlwaysAllow) IosCapsuleButtonVariant.Primary else IosCapsuleButtonVariant.Secondary,
@@ -528,6 +675,19 @@ fun ToolApprovalCard(
                         )
                     }
                 }
+            }
+            if (onOpenTask != null) {
+                MuseDivider(startIndent = MuseElevation.none)
+                MuseCapsuleButton(
+                    text = stringResource(R.string.agent_screen_open_task),
+                    onClick = onOpenTask,
+                    variant = IosCapsuleButtonVariant.Secondary,
+                    leadingIcon = MuseIcons.chevronRight,
+                    fillWidth = false,
+                    size = MuseButtonSize.Compact,
+                    modifier = Modifier.heightIn(min = MuseIconSizes.touchTarget),
+                    labelMaxLines = 2,
+                )
             }
         }
     }
@@ -551,10 +711,16 @@ fun PendingApprovalsSummary(
     onAllowThisSession: (PendingToolApproval) -> Unit,
     onReferenceImageChange: (PendingToolApproval, String?) -> Unit,
     countdownPaused: Boolean,
+    targetAssistant: String = "",
+    taskLabel: String = "",
+    deviceLabel: String = "",
+    scopeText: String = "",
+    external: Boolean = false,
+    onOpenTask: ((PendingToolApproval) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // I18N-01: 标签走资源
-    val resources = LocalContext.current.resources
+    val resources = LocalResources.current
     // lambda 内不可直接引用 composable 上下文,标签列表在 composable 作用域预计算
     val pendingLabels = approvals.joinToString(", ") { ToolCallVisuals.labelFor(it.toolName, resources) }
     Column(modifier = modifier.fillMaxWidth()) {
@@ -562,9 +728,9 @@ fun PendingApprovalsSummary(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 4.dp),
-            shape = MuseShapes.medium,
+            shape = MuseShapes.largeCard,
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+            border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Row(
                 modifier = Modifier
@@ -578,13 +744,13 @@ fun PendingApprovalsSummary(
                     modifier = Modifier
                         .size(28.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)),
+                        .background(MaterialTheme.colorScheme.surfaceContainer),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = MuseIcons.shieldCheck,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(MuseIconSizes.iconSmall),
                     )
                 }
@@ -633,19 +799,30 @@ fun PendingApprovalsSummary(
         }
         if (expanded) {
             approvals.forEach { approval ->
-                ToolApprovalCard(
-                    toolName = approval.toolName,
-                    argumentsPreview = approval.argumentsPreview,
-                    argumentsFull = approval.argumentsFull,
-                    onApprove = { onApprove(approval) },
-                    onDeny = { reason -> onDeny(approval, reason) },
-                    onPersistPolicy = { policy -> onPersistPolicy(approval, policy) },
-                    onAllowThisSession = { onAllowThisSession(approval) },
-                    referenceImageOverride = approval.referenceImageOverride,
-                    onReferenceImageChange = { dataUri -> onReferenceImageChange(approval, dataUri) },
-                    countdownPaused = countdownPaused,
-                    pluginInstallPreview = approval.pluginInstallPreview,
-                )
+                androidx.compose.runtime.key(approval.requestId) {
+                    ToolApprovalCard(
+                        toolName = approval.toolName,
+                        secondsLeft = approval.secondsLeft,
+                        argumentsPreview = approval.argumentsPreview,
+                        argumentsFull = approval.argumentsFull,
+                        requestKey = approval.requestId,
+                        onApprove = { onApprove(approval) },
+                        onDeny = { reason -> onDeny(approval, reason) },
+                        onPersistPolicy = { policy -> onPersistPolicy(approval, policy) },
+                        onAllowThisSession = { onAllowThisSession(approval) },
+                        referenceImageOverride = approval.referenceImageOverride,
+                        onReferenceImageChange = { dataUri -> onReferenceImageChange(approval, dataUri) },
+                        countdownPaused = countdownPaused,
+                        pluginInstallPreview = approval.pluginInstallPreview,
+                        delegation = approval.delegation,
+                        targetAssistant = targetAssistant,
+                        taskLabel = taskLabel,
+                        deviceLabel = deviceLabel,
+                        scopeText = scopeText,
+                        external = external,
+                        onOpenTask = onOpenTask?.let { open -> { open(approval) } },
+                    )
+                }
             }
         }
     }
@@ -739,7 +916,7 @@ private val REFERENCE_IMAGE_TOOL_NAMES: Set<String> = setOf("generate_image", "g
 private val DEFAULT_APPROVAL_COUNTDOWN_SECONDS: Int = (ChatToolApprovalCoordinator.TOOL_APPROVAL_TIMEOUT_MS / 1_000L).toInt()
 
 /** 参考图大小上限 5MB(InputBar.ImageGenParamsPanel 里用的也是这个值)。 */
-private const val MAX_REF_IMAGE_BYTES = 5L * 1024 * 1024
+internal const val MAX_REF_IMAGE_BYTES = 5 * 1024 * 1024
 
 /** 内容预览字符数:折叠时的上限(200 的 JSON 预览撑不住一段正文,这里单独放宽到这一段)。 */
 private const val APPROVAL_CONTENT_PREVIEW_CHARS = 300
@@ -832,4 +1009,59 @@ private fun ApprovalArgumentsToggle(label: String, expanded: Boolean, highlighte
             color = tint,
         )
     }
+}
+
+internal fun approvalTypedJson(full: Map<String, Any?>, preview: String): String {
+    val source = (full as? io.zer0.muse.tools.TypedToolArguments)?.source
+    if (source != null) return source.toString()
+    if (full.isEmpty()) return preview
+    return org.json.JSONObject(full).toString(2)
+}
+
+private val APPROVAL_URL_KEYS = setOf("url", "uri", "endpoint", "href", "link", "webhook", "webhook_url")
+
+private val approvalUrlCredentials = Regex("""(?i)(https?://)(?:[^/\s@?#]+@)?([^\s/?#]+)([^\s?#]*)(?:[?#][^\s]*)?""")
+
+internal fun sanitizeApprovalValue(key: String, value: String): String {
+    val redacted = ToolDataPrivacy.redactText(value)
+    return if (key.lowercase() in APPROVAL_URL_KEYS) {
+        approvalUrlCredentials.replace(redacted) { match ->
+            match.groupValues[1] + match.groupValues[2] + match.groupValues[3]
+        }
+    } else {
+        redacted
+    }
+}
+
+internal fun sanitizeApprovalEntries(toolName: String, entries: List<Pair<String, String>>): List<Pair<String, String>> {
+    if (entries.isEmpty()) return entries
+    val json = org.json.JSONObject().apply {
+        entries.forEach { (key, value) -> runCatching { put(key, value) } }
+    }.toString()
+    val sanitized = runCatching {
+        org.json.JSONObject(ToolDataPrivacy.safeArgumentsForPersistence(toolName, json))
+    }.getOrNull() ?: return entries.map { (key, value) -> key to sanitizeApprovalValue(key, value) }
+    return entries.map { (key, value) ->
+        val clean = sanitized.optString(key)
+        key to sanitizeApprovalValue(key, if (clean.isNotEmpty() || value.isEmpty()) clean else value)
+    }
+}
+
+internal fun sanitizeApprovalPreview(toolName: String, preview: String): String {
+    val obj = runCatching { org.json.JSONObject(preview) }.getOrNull()
+        ?: return ToolDataPrivacy.redactText(preview)
+    val entries = obj.keys().asSequence().map { key -> key to obj.optString(key) }.toList()
+    val out = org.json.JSONObject()
+    sanitizeApprovalEntries(toolName, entries).forEach { (key, value) ->
+        runCatching { out.put(key, value) }
+    }
+    return ToolDataPrivacy.redactText(out.toString())
+}
+
+internal fun sanitizeApprovalJson(toolName: String, raw: String): String {
+    if (runCatching { org.json.JSONObject(raw) }.isFailure) return ToolDataPrivacy.redactText(raw)
+    val sanitized = runCatching {
+        org.json.JSONObject(ToolDataPrivacy.safeArgumentsForPersistence(toolName, raw)).toString(2)
+    }.getOrNull() ?: return ToolDataPrivacy.redactText(raw)
+    return sanitized
 }

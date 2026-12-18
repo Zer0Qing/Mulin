@@ -21,10 +21,28 @@ object ChannelPolicy {
 
     /** 该渠道是否允许与 [targetId] 这个会话/用户对话。 */
     fun allows(config: ChannelConfig, targetId: String): Boolean = when (config.policyMode) {
-        MODE_ALLOWLIST -> config.policyTargets.any { it == targetId }
-        MODE_DENYLIST -> config.policyTargets.none { it == targetId }
-        // 未知取值按 open 处理:配置损坏不该演变成"全面禁言"这种最难排查的形态。
-        else -> true
+        MODE_ALLOWLIST -> config.policyTargets.any { it == targetId || it == targetId.substringBefore("#topic:") }
+        MODE_DENYLIST -> config.policyTargets.none { it == targetId || it == targetId.substringBefore("#topic:") }
+        MODE_OPEN -> true
+        else -> false
+    }
+
+    internal fun updateContact(config: ChannelConfig, contact: String, allow: Boolean): ChannelConfig {
+        val group = contact.substringBefore("#topic:")
+        val targets = config.policyTargets
+        return when {
+            allow -> config.copy(
+                policyMode = MODE_ALLOWLIST,
+                policyTargets = if (config.policyMode == MODE_ALLOWLIST) (targets + contact).distinct() else listOf(contact),
+            )
+            config.policyMode == MODE_ALLOWLIST -> config.copy(
+                policyTargets = targets.filterNot { it == contact || it == group || it.substringBefore("#topic:") == contact },
+            )
+            else -> config.copy(
+                policyMode = MODE_DENYLIST,
+                policyTargets = if (config.policyMode == MODE_DENYLIST) (targets + contact).distinct() else listOf(contact),
+            )
+        }
     }
 
     /** 给 UI/日志的可读拒绝原因(不写具体 id 之外信息,防把名单抄进日志)。 */

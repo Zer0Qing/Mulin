@@ -51,10 +51,18 @@ object RecallExperienceTool {
                     appendLine("# ${matches.first().category} (${matches.size} entries)")
                     appendLine()
                     for ((i, e) in matches.withIndex()) {
-                        appendLine("${i + 1}. ${e.content}")
+                        appendLine("${i + 1}. ${e.content} (source: ${experienceSourceLabel(e.source)})")
                     }
                 }.trimEnd()
             }
         }
+    }
+
+    /** 经验的来源口径：用户手记、助手记录或导入，供调用方区分。 */
+    private fun experienceSourceLabel(source: String): String = when (source) {
+        "manual" -> "user manual"
+        "llm" -> "assistant recorded"
+        "imported" -> "imported"
+        else -> "unknown"
     }
 }

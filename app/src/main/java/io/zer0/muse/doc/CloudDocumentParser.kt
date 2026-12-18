@@ -1,6 +1,7 @@
 package io.zer0.muse.doc
 
 import io.zer0.common.AppJson
+import io.zer0.common.Logger
 import io.zer0.common.Result
 import io.zer0.common.resultOf
 import kotlinx.serialization.json.JsonArray
@@ -12,8 +13,16 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ProtocolException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * CLOUD / MinerU 云端文档解析客户端。
@@ -28,10 +37,19 @@ import java.util.concurrent.TimeUnit
  * 只提取语义文本字段,坐标、样式等非语义内容直接丢弃。
  */
 internal class CloudDocumentParser(
-    private val httpClient: OkHttpClient = defaultHttpClient(),
+    httpClient: OkHttpClient = defaultHttpClient(),
     private val pollIntervalMs: Long = POLL_INTERVAL_MS,
     private val maxPollAttempts: Int = MAX_POLL_ATTEMPTS,
 ) {
+    private val taskClient = httpClient.newBuilder()
+        .retryOnConnectionFailure(false)
+        .followRedirects(false)
+        .addNetworkInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            // Keep 503 follow-ups inside the explicit polling attempt budget.
+            if (response.code == 503) response.newBuilder().removeHeader("Retry-After").build() else response
+        }
+        .build()
 
     /**
      * 上传并解析文档字节流。
@@ -46,6 +64,7 @@ internal class CloudDocumentParser(
         if (endpoint.isBlank()) return Result.Error("云端解析 endpoint 未配置")
         if (bytes.isEmpty()) return Result.Error("待解析文件内容为空")
         return resultOf {
+            checkInterrupted()
             val uploadUrl = resolveUploadUrl(endpoint, mineruMode)
             val multipart = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
@@ -56,23 +75,29 @@ internal class CloudDocumentParser(
                 .build()
             val request = Request.Builder()
                 .url(uploadUrl)
-                .post(multipart)
+                .post(object : RequestBody() {
+                    override fun contentType() = multipart.contentType()
+                    override fun contentLength() = multipart.contentLength()
+                    override fun isOneShot() = true
+                    override fun writeTo(sink: BufferedSink) = multipart.writeTo(sink)
+                })
                 .apply {
                     if (token.isNotBlank()) header("Authorization", "Bearer $token")
                 }
                 .build()
-            httpClient.newCall(request).execute().use { response ->
+            val body = taskClient.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     error("云端解析请求失败(HTTP ${response.code}): ${response.message} ${body.take(200)}")
                 }
-                val taskId = extractTaskId(body)
-                if (taskId != null) {
-                    pollResult(taskId, endpoint, body, token, mineruMode)
-                } else {
-                    extractResultText(body)
-                        ?: error("云端解析成功，但响应中未找到可读文本: ${body.take(200)}")
-                }
+                body
+            }
+            checkInterrupted()
+            val taskId = extractTaskId(body)
+            if (taskId != null) {
+                pollResult(taskId, endpoint, body, token, mineruMode)
+            } else {
+                extractResultText(body) ?: error("云端解析成功，但响应中未找到可读文本: ${body.take(200)}")
             }
         }
     }
@@ -80,8 +105,16 @@ internal class CloudDocumentParser(
     private fun pollResult(taskId: String, endpoint: String, initialBody: String, token: String, mineruMode: Boolean): String {
         var pollUrl = extractResultUrl(initialBody) ?: buildPollUrl(endpoint, taskId, mineruMode)
         repeat(maxPollAttempts) { attempt ->
-            if (attempt > 0) Thread.sleep(pollIntervalMs)
-            val text = httpClient.newCall(
+            checkInterrupted()
+            if (attempt > 0) {
+                try {
+                    Thread.sleep(pollIntervalMs)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw CancellationException("云端解析轮询已取消")
+                }
+            }
+            val call = taskClient.newCall(
                 Request.Builder()
                     .url(pollUrl)
                     .apply {
@@ -89,26 +122,48 @@ internal class CloudDocumentParser(
                     }
                     .get()
                     .build(),
-            ).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    error("云端解析轮询失败(HTTP ${response.code}): ${response.message} ${body.take(200)}")
-                }
-                when (classifyStatus(extractStatus(body))) {
-                    CloudTaskStatus.FAILED -> error("云端解析任务失败: ${extractError(body)}")
-                    CloudTaskStatus.DONE -> {
-                        extractResultText(body)
-                            ?: error("云端解析任务已完成，但结果为空")
+            )
+            val text = try {
+                call.execute().use { response ->
+                    if (response.code in TRANSIENT_POLL_CODES) {
+                        Logger.w("CloudDocumentParser", "Temporary poll response ${response.code}, attempt ${attempt + 1}")
+                        return@use null
                     }
-                    CloudTaskStatus.RUNNING, CloudTaskStatus.UNKNOWN -> {
-                        extractResultUrl(body)?.let { pollUrl = it }
-                        extractResultText(body)
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        error("云端解析轮询失败(HTTP ${response.code}): ${response.message} ${body.take(200)}")
+                    }
+                    when (classifyStatus(extractStatus(body))) {
+                        CloudTaskStatus.FAILED -> error("云端解析任务失败: ${extractError(body)}")
+                        CloudTaskStatus.DONE -> extractResultText(body) ?: error("云端解析任务已完成，但结果为空")
+                        CloudTaskStatus.RUNNING -> {
+                            extractResultUrl(body)?.let { pollUrl = it }
+                            null
+                        }
+                        CloudTaskStatus.UNKNOWN -> {
+                            extractResultUrl(body)?.let { pollUrl = it }
+                            extractResultText(body)
+                        }
                     }
                 }
+            } catch (failure: IOException) {
+                checkInterrupted()
+                if (call.isCanceled() || failure is ProtocolException || failure is SSLException ||
+                    (failure is InterruptedIOException && failure !is SocketTimeoutException)
+                ) {
+                    throw failure
+                }
+                Logger.w("CloudDocumentParser", "Temporary poll I/O failure, attempt ${attempt + 1}")
+                null
             }
+            checkInterrupted()
             if (text != null) return text
         }
         error("云端解析超时(已等待 ${maxPollAttempts * pollIntervalMs / 1000} 秒)")
+    }
+
+    private fun checkInterrupted() {
+        if (Thread.currentThread().isInterrupted) throw CancellationException("云端解析已取消")
     }
 
     internal fun resolveUploadUrl(endpoint: String, mineruMode: Boolean): String {
@@ -251,6 +306,7 @@ internal class CloudDocumentParser(
     companion object {
         private const val POLL_INTERVAL_MS = 2_000L
         private const val MAX_POLL_ATTEMPTS = 60
+        private val TRANSIENT_POLL_CODES = setOf(502, 503, 504)
 
         private val TASK_ID_KEYS = listOf("task_id", "taskId", "task-id", "batch_id", "batchId")
         private val STATUS_KEYS = listOf("status", "state", "task_status", "phase", "code")

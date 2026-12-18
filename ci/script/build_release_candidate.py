@@ -10,8 +10,10 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from zipfile import BadZipFile
 
 from generate_release_manifest import atomic_write_text, sha256_of
+from validate_release_apks import report_apk_layout
 from validate_release_manifest import validate_manifest
 
 ABIS = ("arm64-v8a", "armeabi-v7a", "universal")
@@ -66,6 +68,8 @@ def build(tag: str, version_code: int) -> None:
             shutil.copy2(raw, apk)
             apk_args.extend(("--apk", str(apk)))
         run(sys.executable, "ci/script/validate_release_apks.py", *apk_args)
+        for abi in ABIS:
+            report_apk_layout(staging / f"Muse_{tag}_{abi}.apk", abi)
         manifest = staging / "manifest.json"
         run(
             sys.executable, "ci/script/generate_release_manifest.py",
@@ -79,7 +83,7 @@ def build(tag: str, version_code: int) -> None:
             "versionName": tag[1:],
             "versionCode": version_code,
             "manifestSha256": sha256_of(manifest),
-            "checks": ["release-notes", "assembleRelease", "lintVitalRelease", "apk-signatures"],
+            "checks": ["release-notes", "assembleRelease", "lintVitalRelease", "apk-signatures", "apk-layout"],
         }
         if capture_source() != source or capture_inputs() != inputs:
             raise RuntimeError("归档期间来源发生变化，候选包未归档。")
@@ -106,6 +110,11 @@ def verify(tag: str, candidate: Path) -> None:
     errors = validate_manifest(manifest, apks, DB, tag, commit)
     if errors:
         raise RuntimeError("\n".join(errors))
+    if "apk-layout" in receipt.get("checks", []):
+        for abi, apk in zip(ABIS, apks, strict=True):
+            report_apk_layout(apk, abi)
+    else:
+        print("旧候选构建凭据未记录 APK 布局检查。")
     print("候选包、manifest、构建提交与标签一致。")
 
 
@@ -125,7 +134,7 @@ def main() -> int:
             build(args.tag, args.version_code)
         else:
             verify(args.tag, args.verify)
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError, RuntimeError) as error:
+    except (BadZipFile, OSError, ValueError, KeyError, subprocess.CalledProcessError, RuntimeError) as error:
         parser.exit(1, f"{error}\n")
     return 0
 

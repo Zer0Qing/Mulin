@@ -29,6 +29,11 @@ import java.util.concurrent.TimeUnit
  */
 object MiniPhoneMomentScheduler {
 
+    // 冷启动时旧任务可能先于取消请求运行，必须等宿主明确启用。
+    @Volatile
+    internal var enabled = false
+        private set
+
     /** 唯一任务名。改它会留下一份孤儿周期任务,只能靠 [stop] 显式取消。 */
     const val UNIQUE_WORK_NAME: String = "miniphone_auto_moment"
 
@@ -37,6 +42,7 @@ object MiniPhoneMomentScheduler {
 
     /** 注册周期任务。重复调用是安全的(KEEP)。 */
     fun start(context: Context) {
+        enabled = true
         resultOf {
             val request = PeriodicWorkRequestBuilder<MpMomentWorker>(REPEAT_INTERVAL_HOURS, TimeUnit.HOURS)
                 .setConstraints(
@@ -58,6 +64,7 @@ object MiniPhoneMomentScheduler {
 
     /** 取消周期任务(下次 [start] 会重新排期)。 */
     fun stop(context: Context) {
+        enabled = false
         resultOf { WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME) }
             .onError { msg, t -> Logger.w(TAG, "朋友圈定时取消失败 | reason=${t?.message ?: msg}", t) }
         MiniPhoneProactiveChatScheduler.stop(context)

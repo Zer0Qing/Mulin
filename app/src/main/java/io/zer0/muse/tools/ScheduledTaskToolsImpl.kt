@@ -2,12 +2,16 @@ package io.zer0.muse.tools
 
 import android.content.Context
 import androidx.room.withTransaction
+import io.zer0.common.ProcessWriteGate
 import io.zer0.common.Result
 import io.zer0.common.resultOf
+import io.zer0.muse.data.schedule.hasScopedScheduleSource
+import io.zer0.muse.data.schedule.scheduleErrorDetail
 import io.zer0.muse.data.schedule.AutomationConfig.Action
 import io.zer0.muse.data.schedule.AutomationConfig.toCondition
 import io.zer0.muse.data.schedule.AutomationConfig.toJson
 import io.zer0.muse.data.schedule.SCHEDULED_TASK_IN_PROGRESS
+import io.zer0.muse.data.schedule.ScheduledTaskCreationEntity
 import io.zer0.muse.data.schedule.ScheduledTaskNoticeStatus
 import io.zer0.muse.data.schedule.ScheduledTaskEntity
 import io.zer0.muse.data.schedule.ScheduledTaskExecutionEntity
@@ -16,27 +20,37 @@ import io.zer0.muse.data.schedule.parseScheduledToolParameters
 import io.zer0.muse.data.schedule.readScheduledActionConfig
 import io.zer0.muse.data.schedule.scheduledNoticeStatus
 import io.zer0.muse.data.session.MuseDb
+import io.zer0.muse.data.schedule.IMPLICIT_SCHEDULED_ASSISTANT
+import io.zer0.muse.data.schedule.explicitScheduledAssistantId
+import io.zer0.muse.schedule.ScheduleInput
 import io.zer0.muse.schedule.ScheduledTaskRunner
 import io.zer0.muse.ui.theme.MuseDateFormats
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import java.util.Date
+import java.util.TimeZone
 import java.util.UUID
 
 /**
  * P1-3b 拆域：定时任务工具实现（从 ToolRegistry.kt 原样迁移）。
  * 由 ScheduledTaskToolsRegistrar 注册到 ToolRegistry。
  */
-class ScheduledTaskToolsImpl(private val context: Context) {
-    private val fmtDateTimeMin = ThreadLocal.withInitial { MuseDateFormats.dateTimeShort() }
-
+class ScheduledTaskToolsImpl(
+    context: Context,
+    private val database: () -> MuseDb = { MuseDb.get(context) },
+    private val taskRunner: () -> ScheduledTaskRunner? = {
+        org.koin.core.context.GlobalContext.getOrNull()?.getOrNull<ScheduledTaskRunner>()
+    },
+) {
     // ── v1.0.17: 定时任务工具 ──────────────────────────────────────────
 
     /** 格式化时间戳为可读字符串(<=0 视为已禁用)。 */
     fun formatTimestamp(ts: Long): String {
         return when {
             ts == SCHEDULED_TASK_IN_PROGRESS -> "正在执行"
-            ts > 0 -> fmtDateTimeMin.get()?.format(Date(ts)) ?: "未知"
+            ts > 0 -> MuseDateFormats.dateTimeShort().format(Date(ts))
             else -> "已禁用"
         }
     }
@@ -55,19 +69,21 @@ class ScheduledTaskToolsImpl(private val context: Context) {
     }
 
     /** 创建定时任务。 */
-    suspend fun execScheduledTaskCreate(args: Map<String, String>): ToolOutcome {
+    suspend fun execScheduledTaskCreate(
+        args: Map<String, String>,
+        execution: ToolExecutionContext? = null,
+    ): ToolOutcome {
+        val writeGeneration = ProcessWriteGate.generation
         val name = args["name"]?.takeIf { it.isNotBlank() }
             ?: return ToolOutcome.error("缺少必填参数: name")
         val prompt = args["prompt"]?.takeIf { it.isNotBlank() }
             ?: return ToolOutcome.error("缺少必填参数: prompt")
-        val interval = args["interval"]?.takeIf { it.isNotBlank() } ?: "daily"
-        val cronExpr = args["cron_expr"] ?: ""
-        val assistantId = args["assistant_id"]?.takeIf { it.isNotBlank() } ?: "default"
+        val interval = args["interval"] ?: "daily"
+        val cronExpr = ScheduleInput.toolExpression(interval, args["cron_expr"])
+        val assistantId = args["assistant_id"]?.trim()?.takeIf(String::isNotBlank)?.let(::explicitScheduledAssistantId) ?: IMPLICIT_SCHEDULED_ASSISTANT
         val conditionType = args["condition_type"]?.takeIf { it.isNotBlank() } ?: "always"
 
-        if (interval == "cron" && cronExpr.isBlank()) {
-            return ToolOutcome.error("interval=cron 时必须提供 cron_expr")
-        }
+        if (!ScheduleInput.valid(interval, cronExpr)) return ToolOutcome.error("执行周期或 Cron 表达式无效")
 
         val conditionJson =
             buildConditionJson(
@@ -80,16 +96,16 @@ class ScheduledTaskToolsImpl(private val context: Context) {
         val configuredAction = action.getOrThrow()
 
         val now = System.currentTimeMillis()
-        val id = UUID.randomUUID().toString()
+        val timeZone = TimeZone.getDefault()
         val task = ScheduledTaskEntity(
-            id = id,
+            id = UUID.randomUUID().toString(),
             name = name,
             prompt = prompt,
             assistantId = assistantId,
             interval = interval,
             cronExpr = cronExpr,
             enabled = true,
-            nextRunAt = ScheduledTaskRunner.initialNextRunAt(interval, cronExpr, now),
+            nextRunAt = ScheduledTaskRunner.initialNextRunAt(interval, cronExpr, now, timeZone),
             createdAt = now,
             updatedAt = now,
             actionType = configuredAction.type,
@@ -97,17 +113,54 @@ class ScheduledTaskToolsImpl(private val context: Context) {
             conditionJson = conditionJson,
             createdBy = "assistant",
         )
-        MuseDb.get(context).scheduledTaskDao().upsert(task)
+        if (task.nextRunAt <= now || ScheduledTaskRunner.isPlaceholderNextRun(task.nextRunAt)) {
+            return ToolOutcome.error("找不到下次执行时间，请检查执行周期")
+        }
+        val sourceId = execution?.let { scheduledTaskSourceId(it, task, timeZone.id) }
+        val id = sourceId ?: task.id
+        if (execution?.mayExecute?.invoke() == false) return ToolOutcome.error("创建定时任务已取消。")
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != writeGeneration) {
+            return ToolOutcome.error("备份恢复期间无法创建定时任务。")
+        }
+        val dao = database().scheduledTaskDao()
+        if (sourceId == null) {
+            dao.upsert(task)
+        } else if (!dao.createFromTool(task.copy(id = id), ScheduledTaskCreationEntity(id, execution?.toolCallId.orEmpty()))) {
+            val existing = dao.getById(id)
+            val result = if (existing == null) {
+                "此请求已创建过定时任务 [id=$id]，该任务现已删除。"
+            } else {
+                "此请求已创建定时任务：\n${formatScheduledTask(existing)}"
+            }
+            return ToolOutcome.ok(result, mapOf("taskId" to id, "replayed" to true))
+        }
         return ToolOutcome.ok("已创建定时任务: ${task.name}[id=$id] (间隔=$interval, 条件=${describeCondition(
             conditionJson,
         )}, 下次执行=${formatTimestamp(task.nextRunAt)})", mapOf("taskId" to id))
+    }
+
+    private fun scheduledTaskSourceId(execution: ToolExecutionContext, task: ScheduledTaskEntity, timeZoneId: String): String? {
+        val sessionId = execution.sessionId?.takeIf(String::isNotBlank) ?: return null
+        val userMessageId = execution.requestUserMessageId?.takeIf(String::isNotBlank) ?: return null
+        val canonicalAction = task.actionConfigJson.takeIf(String::isNotEmpty)
+            ?.let { canonicalToolJson(Json.parseToJsonElement(it)).toString() }.orEmpty()
+        val zone = timeZoneId.takeIf {
+            task.cronExpr.isNotBlank() || task.conditionJson.toCondition().type == A.TIME_RANGE
+        }.orEmpty()
+        // Provider call IDs can change on regeneration. Use the selected user message and effective configuration.
+        val identity = listOf(
+            "scheduled_task_create:v1", sessionId, userMessageId, execution.assistantId ?: "default",
+            task.name, task.prompt, task.assistantId, task.interval, task.cronExpr.replace(Regex("\\s+"), " "),
+            task.conditionJson, task.actionType, canonicalAction, zone,
+        )
+        return UUID.nameUUIDFromBytes(JsonArray(identity.map(::JsonPrimitive)).toString().encodeToByteArray()).toString()
     }
 
     /** 列出定时任务。 */
     suspend fun execScheduledTaskList(args: Map<String, String>): String {
         val enabledOnly = args["enabled"]?.let { it.equals("true", ignoreCase = true) }
         val limit = args["limit"]?.toIntOrNull()?.takeIf { it > 0 } ?: 20
-        val all = MuseDb.get(context).scheduledTaskDao().getAll()
+        val all = database().scheduledTaskDao().getAll().filterNot { it.hasScopedScheduleSource }
         val filtered = when (enabledOnly) {
             true -> all.filter { it.enabled }
             false -> all.filter { !it.enabled }
@@ -123,17 +176,22 @@ class ScheduledTaskToolsImpl(private val context: Context) {
     suspend fun execScheduledTaskUpdate(args: Map<String, String>): ToolOutcome {
         val id = args["id"]?.takeIf { it.isNotBlank() }
             ?: return ToolOutcome.error("缺少必填参数: id")
-        val dao = MuseDb.get(context).scheduledTaskDao()
-        val existing = dao.getById(id) ?: return ToolOutcome.error("未找到任务: $id")
+        val dao = database().scheduledTaskDao()
+        val existing = dao.getById(id)?.takeUnless { it.hasScopedScheduleSource } ?: return ToolOutcome.error("未找到任务: $id")
         val name = args["name"] ?: existing.name
         val prompt = args["prompt"] ?: existing.prompt
         val interval = args["interval"] ?: existing.interval
-        val cronExpr = args["cron_expr"] ?: existing.cronExpr
+        val cronExpr = ScheduleInput.toolExpression(interval, args["cron_expr"], existing.interval, existing.cronExpr)
         val enabled = args["enabled"]?.let { it.equals("true", ignoreCase = true) } ?: existing.enabled
-
-        if (interval == "cron" && cronExpr.isBlank()) {
-            return ToolOutcome.error("interval=cron 时必须提供 cron_expr")
+        if (!enabled && args.keys == setOf("id", "enabled")) {
+            if (dao.setEnabled(id, false) == 0) return ToolOutcome.error("未找到任务: $id")
+            return ToolOutcome.ok("已暂停定时任务: ${existing.name}[id=$id]", mapOf("taskId" to id))
         }
+        val assistantId = args["assistant_id"]?.trim()?.let {
+            if (it.isBlank()) "default" else explicitScheduledAssistantId(it)
+        } ?: existing.assistantId
+
+        if (!ScheduleInput.valid(interval, cronExpr)) return ToolOutcome.error("执行周期或 Cron 表达式无效")
 
         val now = System.currentTimeMillis()
         // 条件:显式传 condition_type 才改;传了就要求参数齐全,不允许只写 type。
@@ -150,9 +208,13 @@ class ScheduledTaskToolsImpl(private val context: Context) {
         } else {
             existing.nextRunAt
         }
+        if (enabled && (nextRunAt <= 0 || ScheduledTaskRunner.isPlaceholderNextRun(nextRunAt))) {
+            return ToolOutcome.error("没有可用的下次执行时间，请检查任务状态和执行周期")
+        }
         val updated = existing.copy(
             name = name,
             prompt = prompt,
+            assistantId = assistantId,
             interval = interval,
             cronExpr = cronExpr,
             enabled = enabled,
@@ -184,23 +246,28 @@ class ScheduledTaskToolsImpl(private val context: Context) {
     suspend fun execScheduledTaskDelete(args: Map<String, String>): String {
         val id = args["id"]?.takeIf { it.isNotBlank() }
             ?: return "缺少必填参数: id"
-        val dao = MuseDb.get(context).scheduledTaskDao()
-        val existing = dao.getById(id) ?: return "未找到任务: $id"
-        dao.delete(id)
+        val dao = database().scheduledTaskDao()
+        val existing = dao.getById(id)?.takeUnless { it.hasScopedScheduleSource } ?: return "未找到任务: $id"
+        if (!dao.deleteWithHistory(id)) return "任务还在执行，请稍后删除: $id"
         return "已删除定时任务: ${existing.name}[id=$id]"
     }
 
-    /** 立即执行一次定时任务(把 next_run_at 设为现在,下一轮轮询执行)。 */
+    /** 额外执行一次，保留原定的未来时刻以及后台调度开关约束。 */
     suspend fun execScheduledTaskExecute(args: Map<String, String>): String {
         val id = args["id"]?.takeIf { it.isNotBlank() }
             ?: return "缺少必填参数: id"
-        val dao = MuseDb.get(context).scheduledTaskDao()
-        val existing = dao.getById(id) ?: return "未找到任务: $id"
+        val dao = database().scheduledTaskDao()
+        val existing = dao.getById(id)?.takeUnless { it.hasScopedScheduleSource } ?: return "未找到任务: $id"
         if (!existing.enabled) return "任务已禁用,请先启用后再执行: $id"
         if (existing.nextRunAt == SCHEDULED_TASK_IN_PROGRESS) return "任务正在执行: $id"
-        // 触发下一轮轮询执行(最多 60 秒内由 ScheduledTaskRunner 拾取)
-        if (dao.triggerNextTasks(listOf(id), requireEnabled = true) == 0) return "任务状态已变化，请查询任务后重试: $id"
-        return "已触发任务执行: ${existing.name}[id=$id],将在下一轮轮询中执行"
+        val runner = taskRunner() ?: return "[失败] 定时任务服务不可用"
+        val execution = runner.runNow(existing, requireEnabled = true).await()
+            ?: return "[失败] 任务未执行，请检查后台调度开关和任务状态: $id"
+        return when (execution.status) {
+            "success" -> "已执行任务: ${existing.name}[id=$id]"
+            "skipped" -> "已跳过任务，请查看执行记录: $id"
+            else -> "[失败] 任务未完成，请查看执行记录: $id"
+        }
     }
 
     /** 查询定时任务执行历史。 */
@@ -208,39 +275,44 @@ class ScheduledTaskToolsImpl(private val context: Context) {
         val id = args["id"]?.takeIf { it.isNotBlank() }
             ?: return ToolOutcome.error("缺少必填参数: id")
         val limit = args["limit"]?.toIntOrNull()?.takeIf { it > 0 }?.coerceAtMost(100) ?: 10
-        val db = MuseDb.get(context)
+        val db = database()
         val executionId = args["execution_id"]?.trim()?.takeIf { it.isNotEmpty() }
         if (executionId != null) return db.withTransaction {
-            val task = db.scheduledTaskDao().getById(id) ?: return@withTransaction ToolOutcome.error("未找到任务: $id")
+            val task = db.scheduledTaskDao().getById(id)?.takeUnless { it.hasScopedScheduleSource } ?: return@withTransaction ToolOutcome.error("未找到任务: $id")
             val execution = db.scheduledTaskExecutionDao().getExecution(task.id, executionId)
                 ?: return@withTransaction ToolOutcome.error("此任务没有这条执行记录: $executionId")
             val full = mayReadExecution(execution, executionContext)
             val heading = if (full) "执行详情" else "执行摘要（完整结果可在定时任务设置中查看）"
             ToolOutcome.ok(
-                "$heading (任务=${task.name}):\n${formatExecution(execution, exact = full)}",
+                "$heading (任务=${task.name}):\n${formatExecution(execution, includeResult = full, exact = true)}",
                 mapOf("taskId" to task.id, "executionId" to execution.id, "status" to execution.status, "fullResult" to full),
             )
         }
-        val existing = db.scheduledTaskDao().getById(id) ?: return ToolOutcome.error("未找到任务: $id")
+        val existing = db.scheduledTaskDao().getById(id)?.takeUnless { it.hasScopedScheduleSource } ?: return ToolOutcome.error("未找到任务: $id")
         val records = db.scheduledTaskExecutionDao().queryByTaskId(id, limit)
         if (records.isEmpty()) return ToolOutcome.ok("任务 ${existing.name}[id=$id] 暂无执行历史")
         return ToolOutcome.ok(records.joinToString("\n", prefix = "执行历史 (任务=${existing.name}):\n") {
-            formatExecution(it, exact = false)
+            formatExecution(it, includeResult = mayReadExecution(it, executionContext), exact = false)
         })
     }
 
-    private fun formatExecution(execution: ScheduledTaskExecutionEntity, exact: Boolean): String {
-        val time = fmtDateTimeMin.get()?.format(Date(execution.executedAt)) ?: "未知"
+    private fun formatExecution(execution: ScheduledTaskExecutionEntity, includeResult: Boolean, exact: Boolean): String {
+        val time = MuseDateFormats.dateTimeShort().format(Date(execution.executedAt))
         val summary = if (exact) execution.replySummary else execution.replySummary.take(80)
+        val resultSuffix = if (includeResult && summary.isNotBlank()) "：$summary" else ""
+        val errorSuffix = if (includeResult && execution.scheduleErrorDetail.isNotBlank()) "：${execution.scheduleErrorDetail}" else ""
         val detail = when (execution.status) {
-            "success" -> "成功: $summary"
-            "failed" -> "失败: ${execution.errorMessage}"
-            "skipped" -> "跳过: ${summary.ifBlank { "条件不满足" }}"
-            ScheduledTaskRunner.STATUS_MISSED -> "错过执行: $summary"
+            "success" -> "成功$resultSuffix"
+            "failed" -> "失败$errorSuffix"
+            ScheduledTaskRunner.STATUS_UNKNOWN -> "结果待核实$errorSuffix"
+            ScheduledTaskRunner.STATUS_STOPPED -> "已停止$resultSuffix"
+            "skipped" -> "已跳过$resultSuffix"
+            ScheduledTaskRunner.STATUS_MISSED -> "错过执行$resultSuffix"
             else -> execution.status
         }
         val notice = when (execution.scheduledNoticeStatus) {
             ScheduledTaskNoticeStatus.SENT -> " | 通知已发送"
+            ScheduledTaskNoticeStatus.CANCELLED -> " | 通知已取消"
             ScheduledTaskNoticeStatus.RETRY -> " | 通知待重试"
             ScheduledTaskNoticeStatus.PENDING -> " | 通知待发送"
             null -> ""

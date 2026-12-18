@@ -132,6 +132,7 @@ internal data class ResponsesResult(
     /** Responses API 在 status=incomplete 时给出的具体原因。 */
     @SerialName("incomplete_details")
     val incompleteDetails: ResponsesIncompleteDetails? = null,
+    val error: OpenAIErrorDetail? = null,
 )
 
 @Serializable
@@ -161,6 +162,7 @@ internal data class ResponsesContentBlock(
     val type: String, // "output_text" | "text" | "refusal" | "input_text" | "input_image"
     val text: String? = null,
     val annotations: List<ResponsesAnnotation> = emptyList(),
+    val refusal: String? = null,
 )
 
 @Serializable
@@ -199,9 +201,14 @@ internal data class ResponsesStreamEvent(
     val text: String? = null,
     val item: JsonElement? = null,
     val item_id: String? = null,
+    val arguments: String? = null,
     val output_index: Int? = null,
     val summary_index: Int? = null,
     val response: ResponsesResult? = null,
+    val content_index: Int? = null,
+    val refusal: String? = null,
+    val code: String? = null,
+    val error: OpenAIErrorDetail? = null,
 )
 
 @Serializable
@@ -312,6 +319,7 @@ internal data class OpenAIStreamChunk(
      * (choices 为空数组)。部分网关不注入也会返回,字段可空兼容两种行为。
      */
     val usage: OpenAICompletionUsage? = null,
+    val error: OpenAIErrorDetail? = null,
 )
 
 @Serializable
@@ -336,6 +344,7 @@ internal data class OpenAIDelta(
     val reasoningContent: String? = null,
     @SerialName("tool_calls")
     val toolCalls: List<OpenAIDeltaToolCall>? = null,
+    val refusal: String? = null,
 )
 
 /** 流式 tool_call 增量片段。 */
@@ -359,6 +368,7 @@ internal data class OpenAICompletionResponse(
     val choices: List<OpenAICompletionChoice> = emptyList(),
     /** v1.0.53 Phase 3: token 用量(Chat Completions API 返回)。 */
     val usage: OpenAICompletionUsage? = null,
+    val error: OpenAIErrorDetail? = null,
 )
 
 /**
@@ -412,6 +422,7 @@ internal data class OpenAICompletionMessage(
     val reasoningContent: String? = null,
     @SerialName("tool_calls")
     val toolCalls: List<OpenAIToolCall>? = null,
+    val refusal: String? = null,
 )
 
 /** 非流式错误响应(仅在 SSE 流里夹带 HTTP 错误体时用到)。 */

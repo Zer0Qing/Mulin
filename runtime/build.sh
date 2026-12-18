@@ -28,7 +28,10 @@ case "$ARCH" in
 esac
 
 # ── 版本固定 ──────────────────────────────────────────────────────────
-RUNTIME_REVISION="${RUNTIME_REVISION:-r2}"
+RUNTIME_REVISION="${RUNTIME_REVISION:-r3}"
+case "$RUNTIME_REVISION" in
+  r1|r2) echo "该版本号已用于不含 Python 的归档，请为新归档使用新的版本号。" >&2; exit 1 ;;
+esac
 UBUNTU_VERSION="${UBUNTU_VERSION:-24.04.5}"
 NODE_VERSION="${NODE_VERSION:-24.22.1}"
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1767225600}"   # 2026-01-01T00:00:00Z，固定 tar mtime 以复现
@@ -38,6 +41,7 @@ RUNTIME_RELEASE_URL="https://github.com/Zer0Qing/Muse/releases/download/runtime-
 TUNA_UBUNTU="https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cdimage/ubuntu-base/releases/24.04/release"
 TUNA_TERMUX="${MUSE_RT_TERMUX_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main}"
 NODE_MIRROR="https://npmmirror.com/mirrors/node"
+TERMUX_KEY_REV=19391fd5a6e34e73d3aebd08326af5cf473af9ed
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -56,41 +60,90 @@ die() { printf '\n[错误] %s\n' "$*" >&2; exit 1; }
 command -v curl >/dev/null || die "需要 curl"
 command -v sha256sum >/dev/null || die "需要 sha256sum"
 command -v python3 >/dev/null || die "需要 python3"
+command -v gpgv >/dev/null || die "需要 gpgv"
+INPUT_SUMS="${MUSE_RT_INPUT_SUMS:-$HERE/input-sha256.txt}"
+INPUT_RECORD="$(mktemp "$WORK/input-record.XXXXXXXX")"
+VERIFY_DIR="$(mktemp -d "$WORK/verify.XXXXXXXX")"
+trap 'rm -f -- "$INPUT_RECORD"; rm -rf -- "$VERIFY_DIR"' EXIT
+
+digest_for() {
+  local name="$1" hash
+  hash="$(awk -v name="$name" '$2 == name || $2 == "*" name { print $1 }' "$INPUT_SUMS")"
+  [[ "$hash" =~ ^[a-f0-9]{64}$ ]] || die "$name 缺少唯一的发布 SHA-256"
+  printf '%s\n' "$hash"
+}
+
+verify_digest() {
+  printf '%s  %s\n' "$2" "$1" | sha256sum --check --status
+}
+
+fetch_verified() (
+  local dest="$1" url="$2" hash="$3" temporary
+  [[ "$hash" =~ ^[a-f0-9]{64}$ ]] || die "输入 SHA-256 无效"
+  if [ -f "$dest" ] && verify_digest "$dest" "$hash"; then return 0; fi
+  temporary="$(mktemp "$dest.download.XXXXXXXX")"
+  trap 'rm -f -- "$temporary"' EXIT
+  curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 20 -o "$temporary" "$url" ||
+    die "$(basename "$dest") 下载失败"
+  verify_digest "$temporary" "$hash" || die "$(basename "$dest") 发布摘要核验失败"
+  mv -f -- "$temporary" "$dest"
+)
 
 # ── 1. 上游原料 ───────────────────────────────────────────────────────
 say "1/6 下载上游包"
+UB_NAME="ubuntu-base-$UBUNTU_VERSION-base-$UBUNTU_ARCH.tar.gz"
+NODE_NAME="node-v$NODE_VERSION-linux-$NODE_ARCH.tar.xz"
 UB_BALL="$CACHE/ubuntu-base-$UBUNTU_VERSION-$UBUNTU_ARCH.tar.gz"
-NODE_BALL="$CACHE/node-v$NODE_VERSION-linux-$NODE_ARCH.tar.xz"
-fetch_once() { # $1=目标文件 $2=url
-  local dest="$1" url="$2"
-  if [ -f "$dest" ]; then return 0; fi
-  [ -f "$dest.part" ] || curl -fL --retry 3 --connect-timeout 20 -o "$dest.part" "$url"
-  mv "$dest.part" "$dest"
-}
-
-fetch_once "$UB_BALL" "$TUNA_UBUNTU/ubuntu-base-$UBUNTU_VERSION-base-$UBUNTU_ARCH.tar.gz"
-fetch_once "$NODE_BALL" "$NODE_MIRROR/v$NODE_VERSION/node-v$NODE_VERSION-linux-$NODE_ARCH.tar.xz"
+NODE_BALL="$CACHE/$NODE_NAME"
+UB_SHA="$(digest_for "$UB_NAME")"
+NODE_SHA="$(digest_for "$NODE_NAME")"
+fetch_verified "$UB_BALL" "$TUNA_UBUNTU/$UB_NAME" "$UB_SHA"
+fetch_verified "$NODE_BALL" "$NODE_MIRROR/v$NODE_VERSION/$NODE_NAME" "$NODE_SHA"
+printf '%s\t%s\t%s\n' "$UB_NAME" "$UBUNTU_VERSION" "$UB_SHA" "$NODE_NAME" "$NODE_VERSION" "$NODE_SHA" >> "$INPUT_RECORD"
 ls -lh "$UB_BALL" "$NODE_BALL" >&2
 
 # ── 2. proot 三件套 ───────────────────────────────────────────────────
-say "2/6 取 proot 与其依赖（版本从索引现查，不硬编码）"
-PKG_INDEX="$CACHE/packages-$TERMUX_ARCH.gz"
-[ -f "$PKG_INDEX" ] || curl -fsSL "$TUNA_TERMUX/dists/stable/main/binary-$TERMUX_ARCH/Packages.gz" -o "$PKG_INDEX"
+say "2/6 从签名索引验证 proot 与其依赖"
+KEY_NAME="termux-autobuilds.gpg"
+TERMUX_KEY="$CACHE/$KEY_NAME"
+TERMUX_KEY_SHA="$(digest_for "$KEY_NAME")"
+fetch_verified "$TERMUX_KEY" "https://raw.githubusercontent.com/termux/termux-packages/$TERMUX_KEY_REV/packages/termux-keyring/$KEY_NAME" "$TERMUX_KEY_SHA"
+curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 20 \
+  -o "$VERIFY_DIR/InRelease" "$TUNA_TERMUX/dists/stable/InRelease"
+gpgv --keyring "$TERMUX_KEY" --output "$VERIFY_DIR/Release" "$VERIFY_DIR/InRelease"
+INDEX_REL="main/binary-$TERMUX_ARCH/Packages.gz"
+INDEX_SHA="$(awk -v name="$INDEX_REL" '
+  /^SHA256:/ { in_sha256=1; next }
+  /^[^[:space:]]/ { in_sha256=0 }
+  in_sha256 && $3 == name { print $1 }
+' "$VERIFY_DIR/Release")"
+PKG_INDEX="$VERIFY_DIR/Packages.gz"
+fetch_verified "$PKG_INDEX" "$TUNA_TERMUX/dists/stable/$INDEX_REL" "$INDEX_SHA"
+gzip -dc "$PKG_INDEX" > "$VERIFY_DIR/Packages"
 
-pkg_path() { # $1=包名 -> 源内相对路径
-  gzip -dc "$PKG_INDEX" | awk -v p="$1" '$0 == "Package: " p { found=1 } found && /^Filename:/ { print $2; exit }'
-}
-
-fetch_deb() { # $1=包名 -> 本地 deb 路径
-  local name="$1" rel deb
-  rel="$(pkg_path "$name")"
-  [ -n "$rel" ] || die "Termux 索引里没有 $name"
-  deb="$CACHE/$name-$TERMUX_ARCH.deb"
-  if [ ! -f "$deb" ]; then
-    curl -fL --retry 3 --connect-timeout 20 -sS -o "$deb.part" "$TUNA_TERMUX/$rel"
-    mv "$deb.part" "$deb"
-  fi
-  echo "$deb"
+fetch_deb() {
+  local name="$1" record rel version hash deb
+  record="$(awk -v name="$name" -v arch="$TERMUX_ARCH" '
+    BEGIN { RS=""; FS="\n" }
+    {
+      package=architecture=filename=version=hash=""
+      for (i=1; i<=NF; i++) {
+        if ($i ~ /^Package: /) package=substr($i, 10)
+        if ($i ~ /^Architecture: /) architecture=substr($i, 15)
+        if ($i ~ /^Filename: /) filename=substr($i, 11)
+        if ($i ~ /^Version: /) version=substr($i, 10)
+        if ($i ~ /^SHA256: /) hash=substr($i, 9)
+      }
+      if (package == name && architecture == arch) printf "%s\t%s\t%s\n", filename, version, hash
+    }
+  ' "$VERIFY_DIR/Packages")"
+  [[ "$record" != *$'\n'* ]] || die "Termux 索引中 $name 版本不唯一"
+  IFS=$'\t' read -r rel version hash <<< "$record"
+  [[ "$rel" == pool/*.deb && -n "$version" && "$hash" =~ ^[a-f0-9]{64}$ ]] || die "Termux 索引里没有完整的 $name 摘要"
+  deb="$CACHE/${rel##*/}"
+  fetch_verified "$deb" "$TUNA_TERMUX/$rel" "$hash" || die "$name 包核验失败"
+  printf '%s\t%s\t%s\n' "$name" "$version" "$hash" >> "$INPUT_RECORD"
+  printf '%s\n' "$deb"
 }
 
 PROOT_DEB="$(fetch_deb proot)"
@@ -121,7 +174,8 @@ tar xzf "$UB_BALL" -C "$WORK/rootfs"
 say "安装目标架构的 Ubuntu Python 包"
 command -v apt-get >/dev/null || die "需要 apt-get 下载 Ubuntu 包"
 command -v dpkg-deb >/dev/null || die "需要 dpkg-deb 解包 Ubuntu 包"
-PY_APT="$CACHE/python-apt-$UBUNTU_ARCH"
+# 只解包本次由包管理器校验并下载的文件。
+PY_APT="$VERIFY_DIR/python-apt"
 mkdir -p "$PY_APT/lists/partial" "$PY_APT/archives/partial" "$PY_APT/cache"
 if [ "$UBUNTU_ARCH" = "arm64" ]; then
   APT_MIRROR="https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports"
@@ -208,7 +262,7 @@ LOADER_SHA="$(sha256sum "$OUT/bin/loader" | cut -d' ' -f1)"
 TALLOC_SHA="$(sha256sum "$OUT/bin/libtalloc.so.2" | cut -d' ' -f1)"
 SHMEM_SHA="$(sha256sum "$OUT/bin/libandroid-shmem.so" | cut -d' ' -f1)"
 
-python3 - "$OUT/manifest.json" <<JSON
+python3 - "$OUT/manifest.json" "$INPUT_RECORD" <<JSON
 import json, sys
 release_url = "$RUNTIME_RELEASE_URL"
 urls = [
@@ -228,6 +282,10 @@ manifest = {
         "urls": urls,
     },
     "installedBytes": int("$INSTALLED_BYTES"),
+    "inputs": {
+        name: {"version": version, "sha256": digest}
+        for name, version, digest in (line.rstrip().split("\t") for line in open(sys.argv[2]))
+    },
     "bins": {
         "proot": "$PROOT_SHA",
         "loader": "$LOADER_SHA",

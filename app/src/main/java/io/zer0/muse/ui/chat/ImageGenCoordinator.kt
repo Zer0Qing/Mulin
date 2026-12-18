@@ -13,32 +13,32 @@ import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.UIMessage
+import io.zer0.ai.image.ImageGenParams
 import io.zer0.ai.image.ImageService
 import io.zer0.common.AppDispatchers
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
+import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.media.MediaGenerationRoute
 import io.zer0.muse.data.media.MediaGenerationRouting
-import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.doc.OcrManager
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
-import kotlin.uuid.Uuid
-
-/**
- * v1.135: 视频附件处理回调类型。
- */
-private typealias VideoHandler = io.zer0.muse.ui.chat.VideoAttachmentHandler
 
 /**
  * 选出真正能出图的模型。
@@ -53,34 +53,42 @@ private typealias VideoHandler = io.zer0.muse.ui.chat.VideoAttachmentHandler
 internal fun resolveImageCapableModel(provider: ProviderConfig?, requested: Model?): Model? = requested?.takeIf { it.supportsImageOutput() }
     ?: provider?.models?.firstOrNull { it.supportsImageOutput() }
 
-internal suspend fun readImageContentBase64(uri: Uri, context: Context): String =
-    withContext(AppDispatchers.io) {
-        try {
-            val resolver = context.contentResolver
-            val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                decodeChatImage(ImageDecoder.createSource(resolver, uri))
-            } else {
-                decodeLegacyChatImage { resolver.openInputStream(uri) }
-            } ?: return@withContext ""
-
+internal suspend fun readImageContentBase64(uri: Uri, context: Context): String = withContext(AppDispatchers.io) {
+    try {
+        val resolver = context.contentResolver
+        val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
-                encodeChatImage(bitmap)
-            } finally {
-                bitmap.recycle()
+                decodeChatImage(ImageDecoder.createSource(resolver, uri))
+            } catch (error: IOException) {
+                // A provider may expose a readable stream without a usable image descriptor.
+                Logger.w("ImageGenCoordinator", "Trying a sampled image stream: ${error.javaClass.simpleName}")
+                decodeLegacyChatImage { resolver.openInputStream(uri) }
             }
-        } catch (error: kotlinx.coroutines.CancellationException) {
-            throw error
-        } catch (error: IOException) {
-            Logger.w("ImageGenCoordinator", "Image could not be read: ${error.javaClass.simpleName}")
-            ""
-        } catch (error: SecurityException) {
-            Logger.w("ImageGenCoordinator", "Image access was denied: ${error.javaClass.simpleName}")
-            ""
-        } catch (error: IllegalArgumentException) {
-            Logger.w("ImageGenCoordinator", "Image was not accepted by the decoder: ${error.javaClass.simpleName}")
-            ""
+        } else {
+            decodeLegacyChatImage { resolver.openInputStream(uri) }
+        } ?: return@withContext ""
+
+        try {
+            encodeChatImage(bitmap)
+        } finally {
+            bitmap.recycle()
         }
+    } catch (error: kotlinx.coroutines.CancellationException) {
+        throw error
+    } catch (error: IOException) {
+        Logger.w("ImageGenCoordinator", "Image could not be read: ${error.javaClass.simpleName}")
+        ""
+    } catch (error: SecurityException) {
+        Logger.w("ImageGenCoordinator", "Image access was denied: ${error.javaClass.simpleName}")
+        ""
+    } catch (error: IllegalArgumentException) {
+        Logger.w("ImageGenCoordinator", "Image was not accepted by the decoder: ${error.javaClass.simpleName}")
+        ""
+    } catch (error: RuntimeException) {
+        Logger.w("ImageGenCoordinator", "The image provider or encoder could not complete the read: ${error.javaClass.simpleName}")
+        ""
     }
+}
 
 private const val IMAGE_INPUT_SCALE_TARGET = 1024
 private const val IMAGE_INPUT_JPEG_QUALITY = 85
@@ -95,13 +103,26 @@ private fun chatImageSample(width: Int, height: Int): Int {
 @RequiresApi(Build.VERSION_CODES.P)
 private fun decodeChatImage(source: ImageDecoder.Source): Bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
     decoder.setTargetSampleSize(chatImageSample(info.size.width, info.size.height))
+    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
 }
 
 private fun decodeLegacyChatImage(open: () -> InputStream?): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     open()?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     val options = BitmapFactory.Options().apply { inSampleSize = chatImageSample(bounds.outWidth, bounds.outHeight) }
     return open()?.use { BitmapFactory.decodeStream(it, null, options) }
+}
+
+internal fun decodeChatImageForEditing(encoded: String): Bitmap {
+    require(encoded.length <= MAX_ENCODED_IMAGE_LENGTH + 128)
+    val bytes = Base64.decode(encoded, Base64.DEFAULT)
+    val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        decodeChatImage(ImageDecoder.createSource(ByteBuffer.wrap(bytes)))
+    } else {
+        decodeLegacyChatImage { ByteArrayInputStream(bytes) }
+    }
+    return checkNotNull(bitmap)
 }
 
 internal fun encodeSharedChatImage(bytes: ByteArray): String {
@@ -121,7 +142,12 @@ internal fun encodeChatImage(bitmap: Bitmap): String {
     val edge = maxOf(bitmap.width, bitmap.height)
     val scaled = if (edge > IMAGE_INPUT_SCALE_TARGET) {
         val scale = IMAGE_INPUT_SCALE_TARGET.toDouble() / edge
-        Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1), true)
+        Bitmap.createScaledBitmap(
+            bitmap,
+            (bitmap.width * scale).toInt().coerceAtLeast(1),
+            (bitmap.height * scale).toInt().coerceAtLeast(1),
+            true,
+        )
     } else {
         bitmap
     }
@@ -145,20 +171,8 @@ internal fun encodeChatImage(bitmap: Bitmap): String {
     }
 }
 
-/**
- * v1.105 阶段 1: 从 ChatViewModel 抽离的图片相关 Coordinator。
- *
- * 职责:
- *  - pickVisualAttachments: 读取用户选中的视觉附件或识别文字
- *  - removePendingImage: 移除待发送图片
- *  - generateImage: 绘图入口(按 Provider 分支)
- *  - generateImageViaOpenAi / generateImageViaGemini: 各 Provider 绘图实现
- *
- * 不持有 state,通过 [accessor] 读写 ChatViewModel 的 state;
- * 持有 [imageJob] 控制单次绘图任务(可被取消)。
- *
- * 公开方法签名与原 ChatViewModel 完全一致,UI 层零改动。
- */
+internal data class DrawingOwner(val sessionId: String, val branch: String, val generation: Long = ProcessWriteGate.generation)
+
 class ImageGenCoordinator(
     private val accessor: ChatStateAccessor,
     private val imageService: ImageService,
@@ -172,269 +186,182 @@ class ImageGenCoordinator(
 
     private val tag = "ChatVM"
 
-    /** 当前图片生成任务(可被新任务取消)。 */
-    private var imageJob: Job? = null
+    private val pendingImageImports = OrderedVisualAttachmentImports()
 
-    /** 多选相册图片会并发读取,用锁保证 pendingImages 追加不会互相覆盖。 */
-    private val pendingImageMutex = Mutex()
-
-    /**
-     * F-09: 当前媒体任务 id(每次生成分配独立 UUID)。
-     * 旧任务被取消后其 finally 不得覆盖新任务状态(isGeneratingImage 竞态守卫)。
-     */
-    private var currentMediaTaskId: String? = null
-
-    companion object {
-        /**
-         * 单次待发送图片上限。
-         *
-         * 旧值是硬编码的 4（写在判断里），一次只能选四张，想多发得反复打开相册。
-         * 提到 10 的原因：
-         *  - 内存：单张压缩到长边 1024px / JPEG 85，约 200-400KB（base64 后），
-         *    10 张约 2-4MB，在可接受范围；
-         *  - 上游：多数视觉模型单次支持 10-20 张，取 10 能覆盖主流模型，
-         *    再高会撞到部分模型的单请求上限，用户看到的是发送失败而不是“选多了”。
-         *
-         * 相册选择器的多选上限与本值保持一致，避免“选得到但发不了”。
-         */
-        const val MAX_PENDING_IMAGES = 10
-    }
+    internal fun isImportingVisualAttachments(recipient: String?): Boolean = pendingImageImports.isImporting(recipient)
+    private val jobs = mutableMapOf<DrawingOwner, Job>()
+    private val active = MutableStateFlow<Set<DrawingOwner>>(emptySet())
+    internal val drawings = active.asStateFlow()
 
     internal fun pickVisualAttachments(
+        recipient: String,
         uris: List<Uri>,
         context: Context,
         asOcr: Boolean,
         recipientStillCurrent: () -> Boolean,
         reportError: (String) -> Unit,
-    ) {
-        accessor.coroutineScope.launch {
-            pendingImageMutex.withLock {
-                if (!recipientStillCurrent()) return@withLock
-                if (asOcr) accessor.update { it.copy(isOcrProcessing = true) }
+        importVideo: suspend (Uri) -> Unit,
+        onComposerChanged: () -> Unit = {},
+    ): Job = pendingImageImports.launch(accessor.coroutineScope, recipient) importBatch@{
+        if (!recipientStillCurrent()) return@importBatch
+        if (asOcr) accessor.update { it.copy(isOcrProcessing = true) }
+        try {
+            var unreadableImages = false
+            for (uri in uris) {
+                if (!recipientStillCurrent()) break
                 try {
-                    for (uri in uris) {
+                    if (asOcr) {
+                        val text = ocrManager.recognize(uri, context)
                         if (!recipientStillCurrent()) break
-                        if (!asOcr && accessor.snapshot.pendingImages.size >= MAX_PENDING_IMAGES) {
-                            reportError(context.getString(R.string.agent_screen_attachment_limit, MAX_PENDING_IMAGES))
-                            break
+                        if (text.isBlank()) {
+                            reportError(context.getString(R.string.err_image_gen_ocr_failed))
+                        } else {
+                            accessor.appendInputAtomically(text)
                         }
-                        try {
-                            if (asOcr) {
-                                val text = ocrManager.recognize(uri, context)
-                                if (!recipientStillCurrent()) break
-                                if (text.isBlank()) reportError(context.getString(R.string.err_image_gen_ocr_failed))
-                                else accessor.appendInputAtomically(text)
-                                continue
-                            }
-                            val isVideo = withContext(AppDispatchers.io) {
-                                context.contentResolver.getType(uri)?.startsWith("video/") == true
-                            }
-                            if (!recipientStillCurrent()) break
-                            val attachments = if (isVideo) {
-                                VideoHandler().extractKeyFrames(uri, context, frameCount = 3)
-                            } else {
-                                listOf(readImageContentBase64(uri, context)).filter(String::isNotEmpty)
-                            }
-                            if (!recipientStillCurrent()) break
-                            when {
-                                attachments.isEmpty() -> reportError(
-                                    context.getString(if (isVideo) R.string.err_image_gen_video_no_frames else R.string.err_image_gen_read_failed),
-                                )
-                                accessor.snapshot.pendingImages.size + attachments.size > MAX_PENDING_IMAGES -> {
-                                    reportError(context.getString(R.string.agent_screen_attachment_limit, MAX_PENDING_IMAGES))
-                                }
-                                else -> accessor.update { state ->
-                                    if (recipientStillCurrent()) state.copy(pendingImages = state.pendingImages + attachments)
-                                    else state
-                                }
-                            }
-                        } catch (error: kotlinx.coroutines.CancellationException) {
-                            throw error
-                        } catch (error: Exception) {
-                            Logger.w(tag, "Could not import a visual attachment: ${error.javaClass.simpleName}")
-                            if (recipientStillCurrent()) reportError(context.getString(R.string.err_image_gen_read_failed))
+                        continue
+                    }
+                    val isVideo = withContext(AppDispatchers.io) {
+                        context.contentResolver.getType(uri)?.startsWith("video/") == true
+                    }
+                    if (!recipientStillCurrent()) break
+                    if (isVideo) {
+                        importVideo(uri)
+                        continue
+                    }
+                    val attachment = readImageContentBase64(uri, context)
+                    if (!recipientStillCurrent()) break
+                    if (attachment.isEmpty()) {
+                        unreadableImages = true
+                    } else {
+                        accessor.update { state ->
+                            if (recipientStillCurrent()) state.copy(pendingImages = state.pendingImages + attachment) else state
                         }
                     }
-                } finally {
-                    if (asOcr) accessor.update { it.copy(isOcrProcessing = false) }
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Logger.w(tag, "Could not import a visual attachment: ${error.javaClass.simpleName}")
+                    unreadableImages = true
                 }
             }
+            if (unreadableImages && recipientStillCurrent()) reportError(context.getString(R.string.err_image_gen_read_failed))
+        } finally {
+            if (asOcr) accessor.update { it.copy(isOcrProcessing = false) }
+            if (recipientStillCurrent()) onComposerChanged()
         }
     }
 
     fun removePendingImage(index: Int) {
         accessor.update { state ->
-            if (index !in state.pendingImages.indices) state
-            else state.copy(pendingImages = state.pendingImages.toMutableList().also { it.removeAt(index) })
+            if (index !in state.pendingImages.indices) {
+                state
+            } else {
+                state.withoutPendingImages(setOf(index))
+            }
         }
     }
 
-    /** Cancel any active Draw Mode image generation job and clear loading flag. */
-    fun cancelImageGeneration() {
-        imageJob?.cancel()
-        imageJob = null
-        currentMediaTaskId = null
-        accessor.update { it.copy(isGeneratingImage = false) }
+    internal fun cancelImageGeneration(owner: DrawingOwner): Boolean {
+        val job = jobs.remove(owner) ?: return false
+        active.value = jobs.keys.toSet()
+        job.cancel()
+        return true
     }
 
-    /**
-     * P5-G + Phase 10.2: 生成图片。
-     *
-     * 按 Provider 类型分支:
-     *  - OpenAI 兼容: 走 ImageService(独立 /images/generations 端点,返回 URL)
-     *  - Gemini:      走 streamChat 多模态路径(responseModalities 含 image,收集 ImageDelta base64)
-     *  - Anthropic:   不支持
-     *
-     * [updateAssistant] 由 ChatViewModel 提供(因为该方法内部调用了 extractThinkContent 等流式相关逻辑,
-     * 与流式 Coordinator 强耦合,留在 ViewModel 中转调)。
-     */
-    fun generateImage(
+    internal fun generateImage(
         prompt: String,
-        sessionId: String,
+        owner: DrawingOwner,
+        parentId: String?,
+        params: ImageGenParams,
+        config: io.zer0.muse.data.ImageGenConfig,
+        isCurrent: () -> Boolean,
+        submit: (UIMessage) -> Deferred<Boolean>,
+        rebuild: () -> Unit,
         addError: (ChatErrorType, String) -> Unit,
-        @Suppress("UNUSED_PARAMETER")
-        updateAssistant: (
-            id: Uuid,
-            content: String,
-            reasoning: String?,
-            imageBase64List: List<String>?,
-            imageUrls: List<String>?,
-            isStreaming: Boolean,
-        ) -> Unit,
+        onPersisted: suspend () -> Unit = {},
     ) {
-        val userMsg = UIMessage(role = MessageRole.USER, content = "[绘图] $prompt")
-        val assistantMsg = UIMessage(role = MessageRole.ASSISTANT, content = "")
-        accessor.updateMessages { it + userMsg + assistantMsg }
-        accessor.update {
-            it.copy(
-                input = "",
-                isGeneratingImage = true,
-                errors = emptyList(),
-            )
-        }
-        accessor.coroutineScope.launch {
-            sessionRepository.appendMessage(sessionId, userMsg)
-        }
-        imageJob?.cancel()
-        // F-09: 独立媒体任务 id 管理生成生命周期 — 消息只引用结果,
-        // 状态更新(isGeneratingImage)以当前任务为准, 旧任务 finally 不得覆盖新任务
-        val mediaTaskId = kotlin.uuid.Uuid.random().toString()
-        currentMediaTaskId = mediaTaskId
-        Logger.i(tag, "绘图任务开始 mediaTask=$mediaTaskId | prompt=${prompt.take(60)}")
-        imageJob = accessor.coroutineScope.launch(AppDispatchers.io) {
+        if (owner in jobs || !isCurrent()) return
+        val user = UIMessage(role = MessageRole.USER, content = "[绘图] $prompt", parentMessageId = parentId)
+        val assistant = UIMessage(
+            role = MessageRole.ASSISTANT,
+            content = "",
+            createdAt = user.createdAt + 1,
+            parentGroupId = user.id.toString(),
+        )
+        val accepted = submit(user)
+        // 作业登记与界面更新都留在主线程，网络和文件操作单独切换线程。
+        val job = accessor.coroutineScope.launch(start = CoroutineStart.LAZY) {
             try {
-                val imageGenConfig = settings.imageGenConfigFlow.first()
-                val currentProvider = settings.get()
-                val preferredImageModel = if (imageGenConfig.providerId.isBlank() && imageGenConfig.modelId.isBlank()) {
-                    resolveImageCapableModel(currentProvider, settings.getSelectedModel())?.id.orEmpty()
-                } else {
-                    imageGenConfig.modelId
-                }
-                when (val route = MediaGenerationRouting.resolveImage(
-                    providers = settings.providersFlow.first(),
-                    activeProviderId = currentProvider?.id,
-                    providerId = imageGenConfig.providerId,
-                    modelId = preferredImageModel,
-                )) {
-                    is MediaGenerationRoute.Ready ->
-                        generateImageViaService(prompt, sessionId, assistantMsg.id, route.provider, route.modelId, addError)
-                    is MediaGenerationRoute.Unavailable -> if (currentMediaTaskId == mediaTaskId) {
-                        addError(ChatErrorType.UNKNOWN, appContext.getString(route.issue.messageRes))
+                if (!accepted.await()) return@launch
+                val route = withContext(AppDispatchers.io) {
+                    val current = settings.get()
+                    val preferred = if (config.providerId.isBlank() && config.modelId.isBlank()) {
+                        resolveImageCapableModel(current, settings.getSelectedModel())?.id.orEmpty()
+                    } else {
+                        config.modelId
                     }
+                    MediaGenerationRouting.resolveImage(
+                        providers = settings.providersFlow.first(),
+                        activeProviderId = current?.id,
+                        providerId = config.providerId,
+                        modelId = preferred,
+                    )
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (t: Exception) {
-                Logger.e(tag, "image gen failed mediaTask=$mediaTaskId", t)
-                if (currentMediaTaskId == mediaTaskId) {
-                    accessor.update {
-                        it.copy(
-                            errors =
-                            listOf(
-                                ChatError(
-                                    type = ChatErrorType.UNKNOWN,
-                                    message =
-                                    appContext.getString(
-                                        R.string.err_image_gen_failed,
-                                        t.message
-                                            ?: appContext.getString(R.string.err_chat_unknown),
-                                    ),
-                                ),
-                            ),
-                            isGeneratingImage = false,
+                when (route) {
+                    is MediaGenerationRoute.Unavailable -> {
+                        if (isCurrent()) addError(ChatErrorType.UNKNOWN, appContext.getString(route.issue.messageRes))
+                    }
+                    is MediaGenerationRoute.Ready -> {
+                        val request = params.copy(model = route.modelId.ifBlank { imageService.defaultModelFor(route.provider).orEmpty() })
+                        val urls = withContext(AppDispatchers.io) {
+                            check(owner.generation == ProcessWriteGate.generation && !ProcessWriteGate.restoring)
+                            val raw = imageService.generate(prompt, request, route.provider)
+                            currentCoroutineContext().ensureActive()
+                            check(owner.generation == ProcessWriteGate.generation && !ProcessWriteGate.restoring)
+                            if (raw.isEmpty()) error(appContext.getString(R.string.err_image_gen_no_result))
+                            mediaGenerationManager?.recordExternalImageResult(
+                                prompt, route.provider.id, request.model, raw, params = request,
+                            )?.takeIf { it.isNotEmpty() } ?: raw
+                        }
+                        currentCoroutineContext().ensureActive()
+                        val reply = assistant.copy(
+                            content = urls.joinToString("\n\n") { "![]($it)" },
+                            imageUrls = urls,
+                            modelId = request.model,
                         )
+                        sessionRepository.saveDrawingReply(owner.sessionId, user.id.toString(), reply, owner.generation)
+                        onPersisted()
+                        if (isCurrent()) {
+                            accessor.updateMessages { messages ->
+                                if (messages.none { it.id == user.id } || messages.any { it.id == reply.id }) {
+                                    messages
+                                } else {
+                                    messages + reply
+                                }
+                            }
+                            rebuild()
+                        }
                     }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w(tag, "Could not complete drawing: ${error.javaClass.simpleName}")
+                if (isCurrent()) {
+                    addError(
+                        ChatErrorType.UNKNOWN,
+                        appContext.getString(
+                            R.string.err_image_gen_failed,
+                            error.message ?: appContext.getString(R.string.err_chat_unknown),
+                        ),
+                    )
                 }
             } finally {
-                // 9.1 修复: 任何路径下都重置 isGeneratingImage,避免错误路径早返回时 loading 卡死
-                // F-09: 仅当前任务可重置 — 旧任务 finally 不得覆盖新任务的 isGeneratingImage
-                if (currentMediaTaskId == mediaTaskId) {
-                    accessor.update { it.copy(isGeneratingImage = false) }
-                }
+                if (jobs.remove(owner, checkNotNull(currentCoroutineContext()[Job]))) active.value = jobs.keys.toSet()
             }
         }
-    }
-
-    /** Unified image generation path via ImageService + local Media Studio persistence. */
-    private suspend fun generateImageViaService(
-        prompt: String,
-        sessionId: String,
-        assistantId: Uuid,
-        providerConfig: ProviderConfig,
-        modelId: String,
-        addError: (ChatErrorType, String) -> Unit,
-    ) {
-        val effectiveModel = modelId.ifBlank { imageService.defaultModelFor(providerConfig).orEmpty() }
-        val rawUrls = imageService.generate(
-            prompt,
-            accessor.snapshot.imageGenParams.copy(model = effectiveModel),
-            providerConfig,
-        )
-        if (rawUrls.isEmpty()) {
-            accessor.update {
-                it.copy(
-                    errors = listOf(
-                        ChatError(type = ChatErrorType.UNKNOWN, message = appContext.getString(R.string.err_image_gen_no_result)),
-                    ),
-                    isGeneratingImage = false,
-                )
-            }
-            return
-        }
-        val urls = mediaGenerationManager?.recordExternalImageResult(
-            prompt = prompt,
-            providerId = providerConfig.id,
-            modelId = effectiveModel,
-            rawSources = rawUrls,
-            source = io.zer0.muse.data.media.MediaGenTaskEntity.SOURCE_CHAT,
-        )?.takeIf { it.isNotEmpty() } ?: rawUrls
-        val md = urls.joinToString("\n\n") { "![]($it)" }
-        accessor.updateMessages { messages ->
-            messages.map { msg ->
-                if (msg.id == assistantId) {
-                    msg.copy(content = md, imageUrls = urls)
-                } else {
-                    msg
-                }
-            }
-        }
-        accessor.update {
-            it.copy(
-                isGeneratingImage = false,
-                imageGenParams = it.imageGenParams.copy(referenceImageUri = null),
-            )
-        }
-        val finalAssistant = accessor.messagesSnapshot.firstOrNull { it.id == assistantId }
-        if (finalAssistant != null) {
-            try {
-                sessionRepository.upsertMessage(sessionId, finalAssistant)
-            } catch (e: Exception) {
-                Logger.e(tag, "generateImageViaService upsertMessage failed", e)
-                addError(
-                    ChatErrorType.UNKNOWN,
-                    appContext.getString(R.string.err_image_gen_save_failed, e.message ?: appContext.getString(R.string.err_chat_unknown)),
-                )
-            }
-        }
+        jobs[owner] = job
+        active.value = jobs.keys.toSet()
+        job.start()
     }
 }

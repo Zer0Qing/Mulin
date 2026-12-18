@@ -123,6 +123,72 @@ interface SessionTermDao {
     )
     suspend fun findAssistantScoped(assistantId: String, term: String): SessionTermEntity?
 
+    @androidx.room.Transaction
+    suspend fun recordObserved(sessionId: String, assistantId: String, hits: List<SessionTerms.TermHit>, now: Long) {
+        hits.forEach { hit ->
+            val existing = find(SessionTermEntity.SCOPE_SESSION, sessionId, hit.term)
+            if (existing == null) {
+                insert(
+                    SessionTermEntity(
+                        term = hit.term,
+                        meaning = hit.meaning,
+                        sessionId = sessionId,
+                        assistantId = assistantId,
+                        occurrences = 1,
+                        firstSeenAt = now,
+                        lastSeenAt = now,
+                    ),
+                )
+            } else {
+                update(
+                    existing.copy(
+                        // 解释只增不清:后来的裸候选不该把已知含义抹掉
+                        meaning = if (existing.confirmed && !existing.meaning.isNullOrBlank()) {
+                            existing.meaning
+                        } else {
+                            hit.meaning?.takeIf { it.isNotBlank() } ?: existing.meaning
+                        },
+                        occurrences = existing.occurrences + 1,
+                        lastSeenAt = now,
+                    ),
+                )
+            }
+        }
+    }
+
+    @androidx.room.Transaction
+    suspend fun confirmTerm(id: Long, meaning: String?): Boolean {
+        val row = getById(id) ?: return false
+        update(row.copy(confirmed = true, meaning = meaning?.takeIf { it.isNotBlank() } ?: row.meaning))
+        return true
+    }
+
+    @androidx.room.Transaction
+    suspend fun promoteTerm(id: Long): TermPromotion {
+        val row = getById(id) ?: return TermPromotion.Missing
+        val existing = findAssistantScoped(row.assistantId, row.term)
+        if (existing != null && existing.id != id) {
+            // 只合并含义相同或未填写的词条，冲突时保留会话里的原解释。
+            if (!row.meaning.isNullOrBlank() && !existing.meaning.isNullOrBlank() &&
+                row.meaning.trim() != existing.meaning.trim()
+            ) {
+                return TermPromotion.Conflict
+            }
+            update(
+                existing.copy(
+                    confirmed = true,
+                    meaning = existing.meaning?.takeIf { it.isNotBlank() } ?: row.meaning,
+                    occurrences = existing.occurrences + row.occurrences,
+                    lastSeenAt = maxOf(existing.lastSeenAt, row.lastSeenAt),
+                ),
+            )
+            delete(row)
+        } else {
+            update(row.copy(scope = SessionTermEntity.SCOPE_ASSISTANT, confirmed = true))
+        }
+        return TermPromotion.Saved
+    }
+
     @androidx.room.Insert
     suspend fun insert(entity: SessionTermEntity): Long
 
@@ -152,3 +218,5 @@ interface SessionTermDao {
     @Query("SELECT COUNT(*) FROM session_terms WHERE confirmed = 0 AND occurrences >= :threshold")
     suspend fun countAwaitingConfirmation(threshold: Int): Int
 }
+
+enum class TermPromotion { Saved, Conflict, Missing }

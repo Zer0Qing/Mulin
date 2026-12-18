@@ -1,10 +1,10 @@
-Muse — Third-Party Notices
+Mulin — Third-Party Notices
 =========================
 
-This file lists third-party components distributed with Muse and the
+This file lists third-party components distributed with Mulin and the
 licenses under which they are provided.
 
-Muse itself is licensed under the GNU General Public License v3.0 or later.
+Mulin itself is licensed under the GNU General Public License v3.0 or later.
 See the LICENSE file for the full text.
 
 The authoritative, machine-generated list of bundled dependencies (with
@@ -33,7 +33,7 @@ This product includes code derived from the openhanako project:
 The Apache License 2.0 is one-way compatible with GPL v3: Apache-2.0 licensed
 code may be included in GPL v3 works, and the resulting combination is
 governed by GPL v3. The original openhanako source files retain their
-Apache-2.0 license notice; the Muse project as a whole is distributed under
+Apache-2.0 license notice; the Mulin project as a whole is distributed under
 GPL v3.
 
 --------------------------------------------------------------------------------
@@ -49,7 +49,7 @@ Notable dependencies and their terms
    (WinRAR) compatible archiver and to re-create RAR compression algorithm,
    which is proprietary.
 
-   Muse uses Junrar only to EXTRACT RAR archives. Muse does not implement
+   Mulin uses Junrar only to EXTRACT RAR archives. Mulin does not implement
    RAR compression and is not a RAR-compatible archiver.
 
 2. Google ML Kit — Text Recognition (Chinese) / Barcode Scanning
@@ -90,7 +90,7 @@ Notable dependencies and their terms
 Redistribution notes
 --------------------------------------------------------------------------------
 
-If you redistribute Muse or a modified version of it, you must:
+If you redistribute Mulin or a modified version of it, you must:
 
   - keep the LICENSE file and this NOTICE file,
   - keep the third-party license texts under app/src/main/assets/licenses/,

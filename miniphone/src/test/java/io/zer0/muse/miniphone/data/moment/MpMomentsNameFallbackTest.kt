@@ -37,6 +37,7 @@ class MpMomentsNameFallbackTest {
     fun setUp() {
         db = newInMemoryMiniPhoneDb()
         repository = MpMomentsRepository(
+            database = db,
             momentDao = db.momentDao(),
             likeDao = db.momentLikeDao(),
             commentDao = db.momentCommentDao(),

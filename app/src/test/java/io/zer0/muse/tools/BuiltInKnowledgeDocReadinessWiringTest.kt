@@ -26,7 +26,7 @@ class BuiltInKnowledgeDocReadinessWiringTest {
                 ?.let { Files.newBufferedReader(it).use { reader -> reader.readText() } }
                 ?: error("MuseApp.kt not found")
 
-        assertTrue(searchSource.contains("ensureSeeded"))
+        assertTrue(searchSource.contains("currentDocuments()"))
         assertTrue(appSource.contains("BuiltInKnowledgeDocSeeder"))
     }
 }

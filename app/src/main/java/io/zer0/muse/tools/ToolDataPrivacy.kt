@@ -34,6 +34,7 @@ internal object ToolDataPrivacy {
         "generate_password",
         "settings_get",
         "get_recent_notifications",
+        "phone_context",
         "get_contacts_list",
         "calendar_today",
         "logcat_tail",
@@ -86,8 +87,18 @@ internal object ToolDataPrivacy {
         else -> element
     }
 
+    private val quotedCredential = Regex(
+        """(?i)("(?:x[_-]?)?(?:api[_-]?key|(?:access|refresh|id)[_-]?token|client[_-]?secret|authorization|cookie|password|passwd|secret|private[_-]?key|jwt|pin|webhook|token)"\s*:\s*)(?:"(?:[^"\\]++|\\.)*+"|[0-9]+)""",
+    )
+    private val authorizationHeader = Regex(
+        """(?im)(\b(?:proxy-)?authorization\s*[:=]\s*)(?:bearer|basic)\s+[^\s,;"']+""",
+    )
+    private val cookieHeader = Regex("""(?im)^(\s*(?:set-)?cookie\s*:\s*)[^\r\n]+""")
+
     internal fun redactText(text: String): String {
-        var value = text
+        var value = quotedCredential.replace(text) { "${it.groupValues[1]}\"$REDACTED\"" }
+        value = authorizationHeader.replace(value) { "${it.groupValues[1]}$REDACTED" }
+        value = cookieHeader.replace(value) { "${it.groupValues[1]}$REDACTED" }
         value = Regex(
             """(?i)(api[\s_-]?key|access[\s_-]?token|refresh[\s_-]?token|authorization|cookie|password|passwd|secret|private[\s_-]?key|jwt|pin|webhook|token)\s*[:=]?\s*["']?[A-Za-z0-9._~+/=-]{6,}""",
         ).replace(value) { "${it.groupValues[1]}=$REDACTED" }

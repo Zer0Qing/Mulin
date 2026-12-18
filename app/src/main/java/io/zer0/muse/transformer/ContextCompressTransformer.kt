@@ -3,10 +3,11 @@ package io.zer0.muse.transformer
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.ChatCompletion
 import io.zer0.ai.core.ChatRequestMode
-import io.zer0.ai.core.ChatStreamEvent
+import io.zer0.ai.core.ConversationContextAuthorization
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
+import io.zer0.ai.core.collectCompletedText
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.session.WarmupHistory
@@ -14,10 +15,20 @@ import io.zer0.muse.util.MessageTokenCache
 import io.zer0.muse.util.TokenEstimator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlin.uuid.Uuid
 
 internal const val CONTEXT_COMPRESSED_MARKER = "[COMPRESSED]"
+
+/** Internal override carrying the persisted valid model summary into incremental compression. */
+internal const val EXTRA_COMPRESS_PREVIOUS_SUMMARY = "compress_previous_summary"
+
+/** 把来源消息 id 编成检查点列使用的 JSON 数组（空集合写成 "[]"）。 */
+internal fun encodeSourceIds(ids: List<String>): String =
+    io.zer0.common.AppJson.encodeToString(ListSerializer(String.serializer()), ids.distinct())
 
 /**
  * 按原始历史顺序保留最近消息与优先级消息。
@@ -63,6 +74,7 @@ internal fun isOverContextCompressionBudget(tokens: Int, tokenBudget: Int): Bool
  *  - "compress_keep_recent" (Int, 默认 15): 压缩后保留的最近消息数
  *  - "compress_char_budget" (Int, 默认 0=不限;历史 key 名保留): 触发压缩的 token 预算(调用方按模型上下文窗口给出;
  *    长消息会话靠它提前触发 —— 只按条数判断时"20 条"可能早已超出窗口)
+ *  - "compress_previous_summary" (String, 可选): 上一份有效模型摘要；增量合并时保留旧目标与关键约束
  *
  * 注意: 此 Transformer 会调用 LLM(网络请求),耗时较长。
  *       失败时降级为"截断"(丢弃旧消息,插入标记 SYSTEM 消息告知模型历史被截断)。
@@ -148,7 +160,14 @@ class ContextCompressTransformer(
     var lastCoveredBoundaryId: String? = null
         private set
 
-    override suspend fun transform(messages: List<UIMessage>, context: TransformContext): List<UIMessage> {
+    override suspend fun transform(messages: List<UIMessage>, context: TransformContext): List<UIMessage> =
+        transformWithCoverage(messages, context) {}
+
+    internal suspend fun transformWithCoverage(
+        messages: List<UIMessage>,
+        context: TransformContext,
+        onSummary: (CompressionSummaryStore.Entry) -> Unit,
+    ): List<UIMessage> {
         // 本次不再压缩时不能留下上一次的边界，否则调用方会写入一个过期的边界
         lastCoveredBoundaryId = null
         val enabled = (context.extra("compress_enabled") as? Boolean) ?: false
@@ -158,6 +177,10 @@ class ContextCompressTransformer(
         val keepRecent = (context.extra("compress_keep_recent") as? Int) ?: DEFAULT_KEEP_RECENT
         // Optional internal override; ordinary chat compression uses the settings-level prompt.
         val instruction = context.extra("compress_instruction") as? String
+        // Incremental compression must carry the persisted valid model summary so old goals,
+        // prohibitions, unresolved items, versions, and references are merged rather than lost.
+        val previousCheckpointSummary =
+            (context.extra(EXTRA_COMPRESS_PREVIOUS_SUMMARY) as? String)?.takeIf { it.isNotBlank() }
         // Manual compression is an explicit user request: if the summary model fails or
         // produces no net savings, still shrink the payload with a visible fallback marker.
         val forceFallback = (context.extra("compress_force_fallback") as? Boolean) == true
@@ -266,14 +289,9 @@ class ContextCompressTransformer(
         // Phase 8.5 修复: keepRecent >= messages.size 时 toCompress 为空,跳过避免发无意义 LLM 请求
         if (adjustedToCompress.isEmpty()) return messages
 
-        // v2.x: 记录本次"已并入摘要"的边界消息（按时间顺序的最后一条）。
-        // 必须在这里按**有序列表**取，不能靠 UUID 比较猜：消息 id 是随机 UUID（非时间有序），
-        // 一旦取错边界，组装侧会把尚未覆盖的消息也当成已覆盖而丢掉。
-        lastCoveredBoundaryId = adjustedToCompress.last().id.toString()
-
-        // v2.3.2: 取摘要的三种结局统一由 [resolveSummary] 给出(它内部优先复用进程内水位线 —— 见 C 的说明,
-        // 超时/异常的降级路径也收敛在那里);这里只负责按结局拼装结果。
-        val previousSummary = existingSummary(messages)
+        // v2.x: 本次“已并入摘要”的边界消息留到摘要真正采纳时再记录；阶段中断/降级不留下过期边界。
+        lastCoveredBoundaryId = null
+        val previousSummary = existingSummary(messages) ?: previousCheckpointSummary
         val outcome = resolveSummary(adjustedToCompress, instruction, context.sessionId, previousSummary)
         // 超时/异常 → 降级为截断标记(M-COMP4: 告知模型历史被截断,而非静默丢弃全部历史)
         if (outcome is SummaryOutcome.DegradeToMarker) {
@@ -292,6 +310,9 @@ class ContextCompressTransformer(
             return messages
         }
         val summary = outcome.summary
+        // 固定保留关键约束（用户目标、禁止项、未解决问题、交付版本与引用），模型漏写时兜底补齐。
+        val retainedSummary =
+            summary + StructuredContextCheckpointContract.buildKeyConstraintsSection(adjustedToCompress, summary)
 
         // 改过的文件不靠模型转述：它会漏,路径又最影响后续工作。
         val fileSection = buildFileSection(adjustedToCompress)
@@ -299,7 +320,7 @@ class ContextCompressTransformer(
         val summaryMsg =
             UIMessage(
                 role = MessageRole.SYSTEM,
-                content = "$CONTEXT_COMPRESSED_MARKER 历史对话摘要\n\n$summary$fileSection",
+                content = "$CONTEXT_COMPRESSED_MARKER 历史对话摘要\n\n$retainedSummary$fileSection",
             )
         val compacted = prefix + listOf(summaryMsg) + adjustedRecent
         // v2.3.2: 净收益校验 —— 工具密集会话(大量保留项)或可压缩区间过短时,摘要可能比被替换掉的
@@ -311,14 +332,17 @@ class ContextCompressTransformer(
             if (forceFallback) return forceFallbackHistory(prefix, adjustedRecent, tokenBudget)
             return messages
         }
+        // v2.x: 边界只在摘要真正采用时记录（按有序列表取，不能用 UUID 比较猜）。
+        lastCoveredBoundaryId = adjustedToCompress.last().id.toString()
         // v2.3.2 (C/D): 摘要**确实被采用**时才记水位线 —— 记录哪些消息已被它覆盖。
         // 记在这里而不是更早,是为了避免"净收益校验否决了这次压缩、原文仍在上下文里,
         // 却把原文标成已摘要"从而在对话树重建时被误过滤(丢历史)。
-        CompressionSummaryStore.remember(
-            sessionId = context.sessionId,
-            coveredIds = adjustedToCompress.map { it.id.toString() }.toSet(),
-            summary = summary,
-        )
+        // An output that can incorporate a checkpoint still depends on this turn's source proof.
+        if (currentCoroutineContext()[ConversationContextAuthorization] == null) {
+            val coveredIds = adjustedToCompress.map { it.id.toString() }.toSet()
+            CompressionSummaryStore.remember(context.sessionId, coveredIds, retainedSummary)
+            onSummary(CompressionSummaryStore.Entry(retainedSummary, coveredIds))
+        }
         return compacted
     }
 
@@ -352,6 +376,16 @@ class ContextCompressTransformer(
          * 靠排序猜"哪些是新增覆盖"会在真实数据上算错。
          */
         val newlyCoveredCount: Int = 0,
+        /** 产出该摘要的助手 id；读取时用于助手隔离校验。 */
+        val assistantId: String = "",
+        /** 摘要所属空间 id；读取时用于空间隔离校验。 */
+        val spaceId: String = "default",
+        /** 摘要契约版本。 */
+        val summaryVersion: Int = 1,
+        /** 被覆盖消息的完整 id 集合（按时间顺序，供来源校验）。 */
+        val sourceMessageIds: List<String> = emptyList(),
+        /** 覆盖区间第一条消息的 seq（0 = 未知）。 */
+        val sourceStartSeq: Long = 0,
     )
 
     /**
@@ -364,8 +398,10 @@ class ContextCompressTransformer(
      *
      * @return 组装好的检查点；摘要缺失或边界无法定位时返回 null（宁可不写，也不写一个错边界）
      */
-    fun buildCheckpoint(request: CheckpointRequest): io.zer0.memory.summary.ContextCheckpointEntity? {
-        val entry = CompressionSummaryStore.entry(request.sessionId)
+    fun buildCheckpoint(
+        request: CheckpointRequest,
+        entry: CompressionSummaryStore.Entry? = CompressionSummaryStore.entry(request.sessionId),
+    ): io.zer0.memory.summary.ContextCheckpointEntity? {
         val summary = entry?.summary?.takeIf { it.isNotBlank() }
         val boundaryUuid = entry?.let { resolveBoundaryUuid(it, request) }
         val newlyCovered = request.newlyCoveredCount
@@ -384,6 +420,11 @@ class ContextCompressTransformer(
                 strategy = io.zer0.memory.summary.ContextCheckpointEntity.STRATEGY_SUMMARY,
                 reason = request.reason,
                 updatedAt = System.currentTimeMillis(),
+                assistantId = request.assistantId,
+                spaceId = request.spaceId,
+                summaryVersion = request.summaryVersion,
+                sourceMessageIdsJson = encodeSourceIds(request.sourceMessageIds),
+                sourceStartSeq = request.sourceStartSeq,
             )
         }
     }
@@ -417,6 +458,14 @@ class ContextCompressTransformer(
         val reason: String,
         /** 摘录正文的字符预算（null 用 ContextHistoryDigest 的默认值）。 */
         val maxChars: Int? = null,
+        /** 产出该摘要的助手 id；读取时用于助手隔离校验。 */
+        val assistantId: String = "",
+        /** 摘要所属空间 id；读取时用于空间隔离校验。 */
+        val spaceId: String = "default",
+        /** 覆盖区间第一条消息的 seq（0 = 未知）。 */
+        val sourceStartSeq: Long = 0,
+        /** 摘要契约版本。 */
+        val summaryVersion: Int = 1,
     )
 
     /**
@@ -434,7 +483,9 @@ class ContextCompressTransformer(
         val digest = request.maxChars?.let {
             io.zer0.ai.core.ContextHistoryDigest.build(covered, it)
         } ?: io.zer0.ai.core.ContextHistoryDigest.build(covered)
-        val summary = digest?.content?.takeIf { it.isNotBlank() }
+        val summary = digest?.content?.takeIf { it.isNotBlank() }?.let { base ->
+            base + StructuredContextCheckpointContract.buildKeyConstraintsSection(covered, base)
+        }
         val previous = request.previousBoundaryId?.let { runCatching { Uuid.parse(it) }.getOrNull() }
         // 边界取**时间顺序上的最后一条**（covered 由调用方按旧→新给出）。
         // 这里不能用 maxOrNull()：那是假设 UUIDv7 时间有序，而消息 id 是随机 v4（顺序随机），
@@ -456,6 +507,11 @@ class ContextCompressTransformer(
                 strategy = io.zer0.memory.summary.ContextCheckpointEntity.STRATEGY_LOCAL,
                 reason = request.reason,
                 updatedAt = System.currentTimeMillis(),
+                assistantId = request.assistantId,
+                spaceId = request.spaceId,
+                summaryVersion = request.summaryVersion,
+                sourceMessageIdsJson = encodeSourceIds(covered.map { it.id.toString() }),
+                sourceStartSeq = request.sourceStartSeq,
             )
         }
     }
@@ -487,7 +543,13 @@ class ContextCompressTransformer(
         sessionId: String?,
         previousSummary: String? = null,
     ): SummaryOutcome {
-        val cached = reusableSummary(CompressionSummaryStore.entry(sessionId), toCompress)
+        val authorization = currentCoroutineContext()[ConversationContextAuthorization]
+        if (authorization?.isCurrent() == false) return SummaryOutcome.KeepOriginal
+        val cached = if (authorization == null) {
+            reusableSummary(CompressionSummaryStore.entry(sessionId), toCompress)
+        } else {
+            null
+        }
         if (cached != null) {
             Logger.i(name, "复用缓存摘要(${toCompress.size} 条),跳过压缩调用")
             return SummaryOutcome.Ok(cached)
@@ -498,16 +560,39 @@ class ContextCompressTransformer(
                 // 超时后走降级标记路径,不再无限等待。
                 val text =
                     withTimeout(COMPRESS_TIMEOUT_MS) {
+                        val hooks = io.zer0.muse.data.plugin.ToolPkgEvents
+                        // Plugin requests cannot recheck this turn's authorization at the transport.
+                        val finalInstruction = if (authorization != null) {
+                            instruction
+                        } else {
+                            val prepared = hooks.summary(
+                                "before_prepare_summary_prompt",
+                                toCompress,
+                                instruction,
+                                sessionId,
+                                previousSummary,
+                            )
+                            hooks.summary("before_send_to_model", toCompress, prepared, sessionId, previousSummary)
+                        }
                         val activeCompressor = compressor
                         if (activeCompressor != null) {
                             // 优先走分块并行 + 独立便宜模型
-                            compressWithCompressor(activeCompressor, toCompress, instruction, previousSummary)
+                            compressWithCompressor(activeCompressor, toCompress, finalInstruction, previousSummary)
                         } else {
                             // 回退:原同步单次 LLM 压缩
-                            compressMessages(toCompress, instruction)
+                            compressMessages(toCompress, finalInstruction)
                         }
                     }
-                text?.let { SummaryOutcome.Ok(it) } ?: SummaryOutcome.KeepOriginal
+                text?.let {
+                    val result = if (authorization != null) {
+                        it
+                    } else {
+                        io.zer0.muse.data.plugin.ToolPkgEvents.summary(
+                            "after_generate_summary", emptyList(), it, sessionId, previousSummary,
+                        )
+                    }
+                    SummaryOutcome.Ok(result ?: it)
+                } ?: SummaryOutcome.KeepOriginal
             } catch (timeout: TimeoutCancellationException) {
                 // 超时属于压缩失败的一种:降级为截断标记,不中断主流程
                 Logger.w(name, "compress timeout after ${COMPRESS_TIMEOUT_MS}ms, fallback to marker")
@@ -558,6 +643,7 @@ class ContextCompressTransformer(
         val systemPrompt = buildString {
             if (useChinese) {
                 appendLine("你是对话压缩助手。请把用户提供的对话历史压缩成简洁摘要，保留关键信息(事实/决策/用户偏好)。")
+                appendLine("- 固定保留用户目标、禁止项、待解决问题（未解决问题）、交付版本与引用（路径/链接/出处），不得省略或改写")
                 appendLine("- 用要点形式，每点一行；不要编造未提及的内容；总长度不超过 800 字")
                 if (!instruction.isNullOrBlank()) {
                     appendLine("- 附加要求: $instruction")
@@ -566,6 +652,7 @@ class ContextCompressTransformer(
                 appendLine(
                     "You are a conversation compression assistant. Summarize the conversation history concisely in the conversation's language, keeping key facts, decisions, and user preferences.",
                 )
+                appendLine("- Always preserve user goals, prohibitions, unresolved questions, delivery versions, and references (paths/links/sources) without omission or rewriting")
                 appendLine("- Use one bullet per line; never fabricate unmentioned facts; keep under 500 words")
                 if (!instruction.isNullOrBlank()) {
                     appendLine("- Additional requirement: $instruction")
@@ -615,22 +702,22 @@ class ContextCompressTransformer(
                     maxTokens = FALLBACK_COMPRESS_MAX_TOKENS,
                     reasoningLevel = ReasoningLevel.OFF,
                     mode = ChatRequestMode.UTILITY,
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.COMPRESS,
                 )
             }.onError { msg, t ->
                 Logger.w(name, "completeText 失败,回退 streamChat: $msg", t)
             }.getOrNull() ?: run {
                 // 兜底: 流式收集(仅对非 CancellationException 错误到达此处)
-                val sb = StringBuilder()
-                chatService.streamChat(
+                val result = chatService.streamChat(
                     messages = request,
                     temperature = FALLBACK_COMPRESS_TEMPERATURE,
                     maxTokens = FALLBACK_COMPRESS_MAX_TOKENS,
                     reasoningLevel = ReasoningLevel.OFF,
                     mode = ChatRequestMode.UTILITY,
-                ).collect { ev ->
-                    if (ev is ChatStreamEvent.ContentDelta) sb.append(ev.delta)
-                }
-                ChatCompletion(text = sb.toString())
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.COMPRESS,
+                    utilityTrigger = io.zer0.ai.core.UtilityTrigger.STREAM_FALLBACK,
+                ).collectCompletedText()
+                ChatCompletion(text = result.text, finishReason = result.finishReason)
             }
         // v1.0.74 fix: 剥离 <think> 推理标签,防止思考内容混入压缩摘要；空输出返回 null 交由上层保留原文
         return io.zer0.muse.transformer.stripThinkTags(completion.text).takeIf { it.isNotBlank() }

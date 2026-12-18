@@ -3,6 +3,8 @@ package io.zer0.muse.data.miniphone
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.ChatCompletion
 import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.Model
+import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ToolCall
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.ai.core.UIMessage
@@ -42,16 +44,25 @@ class MiniPhoneToolTurnRunner(
      * 事件顺序:若干 [MpReplyEvent.Activity](每条工具调用前一条) → 一条
      * [MpReplyEvent.Text];超时、没有任何文本或生成入口不可用时只有一条 [MpReplyEvent.Failed]。
      */
-    fun reply(messages: List<UIMessage>, temperature: Float?, maxTokens: Int?): Flow<MpReplyEvent> = flow {
+    fun reply(
+        messages: List<UIMessage>,
+        temperature: Float?,
+        maxTokens: Int?,
+        model: Model? = null,
+        provider: ProviderConfig? = null,
+        beforeDispatch: (suspend () -> Unit)? = null,
+        retry: Boolean = false,
+    ): Flow<MpReplyEvent> = flow {
         val service = chatService
         if (service == null) {
             emit(MpReplyEvent.Failed)
             return@flow
         }
-        val tools = resolveTools()
+        // 重试只重放文字请求，不重复执行工具或追加工具轮。
+        val tools = if (retry) emptyList() else resolveTools()
         val conversation = messages.toMutableList()
         val answer = withTimeoutOrNull(timeoutMs) {
-            converge(service, tools, conversation, temperature, maxTokens) { kind ->
+            converge(service, tools, conversation, temperature, maxTokens, model, provider, beforeDispatch) { kind ->
                 emit(MpReplyEvent.Activity(kind))
             }
         }
@@ -70,12 +81,15 @@ class MiniPhoneToolTurnRunner(
         conversation: MutableList<UIMessage>,
         temperature: Float?,
         maxTokens: Int?,
+        model: Model?,
+        provider: ProviderConfig?,
+        beforeDispatch: (suspend () -> Unit)?,
         onActivity: suspend (MpActivityKind) -> Unit,
     ): String {
         var rounds = 0
         while (true) {
             val useTools = tools.takeIf { rounds < MAX_TOOL_ROUNDS && it.isNotEmpty() }
-            val completion = request(service, conversation, useTools, temperature, maxTokens)
+            val completion = request(service, conversation, useTools, temperature, maxTokens, model, provider, beforeDispatch)
             val calls = completion.toolCalls.orEmpty()
             if (useTools == null || calls.isEmpty()) return completion.text
             rounds += 1
@@ -94,7 +108,16 @@ class MiniPhoneToolTurnRunner(
         tools: List<ToolDefinition>?,
         temperature: Float?,
         maxTokens: Int?,
+        model: Model?,
+        provider: ProviderConfig?,
+        beforeDispatch: (suspend () -> Unit)?,
     ): ChatCompletion = service.completeText(
+        providerConfig = provider,
+        beforeDispatch = beforeDispatch,
+        singleAttempt = model != null,
+        model = model,
+        requireCurrentBinding = model != null,
+        utilityPurpose = io.zer0.ai.core.UtilityPurpose.MINIPHONE,
         messages = conversation,
         temperature = temperature,
         maxTokens = maxTokens,

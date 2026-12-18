@@ -26,6 +26,9 @@ import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -39,11 +42,12 @@ import java.io.File
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AttachmentChip(filePath: String, fileSize: Long? = null, modifier: Modifier = Modifier) {
+fun AttachmentChip(filePath: String, fileSize: Long? = null, modifier: Modifier = Modifier, downloadName: String? = null) {
     val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val file = File(filePath)
-    val fileName = file.name
-    val ext = file.extension.lowercase()
+    val fileName = downloadName ?: file.name
+    val ext = File(fileName).extension.lowercase()
 
     // 根据扩展名选图标
     val icon = when (ext) {
@@ -57,17 +61,26 @@ fun AttachmentChip(filePath: String, fileSize: Long? = null, modifier: Modifier 
 
     Surface(
         onClick = {
-            // 尝试用 FileProvider 打开文件
-            try {
-                val uri = getFileUri(context, file)
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, getMimeType(ext))
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            scope.launch {
+                try {
+                    val uri = withContext(Dispatchers.IO) {
+                        if (downloadName == null) {
+                            getFileUri(context, file)
+                        } else {
+                            verifiedDownload(context, filePath, downloadName)
+                        }
+                    }
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, getMimeType(ext))
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    MuseToast.show(context.getString(R.string.common_open_file_failed, error.message.orEmpty()))
                 }
-                context.startActivity(intent)
-            } catch (e: Exception) {
-                MuseToast.show(context.getString(R.string.common_open_file_failed, e.message))
             }
         },
         shape = MuseShapes.medium,
@@ -137,4 +150,19 @@ private fun getFileUri(context: android.content.Context, file: java.io.File): Ur
         "${context.packageName}.fileprovider",
         file,
     )
+}
+
+private fun verifiedDownload(context: android.content.Context, path: String, name: String): Uri {
+    check(android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q)
+    require(path.matches(Regex("content://media/external/downloads/[0-9]+")))
+    val uri = Uri.parse(path)
+    val columns = arrayOf(
+        android.provider.MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
+        android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+        android.provider.MediaStore.MediaColumns.IS_PENDING,
+    )
+    checkNotNull(context.contentResolver.query(uri, columns, null, null, null)).use { row ->
+        check(row.moveToFirst() && row.getString(0) == context.packageName && row.getString(1) == name && row.getInt(2) == 0)
+    }
+    return uri
 }

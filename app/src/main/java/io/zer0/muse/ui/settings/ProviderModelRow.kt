@@ -2,7 +2,6 @@ package io.zer0.muse.ui.settings
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -15,29 +14,31 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import io.zer0.ai.core.Model
-import io.zer0.ai.core.ProviderType
+import io.zer0.ai.core.ModelEditField
+import io.zer0.ai.registry.CapabilitySupport
 import io.zer0.muse.R
-import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.state.MuseSpinner
-import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseListItemSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.pill
+import io.zer0.muse.ui.theme.bodyLargeStrong
 import io.zer0.muse.ui.theme.statusColors
 
 /**
@@ -58,111 +59,68 @@ sealed class ModelTestStatus {
 /**
  * 供应商模型列表行。
  *
- * 整行点击进入模型能力编辑；同一供应商上下文中默认隐藏重复的品牌 logo，
- * 用单行克制摘要呈现上下文与核心能力，彩色语义标签仅留给健康测试结果。
+ * 同一供应商下，模型通过名称和能力摘要区分。健康测试结果跟随对应模型。
  */
 @Composable
 internal fun ProviderModelRow(
     model: Model,
-    providerType: ProviderType,
-    providerName: String,
     isAdded: Boolean = true,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
     onTest: (() -> Unit)? = null,
     testStatus: ModelTestStatus = ModelTestStatus.Idle,
-    showLogo: Boolean = false,
+    streamProbeContent: (@Composable () -> Unit)? = null,
 ) {
+    val name = model.name.ifBlank { model.id }
     val summary = rememberModelSummaryLine(model)
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = MuseListItemSizes.minHeight)
-            .clickable(onClick = onAction)
-            .padding(MusePaddings.cardInner),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
-    ) {
-        if (showLogo) {
-            ProviderLogo(
-                type = providerType,
-                name = providerName,
-                size = 34.dp,
-                cornerRadius = 10.dp,
-            )
-        }
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .heightIn(min = MuseListItemSizes.minHeight)
+                .clickable(role = Role.Button, onClick = onAction)
+                .padding(MusePaddings.cardInner),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
         ) {
-            Text(
-                text = model.name.takeIf { it.isNotBlank() } ?: model.id,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = summary,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (testStatus !is ModelTestStatus.Idle) {
-                Box(modifier = Modifier.padding(top = MuseSpacing.xxs)) {
-                    ModelTestStatusPill(testStatus)
-                }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs)) {
+                Text(name, style = MaterialTheme.typography.bodyLargeStrong)
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (isAdded) {
+                ChevronRight()
+            } else {
+                Icon(
+                    imageVector = MuseIcons.plus,
+                    contentDescription = stringResource(R.string.settings_model_action_add),
+                    modifier = Modifier.size(MuseIconSizes.iconMedium),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
             }
         }
-
-        if (onTest != null) {
-            val canTest = testStatus !is ModelTestStatus.InProgress
-            Surface(
-                onClick = onTest,
-                enabled = canTest,
-                shape = MuseShapes.pill,
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(
-                    alpha = if (canTest) 1f else MuseAlpha.disabled,
-                ),
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                    alpha = if (canTest) 1f else MuseAlpha.disabled,
-                ),
+        if (onTest != null || testStatus !is ModelTestStatus.Idle || streamProbeContent != null) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = MusePaddings.screen),
+                verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = MuseSpacing.mdTight, vertical = MuseSpacing.smTight),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                ) {
-                    if (testStatus is ModelTestStatus.InProgress) {
-                        MuseSpinner(size = MuseIconSizes.iconTiny, strokeWidth = 1.5.dp)
-                    } else {
-                        Icon(
-                            imageVector = MuseIcons.gauge,
-                            contentDescription = stringResource(R.string.settings_model_action_test_chat),
-                            modifier = Modifier.size(MuseIconSizes.iconTiny),
+                ModelTestStatusPill(testStatus)
+                streamProbeContent?.invoke()
+                if (onTest != null && testStatus !is ModelTestStatus.InProgress) {
+                    TextButton(
+                        onClick = onTest,
+                        modifier = Modifier.heightIn(min = MusePaddings.touchTarget),
+                    ) {
+                        Icon(MuseIcons.gauge, null, Modifier.size(MuseIconSizes.iconSmall))
+                        Text(
+                            stringResource(R.string.settings_model_action_test_chat_short),
+                            modifier = Modifier.padding(start = MuseSpacing.xs),
                         )
                     }
-                    Text(
-                        text = stringResource(R.string.settings_model_action_test_chat_short),
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                    )
                 }
             }
-        }
-
-        if (isAdded) {
-            ChevronRight()
-        } else {
-            MuseTactileButton(
-                icon = MuseIcons.plus,
-                onClick = onAction,
-                contentDescription = stringResource(R.string.settings_model_action_add),
-                tint = MaterialTheme.colorScheme.primary,
-                compact = true,
-            )
         }
     }
 }
@@ -175,34 +133,26 @@ private fun rememberModelSummaryLine(model: Model): String {
     val labelMultimodal = stringResource(R.string.settings_model_ability_multimodal)
     val labelNoImageInput = stringResource(R.string.settings_model_ability_no_image_input)
     val labelVideo = stringResource(R.string.settings_model_ability_video)
+    val labelChat = stringResource(R.string.settings_model_ability_chat)
     val labelContextFmt = stringResource(R.string.settings_model_context_label)
     val labelOutputFmt = stringResource(R.string.settings_model_output_label)
 
     val contextChip = rememberContextChip(model, labelContextFmt)
     val outputChip = rememberOutputChip(model, labelOutputFmt)
 
-    return remember(
-        model.id,
-        model.abilities,
-        model.inputModalities,
-        model.outputModalities,
-        model.supportsVision,
-        model.supportsVideo,
-        contextChip,
-        outputChip,
-        labelNoImageInput,
-    ) {
-        buildList {
-            // 图片输入状态必须先于可能较长的上下文与输出元数据，确保一眼可辨。
-            add(if (model.supportsVisionInput()) labelMultimodal else labelNoImageInput)
-            contextChip?.let { add(it) }
-            outputChip?.let { add(it) }
-            if (model.supportsReasoning()) add(labelReasoning)
-            if (model.supportsToolCalling()) add(labelTool)
-            if (model.supportsImageOutput()) add(labelImage)
-            if (model.supportsVideoOutput()) add(labelVideo)
-        }.joinToString(" · ")
-    }
+    return buildList {
+        when (model.effectiveCapability(ModelEditField.VISION)) {
+            CapabilitySupport.SUPPORTED -> add(labelMultimodal)
+            CapabilitySupport.UNSUPPORTED -> add(labelNoImageInput)
+            CapabilitySupport.UNKNOWN -> Unit
+        }
+        if (model.effectiveCapability(ModelEditField.REASONING) == CapabilitySupport.SUPPORTED) add(labelReasoning)
+        if (model.effectiveCapability(ModelEditField.TOOLS) == CapabilitySupport.SUPPORTED) add(labelTool)
+        if (model.effectiveCapability(ModelEditField.IMAGE_OUTPUT) == CapabilitySupport.SUPPORTED) add(labelImage)
+        if (model.effectiveCapability(ModelEditField.VIDEO_OUTPUT) == CapabilitySupport.SUPPORTED) add(labelVideo)
+        contextChip?.let { add(it) }
+        outputChip?.let { add(it) }
+    }.ifEmpty { listOf(labelChat) }.joinToString(" · ")
 }
 
 /**
@@ -269,13 +219,15 @@ private fun ModelTestStatusPill(testStatus: ModelTestStatus) {
     val labelTestSuccessFmt = stringResource(R.string.settings_model_test_success_with_msg)
     val labelTestFailedFmt = stringResource(R.string.settings_model_test_failed_with_msg)
 
+    val feedback = rememberSettingsFeedback(testStatus)
     when (testStatus) {
         ModelTestStatus.Idle -> Unit
         ModelTestStatus.InProgress -> TestStatusChip(
             text = labelTestInProgress,
+            feedback = feedback,
             containerColor = statusColors.neutralContainer,
             contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            leading = { MuseSpinner(size = 10.dp, strokeWidth = 1.5.dp) },
+            leading = { MuseSpinner(size = MuseIconSizes.iconTiny) },
         )
         is ModelTestStatus.Success -> {
             val text = testStatus.message?.takeIf { it.isNotBlank() }
@@ -283,6 +235,7 @@ private fun ModelTestStatusPill(testStatus: ModelTestStatus) {
                 ?: labelTestSuccess
             TestStatusChip(
                 text = text,
+                feedback = feedback,
                 containerColor = statusColors.successContainer,
                 contentColor = statusColors.success,
                 leading = {
@@ -300,6 +253,7 @@ private fun ModelTestStatusPill(testStatus: ModelTestStatus) {
                 ?: labelTestFailed
             TestStatusChip(
                 text = text,
+                feedback = feedback,
                 containerColor = statusColors.errorContainer,
                 contentColor = statusColors.error,
                 leading = {
@@ -315,13 +269,21 @@ private fun ModelTestStatusPill(testStatus: ModelTestStatus) {
 }
 
 @Composable
-private fun TestStatusChip(text: String, containerColor: Color, contentColor: Color, leading: @Composable () -> Unit) {
+private fun TestStatusChip(
+    text: String,
+    feedback: State<Float>,
+    containerColor: Color,
+    contentColor: Color,
+    leading: @Composable () -> Unit,
+) {
     Surface(
         color = containerColor,
         shape = MuseShapes.small,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xxs),
+            modifier = Modifier.settingsFeedback(feedback, contentColor)
+                .padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xxs)
+                .semantics { liveRegion = LiveRegionMode.Polite },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
         ) {
@@ -330,8 +292,6 @@ private fun TestStatusChip(text: String, containerColor: Color, contentColor: Co
                 text = text,
                 style = MaterialTheme.typography.labelSmall,
                 color = contentColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
     }

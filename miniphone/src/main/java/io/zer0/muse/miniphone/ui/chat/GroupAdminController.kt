@@ -77,8 +77,10 @@ internal class GroupAdminController(
     }
 
     /** 解散:会话、成员、消息一起没。界面自己负责退出这一页。 */
+    suspend fun disbandAndWait(): Boolean = store.disbandGroup(threadId)
+
     fun disbandGroup() {
-        scope.launchGuarded(TAG_GROUP_ADMIN, "解散群") { store.disbandGroup(threadId) }
+        scope.launchGuarded(TAG_GROUP_ADMIN, "解散群") { disbandAndWait() }
     }
 
     /** 私信走到这里一律不处理:这几个动作只对群有意义。 */

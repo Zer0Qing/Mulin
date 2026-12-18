@@ -186,4 +186,21 @@
     <string name="mp_checkup_in">相手が調べる</string>
     <string name="mp_checkup_no_summary">結論はまだありません</string>
     <string name="mp_checkup_seconds">%1$d 秒</string>
+    <string name="mp_me_quiet_hours">静音時間</string>
+    <string name="mp_me_quiet_hours_desc">%1$d:00–%2$d:00 は自発的な投稿・メッセージを送りません</string>
+    <string name="mp_me_quiet_start">開始</string>
+    <string name="mp_me_quiet_end">終了</string>
+    <string name="mp_me_hour_value">%1$02d:00</string>
+    <string name="mp_me_interactive_characters">自発的に動くキャラクター</string>
+    <string name="mp_me_interactive_characters_desc">%2$d 人中 %1$d 人が自発的に投稿・メッセージできます</string>
+    <string name="mp_me_interactive_characters_dialog_hint">自発的な投稿・メッセージを許可するキャラクターを選択。すべて選択で連絡先に従います</string>
+    <string name="mp_me_interactive_no_characters">連絡先にキャラクターがいません</string>
+    <string name="mp_me_quiet_hours_dialog_hint">静音時間中は自発的な投稿・メッセージを送りません。開始と終了が同じなら無効です</string>
+    <string name="mp_me_settings_done">完了</string>
+    <string name="mp_moment_audience_title">閲覧できる人</string>
+    <string name="mp_moment_audience_public">公開</string>
+    <string name="mp_moment_audience_selected">指定キャラクター</string>
+    <string name="mp_moment_audience_no_character">先に連絡先へキャラクターを追加してください</string>
+    <string name="mp_moment_audience_unnamed_character">名前のないキャラクター</string>
+    <string name="mp_moment_visible_selected">一部のキャラクターのみ閲覧可</string>
 </resources>

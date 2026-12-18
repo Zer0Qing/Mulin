@@ -37,11 +37,66 @@ class PluginCapabilityGateway(
         data class Deny(val capability: String, val reason: String) : Decision
     }
 
+    private var readable = true
+
     @Volatile
-    private var store: PluginPermissionStore = PluginPermissionStore.fromFile(storeFile)
+    private var store: PluginPermissionStore = runCatching { PluginPermissionStore.fromFile(storeFile) }
+        .getOrElse {
+            readable = false
+            Logger.w(TAG, "授权记录无法读取，保留原文件并拒绝授权", it)
+            PluginPermissionStore()
+        }.let { disk ->
+            disk.copy(
+                plugins = disk.plugins.mapValues { (_, record) ->
+                    val grants = record.grants.entries.groupBy { CAPABILITY_ALIASES[it.key] ?: it.key }
+                        .mapValues { (_, entries) -> entries.firstOrNull { !it.value.allowed }?.value ?: entries.first().value }
+                        .filterNot { (capability, grant) ->
+                            capability == RUNTIME_PYTHON && grant.decidedBy != PluginCapabilityGrant.DECIDED_BY_USER
+                        }
+                    record.copy(declaredCapabilities = ordinary(record.declaredCapabilities), grants = grants)
+                },
+            )
+        }
+
+    private val revision = kotlinx.coroutines.flow.MutableStateFlow(0)
+    val changes: kotlinx.coroutines.flow.StateFlow<Int> get() = revision
+    private val permissionChanges = kotlinx.coroutines.flow.MutableStateFlow(0)
+    internal val permissions: kotlinx.coroutines.flow.StateFlow<Int> get() = permissionChanges
+
+    @Synchronized
+    internal fun claimToolPkg(id: String, declared: List<String>, needed: Set<String>): Boolean {
+        if (PluginKillSwitch.isDisabledBeside(storeFile)) return false
+        if (!grantedCapabilities(id, declared).containsAll(needed)) return false
+        needed.forEach { session.take(id, it) }
+        return true
+    }
 
     private val session = PluginSessionGrants()
     private val audit = PluginCapabilityAudit(now)
+    private val temporaryHookDecisions = mutableMapOf<Pair<String, String>, java.util.UUID>()
+
+    @Synchronized
+    internal fun hasHookAuthorization(pluginId: String, capability: String): Boolean =
+        readable && !PluginKillSwitch.isDisabledBeside(storeFile) &&
+            (capability in session.liveCapabilities(pluginId) || persistedHookGrant(pluginId, capability) != null)
+
+    @Synchronized
+    internal fun claimHookAuthorization(pluginId: String, declared: List<String>, capability: String): (() -> Boolean)? {
+        if (capability !in canonicalCapabilities(declared) || !hasHookAuthorization(pluginId, capability)) return null
+        val key = pluginId to capability
+        val temporary = temporaryHookDecisions[key]
+        if (temporary != null && session.take(pluginId, capability)) {
+            // An ONCE grant may finish the call it admitted even after its quota reaches zero.
+            return { synchronized(this) { temporaryHookDecisions[key] == temporary } }
+        }
+        val persisted = persistedHookGrant(pluginId, capability) ?: return null
+        return { synchronized(this) { persistedHookGrant(pluginId, capability) === persisted } }
+    }
+
+    private fun persistedHookGrant(pluginId: String, capability: String): PluginCapabilityGrant? {
+        val record = store.plugins[pluginId] ?: return null
+        return record.grants[capability]?.takeIf { it.allowed && capability in record.declaredCapabilities }
+    }
 
     /**
      * 该插件当前可用的桥动作集合。
@@ -55,12 +110,30 @@ class PluginCapabilityGateway(
     fun approvedActions(pluginId: String): Set<String> = actionsOf(liveCapabilities(pluginId))
 
     /** 某能力是否已批准（沙盒网络出口与 Python 档这类单点判断用；会消费 ONCE 档的一次额度）。 */
+    @Synchronized
     fun isApproved(pluginId: String, capability: String): Boolean {
         // Python 档走"记账本不看声明"这条路：清单里写多少次 runtime.python 都不会自我授予，
         // 只有用户通过 grant 落的那条记录算数。
-        if (capability == RUNTIME_PYTHON) return store.plugins[pluginId]?.grants?.get(capability)?.allowed == true
+        if (capability == RUNTIME_PYTHON) {
+            val grant = store.plugins[pluginId]?.grants?.get(capability)
+            return grant?.allowed == true && grant.decidedBy == PluginCapabilityGrant.DECIDED_BY_USER
+        }
         val canonical = CAPABILITY_ALIASES[capability] ?: capability
         return session.take(pluginId, canonical) || canonical in liveCapabilities(pluginId)
+    }
+
+    @Synchronized
+    internal fun hasScheduleGrant(pluginId: String, background: Boolean): Boolean {
+        val capabilities = liveCapabilities(pluginId)
+        return SCHEDULE in capabilities && (!background || SCHEDULE_BACKGROUND in capabilities)
+    }
+
+    @Synchronized
+    internal fun claimScheduleGrant(pluginId: String, required: Set<String>, claim: () -> Boolean): Boolean {
+        if (!liveCapabilities(pluginId).containsAll(required) || !claim()) return false
+        // 只有实际持久领取才消费一次性授权。
+        required.forEach { session.take(pluginId, it) }
+        return true
     }
 
     /** 单个动作判定；放行与拒绝都记审计。 */
@@ -71,7 +144,7 @@ class PluginCapabilityGateway(
         // 共享空间动作族的授权由"清单里声明了哪个名字空间"决定，不在能力表里。
         // 具体名字空间是否合法、是否真的声明了它，由桥接层再判一次（那里拿得到 params）。
         val sharedStorageAllowed = action in SHARED_STORAGE_ACTIONS &&
-            declared.any { it.trim().startsWith(PluginSharedStorage.CAPABILITY_PREFIX) }
+            PluginSharedStorage.declaredNamespaces(grantedCapabilities(pluginId, declared).toList()).isNotEmpty()
         // 先消费会话额度：ONCE 档必须"用完即失效"。若先查持久集合，
         // liveCapabilities 会把还剩余额的 ONCE 也算进去，于是永远用不完。
         val allowed = !disabled && (
@@ -95,7 +168,7 @@ class PluginCapabilityGateway(
                 "清单未声明任何共享空间：需要 capabilities 里写 \"storage.shared:<名字>\"",
             )
             capability == null -> deny(pluginId, action, "-", UNSUPPORTED_ACTION)
-            capability !in declared -> deny(
+            capability !in canonicalCapabilities(declared) -> deny(
                 pluginId,
                 action,
                 capability,
@@ -116,6 +189,7 @@ class PluginCapabilityGateway(
      *
      * [tier] 决定持久性：[PluginPermissionTier.ALWAYS] 落盘；ONCE 只放行一次；SESSION 本次进程内有效。
      */
+    @Synchronized
     fun grant(
         pluginId: String,
         capability: String,
@@ -124,22 +198,72 @@ class PluginCapabilityGateway(
         tier: PluginPermissionTier = PluginPermissionTier.ALWAYS,
         decidedBy: String = PluginCapabilityGrant.DECIDED_BY_USER,
     ) {
+        check(readable)
+        val key = CAPABILITY_ALIASES[capability] ?: capability
+        require(key !in ToolPkgMemoryPolicy.capabilities) { "ToolPkg memory grants require a package identity" }
         if (tier == PluginPermissionTier.ALWAYS) {
-            session.put(pluginId, capability, tier, allowed = false)
-            writeGrant(pluginId, capability, allowed, declared, decidedBy)
-        } else if (capability != RUNTIME_PYTHON) {
-            session.put(pluginId, capability, tier, allowed)
+            writeGrant(pluginId, key, allowed, ordinary(declared), decidedBy)
+            session.put(pluginId, key, tier, allowed = false)
+        } else if (key != RUNTIME_PYTHON) {
+            session.put(pluginId, key, tier, allowed)
+        }
+        if (key in HOOK_AUTHORIZATIONS) {
+            val scope = pluginId to key
+            if (tier != PluginPermissionTier.ALWAYS && allowed) {
+                temporaryHookDecisions[scope] = java.util.UUID.randomUUID()
+            } else {
+                temporaryHookDecisions.remove(scope)
+            }
+        }
+        revision.value++
+        permissionChanges.value++
+    }
+
+    @Synchronized
+    internal fun grantToolPkgMemory(pluginId: String, capability: String, allowed: Boolean, declared: List<String>, identity: String) {
+        require(pluginId.startsWith("toolpkg-") && capability in ToolPkgMemoryPolicy.capabilities && capability in declared)
+        require(identity.length == 64 && identity.all { it in '0'..'9' || it in 'a'..'f' })
+        writeGrant(pluginId, capability, allowed, ordinary(declared), PluginCapabilityGrant.DECIDED_BY_USER, identity)
+        revision.value++
+        permissionChanges.value++
+    }
+
+    // 仅清除旧包无法使用的历史授权，失败的更新不会改变旧包的有效权限。
+    @Synchronized
+    internal fun prepareUpdatePermissions(pluginId: String, previous: List<String>, incoming: List<String>) {
+        check(readable)
+        val added = canonicalCapabilities(incoming) - canonicalCapabilities(previous)
+        val record = seedFromDeclaration(pluginId, previous)
+        val next = record.copy(
+            grants = record.grants - added,
+            declaredCapabilities = record.declaredCapabilities - added,
+        )
+        if (next != record) {
+            persist(store.copy(plugins = store.plugins + (pluginId to next)))
+            revision.value++
+            permissionChanges.value++
+        }
+        added.forEach { capability ->
+            temporaryHookDecisions.remove(pluginId to capability)
+            session.put(pluginId, capability, PluginPermissionTier.SESSION, allowed = false)
         }
     }
 
     /** 批量接受一份新声明（用户在升级审核里点"同意"）。 */
+    @Synchronized
     fun approveDeclaration(pluginId: String, declared: List<String>) {
-        store = store.copy(
-            plugins = store.plugins.withRecord(pluginId, declared) { record ->
+        val names = ordinary(declared)
+        val removedHooks = store.plugins[pluginId]?.declaredCapabilities.orEmpty().filter {
+            it in HOOK_AUTHORIZATIONS && it !in names
+        }
+        val next = store.copy(
+            plugins = store.plugins.withRecord(pluginId, names) { record ->
                 record.copy(
-                    grants = declared.associateWith { capability ->
+                    grants = (names + record.grants.keys.filter { it == RUNTIME_PYTHON }).associateWith { capability ->
                         record.grants[capability] ?: PluginCapabilityGrant(
-                            allowed = true,
+                            allowed = capability !in ToolPkgMemoryPolicy.capabilities &&
+                                capability != ToolPkgTerminal.CAPABILITY && capability != ToolPkgBluetoothBridge.CAPABILITY &&
+                                capability !in setOf(SETTINGS_READ, SETTINGS_WRITE, SETTINGS_TEST),
                             decidedBy = PluginCapabilityGrant.DECIDED_BY_INSTALL_AUTO,
                             decidedAt = now(),
                         )
@@ -147,20 +271,31 @@ class PluginCapabilityGateway(
                 )
             },
         )
-        persist()
+        persist(next)
+        removedHooks.forEach { capability ->
+            temporaryHookDecisions.remove(pluginId to capability)
+            session.put(pluginId, capability, PluginPermissionTier.SESSION, allowed = false)
+        }
+        revision.value++
+        permissionChanges.value++
     }
 
     /** 撤销该插件全部授权（卸载/停用/清数据时调用）。 */
+    @Synchronized
     fun revokeAll(pluginId: String) {
-        store = store.copy(plugins = store.plugins - pluginId)
+        check(readable)
+        if (pluginId in store.plugins) persist(store.copy(plugins = store.plugins - pluginId))
         session.clear(pluginId)
-        persist()
+        temporaryHookDecisions.keys.removeAll { it.first == pluginId }
+        audit.clear(pluginId)
+        revision.value++
+        permissionChanges.value++
     }
 
     /**
      * 清单新增但尚未批准的能力。权限页据此出"待重新审核"标记；是否为空即"要不要重审"。
      */
-    fun addedCapabilities(pluginId: String, declared: List<String>): Set<String> = canonicalCapabilities(declared) - canonicalCapabilities(
+    fun addedCapabilities(pluginId: String, declared: List<String>): Set<String> = ordinary(declared).toSet() - canonicalCapabilities(
         store.plugins[pluginId]?.declaredCapabilities.orEmpty(),
     )
 
@@ -169,6 +304,10 @@ class PluginCapabilityGateway(
         seedFromDeclaration(pluginId, declared)
         return canonicalCapabilities(declared.filterNot { it == RUNTIME_PYTHON }).intersect(liveCapabilities(pluginId))
     }
+
+    internal fun estimateCapabilities(pluginId: String, declared: List<String>): Set<String> =
+        canonicalCapabilities(declared.filterNot { it == RUNTIME_PYTHON })
+            .intersect(liveCapabilities(pluginId, includeOnce = false))
 
     /**
      * Python 档**只能由用户显式授予**：走 [grant] 传 `capability = RUNTIME_PYTHON`，
@@ -187,9 +326,11 @@ class PluginCapabilityGateway(
      * 安装/启用时按**已重验的 manifest** 落账 —— 播种的唯一入口。
      * 已有账本时不动 grants：新增能力只会被记为待审，绝不自动放行。
      */
+    @Synchronized
     fun seedFromDeclaration(pluginId: String, declared: List<String>): PluginPermissionRecord {
         store.plugins[pluginId]?.let { return it }
-        val declarableCaps = declared.filterNot { it == RUNTIME_PYTHON }
+        if (!readable) return PluginPermissionRecord()
+        val declarableCaps = ordinary(declared)
         val seeded = PluginPermissionRecord(
             declaredCapabilities = canonicalCapabilities(declarableCaps).sorted(),
             declarationHash = declarationHash(declarableCaps),
@@ -198,7 +339,9 @@ class PluginCapabilityGateway(
                 // 例外是 ui.interactive —— 提交表单会改数据，这一条要用户亲手打开：
                 // 它仍然留在 declaredCapabilities 里（看得见），只是默认关。
                 PluginCapabilityGrant(
-                    allowed = capability != UI_INTERACTIVE &&
+                    allowed = !(pluginId.startsWith("toolpkg-") && capability !in setOf("storage", "resource.read", "resource.write")) &&
+                        capability != UI_INTERACTIVE &&
+                        capability != ToolPkgTerminal.CAPABILITY &&
                         capability != EVENT_ON_MESSAGE &&
                         capability != EVENT_ON_TOOL_CALL &&
                         capability != HOOK_TOOL_CALL_BEFORE &&
@@ -212,49 +355,92 @@ class PluginCapabilityGateway(
                         capability != RUNTIME_LONG &&
                         capability != SCHEDULE_BACKGROUND &&
                         capability != RUNTIME_SERVICE &&
+                        capability != ToolPkgBluetoothBridge.CAPABILITY &&
                         capability != APP_SETTINGS,
                     decidedBy = PluginCapabilityGrant.DECIDED_BY_INSTALL_AUTO,
                     decidedAt = now(),
                 )
             },
         )
-        store = store.copy(plugins = store.plugins + (pluginId to seeded))
-        persist()
+        try {
+            persist(store.copy(plugins = store.plugins + (pluginId to seeded)))
+        } catch (error: Exception) {
+            Logger.w(TAG, "无法保存初始权限，本次拒绝授权", error)
+            return PluginPermissionRecord()
+        }
         return seeded
     }
 
-    private fun liveCapabilities(pluginId: String): Set<String> {
+    private fun liveCapabilities(pluginId: String, includeOnce: Boolean = true): Set<String> {
         val record = store.plugins[pluginId] ?: return emptySet()
         val always = canonicalCapabilities(record.grants.filterValues { it.allowed }.keys)
             .intersect(canonicalCapabilities(record.declaredCapabilities))
-        return always + canonicalCapabilities(session.liveCapabilities(pluginId))
+        return always + canonicalCapabilities(session.liveCapabilities(pluginId, includeOnce))
     }
 
-    private fun actionsOf(capabilities: Set<String>): Set<String> =
-        CAPABILITY_ACTIONS.filterKeys { it in capabilities }.values.flatten().toSet() + ALWAYS_ALLOWED_ACTIONS
+    internal fun actionsOf(capabilities: Set<String>): Set<String> =
+        CAPABILITY_ACTIONS.filterKeys { it in capabilities }.values.flatten().toSet() + ALWAYS_ALLOWED_ACTIONS +
+            if (PluginSharedStorage.declaredNamespaces(capabilities.toList()).isNotEmpty()) SHARED_STORAGE_ACTIONS else emptySet()
 
     private fun deny(pluginId: String, action: String, capability: String, reason: String): Decision {
         audit.record(pluginId, action, capability, allowed = false)
         return Decision.Deny(capability, reason)
     }
 
-    private fun writeGrant(pluginId: String, capability: String, allowed: Boolean, declared: List<String>, decidedBy: String) {
-        store = store.copy(
-            plugins = store.plugins.withRecord(pluginId, declared) { record ->
+    private fun writeGrant(
+        pluginId: String,
+        capability: String,
+        allowed: Boolean,
+        declared: List<String>,
+        decidedBy: String,
+        packageIdentity: String? = null,
+    ) {
+        val tracked = if (capability == RUNTIME_PYTHON) {
+            store.plugins[pluginId]?.declaredCapabilities ?: declared
+        } else {
+            declared
+        }
+        val next = store.copy(
+            plugins = store.plugins.withRecord(pluginId, tracked) { record ->
                 record.copy(
-                    grants = record.grants + (capability to PluginCapabilityGrant(allowed, decidedBy, now())),
+                    grants = record.grants + (
+                        capability to PluginCapabilityGrant(
+                            allowed, decidedBy, now(),
+                            decisionId = java.util.UUID.randomUUID().toString(),
+                            packageIdentity = packageIdentity,
+                        )
+                        ),
                 )
             },
         )
-        persist()
+        persist(next)
     }
 
-    private fun persist() {
-        runCatching { PluginPermissionStore.toFile(storeFile, store) }
-            .onFailure { Logger.w(TAG, "权限账本写入失败: ${it.message}") }
+    private fun persist(next: PluginPermissionStore) {
+        check(readable)
+        PluginPermissionStore.toFile(storeFile, next)
+        store = next
     }
+
+    @Synchronized
+    internal fun recordBridge(pluginId: String, action: String, declared: List<String>, allowed: Boolean) {
+        val names = canonicalCapabilities(declared)
+        val capability = CAPABILITY_ACTIONS.entries.firstOrNull { it.key in names && action in it.value }?.key
+            ?: CAPABILITY_FOR_ACTION[action] ?: if (action == "toolpkg_workflows") "storage" else "-"
+        audit.record(pluginId, safeAuditAction(action) ?: "unknown", capability, allowed)
+        revision.value++
+    }
+
+    internal fun recentFor(pluginId: String) = audit.recent(200).filter { it.pluginId == pluginId }
 
     companion object {
+        private fun ordinary(names: List<String>) = (canonicalCapabilities(names) - RUNTIME_PYTHON).sorted()
+
+        internal fun safeAuditAction(action: String): String? = action.takeIf {
+            it in CAPABILITY_FOR_ACTION || it in ALWAYS_ALLOWED_ACTIONS || it in SHARED_STORAGE_ACTIONS ||
+                it == "toolpkg_workflows"
+        }
+
         private const val TAG = "PluginCapability"
         private const val UNSUPPORTED_ACTION =
             "未知桥接动作，不在能力总线的授权范围内（新增动作必须先在 CAPABILITY_ACTIONS 登记能力映射）"
@@ -365,6 +551,7 @@ class PluginCapabilityGateway(
          * 能往里写文本就等于能改写助手行为。追加内容一律带来源标记（见 PluginPromptInjection）。
          */
         const val HOOK_SYSTEM_PROMPT = "hook.systemPrompt"
+        private val HOOK_AUTHORIZATIONS = setOf(HOOK_SYSTEM_PROMPT, HOOK_TOOL_CALL_BEFORE, EVENT_ON_MESSAGE, EVENT_ON_TOOL_CALL)
 
         /**
          * 定时执行：插件可以在应用存活期间按间隔跑自己的任务。
@@ -392,21 +579,36 @@ class PluginCapabilityGateway(
          * 而不是"不需要权限"。
          */
         val CAPABILITY_ACTIONS: Map<String, Set<String>> = mapOf(
-            "resource.read" to setOf("fs_list", "fs_read"),
-            "resource.write" to setOf("fs_write", "fs_delete"),
-            NETWORK to setOf("http_get", "http_post"),
+            SETTINGS_READ to setOf("toolpkg_settings_read"),
+            SETTINGS_WRITE to setOf("toolpkg_settings_write"),
+            SETTINGS_TEST to setOf("toolpkg_settings_test"),
+            "resource.read" to setOf("fs_list", "fs_read", "toolpkg_resource", "toolpkg_resource_info", "toolpkg_files_read", "toolpkg_open_file"),
+            "resource.write" to setOf("fs_write", "fs_delete", "toolpkg_files_write", "toolpkg_pick"),
+            NETWORK to setOf(
+                "http_get", "http_post", "toolpkg_http", "toolpkg_http_start", "toolpkg_socket_open",
+                "toolpkg_socket_send", "toolpkg_socket_close",
+                "toolpkg_visit", "toolpkg_download", "toolpkg_download_start", "toolpkg_upload", "toolpkg_upload_start", "toolpkg_browser",
+            ),
             "clipboard.read" to setOf("clipboard_read"),
             "clipboard.write" to setOf("clipboard_write"),
             "clipboard" to setOf("clipboard_read", "clipboard_write"),
-            "notify" to setOf("notify"),
-            "device.info" to setOf("device_info"),
+            "notify" to setOf("notify", "toolpkg_notify"),
+            "device.info" to setOf("device_info", "toolpkg_device", "toolpkg_android_setting"),
+            ToolPkgDeviceAccess.MEDIA to setOf("toolpkg_music", "toolpkg_ffmpeg"),
+            ToolPkgDeviceAccess.TASKER to setOf("toolpkg_tasker"),
             // 私有 KV 与 fs.* 是两种授权面：前者"能记状态"，后者"能读写目录里的文件"，
             // 合成一项的话权限清单就没有意义了。
-            "storage" to setOf("storage_get", "storage_set", "storage_delete", "storage_list"),
-            "config.write" to setOf("config_set"),
+            "storage" to setOf("storage_get", "storage_set", "storage_delete", "storage_list", "toolpkg_storage"),
+            "config.write" to setOf("config_set", "toolpkg_config"),
             "host.tool.invoke" to setOf("tool_invoke"),
+            ToolPkgMemoryPolicy.READ to setOf(ToolPkgMemoryPolicy.ACTION),
+            ToolPkgMemoryPolicy.WRITE to setOf(ToolPkgMemoryPolicy.WRITE_ACTION),
             "chat.read" to setOf("chat_read"),
-            "host.model.call" to setOf("model_call"),
+            "host.model.call" to setOf("model_call", "toolpkg_model", "toolpkg_model_start"),
+            RUNTIME_SERVICE to setOf("toolpkg_background", "toolpkg_ipc_available", "toolpkg_ipc_call"),
+            ToolPkgFeatures.OVERLAY to setOf("toolpkg_window"),
+            ToolPkgBluetoothBridge.CAPABILITY to setOf(ToolPkgBluetoothBridge.ACTION),
+            ToolPkgTerminal.CAPABILITY to setOf(ToolPkgTerminal.ACTION),
             // app.*：插件能改应用里的东西。逐项授权、默认关 —— 这些动作直接改变用户看到/拥有的状态。
             "app.navigate" to setOf("app_navigate"),
             "app.messages" to setOf("app_insert_message"),

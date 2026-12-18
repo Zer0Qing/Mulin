@@ -7,13 +7,12 @@ package io.zer0.muse.automation.core
  * （通知弹出、列表滚动、页面跳转），点到的就是别的东西。轻则白点一次，
  * 重则点到「删除/付款」这类按钮上。
  *
- * 做法：读屏时发一个 `observation_id`；点击时可以带上它，
- * 只要期间有过新的观察（或已过期），这个 id 就作废，工具直接拒绝并要求重新读屏。
+ * 读屏为当前会话发出观察编号。新观察、到期、界面变化和尝试点击都会使编号失效。
  *
  * 三条约束：
  *  1. **同一 scope 只认最新一次**：拿旧 id 去点，说明模型看到的是过时画面；
  *  2. **必须有有效期**：界面没变但过了很久，仍然要重新确认（人也会看走眼）；
- *  3. **id 单调递增且不可猜**：避免模型复用自己编的 id 绕过校验。
+ *  3. **id 不可预测**：避免模型复用自己编的 id 绕过校验。
  */
 object AutomationObservationRegistry {
 
@@ -31,7 +30,6 @@ object AutomationObservationRegistry {
     }
 
     private val latestByScope = HashMap<String, Observation>()
-    private var counter = 0L
 
     /**
      * 记录一次新的观察，返回它的 id。
@@ -40,9 +38,9 @@ object AutomationObservationRegistry {
      */
     @Synchronized
     fun record(scope: String, fingerprint: String, now: Long, ttlMs: Long = DEFAULT_TTL_MS): Observation {
-        counter += 1
+        latestByScope.values.removeAll { it.isExpired(now) }
         val observation = Observation(
-            id = "obs-$counter",
+            id = "obs-${java.util.UUID.randomUUID()}",
             scope = scope,
             fingerprint = fingerprint,
             createdAt = now,
@@ -74,6 +72,13 @@ object AutomationObservationRegistry {
         return current(scope, now)?.id == observationId
     }
 
+    @Synchronized
+    internal fun consume(scope: String, id: String, fingerprint: String?, now: Long): Observation? {
+        val current = current(scope, now)?.takeIf { it.id == id } ?: return null
+        latestByScope.remove(scope)
+        return current.takeIf { fingerprint != null && it.fingerprint == fingerprint }
+    }
+
     /** 取某个 id 对应的指纹（用于"动作前后"比对）；id 已失效时返回 null。 */
     @Synchronized
     fun fingerprintOf(scope: String, observationId: String, now: Long): String? =
@@ -93,10 +98,9 @@ object AutomationObservationRegistry {
         return payload.hashCode().toUInt().toString(16)
     }
 
-    /** 仅测试用：清空台账与计数器。 */
+    /** 仅测试用：清空台账。 */
     @Synchronized
     internal fun resetForTests() {
         latestByScope.clear()
-        counter = 0
     }
 }

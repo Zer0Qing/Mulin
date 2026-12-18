@@ -3,6 +3,7 @@ package io.zer0.muse.data.agentbot
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -46,5 +47,14 @@ class ReconnectCardPayloadTest {
     @Test
     fun `malformed payload returns null`() {
         assertNull(ReconnectCardPayload.decode("not-json"))
+    }
+
+    @Test
+    fun `generic connection failure keeps retry without a cloud repair shortcut`() {
+        val payload = ReconnectCardPayload.classify("task", "connection failed")
+        assertNotNull(payload)
+        assertNull(payload?.taskRepairAction())
+        assertNull(ReconnectCardPayload(ReconnectActionKind.COMPUTE_NODE, "task", "connection failed").taskRepairAction())
+        assertNull(ReconnectCardPayload.classify("task", "node.js script failed its assertion"))
     }
 }

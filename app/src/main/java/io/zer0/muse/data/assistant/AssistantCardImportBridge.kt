@@ -2,7 +2,8 @@ package io.zer0.muse.data.assistant
 
 import android.net.Uri
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * v2.x: 外部角色包导入桥。
@@ -15,18 +16,19 @@ import kotlinx.coroutines.flow.StateFlow
  */
 object AssistantCardImportBridge {
 
-    private val _pendingUri = MutableStateFlow<Uri?>(null)
+    class Request(val uri: Uri)
+    private val requests = MutableStateFlow<List<Request>>(emptyList())
+    val pending = requests.asStateFlow()
 
-    /** 待导入的角色包 URI(null = 无待处理)。 */
-    val pendingUri: StateFlow<Uri?> = _pendingUri
-
-    /** 记录待导入 URI(由 MainActivity 的 Intent 处理调用)。 */
     fun offer(uri: Uri) {
-        _pendingUri.value = uri
+        requests.update { it + Request(uri) }
     }
 
-    /** 消费并清空(由 AssistantScreen 调用)。 */
-    fun consume() {
-        _pendingUri.value = null
+    fun consume(request: Request): Boolean {
+        while (true) {
+            val current = requests.value
+            if (current.firstOrNull() !== request) return false
+            if (requests.compareAndSet(current, current.drop(1))) return true
+        }
     }
 }

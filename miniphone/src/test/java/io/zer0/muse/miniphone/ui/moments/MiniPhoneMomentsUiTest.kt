@@ -16,6 +16,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
 import io.zer0.muse.miniphone.R
+import io.zer0.muse.miniphone.data.moment.MpMomentAudience
 import io.zer0.muse.miniphone.ui.chat.MiniPhoneChatTags
 import io.zer0.muse.miniphone.ui.chat.MiniPhoneGalleryViewer
 import io.zer0.muse.miniphone.ui.chat.galleryCounterOf
@@ -46,6 +47,44 @@ class MiniPhoneMomentsUiTest {
 
     private fun res(@androidx.annotation.StringRes id: Int): String =
         androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>().getString(id)
+
+    @Test
+    fun failedPublicationKeepsTheEditorOpenAndCanRetry() {
+        var attempts = 0
+        render(
+            MomentsUiState(isLoaded = true),
+            MomentActions(onPublish = { _, _, _ ->
+                attempts++
+                if (attempts == 1) error("读取图片失败")
+            }),
+        )
+        compose.onNodeWithTag(MiniPhoneMomentsTags.COMPOSE_ENTRY).performClick()
+        compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_INPUT).performTextInput("稿件")
+        compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_CONFIRM).performClick()
+        compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_INPUT).assertTextEquals("稿件")
+        compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_CONFIRM).performClick()
+        compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_SCREEN).assertDoesNotExist()
+        assertEquals(2, attempts)
+    }
+
+    @Test
+    fun sameAuthorRepliesKeepIndependentDrafts() {
+        val sent = mutableListOf<Pair<String?, String>>()
+        val comments = listOf("k1", "k3").map { commentUi(it, false).copy(replies = emptyList()) }
+        render(
+            MomentsUiState(moments = listOf(momentUi(comments = comments)), isLoaded = true),
+            MomentActions(onComment = { _, parent, text -> sent += parent to text }),
+        )
+        compose.onNodeWithTag(MiniPhoneMomentsTags.commentRow("k1")).performClick()
+        compose.onNodeWithTag(MiniPhoneMomentsTags.commentInput("m1")).performTextInput("甲")
+        compose.onNodeWithTag(MiniPhoneMomentsTags.commentRow("k3")).performClick()
+        compose.onNodeWithTag(MiniPhoneMomentsTags.commentInput("m1")).performTextInput("乙")
+        compose.onNodeWithTag(MiniPhoneMomentsTags.commentSend("m1")).performClick()
+        compose.onNodeWithTag(MiniPhoneMomentsTags.commentRow("k1")).performClick()
+        compose.onNodeWithTag(MiniPhoneMomentsTags.commentSend("m1")).performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("k3" to "乙", "k1" to "甲"), sent)
+    }
 
     @Test
     fun emptyTimelineShowsEmptyStateUnderTheCover() {
@@ -132,15 +171,15 @@ class MiniPhoneMomentsUiTest {
 
     @Test
     fun publishScreenHandsOverTheOnlySelfSwitch() {
-        var published: Triple<String, Int, Boolean>? = null
+        var published: Triple<String, Int, MpMomentAudience>? = null
         compose.setContent {
             MiniPhoneTheme(darkTheme = false) {
                 MiniPhoneMomentsScreen(
                     state = MomentsUiState(isLoaded = true),
                     onBack = {},
                     actions = MomentActions(
-                        onPublish = { content, images, onlySelf ->
-                            published = Triple(content, images.size, onlySelf)
+                        onPublish = { content, images, audience ->
+                            published = Triple(content, images.size, audience)
                         },
                     ),
                 )
@@ -153,7 +192,7 @@ class MiniPhoneMomentsUiTest {
         compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_INPUT).performTextInput("只给自己看")
         compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_CONFIRM).performClick()
 
-        assertEquals(Triple("只给自己看", 0, true), published)
+        assertEquals(Triple("只给自己看", 0, MpMomentAudience.Private), published)
     }
 
     @Test

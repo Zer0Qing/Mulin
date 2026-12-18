@@ -1,17 +1,17 @@
 # Private remote browser sign-ins
 
-Muse can keep the login state for one HTTPS site across remote browser sessions, including after restarting the compute node. This is a **manual browser feature**, not a way to give Agent tools an account session. Ordinary browser sessions still open fresh and never save anything automatically.
+Mulin can keep the login state for one HTTPS site across remote browser sessions, including after restarting the compute node. This is a **manual browser feature**, not a way to give Agent tools an account session. Ordinary browser sessions still open fresh and never save anything automatically.
 
 ## Use a dedicated node
 
-Set up a **separate, trusted Linux account or host** with Muse's browser pack. Do not use a node or OS user that has already run Agent scripts or that other automation can access. On that dedicated node, run the updated muse-node service with `MUSE_NODE_BROWSER_PROFILES=1` in its process environment. For systemd, use a drop-in with:
+Set up a **separate, trusted Linux account or host** with Mulin's browser pack. Do not use a node or OS user that has already run Agent scripts or that other automation can access. On that dedicated node, run the updated muse-node service with `MUSE_NODE_BROWSER_PROFILES=1` in its process environment. For systemd, use a drop-in with:
 
 ```ini
 [Service]
 Environment=MUSE_NODE_BROWSER_PROFILES=1
 ```
 
-Restart the service after applying the drop-in. Keep the transport as Muse's SSH tunnel or pinned TLS pairing; don't expose an unauthenticated browser endpoint. A dedicated node refuses ordinary browser opens, remote execution, package installation, file tools, and watcher requests, and it does not start existing Watcher scripts. Use a regular compute node separately for those capabilities. Leave the dedicated vault and Agent workspaces separate: a server process refuses to enable Agent execution if it sees an existing private browser vault in its data directory.
+Restart the service after applying the drop-in. Keep the transport as Mulin's SSH tunnel or pinned TLS pairing; don't expose an unauthenticated browser endpoint. A dedicated node refuses ordinary browser opens, remote execution, package installation, file tools, and watcher requests, and it does not start existing Watcher scripts. Use a regular compute node separately for those capabilities. Leave the dedicated vault and Agent workspaces separate: a server process refuses to enable Agent execution if it sees an existing private browser vault in its data directory.
 
 ## Save, reuse, or revoke
 

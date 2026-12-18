@@ -3,9 +3,13 @@ package io.zer0.muse.data.agentbot
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.muse.data.agentdm.AgentDmRepository
+import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.session.MessageImageStore
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionRepository
+import io.zer0.muse.ui.agentdm.resolveUserInboxSource
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -100,6 +104,91 @@ class PublicationIdempotencyTest {
 
     private suspend fun outbox() = db.publicationOutboxDao().getAll()
 
+    @Test
+    fun twoAssistantsDeliverToOneUserWithoutSharingTeamMailOrSessionTargets() = runTest {
+        val userInbox = AgentDmRepository(db.agentMessageDao())
+        val senders = listOf("writer", "reviewer")
+        val taskOrigins = senders.associateWith { sender ->
+            db.assistantDao().upsert(AssistantEntity(id = sender, name = sender))
+            val origin = sessions.createAgentSession(sender)
+            val canonical = sessions.createAgentSession(sender)
+            db.messageDao().upsert(
+                io.zer0.muse.data.session.MessageEntity("input-$sender", origin, "USER", "request", createdAt = clock, seq = 1),
+            )
+            val task = repo.createTask(
+                botId = sender,
+                originSessionId = origin,
+                requestMessageId = "input-$sender",
+                goal = "Synthetic task for $sender",
+                acceptanceCriteria = "",
+                resourceScope = "",
+            )
+            repo.ensureInitialBinding(sender, canonical)
+            repo.ensureInitialBinding(sender, origin)
+            assertEquals(canonical, sessions.getBoundAgentConversation(sender)?.id)
+            val run = checkNotNull(repo.openRun(task.taskId))
+            checkNotNull(repo.transition(task.taskId, BotTaskStatusMachine.Event.START))
+            assertTrue(
+                repo.reconcileInterruptedRun(
+                    run = run,
+                    generation = io.zer0.common.ProcessWriteGate.generation,
+                    reason = "foreground_start_failed",
+                    closingStatus = TaskRunStatus.FAILED,
+                    stoppedBeforeExecution = true,
+                ),
+            )
+            val event = checkNotNull(
+                db.botEventDao().latestOfKind(task.taskId, run.runId, BotEventKind.TASK_FAILED),
+            )
+            assertEquals(AgentBotResultPublisher.Outcome.PUBLISHED, results.dispatch(event, sender, canonical))
+            assertEquals(AgentBotResultPublisher.Outcome.PUBLISHED, results.dispatch(event, sender, canonical))
+            assertEquals(AgentBotResultPublisher.Outcome.REFUSED, results.dispatch(event.copy(originSessionId = ""), sender, canonical))
+            assertTrue(messages(canonical).isEmpty())
+            task
+        }
+        userInbox.sendMessage("writer", "reviewer", "Internal teammate reply")
+        userInbox.sendMessage("writer", "recipient:local-user", "Internal reply with a lookalike recipient")
+        val rows = userInbox.observeUserInbox(senderId = null, unreadOnly = false, limit = 10).first().messages
+        assertEquals(senders.toSet(), rows.map { it.fromAgentId }.toSet())
+        assertEquals(2, rows.size)
+        assertEquals(1, userInbox.getInbox("reviewer").size)
+        for (row in rows) {
+            val task = checkNotNull(taskOrigins[row.fromAgentId])
+            assertEquals(task.taskId, row.taskId)
+            assertEquals(task.originSessionId, row.originSessionId)
+            assertEquals(messages(task.originSessionId).single { it.role == "ASSISTANT" }.id, row.sourceMessageId)
+            assertEquals(2, messages(task.originSessionId).size)
+            assertTrue(resolveUserInboxSource(row, sessions, repo, db.scheduledTaskExecutionDao()).canOpenTask)
+        }
+        val writer = rows.single { it.fromAgentId == "writer" }
+        userInbox.markUserInboxMessageRead(writer.id)
+        val reopened = AgentDmRepository(db.agentMessageDao())
+        assertEquals(listOf("reviewer"), reopened.observeUserInbox(null, true, 10).first().messages.map { it.fromAgentId })
+        assertTrue(reopened.observeUserInbox("writer", false, 10).first().messages.single().isRead)
+        db.assistantDao().deleteById("writer")
+        assertEquals("writer", reopened.observeUserInboxMessage(writer.id).first()?.senderName)
+    }
+
+    @Test
+    fun externalResultCreatesOneMessageAndArtifactsInTheOriginSession() = runTest {
+        val origin = sessions.createAgentSession()
+        val other = sessions.createAgentSession()
+        val dispatchScope = PublicationService.PublicationScope("bot-1", origin)
+        val artifacts = listOf(
+            PublicationService.ExternalArtifact("text", "Notes", "Text result", json = false),
+            PublicationService.ExternalArtifact("data", "Data", """{"count":1}""", json = true),
+        )
+        val generation = io.zer0.common.ProcessWriteGate.generation
+        val published = publication.publishExternalResult("dispatch-1", dispatchScope, content("Agent result"), artifacts, generation)
+        val repeated = publication.publishExternalResult("dispatch-1", dispatchScope, content("Agent result"), artifacts, generation)
+        assertEquals(published, repeated)
+        assertEquals(listOf(published), messages(origin).map { it.id })
+        assertTrue(messages(other).isEmpty())
+        val saved = db.artifactDao().getByMessage(published)
+        assertEquals(setOf("text", "json"), saved.map { it.type }.toSet())
+        assertEquals(setOf(origin), saved.map { it.sessionId }.toSet())
+    }
+
     /** 一个"审核通过"的任务 + 轮次。发布复核会真的去读这两张表。 */
     private suspend fun succeededTask(sessionId: String): Pair<BotTaskEntity, TaskRunEntity> {
         val task = repo.createTask(
@@ -176,6 +265,24 @@ class PublicationIdempotencyTest {
     }
 
     @Test
+    fun retainedPublicationIsNeitherReturnedNorRecreated() = runTest {
+        val sessionId = sessions.createAgentSession("default")
+        val key = PublicationService.publicationKeyFor("task-1", "run-1", 1)
+        val target = scope(sessionId)
+        val id = publication.publishIdempotent(key, target, content()).messageIds.single()
+        val saved = checkNotNull(db.messageDao().getById(sessionId, id)).copy(favorite = true, superseded = true)
+        db.messageDao().upsert(saved)
+
+        val replay = publication.publishIdempotent(key, target, content())
+        assertFalse(replay.created)
+        assertTrue(replay.messageIds.isEmpty())
+        assertTrue(replay.refusedReason.isNotBlank())
+        assertEquals(saved, db.messageDao().getById(sessionId, id))
+        assertEquals(1, outbox().size)
+        assertTrue(messages(sessionId).isEmpty())
+    }
+
+    @Test
     fun `persisted newer input supersedes a foreground publication`() = runTest {
         val sessionId = sessions.createAgentSession("default")
         val first = repo.appendEvent(
@@ -244,7 +351,8 @@ class PublicationIdempotencyTest {
 
     @Test
     fun `recovery window between message write and event ack does not publish twice`() = runTest {
-        val sessionId = sessions.createAgentSession("default")
+        val sessionId = sessions.createAgentSession("bot-1")
+        db.messageDao().upsert(io.zer0.muse.data.session.MessageEntity("m1", sessionId, "USER", "input", createdAt = clock, seq = 1))
         val (task, run) = succeededTask(sessionId)
         val decision = allowedDecision(task, run)
         appendReview(task, run, decision)
@@ -257,7 +365,7 @@ class PublicationIdempotencyTest {
         // 恢复后重投同一条事件：必须复用已有 messageId，而不是再发一条。
         assertTrue(results.publish(event, "bot-1", sessionId))
 
-        assertEquals("恢复窗口里重试不能产生第二条消息", 1, messages(sessionId).size)
+        assertEquals("恢复窗口里重试不能产生第二条消息", 1, messages(sessionId).count { it.role == "ASSISTANT" })
         assertEquals("发件箱也不能多出第二条", 1, outbox().size)
     }
 
@@ -369,5 +477,54 @@ class PublicationIdempotencyTest {
         assertEquals("同一次审核必须得到同一个 key", a, b)
         assertTrue("换 run 必须是新 key", a != c)
         assertTrue("换 revision 必须是新 key", a != d)
+    }
+
+    @Test
+    fun differentFailureEventsAndFreshPublishersReuseOneAnchoredMessage() = runTest {
+        val session = sessions.createAgentSession("bot-1")
+        val other = sessions.createAgentSession("bot-1")
+        val input = java.util.UUID.randomUUID().toString()
+        db.messageDao().upsert(
+            io.zer0.muse.data.session.MessageEntity(input, session, "USER", "job", createdAt = clock, seq = 1, commitSeq = 1),
+        )
+        val task = repo.createTask("bot-1", session, input, "work", "")
+        val run = checkNotNull(repo.openRun(task.taskId))
+        checkNotNull(repo.transition(task.taskId, BotTaskStatusMachine.Event.START))
+        assertTrue(
+            repo.reconcileInterruptedRun(
+                run,
+                io.zer0.common.ProcessWriteGate.generation,
+                "foreground_start_failed",
+                closingStatus = TaskRunStatus.FAILED,
+                stoppedBeforeExecution = true,
+            ),
+        )
+        val event = checkNotNull(db.botEventDao().latestOfKind(task.taskId, run.runId, BotEventKind.TASK_FAILED))
+        assertTrue(results.publish(event, task.botId, other))
+        val fresh = AgentBotResultPublisher(context, PublicationService(db, repo, sessions))
+        assertTrue(fresh.publish(event.copy(eventId = "different"), task.botId, other))
+        assertEquals(1, outbox().size)
+        val reply = messages(session).single { it.role == "ASSISTANT" }
+        assertEquals(input, reply.parentMessageId)
+        assertTrue(messages(other).isEmpty())
+        db.messageDao().upsert(reply.copy(deletedAt = clock))
+        assertEquals(AgentBotResultPublisher.Outcome.REFUSED, fresh.dispatch(event, task.botId, other))
+        assertEquals(1, outbox().size)
+    }
+
+    @Test
+    fun missingOrRetiredNonUuidOriginDoesNotPublishEvenWithValidReview() = runTest {
+        val session = sessions.createAgentSession("bot-1")
+        val (task, run) = succeededTask(session)
+        val decision = allowedDecision(task, run)
+        appendReview(task, run, decision)
+        val event = appendPublication(task, run, decision)
+        assertEquals(AgentBotResultPublisher.Outcome.REFUSED, results.dispatch(event, "bot-1", session))
+        val input = io.zer0.muse.data.session.MessageEntity("m1", session, "USER", "input", createdAt = clock, superseded = true)
+        db.messageDao().upsert(input)
+        assertEquals(AgentBotResultPublisher.Outcome.REFUSED, results.dispatch(event, "bot-1", session))
+        db.messageDao().upsert(input.copy(superseded = false, deletedAt = clock))
+        assertEquals(AgentBotResultPublisher.Outcome.REFUSED, results.dispatch(event, "bot-1", session))
+        assertTrue(outbox().isEmpty())
     }
 }

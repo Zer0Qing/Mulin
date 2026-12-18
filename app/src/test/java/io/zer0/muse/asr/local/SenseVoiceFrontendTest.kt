@@ -1,6 +1,7 @@
 package io.zer0.muse.asr.local
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -92,11 +93,8 @@ class SenseVoiceFrontendTest {
         assertEquals(5.0f, out[0][1], 1e-6f)
         assertEquals(3.5f, out[0][2], 1e-6f)
         assertEquals(4.5f, out[0][3], 1e-6f)
-        try {
+        assertThrows(IllegalArgumentException::class.java) {
             SenseVoiceFrontend.applyCmvn(feat, doubleArrayOf(1.0, 2.0), invStddev)
-            throw AssertionError("维度不一致应当抛异常")
-        } catch (expected: IllegalArgumentException) {
-            // 预期路径
         }
     }
 

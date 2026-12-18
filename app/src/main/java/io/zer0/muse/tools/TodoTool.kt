@@ -32,10 +32,44 @@ object TodoTool {
         val activeForm: String = "",
         // pending / in_progress / completed
         val status: String = "pending",
+        // 空值表示旧记录或调用方未提供来源，不在此推断来源。
+        val statusSource: TodoStatusSource? = null,
+    )
+
+    @Serializable
+    enum class TodoStatusSourceKind {
+        ASSISTANT,
+        USER,
+        ASYNC_TASK,
+        ASYNC_JOB,
+    }
+
+    /**
+     * 最近一次写入待办状态的主体。
+     *
+     * [subjectId] 标识任务或作业，[executionId] 标识本轮执行，[eventId] 标识触发写入的回执。
+     * 这些值只用于说明待办为何变成当前状态，不复制任务、计划或作业自身的状态。
+     */
+    @Serializable
+    data class TodoStatusSource(
+        val kind: TodoStatusSourceKind,
+        val subjectId: String = "",
+        val executionId: String = "",
+        val eventId: String = "",
     )
 
     @Serializable
     data class TodoList(val todos: List<TodoItem> = emptyList())
+
+    @Serializable
+    private data class TodoInput(
+        val content: String,
+        val activeForm: String = "",
+        val status: String = "pending",
+    )
+
+    @Serializable
+    private data class TodoListInput(val todos: List<TodoInput> = emptyList())
 
     // 会话级存储:sessionId -> TodoList(v2.6.7: 内存快照 + 落库双层,写时一起更新)
     private val sessionTodos = ConcurrentHashMap<String, TodoList>()
@@ -112,7 +146,15 @@ object TodoTool {
      * （系统提示不注入，`{{session_id}}` 只在用户自写模板里展开）。
      * 现在由 `ToolExecutionContext.sessionId` 注入，模型不再需要也不应该猜。
      */
-    fun executeForSession(sessionId: String, args: Map<String, String>): String {
+    fun executeForSession(sessionId: String, args: Map<String, String>): String =
+        executeForSession(sessionId, args, null)
+
+    /** 宿主可固定本次写入的状态来源，避免模型在参数中伪造来源。 */
+    fun executeForSession(
+        sessionId: String,
+        args: Map<String, String>,
+        statusSource: TodoStatusSource?,
+    ): String {
         val scoped = sessionId.trim()
         val todosJson = args["todos"]?.trim().orEmpty()
         val todos = parseTodos(todosJson)
@@ -120,21 +162,30 @@ object TodoTool {
             scoped.isEmpty() -> "Error: current session is unavailable."
             todosJson.isEmpty() -> "Error: todos parameter is required."
             todos == null -> "Error: failed to parse todos JSON."
-            else -> applyTodos(scoped, todos)
+            else -> applyTodos(scoped, todos, statusSource)
         }
     }
 
     /** 写入内存 + 发布快照，并生成给模型的摘要。 */
-    private fun applyTodos(scoped: String, todos: TodoList): String {
-        sessionTodos[scoped] = todos
+    private fun applyTodos(
+        scoped: String,
+        todos: TodoList,
+        statusSource: TodoStatusSource?,
+    ): String {
+        val stored = if (statusSource == null) {
+            todos
+        } else {
+            todos.copy(todos = todos.todos.map { it.copy(statusSource = statusSource) })
+        }
+        sessionTodos[scoped] = stored
         publish()
 
         // 构建摘要
         val counts = mutableMapOf("pending" to 0, "in_progress" to 0, "completed" to 0)
-        for (td in todos.todos) {
+        for (td in stored.todos) {
             counts[td.status] = (counts[td.status] ?: 0) + 1
         }
-        val total = todos.todos.size
+        val total = stored.todos.size
         // v1.131: counts 由 mutableMapOf("pending" to 0, "in_progress" to 0, "completed" to 0)
         // 初始化,key 一定存在。用 getValue 替代 []!! — 失败时抛 NoSuchElementException 而非 NPE,
         // 契约更明确,且 IDE 不再标黄。
@@ -163,18 +214,24 @@ object TodoTool {
      * 都失败返回 null，由调用方给错误回执。
      */
     private fun parseTodos(todosJson: String): TodoList? {
-        val wrapped = runCatching {
+        return runCatching {
             val arr = AppJson.decodeFromString(
-                kotlinx.serialization.builtins.ListSerializer(TodoItem.serializer()),
+                kotlinx.serialization.builtins.ListSerializer(TodoInput.serializer()),
                 todosJson,
             )
-            TodoList(arr)
+            TodoList(arr.map { it.toTodoItem() })
         }.getOrNull()
-        if (wrapped != null) return wrapped
-        return runCatching {
-            AppJson.decodeFromString(TodoList.serializer(), todosJson)
-        }.getOrNull()
+            ?: runCatching {
+                val wrapped = AppJson.decodeFromString(TodoListInput.serializer(), todosJson)
+                TodoList(wrapped.todos.map { it.toTodoItem() })
+            }.getOrNull()
     }
+
+    private fun TodoInput.toTodoItem(): TodoItem = TodoItem(
+        content = content,
+        activeForm = activeForm,
+        status = status,
+    )
 
     fun clearSession(sessionId: String) {
         sessionTodos.remove(sessionId)
@@ -242,7 +299,16 @@ object TodoTool {
      *     否则用户听到「记下了」而库里没有，重启就没了。
      */
     suspend fun executePersistedForSession(sessionId: String, args: Map<String, String>): String {
-        val result = executeForSession(sessionId, args)
+        return executePersistedForSession(sessionId, args, null)
+    }
+
+    /** 宿主将异步回执写入待办时，为本次替换清单附上可持久化的来源。 */
+    suspend fun executePersistedForSession(
+        sessionId: String,
+        args: Map<String, String>,
+        statusSource: TodoStatusSource?,
+    ): String {
+        val result = executeForSession(sessionId, args, statusSource)
         val list = sessionTodos[sessionId.trim()]
         val handler = persist
         if (result.startsWith("Error:") || list == null || handler == null) return result

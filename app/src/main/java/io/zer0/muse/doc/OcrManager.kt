@@ -8,6 +8,12 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import io.zer0.common.Logger
+import io.zer0.muse.diagnostics.WorkflowCode
+import io.zer0.muse.diagnostics.WorkflowKind
+import io.zer0.muse.diagnostics.WorkflowSource
+import io.zer0.muse.diagnostics.WorkflowStage
+import io.zer0.muse.diagnostics.WorkflowTraceRecorder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -53,26 +59,43 @@ class OcrManager {
      * @param rotationDegrees 旋转角度(0/90/180/270),由 EXIF 元数据计算
      * @return 识别出的纯文本;失败返回空字符串
      */
-    suspend fun recognize(bitmap: Bitmap, rotationDegrees: Int = 0): String = suspendCancellableCoroutine { cont ->
-        val image = InputImage.fromBitmap(bitmap, rotationDegrees)
-        recognizer.process(image)
-            .addOnSuccessListener { result ->
-                val sb = StringBuilder()
-                for (block in result.textBlocks) {
-                    val blockText = block.text.trim()
-                    if (blockText.isNotEmpty()) {
-                        if (sb.isNotEmpty()) sb.appendLine()
-                        sb.append(blockText)
-                    }
-                }
-                cont.resume(sb.toString())
-            }
-            .addOnFailureListener { e ->
-                Logger.w("OcrManager", "OCR 识别失败: ${e.message}", e)
-                cont.resume("")
-            }
-        cont.invokeOnCancellation { }
+    suspend fun recognize(bitmap: Bitmap, rotationDegrees: Int = 0): String {
+        val trace = WorkflowTraceRecorder.shared.start(WorkflowKind.OCR, WorkflowSource.IMAGE)
+        return try {
+            val (text, code) = recognizeBitmap(bitmap, rotationDegrees)
+            trace.record(WorkflowStage.RECOGNITION, code)
+            text
+        } catch (cancelled: CancellationException) {
+            trace.record(WorkflowStage.RECOGNITION, WorkflowCode.CANCELLED)
+            throw cancelled
+        } catch (error: RuntimeException) {
+            trace.record(WorkflowStage.RECOGNITION, WorkflowCode.FAILED)
+            throw error
+        }
     }
+
+    private suspend fun recognizeBitmap(bitmap: Bitmap, rotationDegrees: Int): Pair<String, WorkflowCode> =
+        suspendCancellableCoroutine { cont ->
+            val image = InputImage.fromBitmap(bitmap, rotationDegrees)
+            recognizer.process(image)
+                .addOnSuccessListener { result ->
+                    val sb = StringBuilder()
+                    for (block in result.textBlocks) {
+                        val blockText = block.text.trim()
+                        if (blockText.isNotEmpty()) {
+                            if (sb.isNotEmpty()) sb.appendLine()
+                            sb.append(blockText)
+                        }
+                    }
+                    val text = sb.toString()
+                    cont.resume(text to if (text.isEmpty()) WorkflowCode.EMPTY else WorkflowCode.OK)
+                }
+                .addOnFailureListener { e ->
+                    Logger.w("OcrManager", "OCR 识别失败: ${e.message}", e)
+                    cont.resume("" to WorkflowCode.FAILED)
+                }
+                .addOnCanceledListener { cont.cancel() }
+        }
 
     suspend fun recognizePng(bytes: ByteArray): String = withContext(Dispatchers.Default) {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

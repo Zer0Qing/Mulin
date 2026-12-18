@@ -48,4 +48,6 @@ data class FactRevisionEntity(
     /** 变更原因(update/merge/reflection 等)。 */
     @ColumnInfo(name = "reason")
     val reason: String,
-)
+) {
+    fun changesContent(): Boolean = oldContent != newContent && reason != "conflict_resolved"
+}

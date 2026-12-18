@@ -17,6 +17,16 @@ interface SubagentThreadDao {
     @Query("SELECT * FROM subagent_threads WHERE parentSessionId = :sessionId AND status = 'open' ORDER BY updatedAt DESC")
     suspend fun listOpenBySession(sessionId: String): List<SubagentThreadEntity>
 
+    @Query("SELECT threadId FROM subagent_threads WHERE parentSessionId = :sessionId AND instr(threadId, :prefix) = 1")
+    suspend fun listThreadIdsWithPrefix(sessionId: String, prefix: String): List<String>
+
+    @Query("DELETE FROM subagent_threads WHERE parentSessionId = :sessionId AND instr(threadId, :prefix) = 1")
+    suspend fun deleteThreadsWithPrefix(sessionId: String, prefix: String)
+
+    /** 某根任务下的全部子线程；用于重启后还原父任务-子任务链。 */
+    @Query("SELECT * FROM subagent_threads WHERE parentTaskId = :parentTaskId ORDER BY createdAt ASC")
+    suspend fun listByParentTask(parentTaskId: String): List<SubagentThreadEntity>
+
     @Query("SELECT * FROM subagent_threads WHERE status = 'open' ORDER BY updatedAt DESC")
     suspend fun listAllOpen(): List<SubagentThreadEntity>
 

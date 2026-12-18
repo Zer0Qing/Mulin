@@ -20,7 +20,11 @@ internal object MiniPhoneMomentsTags {
     const val PUBLISH_CONFIRM = "mp-moments-publish-confirm"
     const val PUBLISH_CLOSE = "mp-moments-publish-close"
     const val PUBLISH_PICK = "mp-moments-publish-pick"
+    const val PUBLISH_VISIBLE_PUBLIC = "mp-moments-publish-visible-public"
     const val PUBLISH_VISIBLE_SELF = "mp-moments-publish-visible-self"
+    const val PUBLISH_VISIBLE_SELECTED = "mp-moments-publish-visible-selected"
+
+    fun publishCharacter(characterId: String): String = "mp-moments-publish-character-$characterId"
 
     fun moment(id: String): String = "mp-moment-$id"
 

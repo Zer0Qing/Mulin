@@ -6,6 +6,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -50,6 +52,37 @@ class MiniPhoneGroupChatUiTest {
 
     private fun res(@androidx.annotation.StringRes id: Int): String =
         androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>().getString(id)
+
+    @Test
+    fun repeatedGroupSubmissionAndBackDoNotReopenTheChat() {
+        val pending = kotlinx.coroutines.CompletableDeferred<String>()
+        var calls = 0
+        val members = contactSectionsOf(listOf(MpCharacter(id = "c1", name = "甲"), MpCharacter(id = "c2", name = "乙")))
+        compose.setContent {
+            MiniPhoneTheme(darkTheme = false) {
+                MiniPhoneShell(
+                    state = ShellUiState(contactSections = members),
+                    chatContent = { _, _, _ -> Text("群", modifier = Modifier.testTag(FAKE_CHAT_TAG)) },
+                    actions = MiniPhoneShellActions(onCreateGroup = {
+                        calls++
+                        pending.await()
+                    }),
+                )
+            }
+        }
+        compose.onNodeWithTag(MiniPhoneTags.tab(MiniPhoneTab.MESSAGES)).performClick()
+        compose.onNodeWithTag(MiniPhoneTags.GROUP_CREATE_ENTRY).performClick()
+        compose.onNodeWithTag(MiniPhoneTags.groupPick("c1")).performClick()
+        compose.onNodeWithTag(MiniPhoneTags.groupPick("c2")).performClick()
+        compose.onNodeWithTag(MiniPhoneTags.GROUP_CREATE_DONE).performClick()
+        compose.onNodeWithTag(MiniPhoneTags.GROUP_CREATE_DONE).assertIsNotEnabled().performClick()
+        compose.onNodeWithTag(MiniPhoneTags.GROUP_CREATE_BACK).performClick()
+        compose.waitForIdle()
+        pending.complete("late")
+        compose.waitForIdle()
+        assertEquals(1, calls)
+        compose.onNodeWithTag(FAKE_CHAT_TAG).assertDoesNotExist()
+    }
 
     @Test
     fun groupThreadSitsInTheListWithItsTitleAndAPreviewMark() {
@@ -130,13 +163,14 @@ class MiniPhoneGroupChatUiTest {
         assertEquals("没选人不能建群", null, created)
 
         // 只选一个:还是按不动
-        compose.onNodeWithTag(MiniPhoneTags.groupPick("c1")).performClick()
+        compose.onNodeWithTag(MiniPhoneTags.groupPick("c1")).assertIsOff().performClick().assertIsOn()
+        compose.onNodeWithTag(MiniPhoneTags.groupPick("c2")).assertIsOff()
         compose.waitForIdle()
         compose.onNodeWithTag(MiniPhoneTags.GROUP_CREATE_COUNT).assertTextEquals(res(R.string.mp_group_selected_min).format(1, 2))
         compose.onNodeWithTag(MiniPhoneTags.GROUP_CREATE_DONE).assertIsNotEnabled()
 
         // 选到两个:完成可用,点下去带着这两个 id 建群并直接进群
-        compose.onNodeWithTag(MiniPhoneTags.groupPick("c2")).performClick()
+        compose.onNodeWithTag(MiniPhoneTags.groupPick("c2")).performClick().assertIsOn()
         compose.waitForIdle()
         compose.onNodeWithTag(MiniPhoneTags.GROUP_CREATE_DONE).assertIsEnabled()
         compose.onNodeWithTag(MiniPhoneTags.GROUP_CREATE_DONE).performClick()

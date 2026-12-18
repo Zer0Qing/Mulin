@@ -140,7 +140,7 @@ class SendVoiceToolTest {
     }
 
     @Test
-    fun `同一 text 与 emotion 重复发送只落一份音频`() = runBlocking {
+    fun `同文案同情绪的每次发送保留独立的语音版本`() = runBlocking {
         val synth = FakeSynthesizer()
         val store = realStore()
         val host = RecordingHost()
@@ -149,9 +149,9 @@ class SendVoiceToolTest {
         impl.execSendVoice(mapOf("text" to "同一句话", "emotion" to "calm"))
         impl.execSendVoice(mapOf("text" to "同一句话", "emotion" to "calm"))
 
-        assertEquals("同文本同情绪应命中同一存档文件", 1, storedFiles(store).size)
+        assertEquals(2, storedFiles(store).size)
         val uris = host.results.filterIsInstance<MediaGenResult.Success>().map { it.voiceUri }.distinct()
-        assertEquals("两次投递应引用同一份音频", 1, uris.size)
+        assertEquals(2, uris.size)
     }
 
     @Test
@@ -162,7 +162,7 @@ class SendVoiceToolTest {
         impl.execSendVoice(mapOf("text" to "同一句话", "emotion" to "calm"))
         impl.execSendVoice(mapOf("text" to "同一句话", "emotion" to "sad"))
 
-        assertEquals("情绪进 key：不同情绪不能互相覆盖", 2, storedFiles(store).size)
+        assertEquals(2, storedFiles(store).size)
     }
 
     @Test
@@ -176,6 +176,24 @@ class SendVoiceToolTest {
         assertTrue("失效轮次不得投递结果", host.results.isEmpty())
         assertEquals("没投递出去的存档不该留着", listOf(ARCHIVED_URI), archive.deleted)
         assertTrue(reply, reply.contains("未发出"))
+    }
+
+    @Test
+    fun `后一次相同语音投递失效时保留历史音频和文字稿`() = runBlocking {
+        val store = realStore()
+        val publishedHost = RecordingHost()
+        val impl = tool(FakeSynthesizer(), store).also { it.installHost(publishedHost) }
+        val arguments = mapOf("text" to "同一句话", "emotion" to "calm")
+        impl.execSendVoice(arguments)
+        val first = requireNotNull((publishedHost.results.single() as MediaGenResult.Success).voiceUri)
+        val originalBytes = requireNotNull(store.resolve(first)).readBytes()
+
+        impl.installHost(RecordingHost(active = false))
+        impl.execSendVoice(arguments)
+
+        assertEquals(1, storedFiles(store).size)
+        assertTrue(originalBytes.contentEquals(requireNotNull(store.resolve(first)).readBytes()))
+        assertEquals("同一句话", store.readTranscript(first))
     }
 
     @Test

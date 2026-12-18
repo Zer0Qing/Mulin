@@ -1,14 +1,135 @@
 package io.zer0.muse.tools
 
-import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.muse.automation.core.isScreenAutomationTool
 import io.zer0.muse.data.SettingsRepository
-import kotlinx.coroutines.flow.first
+import io.zer0.muse.data.agentbot.StagedArtifactStore
+import io.zer0.muse.workspace.WorkspaceManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
+
+internal object ToolApprovalScopeFactory {
+    private val WORKSPACE_TARGET_KEYS: Map<String, List<String>> = mapOf(
+        WorkspaceTool.NAME_WRITE to listOf("path"),
+        WorkspaceTool.NAME_EDIT to listOf("path"),
+        WorkspaceTool.NAME_DELETE to listOf("path"),
+        WorkspaceTool.NAME_MKDIR to listOf("path"),
+        WorkspaceTool.NAME_MOVE to listOf("from", "to"),
+        WorkspaceTool.NAME_COPY to listOf("from", "to"),
+        WorkspaceDocumentTool.NAME to listOf("path"),
+        "write_file" to listOf("path"),
+    )
+
+    fun argumentsHash(argumentsJson: String): String =
+        argumentsHash(toolArgsToMap(parseToolArguments(argumentsJson)))
+
+    fun argumentsHash(args: Map<String, Any?>): String {
+        val source = (args as? TypedToolArguments)?.source
+            ?: JsonObject(args.toSortedMap().mapValues { (_, value) -> jsonValue(value) })
+        return StagedArtifactStore.hashOf(canonicalToolJson(source).toString())
+    }
+
+    fun deviceId(toolName: String): String =
+        if (isScreenAutomationTool(toolName)) "local" else ToolApprovalScope.NO_DEVICE
+
+    suspend fun create(
+        assistantId: String?,
+        sessionId: String?,
+        toolName: String,
+        args: Map<String, Any?>,
+        resourceVersionResolver: suspend (String, String, Map<String, Any?>) -> String? =
+            { session, tool, arguments -> resourceVersion(session, tool, arguments) },
+    ): ToolApprovalScope? {
+        if (assistantId.isNullOrBlank() || sessionId.isNullOrBlank()) return null
+        val argumentsHash = argumentsHash(args)
+        if (argumentsHash.isBlank()) return null
+        val resourceVersion = resourceVersionResolver(sessionId, toolName, args) ?: return null
+        return ToolApprovalScope(
+            assistantId = assistantId,
+            sessionId = sessionId,
+            argumentsHash = argumentsHash,
+            resourceVersion = resourceVersion,
+            deviceId = deviceId(toolName),
+            permissionRevision = ToolApprovalScope.LIVE_POLICY,
+        )
+    }
+
+    suspend fun createFromJson(
+        assistantId: String?,
+        sessionId: String?,
+        toolName: String,
+        argumentsJson: String,
+        workspaceProvider: () -> WorkspaceManager? = ::workspaceManager,
+    ): ToolApprovalScope? = create(
+        assistantId = assistantId,
+        sessionId = sessionId,
+        toolName = toolName,
+        args = toolArgsToMap(parseToolArguments(argumentsJson)),
+        resourceVersionResolver = { session, tool, arguments ->
+            resourceVersion(session, tool, arguments, workspaceProvider)
+        },
+    )
+
+    suspend fun fromPluginContext(toolName: String, argumentsJson: String): ToolApprovalScope? {
+        val origin = currentCoroutineContext()[io.zer0.muse.data.plugin.PluginSessionContext] ?: return null
+        val assistantId = origin.assistantId?.takeIf(String::isNotBlank)
+            ?: origin.execution?.assistantId?.takeIf(String::isNotBlank)
+            ?: return null
+        return createFromJson(assistantId, origin.sessionId, toolName, argumentsJson)
+    }
+
+    suspend fun resourceVersion(
+        sessionId: String,
+        toolName: String,
+        args: Map<String, Any?>,
+        workspaceProvider: () -> WorkspaceManager? = ::workspaceManager,
+    ): String? {
+        // MCP 工具把当前服务身份纳入审批作用域：服务参数改变或重连后，并发审批随之失效。
+        if (ToolIdentityBinding.isMcpTool(toolName)) {
+            val identity = ToolIdentityBinding.mcpIdentityResolver?.invoke(toolName) ?: return "mcp:unavailable"
+            return "mcp:" + StagedArtifactStore.hashOf(identity)
+        }
+        val keys = WORKSPACE_TARGET_KEYS[toolName] ?: return ToolApprovalScope.NO_RESOURCE
+        val targets = keys.map { key -> (args[key] as? String)?.trim().orEmpty() }
+        if (targets.any(String::isBlank)) return null
+        val manager = workspaceProvider() ?: return null
+        val mounts = manager.sessionMountIds(sessionId)
+        val snapshots = targets.distinct().sorted().map { target ->
+            val version = when (val snapshot = manager.readSnapshotForWrite(target, mounts)) {
+                is WorkspaceManager.WriteSnapshot.Existing ->
+                    StagedArtifactStore.hashSnapshot(snapshot.content)
+                WorkspaceManager.WriteSnapshot.Missing -> StagedArtifactStore.MISSING_TARGET_HASH
+                is WorkspaceManager.WriteSnapshot.Refused -> return null
+            }
+            "$target\u001f$version"
+        }
+        return StagedArtifactStore.hashOf(snapshots.joinToString("\n")).ifBlank { null }
+    }
+
+    private fun workspaceManager(): WorkspaceManager? =
+        org.koin.core.context.GlobalContext.getOrNull()?.getOrNull<WorkspaceManager>()
+
+    private fun jsonValue(value: Any?): JsonElement = when (value) {
+        null -> JsonNull
+        is JsonElement -> value
+        is String -> JsonPrimitive(value)
+        is Number -> JsonPrimitive(value)
+        is Boolean -> JsonPrimitive(value)
+        is Map<*, *> -> JsonObject(
+            value.entries.associate { (key, item) -> key.toString() to jsonValue(item) }.toSortedMap(),
+        )
+        is Iterable<*> -> JsonArray(value.map(::jsonValue))
+        is Array<*> -> JsonArray(value.map(::jsonValue))
+        else -> JsonPrimitive(value.toString())
+    }
+}
 
 /**
  * 不在聊天循环里、却需要调用工具的**唯一审批闸门**。
@@ -49,8 +170,39 @@ class ToolCallGate(
      */
     suspend fun gate(toolName: String, toolCallId: String, argumentsJson: String, subject: String): Outcome {
         val args = parseToolArgs(toolName, argumentsJson)
-        return if (approvalRouter.delegate != null) {
-            viaBridge(toolName, toolCallId, argumentsJson, args, subject)
+        val explicit = kotlin.coroutines.coroutineContext[io.zer0.muse.data.plugin.ToolPkgToolApproval] != null
+        return if (explicit || approvalRouter.delegate != null) {
+            viaBridge(toolName, toolCallId, argumentsJson, args, subject, explicit)
+        } else {
+            withoutBridge(toolName, args, subject)
+        }
+    }
+
+    suspend fun gateScoped(
+        scope: ToolApprovalScope,
+        toolName: String,
+        toolCallId: String,
+        argumentsJson: String,
+        subject: String,
+    ): Outcome {
+        if (!scope.hasRequiredBinding()) {
+            return Outcome(allowed = false, reason = "工具 '$toolName' 缺少可核验的审批作用域")
+        }
+        if (ToolApprovalScopeFactory.argumentsHash(argumentsJson) != scope.argumentsHash) {
+            return Outcome(allowed = false, reason = "工具 '$toolName' 的审批参数已变化，请重新请求")
+        }
+        val args = parseToolArgs(toolName, argumentsJson)
+        val currentResourceVersion = ToolApprovalScopeFactory.resourceVersion(scope.sessionId, toolName, args)
+            ?: return Outcome(allowed = false, reason = "工具 '$toolName' 的目标版本无法确认，未执行")
+        if (currentResourceVersion != scope.resourceVersion) {
+            return Outcome(allowed = false, reason = "工具 '$toolName' 的目标已变化，请重新请求")
+        }
+        if (ToolApprovalScopeFactory.deviceId(toolName) != scope.deviceId) {
+            return Outcome(allowed = false, reason = "工具 '$toolName' 的执行设备已变化，请重新请求")
+        }
+        val explicit = kotlin.coroutines.coroutineContext[io.zer0.muse.data.plugin.ToolPkgToolApproval] != null
+        return if (explicit || approvalRouter.delegate != null) {
+            viaBridge(toolName, toolCallId, argumentsJson, args, subject, explicit, scope)
         } else {
             withoutBridge(toolName, args, subject)
         }
@@ -67,6 +219,7 @@ class ToolCallGate(
         toolName: String,
         argumentsJson: String,
         fallbackMode: SessionPermissionMode = SessionPermissionMode.ASK,
+        assistantId: String? = null,
     ): ToolApprovalState {
         val args = parseToolArgs(toolName, argumentsJson)
         val mode = try {
@@ -78,13 +231,21 @@ class ToolCallGate(
             fallbackMode
         }
         return try {
-            ToolPermissionResolver.resolve(
+            val existing = ToolPermissionResolver.resolve(
                 toolName = toolName,
                 risk = gateRiskLevel(toolName),
                 mode = mode,
                 perToolPolicy = explicitPolicyOf(toolName),
                 args = args,
             )
+            if (assistantId == null) {
+                existing
+            } else {
+                confirmSensitiveWrite(
+                    toolName,
+                    toolConfigStore.assistantPolicies.current(assistantId, toolName).applyTo(existing),
+                )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
@@ -103,20 +264,37 @@ class ToolCallGate(
         argumentsJson: String,
         args: Map<String, Any?>,
         subject: String,
+        explicit: Boolean,
+        scope: ToolApprovalScope? = null,
     ): Outcome {
         val approval = withTimeoutOrNull(APPROVAL_TIMEOUT_MS) {
-            approvalRouter.request(
-                toolName = toolName,
-                toolCallId = toolCallId,
-                argsPreview = argumentsJson.take(ARGS_PREVIEW_CHARS),
-                args = args,
-            )
+            if (scope == null) {
+                approvalRouter.request(
+                    toolName = toolName,
+                    toolCallId = toolCallId,
+                    argsPreview = argumentsJson.take(ARGS_PREVIEW_CHARS),
+                    args = args,
+                )
+            } else {
+                approvalRouter.request(
+                    toolName = toolName,
+                    toolCallId = toolCallId,
+                    argsPreview = argumentsJson.take(ARGS_PREVIEW_CHARS),
+                    args = args,
+                    scope = scope,
+                )
+            }
         } ?: ToolApprovalState.Denied(
             "审批等待超时(${APPROVAL_TIMEOUT_MS / 1000}s)",
             source = DenySource.TIMEOUT,
         )
         return when (approval) {
-            is ToolApprovalState.Auto, is ToolApprovalState.Approved -> Outcome.ALLOWED
+            is ToolApprovalState.Approved -> if (explicit && approval.argOverrides.isNotEmpty()) {
+                denied(toolName, "Plugin tool approval cannot change arguments")
+            } else {
+                Outcome.ALLOWED
+            }
+            is ToolApprovalState.Auto -> if (explicit) denied(toolName, "Plugin tool requires explicit approval") else Outcome.ALLOWED
             is ToolApprovalState.Denied ->
                 denied(toolName, "未获批准(${approval.reason.ifBlank { "已被拒绝" }}),$subject 无权调用")
             is ToolApprovalState.Pending, is ToolApprovalState.Answered ->
@@ -146,10 +324,10 @@ class ToolCallGate(
                 source = DenySource.SYSTEM,
             )
         }
-        return when (resolved) {
+        return when (val gated = confirmSensitiveWrite(toolName, resolved)) {
             is ToolApprovalState.Auto, is ToolApprovalState.Approved -> Outcome.ALLOWED
             is ToolApprovalState.Denied ->
-                denied(toolName, "未获批准(${resolved.reason.ifBlank { "当前权限策略不允许" }}),$subject 无权调用")
+                denied(toolName, "未获批准(${gated.reason.ifBlank { "当前权限策略不允许" }}),$subject 无权调用")
             is ToolApprovalState.Pending, is ToolApprovalState.Answered -> {
                 val reason =
                     if (perToolPolicy == ToolApprovalPolicy.AUTO_REVIEW) {
@@ -163,6 +341,16 @@ class ToolCallGate(
             }
         }
     }
+
+    private fun confirmSensitiveWrite(toolName: String, state: ToolApprovalState): ToolApprovalState =
+        if (toolName == MemoryConfigTool.NAME_SET &&
+            state !is ToolApprovalState.Denied &&
+            state !is ToolApprovalState.Answered
+        ) {
+            ToolApprovalState.Pending
+        } else {
+            state
+        }
 
     private fun denied(toolName: String, reason: String): Outcome = Outcome(allowed = false, reason = "工具 '$toolName' $reason")
 
@@ -179,8 +367,8 @@ class ToolCallGate(
     } catch (e: CancellationException) {
         throw e
     } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
-        Logger.w(TAG, "单工具策略读取异常,按未配置处理: tool=$toolName", e)
-        null
+        Logger.w(TAG, "单工具策略读取异常,拒绝执行: tool=$toolName", e)
+        ToolApprovalPolicy.ALWAYS_DENY
     }
 
     /** 本地判定用的会话模式：取全局默认；读不到按 STRICT（最保守）。 */
@@ -193,14 +381,10 @@ class ToolCallGate(
         SessionPermissionMode.STRICT
     }
 
-    /** 全量参数键值表（值归一为字符串，与参数级硬拒的读法一致）。 */
-    private fun parseToolArgs(toolName: String, arguments: String): Map<String, Any?> = runCatching {
-        (AppJson.parseToJsonElement(arguments) as? JsonObject)?.mapValues { (_, value) ->
-            (value as? JsonPrimitive)?.contentOrNull ?: value.toString()
-        } ?: emptyMap()
-    }.getOrElse {
-        // 解析不了就给空参数：参数级硬拒看不到参数，靠风险等级兜底（未知即 HIGH）。
-        Logger.w(TAG, "工具参数解析失败,按空参数判定: tool=$toolName")
+    private fun parseToolArgs(toolName: String, arguments: String): Map<String, Any?> = try {
+        toolArgsToMap(parseToolArguments(arguments))
+    } catch (error: IllegalArgumentException) {
+        Logger.w(TAG, "工具参数解析失败: tool=$toolName")
         emptyMap()
     }
 

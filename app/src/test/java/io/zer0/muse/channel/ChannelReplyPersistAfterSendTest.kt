@@ -1,9 +1,9 @@
 package io.zer0.muse.channel
 
-import org.junit.Assert.assertTrue
-import org.junit.Assert.assertFalse
-import org.junit.Test
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 
@@ -28,7 +28,6 @@ class ChannelReplyPersistAfterSendTest {
         assertFalse("fixture".toRequestBody().forChannelDelivery(false).isOneShot())
     }
 
-
     private fun source(): String = java.io.File("src/main/java/io/zer0/muse/channel/ChannelAutoReply.kt").readText()
 
     @Test
@@ -36,7 +35,7 @@ class ChannelReplyPersistAfterSendTest {
         val src = source()
         val fnStart = src.indexOf("private suspend fun sendPreparedReply(")
         assertTrue("未找到 sendPreparedReply", fnStart >= 0)
-        val fnEnd = src.indexOf("private sealed interface HandleResult", fnStart)
+        val fnEnd = src.indexOf("internal sealed interface HandleResult", fnStart)
         val body = src.substring(fnStart, if (fnEnd > fnStart) fnEnd else src.length)
 
         val appendIdx = body.indexOf("ChannelConversationStore.appendTurn")

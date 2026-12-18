@@ -1,0 +1,29 @@
+{
+  "versionName": "2.8.0",
+  "versionCode": 313,
+  "dbVersion": 158,
+  "apkFile": "Muse_v2.8.0_arm64-v8a.apk",
+  "apkSizeBytes": 71166971,
+  "apkSha256": "581f05e57ca52cacd2ff6f71a57f6d380067bd8ad8376f779a7c5329b7b4d42f",
+  "apkArtifacts": [
+    {
+      "name": "Muse_v2.8.0_arm64-v8a.apk",
+      "sizeBytes": 71166971,
+      "sha256": "581f05e57ca52cacd2ff6f71a57f6d380067bd8ad8376f779a7c5329b7b4d42f"
+    },
+    {
+      "name": "Muse_v2.8.0_armeabi-v7a.apk",
+      "sizeBytes": 68488012,
+      "sha256": "b7782873bb8dfe8487ae7873765438915a77d1fb1621e74bbb63623285ca8068"
+    },
+    {
+      "name": "Muse_v2.8.0_universal.apk",
+      "sizeBytes": 116610309,
+      "sha256": "32d1f4a7456cac52456792ca84847c7e961d1bd984d1de95f43faa56e38cc91d"
+    }
+  ],
+  "releaseNotesRef": "releases/v2.8.0/release_body.md",
+  "sourceCommit": "16537794cc8b13a50c60a8d666642e08c8364e33",
+  "sourceRef": "v2.8.0",
+  "generatedAt": "2026-12-11T12:26:35+00:00"
+}

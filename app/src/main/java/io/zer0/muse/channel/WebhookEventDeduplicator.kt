@@ -7,7 +7,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
 import java.security.MessageDigest
 
-/** 持久化短时 webhook 事件 ID，去重范围不受 UI inbox 的保留条数影响。 */
+/** 持久化入站消息标识，去重范围独立于收件箱界面的保留条数。 */
 internal class WebhookEventDeduplicator(
     private val file: File,
     private val nowMillis: () -> Long = System::currentTimeMillis,
@@ -77,6 +77,6 @@ internal class WebhookEventDeduplicator(
 
     private companion object {
         const val MAX_ENTRIES = 10_000
-        const val RETENTION_MILLIS = 10 * 60 * 1000L
+        const val RETENTION_MILLIS = 24 * 60 * 60 * 1000L
     }
 }

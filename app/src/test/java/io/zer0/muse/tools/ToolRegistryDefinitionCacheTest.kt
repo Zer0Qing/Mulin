@@ -109,6 +109,45 @@ class ToolRegistryDefinitionCacheTest {
     }
 
     @Test
+    fun filtered_cache_respects_app_ui_visibility() {
+        val registry = registry()
+        val uiTool = AppUiVisibilityTool.NAME
+        val publicTool = "cache_public"
+        registry.register(echoTool(uiTool)) { args -> args["text"] ?: "" }
+        registry.register(echoTool(publicTool)) { args -> args["text"] ?: "" }
+
+        val filter = listOf(publicTool, uiTool)
+        val foregroundDefinitions = registry.listToolsAsToolDefinitions(filter, includeAppUiVisibility = true)
+        val publicDefinitions = registry.listToolsAsToolDefinitions(filter)
+        assertEquals(setOf(publicTool, uiTool), foregroundDefinitions.map { it.name }.toSet())
+        assertEquals(listOf(publicTool), publicDefinitions.map { it.name })
+        assertSame(foregroundDefinitions, registry.listToolsAsToolDefinitions(filter, includeAppUiVisibility = true))
+        assertSame(publicDefinitions, registry.listToolsAsToolDefinitions(filter))
+    }
+
+    @Test
+    fun filtered_visibility_caches_drop_when_registry_changes() {
+        val registry = registry()
+        val uiTool = AppUiVisibilityTool.NAME
+        val publicTool = "cache_public_versioned"
+        registry.register(echoTool(uiTool)) { args -> args["text"] ?: "" }
+        registry.register(echoTool(publicTool)) { args -> args["text"] ?: "" }
+
+        val filter = listOf(publicTool, uiTool)
+        val publicBefore = registry.listToolsAsToolDefinitions(filter)
+        val foregroundBefore = registry.listToolsAsToolDefinitions(filter, includeAppUiVisibility = true)
+
+        registry.register(echoTool("cache_public_extra")) { args -> args["text"] ?: "" }
+        val publicAfter = registry.listToolsAsToolDefinitions(filter)
+        val foregroundAfter = registry.listToolsAsToolDefinitions(filter, includeAppUiVisibility = true)
+
+        assertNotSame("注册表变更后默认可见性缓存必须失效", publicBefore, publicAfter)
+        assertNotSame("注册表变更后前台可见性缓存必须失效", foregroundBefore, foregroundAfter)
+        assertEquals(listOf(publicTool), publicAfter.map { it.name })
+        assertEquals(setOf(publicTool, uiTool), foregroundAfter.map { it.name }.toSet())
+    }
+
+    @Test
     fun filter_cache_is_dropped_when_registry_changes() {
         val registry = registry()
         registry.register(echoTool("cache_probe_g")) { args -> args["text"] ?: "" }

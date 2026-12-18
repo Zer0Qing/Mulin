@@ -1,4 +1,4 @@
-# Muse 插件市场签名工具
+# Mulin 插件市场签名工具
 
 把插件源码打成 App 可安装的签名包，并生成可被 App 验签的在线目录。
 所有产物都由 App 自身的验签器验收（见 `app/src/test/java/io/zer0/muse/data/plugin/market/MarketSigningFixtureTest.kt`），
@@ -59,7 +59,7 @@ python sign.py catalog \
 
 ## 发布到服务器
 
-打包与签名全部插件（在 `1muse/` 下执行）：
+打包与签名全部插件（在 `1Mulin/` 下执行）：
 
 ```bash
 KEYS="C:/Users/21192/.muse-market/keys"

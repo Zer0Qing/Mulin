@@ -3,8 +3,11 @@ package io.zer0.muse.a11y
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import io.zer0.muse.accessibility.IAccessibilityProvider
+import io.zer0.muse.accessibility.IVolumeAbort
 import io.zer0.muse.accessibility.MuseAccessibilityService
+import io.zer0.muse.accessibility.VolumeAbort
 
 /**
  * v2.2.1: AIDL 桥接服务。
@@ -18,8 +21,40 @@ import io.zer0.muse.accessibility.MuseAccessibilityService
  * (基类注释:AccessibilityService.performGlobalAction 为 final,不可覆写)。
  */
 class A11yBridgeService : Service() {
+    private val callbacks = android.os.RemoteCallbackList<IVolumeAbort>()
+    private var subscription: AutoCloseable? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        subscription = VolumeAbort.subscribe {
+            var stopped = false
+            val count = callbacks.beginBroadcast()
+            try {
+                for (index in 0 until count) {
+                    try {
+                        if (callbacks.getBroadcastItem(index).stopIfActive()) stopped = true
+                    } catch (error: android.os.RemoteException) {
+                        android.util.Log.w("A11yBridge", "Stop receiver disconnected", error)
+                    }
+                }
+            } finally {
+                callbacks.finishBroadcast()
+            }
+            stopped
+        }
+    }
+
+    override fun onDestroy() {
+        subscription?.close()
+        callbacks.kill()
+        super.onDestroy()
+    }
+
     private val binder =
         object : IAccessibilityProvider.Stub() {
+            override fun setVolumeAbort(callback: IVolumeAbort, active: Boolean): Boolean =
+                if (active) service() != null && callbacks.register(callback) else callbacks.unregister(callback)
+
             override fun getUiHierarchy(): String = service()?.getUiHierarchy() ?: ""
 
             override fun performClick(x: Int, y: Int): Boolean = service()?.performClick(x, y) ?: false
@@ -35,7 +70,14 @@ class A11yBridgeService : Service() {
 
             override fun setTextOnNode(nodeId: String, text: String): Boolean = service()?.setTextOnNode(nodeId, text) ?: false
 
-            override fun takeScreenshot(path: String, format: String): Boolean = service()?.takeScreenshot(path, format) ?: false
+            override fun takeScreenshot(path: String, format: String): Boolean = false
+
+            override fun takeScreenshotToFd(destination: ParcelFileDescriptor, format: String): Boolean =
+                ParcelFileDescriptor.AutoCloseOutputStream(destination).use { output ->
+                    service()?.takeScreenshot(output, format) ?: false
+                }
+
+            override fun canTakeScreenshot(): Boolean = service()?.canTakeScreenshot() == true
 
             override fun isAccessibilityServiceEnabled(): Boolean = service() != null
 

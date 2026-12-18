@@ -1,9 +1,5 @@
 package io.zer0.muse.data.agentbot
 
-import java.io.IOException
-import java.net.URI
-import java.util.Locale
-import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -13,6 +9,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import java.io.IOException
+import java.net.URI
+import java.util.Locale
+import javax.net.ssl.HttpsURLConnection
 
 /** Public PR metadata only. No credentials, scripts, arbitrary URLs, or PR-authored text. */
 internal object GitHubPullRequestWatcher {
@@ -118,8 +118,11 @@ internal object GitHubPullRequestWatcher {
             }
             if (before == null || before.drop(2) != after.drop(2)) {
                 add(
-                    if (zh) "${after[2]} 个提交，${after[3]} 个文件，+${after[4]} / -${after[5]}"
-                    else "${after[2]} commits, ${after[3]} files, +${after[4]} / -${after[5]}",
+                    if (zh) {
+                        "${after[2]} 个提交，${after[3]} 个文件，+${after[4]} / -${after[5]}"
+                    } else {
+                        "${after[2]} commits, ${after[3]} files, +${after[4]} / -${after[5]}"
+                    },
                 )
             }
         }
@@ -133,11 +136,15 @@ internal object GitHubPullRequestWatcher {
         return "${displayState(parts[0], zh)} · ${parts[1].take(12)} · +${parts[4]} / -${parts[5]}"
     }
 
-    private fun displayState(value: String, zh: Boolean): String = if (!zh) value else when (value) {
-        "merged" -> "已合并"
-        "closed" -> "已关闭"
-        "draft" -> "草稿"
-        else -> "开放"
+    private fun displayState(value: String, zh: Boolean): String = if (!zh) {
+        value
+    } else {
+        when (value) {
+            "merged" -> "已合并"
+            "closed" -> "已关闭"
+            "draft" -> "草稿"
+            else -> "开放"
+        }
     }
 
     private fun decode(value: String): List<String>? = value.split('|').takeIf { parts ->

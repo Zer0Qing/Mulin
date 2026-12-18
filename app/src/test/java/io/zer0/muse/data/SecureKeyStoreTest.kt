@@ -29,6 +29,30 @@ class SecureKeyStoreTest {
         assertEquals("", SecureKeyStore.decrypt(""))
     }
 
+    @Test
+    fun switchingProtectsInactiveSpeechCredentials() = runBlocking {
+        val previous = SecureKeyStore.delegate
+        try {
+            SecureKeyStore.delegate = FakeCipher()
+            val media = io.zer0.muse.ui.speech.TtsEngineSwitch.apply(
+                MediaConfig(ttsEngine = "openai", ttsApiKey = "fake-a"),
+                "fish",
+            ).config
+            val recognition = io.zer0.muse.asr.AsrConfig(
+                provider = io.zer0.muse.asr.AsrProviderType.STEP,
+                apiKey = "fake-b",
+            ).switchEngine(io.zer0.muse.asr.AsrProviderType.SYSTEM)
+            val protectedMedia = media.encrypted()
+            val protectedAsr = recognition.encrypted()
+            assertEquals("fake:a-ekaf", protectedMedia.savedConnections.getValue("openai").key)
+            assertEquals("fake:b-ekaf", protectedAsr.savedConnections.getValue("STEP").key)
+            assertEquals(media, protectedMedia.decrypted())
+            assertEquals(recognition, protectedAsr.decrypted())
+        } finally {
+            SecureKeyStore.delegate = previous
+        }
+    }
+
     private class FakeCipher : SecureKeyCipher {
         override suspend fun encrypt(plain: String): String = if (plain.isEmpty()) plain else "fake:${plain.reversed()}"
         override suspend fun decrypt(stored: String): String =

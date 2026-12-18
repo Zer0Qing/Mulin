@@ -2,11 +2,14 @@ package io.zer0.muse.tools
 
 import android.content.Context
 import io.zer0.muse.R
-import io.zer0.muse.tools.reminder.ReminderAlarmReceiver
 import io.zer0.muse.tools.reminder.ReminderAlarmScheduler
 import io.zer0.muse.tools.reminder.ReminderEntry
+import io.zer0.muse.tools.reminder.reminderStatusLabel
 import io.zer0.muse.tools.reminder.ReminderStore
+import io.zer0.muse.tools.reminder.reminderReplayKey
 import io.zer0.muse.ui.theme.MuseDateFormats
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -27,7 +30,7 @@ class ReminderToolsRegistrar(
     }
 
     fun registerAll() {
-        toolRegistry.register(
+        toolRegistry.registerOutcomeWithContext(
             ToolRegistry.ToolDef(
                 name = "schedule_reminder",
                 // v1.0.75 fix (工具审查 02): 与 set_alarm/scheduled_task_create 区分 + 返回说明
@@ -37,59 +40,49 @@ class ReminderToolsRegistrar(
                 parameters = mapOf(
                     "title" to "提醒标题",
                     "message" to "提醒正文",
-                    // B-08: 示例必须是实现可解析的格式 — "2026-07-21T15:30:00"(无时区偏移)
-                    // 过不了 Instant.parse;本地时间格式或带 Z/偏移的 ISO 才可解析。
                     "time" to "触发时间,如 2026-07-21 15:30 或 2026-07-21T15:30:00Z,必须是未来时间",
                 ),
                 required = setOf("title", "message", "time"),
                 category = "built-in",
                 riskLevel = ToolRiskLevel.NORMAL,
             ),
-        ) { args ->
+        ) { args, execution ->
             val title = args["title"]?.takeIf { it.isNotBlank() }
-                ?: return@register context.getString(R.string.tool_reminder_missing_title)
+                ?: return@registerOutcomeWithContext ToolOutcome.ok(context.getString(R.string.tool_reminder_missing_title))
             val message = args["message"]?.takeIf { it.isNotBlank() }
-                ?: return@register context.getString(R.string.tool_reminder_missing_message)
+                ?: return@registerOutcomeWithContext ToolOutcome.ok(context.getString(R.string.tool_reminder_missing_message))
             val timeStr = args["time"]?.takeIf { it.isNotBlank() }
-                ?: return@register context.getString(R.string.tool_reminder_missing_time)
+                ?: return@registerOutcomeWithContext ToolOutcome.ok(context.getString(R.string.tool_reminder_missing_time))
             val triggerAt = parseReminderTime(timeStr)
-                ?: return@register context.getString(R.string.tool_reminder_invalid_time, timeStr)
-            if (triggerAt <= System.currentTimeMillis()) {
-                return@register context.getString(R.string.tool_reminder_past_time)
+                ?: return@registerOutcomeWithContext ToolOutcome.ok(context.getString(R.string.tool_reminder_invalid_time, timeStr))
+            val replayKey = reminderReplayKey(execution, title, message, timeStr)
+            val outcome = withContext(Dispatchers.IO) {
+                val origin = reminderStore.captureOrigin(execution?.sessionId, execution?.assistantId)
+                if (execution?.mayExecute?.invoke() == false) return@withContext null
+                reminderStore.armAgreement(title, message, triggerAt, origin, replayKey)
+            } ?: return@registerOutcomeWithContext ToolOutcome.ok(context.getString(R.string.tools_retry_context_changed))
+            val result = when (outcome) {
+                ReminderStore.AgreementSchedule.PastTime -> return@registerOutcomeWithContext ToolOutcome.ok(
+                    context.getString(R.string.tool_reminder_past_time),
+                )
+                is ReminderStore.AgreementSchedule.Recorded -> outcome
             }
-            val id = reminderStore.add(
-                title = title,
-                message = message,
-                triggerAtMillis = triggerAt,
-                targetType = ReminderAlarmReceiver.TARGET_HOME,
-                targetId = "",
-            )
-            val result = ReminderAlarmScheduler.schedule(
-                context = context,
-                id = id,
-                title = title,
-                message = message,
-                triggerAtMillis = triggerAt,
-                targetType = ReminderAlarmReceiver.TARGET_HOME,
-                targetId = "",
-            )
-            val whenText = MuseDateFormats.format(MuseDateFormats.DATE_TIME_FULL, triggerAt)
-            if (!result.scheduled) {
-                // 排期彻底失败：保留条目（而非悄悄删除），并记录原因，让 list_reminders 能如实标注。
-                reminderStore.markScheduleFailed(id, result.error ?: "alarm_schedule_failed")
-                return@register context.getString(R.string.tool_reminder_schedule_failed)
+            val entry = result.entry
+            val whenText = MuseDateFormats.format(MuseDateFormats.DATE_TIME_FULL_SEC, entry.triggerAtMillis)
+            val response = when {
+                result.reused && (entry.agreementTerminal || entry.triggerAtMillis <= System.currentTimeMillis()) ->
+                    context.getString(R.string.reminder_already_recorded, entry.id, whenText)
+                !entry.alarmLive -> context.getString(R.string.tool_reminder_schedule_failed)
+                !entry.scheduledExact -> {
+                    if (result.needsExactPermission) ReminderAlarmScheduler.requestExactAlarmPermission(context)
+                    context.getString(R.string.tool_reminder_scheduled_inexact, entry.id, whenText)
+                }
+                else -> context.getString(R.string.tool_reminder_scheduled, entry.id, whenText)
             }
-            if (result.needsExactPermission) {
-                // 已降级为非精确闹钟：先保证「会响」，再引导用户开启「闹钟和提醒」权限以获得准时。
-                reminderStore.markScheduled(id, exact = false, atMillis = System.currentTimeMillis())
-                ReminderAlarmScheduler.requestExactAlarmPermission(context)
-                return@register context.getString(R.string.tool_reminder_scheduled_inexact, id, whenText)
-            }
-            reminderStore.markScheduled(id, exact = true, atMillis = System.currentTimeMillis())
-            context.getString(R.string.tool_reminder_scheduled, id, whenText)
+            ToolOutcome.ok(response)
         }
 
-        toolRegistry.register(
+        toolRegistry.registerOutcomeWithContext(
             ToolRegistry.ToolDef(
                 name = "cancel_reminder",
                 description = "取消一个已创建的定时提醒。",
@@ -98,35 +91,49 @@ class ReminderToolsRegistrar(
                 category = "built-in",
                 riskLevel = ToolRiskLevel.NORMAL,
             ),
-        ) { args ->
+        ) { args, execution ->
             val id = args["id"]?.takeIf { it.isNotBlank() }
-                ?: return@register context.getString(R.string.tool_reminder_missing_id)
-            ReminderAlarmScheduler.cancel(context, id)
-            if (reminderStore.remove(id)) {
-                context.getString(R.string.tool_reminder_cancelled, id)
-            } else {
-                context.getString(R.string.tool_reminder_not_found, id)
+                ?: return@registerOutcomeWithContext ToolOutcome.ok(context.getString(R.string.tool_reminder_missing_id))
+            val cancelled = withContext(Dispatchers.IO) {
+                val entry = reminderStore.get(id) ?: return@withContext false
+                val origin = reminderStore.captureOrigin(execution?.sessionId, execution?.assistantId)
+                if (execution?.mayExecute?.invoke() == false) return@withContext false
+                if (entry.agreement) {
+                    reminderStore.cancelAgreement(id, origin)
+                } else if (entry.isNote) {
+                    reminderStore.cancelNote(entry.targetId, entry.triggerAtMillis)
+                } else {
+                    ReminderAlarmScheduler.cancel(context, id)
+                    reminderStore.remove(id)
+                }
             }
+            ToolOutcome.ok(context.getString(if (cancelled) R.string.tool_reminder_cancelled else R.string.tool_reminder_not_found, id))
         }
 
-        toolRegistry.register(
+        toolRegistry.registerOutcomeWithContext(
             ToolRegistry.ToolDef(
                 name = "list_reminders",
-                description = "列出当前所有未触发的定时提醒。",
+                description = "列出当前对话的提醒与旧提醒记录。",
                 parameters = mapOf("limit" to "最多返回数量,默认 20"),
                 required = emptySet(),
                 category = "built-in",
                 parameterTypes = mapOf("limit" to "integer"),
                 riskLevel = ToolRiskLevel.SAFE,
             ),
-        ) { args ->
-            // 提醒列表文件损坏时，先把「列表坏了、已备份」这件事转述给用户，而不是假装列表为空。
-            reminderStore.consumeError()?.let { return@register it }
+        ) { args, execution ->
+            // 读取失败时不能把空列表当作没有提醒。
             val limit = args["limit"]?.toIntOrNull()?.takeIf { it > 0 } ?: 20
-            val list = reminderStore.list().sortedBy { it.triggerAtMillis }.take(limit)
-            if (list.isEmpty()) return@register context.getString(R.string.tool_reminder_list_empty)
+            val list = withContext(Dispatchers.IO) {
+                val origin = reminderStore.captureOrigin(execution?.sessionId, execution?.assistantId)
+                reminderStore.list()
+                    .filter { it.origin == null || origin?.canOpenChat == true && it.matchesOrigin(origin) }
+                    .sortedWith(compareBy<ReminderEntry> { it.agreementTerminal }.thenBy { it.triggerAtMillis })
+                    .take(limit)
+            }
+            if (reminderStore.consumeError() != null) return@registerOutcomeWithContext ToolOutcome.ok(context.getString(R.string.notes_reminder_file_error))
+            if (list.isEmpty()) return@registerOutcomeWithContext ToolOutcome.ok(context.getString(R.string.tool_reminder_list_empty))
             val sb = StringBuilder(context.getString(R.string.tool_reminder_list_header, list.size))
-            val sdf = SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL, Locale.getDefault())
+            val sdf = SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL_SEC, Locale.getDefault())
             list.forEach {
                 sb.appendLine(
                     context.getString(
@@ -134,41 +141,13 @@ class ReminderToolsRegistrar(
                         it.id,
                         sdf.format(Date(it.triggerAtMillis)),
                         it.title,
-                        statusText(it),
+                        context.getString(it.reminderStatusLabel()),
                     ),
                 )
             }
-            sb.toString().trimEnd()
+            ToolOutcome.ok(sb.toString().trimEnd())
         }
     }
 
-    /**
-     * 一条提醒的可读状态：让用户分得清「排上了会准时」「只能不准时地响」「可能根本不会响」。
-     */
-    private fun statusText(entry: ReminderEntry): String = when {
-        entry.deliveryFailed -> context.getString(R.string.tool_reminder_status_undelivered)
-        entry.scheduleError != null -> context.getString(R.string.tool_reminder_status_unscheduled)
-        entry.alarmLive && entry.scheduledExact -> context.getString(R.string.tool_reminder_status_scheduled)
-        entry.alarmLive -> context.getString(R.string.tool_reminder_status_inexact)
-        else -> context.getString(R.string.tool_reminder_status_lost)
-    }
-
-    private fun parseReminderTime(input: String): Long? {
-        val trimmed = input.trim()
-        val patterns = listOf(
-            "yyyy-MM-dd HH:mm" to SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL, Locale.getDefault()),
-            "yyyy-MM-dd HH:mm:ss" to SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL_SEC, Locale.getDefault()),
-            "yyyy/MM/dd HH:mm" to SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()),
-        )
-        patterns.forEach { (_, sdf) ->
-            try {
-                return sdf.parse(trimmed)?.time
-            } catch (_: Exception) { /* ignore */ }
-        }
-        return try {
-            java.time.Instant.parse(trimmed).toEpochMilli()
-        } catch (_: Exception) {
-            null
-        }
-    }
+    internal fun parseReminderTime(input: String): Long? = CalendarSemantics.parseTime(input, java.time.ZoneId.systemDefault())?.epochMillis
 }

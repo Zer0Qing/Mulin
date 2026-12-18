@@ -2,10 +2,12 @@ package io.zer0.muse.ui
 
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
+import io.zer0.muse.data.session.MessageMarkers
 import io.zer0.muse.ui.chat.buildSendText
 import io.zer0.muse.ui.chat.buildTranslationSourceText
 import io.zer0.muse.ui.chat.canContinueGeneration
 import io.zer0.muse.ui.chat.canRegenerate
+import io.zer0.muse.ui.chat.continuationReply
 import io.zer0.muse.ui.chat.resumeFromInterrupted
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -38,6 +40,25 @@ class ChatViewModelStateMachineTest {
     fun `canContinueGeneration allows interrupted assistant message`() {
         val last = UIMessage(role = MessageRole.ASSISTANT, content = "partial\n\n[已中断]")
         assertTrue(canContinueGeneration(isStreaming = false, lastMessage = last))
+    }
+
+    @Test
+    fun `length limited reply continues in place and preserves the original cutoff`() {
+        val prefix = "Answer so far "
+        val last = UIMessage(role = MessageRole.ASSISTANT, content = prefix + MessageMarkers.truncatedSuffix)
+        assertTrue(canContinueGeneration(isStreaming = false, lastMessage = last))
+        assertEquals(last.copy(content = prefix), continuationReply(last))
+    }
+
+    @Test
+    fun `continuation controls distinguish a trailing old status from text about that status`() {
+        val last = UIMessage(
+            role = MessageRole.ASSISTANT,
+            content = "Answer\n\n(Respuesta truncada por el límite de longitud)",
+        )
+        assertEquals(last.copy(content = "Answer"), continuationReply(last))
+        val example = last.copy(content = "Example: ${MessageMarkers.TRUNCATED} appears here")
+        assertFalse(canContinueGeneration(isStreaming = false, lastMessage = example))
     }
 
     @Test

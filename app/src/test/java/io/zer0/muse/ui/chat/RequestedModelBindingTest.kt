@@ -18,6 +18,14 @@ import org.junit.Test
  * (真机由此把会话降到 GLM-4-9B,该模型工具调用畸形,卡片生成直接失败)。
  */
 class RequestedModelBindingTest {
+    @Test
+    fun `a disabled provider never resolves even with an enabled provider offering the same model`() {
+        val disabled = provider("disabled", "shared-model").copy(enabled = false)
+        val enabled = provider("enabled", "shared-model")
+        val binding = resolveRequestedModelBinding(listOf(disabled, enabled), disabled.id, "shared-model")
+        assertTrue(binding.providerDisabled)
+        assertNull(binding.model)
+    }
 
     private fun provider(id: String, vararg modelIds: String) = ProviderConfig(
         id = id,

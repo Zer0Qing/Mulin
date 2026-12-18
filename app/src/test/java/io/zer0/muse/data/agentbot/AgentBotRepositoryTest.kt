@@ -4,8 +4,12 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.common.ProcessWriteGate
+import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.session.MessageEntity
 import io.zer0.muse.data.session.MuseDb
+import io.zer0.muse.data.session.SessionEntity
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -63,6 +67,19 @@ class AgentBotRepositoryTest {
         db.close()
     }
 
+    @Test
+    fun foregroundAndDelegatedSkillsStayWithinOriginSession() = runTest {
+        val rules = io.zer0.muse.tools.ToolSchemaRules
+        val base = io.zer0.muse.tools.ToolSchemaRules.Criteria(configuredSkillIds = setOf("a", "b"))
+        db.sessionDao().insert(SessionEntity("source", "Test", 1, 1, skillIdsJson = """["b","c"]"""))
+        val scoped = repo.restrictSessionSkills("source", base)
+        assertTrue(rules.skillSelected("b", emptySet(), scoped))
+        assertFalse(rules.skillSelected("a", emptySet(), scoped))
+        assertFalse(rules.skillSelected("c", emptySet(), scoped))
+        val missing = repo.restrictSessionSkills("gone", base)
+        assertFalse(rules.skillSelected("b", emptySet(), missing))
+    }
+
     private suspend fun newTask(idempotency: String = "") = repo.createTask(
         botId = "bot-1",
         originSessionId = "agent-session-1",
@@ -72,6 +89,38 @@ class AgentBotRepositoryTest {
         resourceScope = "workspace/notes.md",
         dedupeKey = idempotency,
     )
+
+    private suspend fun seedSteeringSource(
+        messageId: String = "steer-1",
+        sessionId: String = "agent-session-1",
+        botId: String = "bot-1",
+        role: String = "USER",
+        deleted: Boolean = false,
+    ) {
+        db.assistantDao().upsert(AssistantEntity(id = botId, name = "Fixture"))
+        db.botBindingDao().upsert(
+            BotBindingEntity(
+                botId = botId,
+                assistantId = botId,
+                canonicalAgentSessionId = sessionId,
+                enabled = true,
+            ),
+        )
+        db.sessionDao().insert(SessionEntity(sessionId, "Fixture", 1, 1, assistantId = botId, isAgentSession = true))
+        db.messageDao().upsert(
+            MessageEntity(
+                id = messageId,
+                sessionId = sessionId,
+                role = role,
+                content = "please keep the tone",
+                createdAt = 1,
+                deletedAt = if (deleted) 2L else null,
+            ),
+        )
+    }
+
+    private fun steeringKey(taskId: String, sourceMessageId: String, revision: Int = 1) =
+        "task-steered:bot-1:agent-session-1:$taskId:$revision:$sourceMessageId"
 
     @Test
     fun `create task emits an accepted event`() = runTest {
@@ -90,7 +139,7 @@ class AgentBotRepositoryTest {
         val generation = ProcessWriteGate.generation
         val bus = LiveMissionProgressBus()
         suspend fun enqueue(expected: TaskSteeringTarget, text: String, restoreGeneration: Long = generation): Boolean =
-            repo.recordTaskSteering(expected, text, restoreGeneration) { bus.enqueueSteer(expected, restoreGeneration, text) }
+            repo.enqueueTaskSteering(expected, text, restoreGeneration) { bus.enqueueSteer(expected, restoreGeneration, text) }
 
         assertFalse(enqueue(target.copy(botId = "another-bot"), "Wrong assistant"))
         assertFalse(enqueue(target.copy(sessionId = "another-chat"), "Wrong conversation"))
@@ -106,10 +155,160 @@ class AgentBotRepositoryTest {
         assertFalse(enqueue(TaskSteeringTarget.from(revised), "Cancellation underway"))
         db.botTaskDao().upsert(revised.copy(status = BotTaskStatus.SUCCEEDED))
         assertFalse(enqueue(TaskSteeringTarget.from(revised), "Already completed"))
-        val events = repo.pendingEvents(task.botId).filter { it.kind == BotEventKind.TASK_STEERED }
-        assertEquals("", events.single().payloadRef)
-        assertEquals(task.taskId, events.single().taskId)
-        assertEquals(task.originSessionId, events.single().originSessionId)
+        db.botTaskDao().upsert(revised.copy(status = BotTaskStatus.REVIEWING))
+        assertFalse(enqueue(TaskSteeringTarget.from(revised), "Already reviewing"))
+        val history = db.botEventDao().listHistoryEvents(task.taskId, task.botId, task.originSessionId)
+        assertTrue(history.none { it.kind == BotEventKind.TASK_STEERED || it.kind == BotEventKind.TASK_STEERING_RECEIVED })
+    }
+
+    @Test
+    fun `trusted steering source persists one reference event and queues once`() = runTest {
+        val task = newTask()
+        seedSteeringSource()
+        val target = TaskSteeringTarget.from(task)
+        val generation = ProcessWriteGate.generation
+        val bus = LiveMissionProgressBus()
+
+        val accepted = repo.enqueueTaskSteering(
+            target, "keep the original tone", generation,
+            sourceMessageId = "steer-1",
+        ) { runId -> bus.enqueueSteer(target, generation, "keep the original tone", runId) }
+
+        assertTrue(accepted)
+        val event = requireNotNull(db.botEventDao().findByDedupeKey(steeringKey(task.taskId, "steer-1")))
+        assertEquals(BotEventKind.TASK_STEERED, event.kind)
+        assertEquals(task.taskId, event.taskId)
+        assertEquals("steer-1", event.payloadRef)
+        assertFalse("正文不得进入事件载荷", event.payloadRef.contains("tone"))
+        assertEquals(1, requireNotNull(bus.currentSteering(target, generation)).instructions.size)
+        assertNull(db.botEventDao().latestOfKind(task.taskId, "", BotEventKind.TASK_STEERING_RECEIVED))
+    }
+
+    @Test
+    fun `repeating the same steering message does not queue or persist twice`() = runTest {
+        val task = newTask()
+        seedSteeringSource()
+        val target = TaskSteeringTarget.from(task)
+        val generation = ProcessWriteGate.generation
+        val bus = LiveMissionProgressBus()
+        suspend fun submit() = repo.enqueueTaskSteering(
+            target, "keep the original tone", generation,
+            sourceMessageId = "steer-1",
+        ) { runId -> bus.enqueueSteer(target, generation, "keep the original tone", runId) }
+
+        assertTrue(submit())
+        assertFalse("同一来源重复提交没有产生新的排队事实", submit())
+
+        val events = db.botEventDao().getAll().filter { it.kind == BotEventKind.TASK_STEERED }
+        assertEquals(1, events.size)
+        assertEquals(1, requireNotNull(bus.currentSteering(target, generation)).instructions.size)
+    }
+
+    @Test
+    fun `concurrent steering of one source leaves a single event and queue item`() = runTest {
+        val task = newTask()
+        seedSteeringSource()
+        val target = TaskSteeringTarget.from(task)
+        val generation = ProcessWriteGate.generation
+        val bus = LiveMissionProgressBus()
+
+        val results = coroutineScope {
+            (1..2).map {
+                async {
+                    repo.enqueueTaskSteering(
+                        target, "keep the original tone", generation,
+                        sourceMessageId = "steer-1",
+                    ) { runId -> bus.enqueueSteer(target, generation, "keep the original tone", runId) }
+                }
+            }.awaitAll()
+        }
+
+        assertEquals(1, results.count { it })
+        assertEquals(1, db.botEventDao().getAll().count { it.kind == BotEventKind.TASK_STEERED })
+        assertEquals(1, requireNotNull(bus.currentSteering(target, generation)).instructions.size)
+    }
+
+    @Test
+    fun `unverifiable steering source is rejected without an event`() = runTest {
+        val task = newTask()
+        seedSteeringSource()
+        seedSteeringSource(messageId = "answer-1", role = "ASSISTANT")
+        seedSteeringSource(messageId = "deleted-1", deleted = true)
+        seedSteeringSource(messageId = "elsewhere-1", sessionId = "another-session")
+        val target = TaskSteeringTarget.from(task)
+        val generation = ProcessWriteGate.generation
+        val bus = LiveMissionProgressBus()
+        suspend fun submit(source: String?, permission: String? = null): Boolean = repo.enqueueTaskSteering(
+            target, "keep the original tone", generation,
+            sourceMessageId = source,
+            permissionScopeId = permission,
+        ) { runId -> bus.enqueueSteer(target, generation, "keep the original tone", runId) }
+
+        assertFalse("助手回复不是用户补充来源", submit("answer-1"))
+        assertFalse("已删除消息不能再入队", submit("deleted-1"))
+        assertFalse("别的会话里的消息不属于该任务", submit("elsewhere-1"))
+        assertFalse("不存在的来源不能入队", submit("missing-1"))
+        assertFalse("声明权限与任务不一致时拒绝", submit("steer-1", "another-permission"))
+        assertNull(db.botEventDao().findByDedupeKey(steeringKey(task.taskId, "answer-1")))
+        assertNull(db.botEventDao().findByDedupeKey(steeringKey(task.taskId, "deleted-1")))
+        assertNull(db.botEventDao().findByDedupeKey(steeringKey(task.taskId, "elsewhere-1")))
+        assertNull(db.botEventDao().findByDedupeKey(steeringKey(task.taskId, "steer-1")))
+        assertNull(bus.currentSteering(target, generation))
+
+        assertTrue("权限范围与任务一致时仍可入队", submit("steer-1", ""))
+        assertNotNull(db.botEventDao().findByDedupeKey(steeringKey(task.taskId, "steer-1")))
+        assertEquals(1, requireNotNull(bus.currentSteering(target, generation)).instructions.size)
+    }
+
+    @Test
+    fun `terminal task rejects a trusted steering source`() = runTest {
+        val task = newTask()
+        seedSteeringSource()
+        db.botTaskDao().upsert(task.copy(status = BotTaskStatus.SUCCEEDED))
+        val target = TaskSteeringTarget.from(task)
+        val generation = ProcessWriteGate.generation
+        val bus = LiveMissionProgressBus()
+
+        assertFalse(
+            repo.enqueueTaskSteering(
+                target, "too late", generation,
+                sourceMessageId = "steer-1",
+            ) { runId -> bus.enqueueSteer(target, generation, "too late", runId) },
+        )
+        assertNull(db.botEventDao().findByDedupeKey(steeringKey(task.taskId, "steer-1")))
+        assertNull(bus.currentSteering(target, generation))
+    }
+
+    @Test
+    fun `failed queue handoff rolls back the steering event`() = runTest {
+        val task = newTask()
+        seedSteeringSource()
+        val target = TaskSteeringTarget.from(task)
+
+        assertFalse(
+            repo.enqueueTaskSteering(
+                target, "keep the original tone", ProcessWriteGate.generation,
+                sourceMessageId = "steer-1",
+            ) { false },
+        )
+        assertNull(db.botEventDao().findByDedupeKey(steeringKey(task.taskId, "steer-1")))
+    }
+
+    @Test
+    fun `legacy steering without a source still queues in memory only`() = runTest {
+        val task = newTask()
+        seedSteeringSource()
+        val target = TaskSteeringTarget.from(task)
+        val generation = ProcessWriteGate.generation
+        val bus = LiveMissionProgressBus()
+
+        assertTrue(
+            repo.enqueueTaskSteering(target, "legacy note", generation) { runId ->
+                bus.enqueueSteer(target, generation, "legacy note", runId)
+            },
+        )
+        assertEquals(1, requireNotNull(bus.currentSteering(target, generation)).instructions.size)
+        assertTrue(db.botEventDao().getAll().none { it.kind == BotEventKind.TASK_STEERED })
     }
 
     @Test

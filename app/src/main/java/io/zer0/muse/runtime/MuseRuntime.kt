@@ -1,12 +1,13 @@
 package io.zer0.muse.runtime
 
-import io.zer0.muse.workspace.WorkspaceScriptScope
 import android.content.Context
 import io.zer0.common.Logger
 import io.zer0.muse.tools.TOOL_OUTPUTS_DIR
 import io.zer0.muse.tools.ToolOutputCapture
 import io.zer0.muse.util.isStrictlyInside
+import io.zer0.muse.workspace.WorkspaceScriptScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -248,102 +249,81 @@ object MuseRuntime {
         pb.environment().putAll(buildEnv(ctx, env))
 
         WorkspaceScriptScope.useProcess(pb::start) { process, script ->
-            collectOutput(ctx, process, timeoutMs, script)
+            collectNodeOutput(File(ctx.filesDir, TOOL_OUTPUTS_DIR), process, timeoutMs, script)
         } ?: ExecResult(-1, "", WorkspaceScriptScope.REFUSED)
     }
 
-    private fun collectOutput(ctx: Context, process: Process, timeoutMs: Long, script: WorkspaceScriptScope?): ExecResult {
-        val outputDirectory = File(ctx.filesDir, TOOL_OUTPUTS_DIR)
+    internal suspend fun collectNodeOutput(
+        outputDirectory: File,
+        process: Process,
+        timeoutMs: Long,
+        script: WorkspaceScriptScope?,
+    ): ExecResult = try {
+        runInterruptible(Dispatchers.IO) { collectOutput(outputDirectory, process, timeoutMs, script) }.also { result ->
+            kotlinx.coroutines.currentCoroutineContext()[io.zer0.muse.data.agentbot.TaskDeviceAttempt]?.ended(result.timedOut)
+        }
+    } finally {
+        if (process.isAlive) process.destroyForcibly()
+        listOf(process.inputStream, process.errorStream, process.outputStream).forEach {
+            runCatching { it.close() }.onFailure { error -> Logger.w(TAG, "无法关闭已结束的脚本管道", error) }
+        }
+    }
+
+    private fun collectOutput(outputDirectory: File, process: Process, timeoutMs: Long, script: WorkspaceScriptScope?): ExecResult {
         val trackOutput = script?.let { it::trackOutput }
         val outCapture = ToolOutputCapture(outputDirectory, "node_stdout", onOutputFileStarted = trackOutput)
         val errCapture = ToolOutputCapture(outputDirectory, "node_stderr", onOutputFileStarted = trackOutput)
         val captureFailure = AtomicReference<Throwable?>(null)
-        val tOut = outputReaderThread("muse-node-stdout", process.inputStream, outCapture, captureFailure)
-        val tErr = outputReaderThread("muse-node-stderr", process.errorStream, errCapture, captureFailure)
+        val stdout = AtomicReference("")
+        val stderr = AtomicReference("")
+        val tOut = outputReaderThread("stdout", process.inputStream, outCapture, stdout, captureFailure)
+        val tErr = outputReaderThread("stderr", process.errorStream, errCapture, stderr, captureFailure)
         tOut.start()
         tErr.start()
-
         val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
-        if (!finished) {
-            process.destroyForcibly()
-            process.waitFor(3, TimeUnit.SECONDS)
-        }
+        if (!finished) process.destroyForcibly()
         tOut.join(OUTPUT_DRAIN_TIMEOUT_MS)
         tErr.join(OUTPUT_DRAIN_TIMEOUT_MS)
-        if (tOut.isAlive) {
-            runCatching { process.inputStream.close() }
-            tOut.join(1_000)
-            captureFailure.compareAndSet(null, IOException("stdout 输出流未能完整排空"))
-        }
-        if (tErr.isAlive) {
-            runCatching { process.errorStream.close() }
-            tErr.join(1_000)
-            captureFailure.compareAndSet(null, IOException("stderr 输出流未能完整排空"))
-        }
-
-        val outputFailure = captureFailure.get()
-        if (outputFailure != null) {
-            val partialStdout =
-                runCatching {
-                    outCapture.finish(
-                        header = "[stdout 输出未能完整接收]",
-                        emptyMessage = "",
-                    )
-                }.getOrElse {
-                    outCapture.close()
-                    outCapture.savedFile?.let { "[stdout 部分输出文件: ${it.absolutePath}]" }.orEmpty()
-                }
-            val partialStderr =
-                runCatching {
-                    errCapture.finish(
-                        header = "[stderr 输出未能完整接收]",
-                        emptyMessage = "",
-                    )
-                }.getOrElse {
-                    errCapture.close()
-                    errCapture.savedFile?.let { "[stderr 部分输出文件: ${it.absolutePath}]" }.orEmpty()
-                }
-            return ExecResult(
-                exitCode = if (finished) runCatching { process.exitValue() }.getOrDefault(-1) else -1,
-                stdout = partialStdout,
-                stderr = partialStderr,
-                timedOut = !finished,
-                stdoutFile = outCapture.savedFile,
-                stderrFile = errCapture.savedFile,
-                captureError = outputFailure.message ?: outputFailure.javaClass.simpleName,
-            )
-        }
-
-        val stdout = outCapture.finish(header = "", emptyMessage = "")
-        val stderr = errCapture.finish(header = "", emptyMessage = "")
-
+        if (tOut.isAlive || tErr.isAlive) throw IOException("脚本输出流未能完整排空")
+        val failure = captureFailure.get()
         return ExecResult(
-            exitCode = if (finished) runCatching { process.exitValue() }.getOrDefault(-1) else -1,
-            stdout = stdout,
-            stderr = stderr,
+            exitCode = if (finished) process.exitValue() else -1,
+            stdout = stdout.get(),
+            stderr = stderr.get(),
             timedOut = !finished,
             stdoutFile = outCapture.savedFile,
             stderrFile = errCapture.savedFile,
+            captureError = failure?.let { it.message ?: it.javaClass.simpleName },
         )
     }
 
     private fun outputReaderThread(
-        threadName: String,
+        stream: String,
         input: InputStream,
         capture: ToolOutputCapture,
+        result: AtomicReference<String>,
         failure: AtomicReference<Throwable?>,
     ): Thread = Thread({
         try {
-            InputStreamReader(input, Charsets.UTF_8).buffered().use { reader ->
-                val buffer = CharArray(8_192)
-                while (true) {
-                    val count = reader.read(buffer)
-                    if (count < 0) break
-                    capture.append(String(buffer, 0, count))
+            capture.use {
+                var header = ""
+                try {
+                    InputStreamReader(input, Charsets.UTF_8).buffered().use { reader ->
+                        val buffer = CharArray(8_192)
+                        while (true) {
+                            val count = reader.read(buffer)
+                            if (count < 0) break
+                            capture.append(String(buffer, 0, count))
+                        }
+                    }
+                } catch (error: Exception) {
+                    failure.compareAndSet(null, error)
+                    header = "[$stream 输出未能完整接收]"
                 }
+                result.set(capture.finish(header, emptyMessage = ""))
             }
         } catch (error: Throwable) {
             failure.compareAndSet(null, error)
         }
-    }, threadName)
+    }, "muse-node-$stream").apply { isDaemon = true }
 }

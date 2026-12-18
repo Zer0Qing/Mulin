@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.agentbot
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -7,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -32,6 +34,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
@@ -40,12 +43,12 @@ import kotlinx.coroutines.launch
  * 有悬浮窗权限时显示一条紧凑胶囊（步数 / 暂停 / 完成）；没有权限时把同一组操作
  * 放进常驻通知。两者都只操作 [AgentTeachRecorder] 的公开状态，不额外复制录制逻辑。
  *
- * 暂停通过“快照 + 取消录制 + 恢复时重放已录步骤”实现：录制器本身不新增暂停态，
- * 从而避免影响已经接好的无障碍事件入口。
+ * 时间上限按开始时间计算，暂停期间也保留原截止时间。
  */
 class TeachOverlayController(
     private val context: Context,
     private val recorder: AgentTeachRecorder,
+    private val ownsRecording: () -> Boolean,
     private val onFinishRequested: () -> Unit,
 ) {
 
@@ -59,6 +62,8 @@ class TeachOverlayController(
         val active: Boolean = false,
         val paused: Boolean = false,
         val stepCount: Int = 0,
+        val limited: Boolean = false,
+        val manualOnly: Boolean = false,
         val presentation: Presentation = Presentation.NONE,
     )
 
@@ -66,20 +71,20 @@ class TeachOverlayController(
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + GlobalCoroutineExceptionHandler)
-    private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
     private val notificationManager = NotificationManagerCompat.from(context)
 
     private var overlayView: View? = null
     private var stepLabel: TextView? = null
     private var pauseButton: TextView? = null
-    private var pausedSnapshot: AgentTeachRecorder.State? = null
+    private var notificationShown = false
     private var receiverRegistered = false
 
     private val actionReceiver = object : BroadcastReceiver() {
         override fun onReceive(receiverContext: Context?, intent: Intent?) {
             when (intent?.action) {
                 ACTION_TOGGLE_PAUSE -> togglePause()
-                ACTION_FINISH -> onFinishRequested()
+                ACTION_FINISH -> requestFinish()
                 else -> Unit
             }
         }
@@ -88,11 +93,17 @@ class TeachOverlayController(
     init {
         registerActionReceiver()
         scope.launch {
-            recorder.state.collect { recorded -> onRecorderState(recorded) }
+            recorder.state.collectLatest { recorded ->
+                onRecorderState(recorded)
+                if (recorded.recording && !recorded.limitReached) {
+                    kotlinx.coroutines.delay(recorder.remainingMillis(recorded))
+                    recorder.refreshLimit()
+                }
+            }
         }
     }
 
-    fun canShowOverlay(): Boolean = Settings.canDrawOverlays(context)
+    fun canShowOverlay(): Boolean = windowManager != null && Settings.canDrawOverlays(context)
 
     fun requestOverlayPermission() {
         val intent = Intent(
@@ -102,59 +113,23 @@ class TeachOverlayController(
         runCatching { context.startActivity(intent) }
             .onFailure { error ->
                 Logger.w(TAG, "打开悬浮窗权限设置失败: ${error.message}", error)
+                io.zer0.muse.ui.common.feedback.MuseToast.show(context.getString(R.string.automation_guard_overlay_failed))
             }
     }
 
-    /** 工作台按钮与通知按钮共用：暂停时保留已录步骤，恢复时重放。 */
-    fun togglePause() {
-        val snapshot = pausedSnapshot
-        if (snapshot == null) {
-            val current = recorder.state.value
-            if (!current.recording) return
-            pausedSnapshot = current
-            recorder.cancel()
-            _state.value = UiState(
-                active = true,
-                paused = true,
-                stepCount = current.steps.size,
-                presentation = _state.value.presentation,
-            )
-            renderCurrent()
-            return
-        }
-        restoreSnapshot(snapshot)
-        pausedSnapshot = null
-        _state.value = UiState(
-            active = true,
-            paused = false,
-            stepCount = snapshot.steps.size,
-            presentation = _state.value.presentation,
-        )
-        renderCurrent()
+    private fun togglePause() {
+        if (ownsRecording()) recorder.togglePause()
     }
 
-    /** 结束录制并返回草稿；暂停中结束会先恢复步骤再交给录制器收尾。 */
-    fun finish(): AgentTeachRecorder.FinishedDraft? {
-        val snapshot = pausedSnapshot
-        if (snapshot != null) {
-            restoreSnapshot(snapshot)
-            pausedSnapshot = null
-        }
-        val draft = recorder.finish()
-        hideVisuals()
-        _state.value = UiState()
-        return draft
+    private fun requestFinish() {
+        if (ownsRecording()) onFinishRequested()
     }
 
-    fun cancel() {
-        pausedSnapshot = null
-        recorder.cancel()
-        hideVisuals()
-        _state.value = UiState()
-    }
+    fun refreshPresentation() = onRecorderState(recorder.state.value)
 
     fun release() {
-        cancel()
+        hideVisuals()
+        _state.value = UiState()
         if (receiverRegistered) {
             runCatching { context.unregisterReceiver(actionReceiver) }
                 .onFailure { error -> Logger.w(TAG, "注销示范录制通知接收器失败: ${error.message}", error) }
@@ -164,43 +139,30 @@ class TeachOverlayController(
     }
 
     private fun onRecorderState(recorded: AgentTeachRecorder.State) {
-        if (recorded.recording) {
-            pausedSnapshot = null
-            _state.value = UiState(
+        _state.value = if (recorded.recording && ownsRecording()) {
+            UiState(
                 active = true,
-                paused = false,
+                paused = recorded.paused,
                 stepCount = recorded.steps.size,
-                presentation = preferredPresentation(),
+                limited = recorded.limitReached,
+                manualOnly = recorded.manualOnly,
+                presentation = _state.value.presentation,
             )
-            renderCurrent()
-            return
+        } else {
+            UiState()
         }
-        val snapshot = pausedSnapshot
-        if (snapshot != null) {
-            _state.value = UiState(
-                active = true,
-                paused = true,
-                stepCount = snapshot.steps.size,
-                presentation = preferredPresentation(),
-            )
-            renderCurrent()
-            return
-        }
-        hideVisuals()
-        _state.value = UiState()
+        renderCurrent()
     }
 
-    private fun restoreSnapshot(snapshot: AgentTeachRecorder.State) {
-        recorder.resume(snapshot)
-    }
-
-    private fun preferredPresentation(): Presentation = when {
-        canShowOverlay() -> Presentation.OVERLAY
-        notificationsAvailable() -> Presentation.NOTIFICATION
-        else -> Presentation.NONE
-    }
-
-    private fun notificationsAvailable(): Boolean = notificationManager.areNotificationsEnabled()
+    private fun recordingLabel(current: UiState): String = context.getString(
+        when {
+            current.limited -> R.string.automation_guard_limit
+            current.paused -> R.string.automation_guard_paused
+            current.manualOnly -> R.string.automation_guard_manual
+            else -> R.string.agent_hub_teach_recording
+        },
+        current.stepCount,
+    )
 
     private fun renderCurrent() {
         val current = _state.value
@@ -218,13 +180,12 @@ class TeachOverlayController(
                 if (_state.value.presentation != Presentation.OVERLAY) {
                     _state.value = _state.value.copy(presentation = Presentation.OVERLAY)
                 }
-                notificationManager.cancel(NOTIFICATION_ID)
+                hideNotification()
                 return
             }
         }
         removeOverlay()
-        if (notificationsAvailable()) {
-            showNotification(current)
+        if (receiverRegistered && showNotification(current)) {
             if (_state.value.presentation != Presentation.NOTIFICATION) {
                 _state.value = _state.value.copy(presentation = Presentation.NOTIFICATION)
             }
@@ -242,7 +203,7 @@ class TeachOverlayController(
             val capsule = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(7), dp(8), dp(7))
+                setPadding(dp(14), dp(1), dp(8), dp(1))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(24).toFloat()
                     setColor(themeColor(android.R.attr.colorPrimary))
@@ -250,7 +211,7 @@ class TeachOverlayController(
                 elevation = dp(10).toFloat()
             }
             val label = TextView(context).apply {
-                text = context.getString(R.string.agent_hub_teach_recording, current.stepCount)
+                text = recordingLabel(current)
                 setTextColor(android.graphics.Color.WHITE)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 maxLines = 1
@@ -262,14 +223,15 @@ class TeachOverlayController(
                 contentDescription = pauseLabel(current.paused),
                 onClick = ::togglePause,
             )
+            pause.isEnabled = !current.limited
             pauseButton = pause
-            capsule.addView(pause, LinearLayout.LayoutParams(dp(58), dp(36)))
+            capsule.addView(pause, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48)))
             val finish = controlButton(
                 text = context.getString(R.string.agent_hub_teach_finish),
                 contentDescription = context.getString(R.string.agent_hub_teach_finish),
-                onClick = onFinishRequested,
+                onClick = ::requestFinish,
             )
-            capsule.addView(finish, LinearLayout.LayoutParams(dp(62), dp(36)))
+            capsule.addView(finish, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48)))
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -282,7 +244,7 @@ class TeachOverlayController(
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                 y = dp(48)
             }
-            windowManager.addView(capsule, params)
+            windowManager?.addView(capsule, params) ?: return@runCatching false
             overlayView = capsule
             true
         }.onFailure { error ->
@@ -292,14 +254,24 @@ class TeachOverlayController(
 
     private fun updateOverlay(current: UiState): Boolean {
         val view = overlayView ?: return false
-        stepLabel?.text = context.getString(R.string.agent_hub_teach_recording, current.stepCount)
+        stepLabel?.text = recordingLabel(current)
+        pauseButton?.isEnabled = !current.limited
         pauseButton?.text = pauseLabel(current.paused)
         pauseButton?.contentDescription = pauseLabel(current.paused)
-        return view.isAttachedToWindow
+        return view.isAttachedToWindow || view.parent != null
     }
 
-    private fun showNotification(current: UiState) {
+    private fun showNotification(current: UiState): Boolean = runCatching {
+        if (!notificationManager.areNotificationsEnabled() ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+        ) {
+            return@runCatching false
+        }
         ensureChannel()
+        if (notificationManager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) {
+            return@runCatching false
+        }
         val toggle = PendingIntent.getBroadcast(
             context,
             REQUEST_TOGGLE,
@@ -315,25 +287,37 @@ class TeachOverlayController(
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_edit)
             .setContentTitle(context.getString(R.string.agent_hub_quick_teach))
-            .setContentText(context.getString(R.string.agent_hub_teach_recording, current.stepCount))
+            .setContentText(recordingLabel(current))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
-            .addAction(0, pauseLabel(current.paused), toggle)
-            .addAction(0, context.getString(R.string.agent_hub_teach_finish), finish)
+            .apply {
+                if (!current.limited) addAction(0, pauseLabel(current.paused), toggle)
+                addAction(0, context.getString(R.string.agent_hub_teach_finish), finish)
+            }
             .build()
-        runCatching { notificationManager.notify(NOTIFICATION_ID, notification) }
-            .onFailure { error -> Logger.w(TAG, "显示示范录制通知失败: ${error.message}", error) }
-    }
+        notificationManager.notify(NOTIFICATION_ID, notification)
+        notificationShown = true
+        true
+    }.onFailure { error ->
+        Logger.w(TAG, "显示示范录制通知失败", error)
+    }.getOrDefault(false)
 
     private fun hideVisuals() {
         removeOverlay()
-        notificationManager.cancel(NOTIFICATION_ID)
+        hideNotification()
+    }
+
+    private fun hideNotification() {
+        if (!notificationShown) return
+        runCatching { notificationManager.cancel(NOTIFICATION_ID) }
+            .onSuccess { notificationShown = false }
+            .onFailure { error -> Logger.w(TAG, "撤下示范录制通知失败", error) }
     }
 
     private fun removeOverlay() {
         val view = overlayView ?: return
-        runCatching { windowManager.removeView(view) }
+        runCatching { windowManager?.removeView(view) }
             .onFailure { error -> Logger.w(TAG, "移除示范录制悬浮球失败: ${error.message}", error) }
         overlayView = null
         stepLabel = null
@@ -344,6 +328,9 @@ class TeachOverlayController(
         this.text = text
         this.contentDescription = contentDescription
         gravity = Gravity.CENTER
+        minWidth = dp(48)
+        setPadding(dp(6), 0, dp(6), 0)
+        maxLines = 2
         setTextColor(android.graphics.Color.WHITE)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         setOnClickListener { onClick() }

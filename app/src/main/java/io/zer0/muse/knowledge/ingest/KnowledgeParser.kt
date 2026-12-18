@@ -103,3 +103,16 @@ data class SourceInput(
         return result
     }
 }
+
+internal data class ParseCoverageDetails(val failedPages: List<Int>, val limitReached: Boolean)
+
+private val failedPageNote = Regex("^第 ([0-9]+(?:、[0-9]+)*) 页读取失败(?:，|$)")
+
+internal fun parseCoverageDetails(coverageNote: String): ParseCoverageDetails {
+    // Older documents record local PDF failures as a display note. Only decode that known form.
+    val failedPages = failedPageNote.find(coverageNote)?.groupValues?.get(1)?.split('、').orEmpty()
+        .mapNotNull { it.toIntOrNull()?.takeIf { page -> page > 0 } }.distinct()
+    val limitReached = coverageNote.split('，').any { it == "超出解析上限" } ||
+        coverageNote.startsWith("原文超出解析上限被截断(")
+    return ParseCoverageDetails(failedPages, limitReached)
+}

@@ -68,4 +68,15 @@ class GlossaryStoreTest {
         assertTrue(snippet.contains("API→应用程序接口"))
         assertTrue(snippet.contains("GPU→图形处理器"))
     }
+
+    @Test
+    fun corruptedGlossaryRejectsChangesAndPreservesOriginal() {
+        store.clear()
+        val file = java.io.File(context.filesDir, "translate/glossary.json")
+        file.writeText("{broken")
+        assertTrue(runCatching { store.add("abc", "new") }.isFailure)
+        assertTrue(runCatching { store.remove("abc") }.isFailure)
+        assertEquals("{broken", file.readText())
+        store.clear()
+    }
 }

@@ -7,6 +7,7 @@ import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderSpecificConfig
 import io.zer0.ai.core.ProviderType
+import io.zer0.ai.core.ReasoningReplayIdentity
 import io.zer0.ai.core.ToolCall
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.ai.core.UIMessage
@@ -160,6 +161,7 @@ class GeminiProtocolM1Test {
                     role = MessageRole.ASSISTANT,
                     content = "",
                     thinkingSignature = "sig-replay-1",
+                    reasoningOrigin = ReasoningReplayIdentity("gemini-m1-test", ProviderType.GEMINI, "gemini-2.5-pro"),
                     toolCalls = listOf(call1, call2),
                 ),
                 UIMessage(role = MessageRole.TOOL, content = """{"ok":1}""", toolCallId = call1.id),

@@ -19,8 +19,10 @@ class NoteCipher {
     private val alias = "muse_quick_notes_aes_gcm"
     private val keyStore: KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    private fun getOrCreateKey(): SecretKey {
-        (keyStore.getKey(alias, null) as? SecretKey)?.let { return it }
+    private fun getOrCreateKey(): SecretKey = synchronized(keyLock) {
+        if (keyStore.containsAlias(alias)) {
+            return@synchronized checkNotNull(keyStore.getKey(alias, null) as? SecretKey)
+        }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
             KeyGenParameterSpec.Builder(
@@ -32,7 +34,7 @@ class NoteCipher {
                 .setKeySize(256)
                 .build(),
         )
-        return generator.generateKey()
+        generator.generateKey()
     }
 
     fun encrypt(plaintext: String): String {
@@ -50,7 +52,12 @@ class NoteCipher {
         val iv = Base64.decode(parts[0], Base64.NO_WRAP)
         val ciphertext = Base64.decode(parts[1], Base64.NO_WRAP)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+        val key = checkNotNull(keyStore.getKey(alias, null) as? SecretKey)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
         return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+    }
+
+    private companion object {
+        val keyLock = Any()
     }
 }

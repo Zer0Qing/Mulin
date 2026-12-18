@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -30,8 +31,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -50,9 +55,10 @@ import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MuseDialogWindowEffect
-import io.zer0.muse.ui.common.surface.MuseGlassContainer
 import io.zer0.muse.ui.theme.MuseCornerRadius
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.launch
 
 /**
@@ -175,27 +181,35 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val url by manager.currentUrl.collectAsStateWithLifecycle()
-    val title by manager.currentTitle.collectAsStateWithLifecycle()
-    val isActive by manager.isActive.collectAsStateWithLifecycle()
     val isLoading by manager.isLoading.collectAsStateWithLifecycle()
     val canGoBack by manager.canGoBack.collectAsStateWithLifecycle()
     val canGoForward by manager.canGoForward.collectAsStateWithLifecycle()
-    val displayState = browserDisplayState(isActive, isLoading, url)
-
-    // 地址栏:用户没在编辑时跟随当前页 URL;编辑时不打断输入。
-    var addressInput by remember(manager) { mutableStateOf(url) }
+    // 地址栏在页面切换时更新，提交失败时仍可编辑原输入。
+    var displayedUrl by remember(manager) { mutableStateOf(url) }
+    var addressInput by remember(manager) { mutableStateOf(browserAddressText(url)) }
     var addressFocused by remember(manager) { mutableStateOf(false) }
+    var confirmClear by remember(manager) { mutableStateOf(false) }
+    var navigation by remember(manager) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    if (confirmClear) io.zer0.muse.ui.settings.BrowserSiteDataDialog { confirmClear = false }
     var showMenu by remember(manager) { mutableStateOf(false) }
     LaunchedEffect(url, addressFocused) {
-        if (!addressFocused && url.isNotBlank()) addressInput = url
+        if (!addressFocused && url != displayedUrl) {
+            displayedUrl = url
+            addressInput = browserAddressText(url)
+        }
     }
 
-    val submitAddress: () -> Unit = {
-        val target = addressInput.trim()
-        if (target.isNotEmpty()) {
-            // 提交后清焦点,让地址栏回到"跟随当前页"状态
-            addressFocused = false
-            scope.launch { manager.navigate(target) }
+    fun submitAddress(target: String) {
+        displayedUrl = url
+        navigation?.cancel()
+        navigation = scope.launch {
+            manager.navigate(target).onFailure {
+                MuseToast.show(
+                    context.getString(
+                        if (it is SecurityException) R.string.web_navigation_denied else R.string.web_navigation_failed,
+                    ),
+                )
+            }
         }
     }
 
@@ -214,6 +228,9 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
         ),
     ) {
         MuseDialogWindowEffect(forceFullScreen = true)
+        val focus = LocalFocusManager.current
+        val addressLabel = stringResource(R.string.browser_address_bar)
+        val loadingLabel = stringResource(R.string.browser_status_loading)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -221,7 +238,9 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // 工具条
-                MuseGlassContainer(
+                Surface(
+                    shape = MuseShapes.large,
+                    color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding(),
@@ -250,20 +269,25 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp),
+                                modifier = Modifier.padding(start = MuseSpacing.md),
                             ) {
-                                if (isLoading) {
-                                    MuseSpinner(
-                                        size = 12.dp,
-                                        strokeWidth = 1.5.dp,
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = MuseIcons.globe,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(13.dp),
-                                    )
+                                Box(
+                                    modifier = Modifier.semantics {
+                                        liveRegion = LiveRegionMode.Polite
+                                        if (isLoading) contentDescription = loadingLabel
+                                    },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (isLoading) {
+                                        MuseSpinner(size = MuseIconSizes.iconTiny)
+                                    } else {
+                                        Icon(
+                                            imageVector = MuseIcons.globe,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(MuseIconSizes.iconTiny),
+                                        )
+                                    }
                                 }
                                 BasicTextField(
                                     value = addressInput,
@@ -277,22 +301,35 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
                                         keyboardType = KeyboardType.Uri,
                                         imeAction = ImeAction.Go,
                                     ),
-                                    keyboardActions = KeyboardActions(onGo = { submitAddress() }),
+                                    keyboardActions = KeyboardActions(onGo = {
+                                        val target = addressInput.trim()
+                                        if (target.isNotEmpty()) {
+                                            submitAddress(target)
+                                            focus.clearFocus()
+                                        }
+                                    }),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .padding(horizontal = 8.dp, vertical = 12.dp)
-                                        .onFocusChanged { addressFocused = it.isFocused },
+                                        .heightIn(min = MuseIconSizes.touchTarget)
+                                        .onFocusChanged { addressFocused = it.isFocused }
+                                        .semantics { contentDescription = addressLabel },
                                     decorationBox = { innerTextField ->
-                                        if (addressInput.isBlank()) {
-                                            Text(
-                                                text = stringResource(R.string.browser_address_bar),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xs),
+                                            contentAlignment = Alignment.CenterStart,
+                                        ) {
+                                            if (addressInput.isBlank()) {
+                                                Text(
+                                                    text = addressLabel,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.clearAndSetSemantics {},
+                                                )
+                                            }
+                                            innerTextField()
                                         }
-                                        innerTextField()
                                     },
                                 )
                             }
@@ -314,6 +351,8 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
                                 iconSize = 20.dp,
                             )
                             if (showMenu) {
+                                val openExternalFailed = stringResource(R.string.web_open_external_failed)
+                                val copyLinkFailed = stringResource(R.string.chat_copy_failed)
                                 MuseFloatingActionMenu(
                                     items = listOf(
                                         MuseFloatingActionItem(
@@ -333,17 +372,14 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
                                         MuseFloatingActionItem(
                                             key = "clear_cookies",
                                             icon = MuseIcons.trash,
-                                            label = stringResource(R.string.browser_menu_clear_cookies),
-                                            onClick = {
-                                                manager.clearCookies()
-                                                MuseToast.show(context.getString(R.string.browser_cookies_cleared))
-                                            },
+                                            label = stringResource(R.string.settings_browser_clear),
+                                            onClick = { confirmClear = true },
                                         ),
                                         MuseFloatingActionItem(
                                             key = "external",
                                             icon = MuseIcons.externalLink,
                                             label = stringResource(R.string.browser_menu_open_external),
-                                            enabled = url.isNotBlank(),
+                                            enabled = canShareBrowserPage(url),
                                             onClick = {
                                                 runCatching {
                                                     context.startActivity(
@@ -352,21 +388,21 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
                                                             android.net.Uri.parse(url),
                                                         ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
                                                     )
-                                                }
+                                                }.onFailure { MuseToast.show(openExternalFailed) }
                                             },
                                         ),
                                         MuseFloatingActionItem(
                                             key = "copy",
                                             icon = MuseIcons.copy,
                                             label = stringResource(R.string.browser_menu_copy_link),
-                                            enabled = url.isNotBlank(),
+                                            enabled = canShareBrowserPage(url),
                                             onClick = {
                                                 runCatching {
-                                                    context.getSystemService(android.content.ClipboardManager::class.java)
-                                                        ?.setPrimaryClip(
+                                                    checkNotNull(context.getSystemService(android.content.ClipboardManager::class.java))
+                                                        .setPrimaryClip(
                                                             android.content.ClipData.newPlainText("muse-browser", url),
                                                         )
-                                                }
+                                                }.onFailure { MuseToast.show(copyLinkFailed) }
                                             },
                                         ),
                                         // 关闭浏览器:销毁 WebView + 收起查看器,聊天页入口回到"未启动"状态
@@ -404,41 +440,6 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
-                    if (displayState == BrowserDisplayState.NOT_STARTED ||
-                        displayState == BrowserDisplayState.BLANK_PAGE
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(MuseCornerRadius.BUBBLE.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                            tonalElevation = 2.dp,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(24.dp),
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(horizontal = 28.dp, vertical = 24.dp),
-                            ) {
-                                Icon(
-                                    imageVector = MuseIcons.globe,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(30.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.browser_viewer_blank_title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier.padding(top = 12.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.browser_viewer_blank_message),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 6.dp),
-                                )
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -451,3 +452,11 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
         }
     }
 }
+
+internal fun browserAddressText(url: String): String =
+    url.takeUnless { it.equals("about:blank", ignoreCase = true) }.orEmpty()
+
+internal fun canShareBrowserPage(url: String): Boolean = runCatching {
+    val uri = java.net.URI(url)
+    uri.scheme?.lowercase() in setOf("http", "https") && !uri.host.isNullOrBlank()
+}.getOrDefault(false)

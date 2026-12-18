@@ -1,5 +1,6 @@
 package io.zer0.muse.schedule
 
+import io.zer0.muse.data.schedule.ScheduledTaskCreationEntity
 import io.zer0.muse.data.schedule.ScheduledTaskDao
 import io.zer0.muse.data.schedule.ScheduledTaskEntity
 import io.zer0.muse.data.schedule.ScheduledTaskExecutionEntity
@@ -222,18 +223,36 @@ class ScheduledTaskMissedCatchUpTest {
 
         override fun observeAll(): Flow<List<ScheduledTaskEntity>> = flowOf(listOf(task))
 
+        override fun observeTaskNames(): Flow<List<TaskIdName>> = flowOf(listOf(TaskIdName(task.id, task.name)))
+
         override suspend fun getDueTasks(timeMillis: Long): List<ScheduledTaskEntity> =
-            listOf(task).filter { it.enabled && it.nextRunAt <= timeMillis }
+            listOf(task).filter { it.enabled && it.nextRunAt in 1..timeMillis }
 
         override suspend fun getById(id: String): ScheduledTaskEntity? = task.takeIf { it.id == id }
 
-        override suspend fun earliestNextRunAt(after: Long, sentinel: Long): Long? = listOf(task)
-            .filter { it.enabled && it.nextRunAt > after && it.nextRunAt != sentinel }
-            .minOfOrNull { it.nextRunAt }
+        override suspend fun getDueTasks(
+            cutoff: Long,
+            external: Boolean,
+            afterAt: Long,
+            afterId: String,
+            limit: Int,
+        ): List<ScheduledTaskEntity> = error("Pagination is covered by Room tests")
+
+        override suspend fun earliestNextRunAt(sentinel: Long): Long? = task.nextRunAt.takeIf { task.enabled && it in 1 until sentinel }
+
+        override suspend fun hasUnsettledDispatch(id: String, claimTime: Long): Boolean =
+            executions.any { it.taskId == id && it.executedAt == claimTime && it.status == "tool_dispatched" }
 
         override suspend fun upsert(task: ScheduledTaskEntity) {
             this.task = task
         }
+
+        override suspend fun getAllCreations(): List<ScheduledTaskCreationEntity> = emptyList()
+
+        override suspend fun insertCreation(receipt: ScheduledTaskCreationEntity): Long =
+            error("Tool-origin receipts are exercised with the Room DAO")
+
+        override suspend fun insertNewTask(task: ScheduledTaskEntity): Long = error("This fixture starts with an existing schedule")
 
         override suspend fun clearBatteryBaselines(id: String) {
             executions.replaceAll { if (it.taskId == id) it.copy(batteryBaseline = null) else it }
@@ -246,14 +265,20 @@ class ScheduledTaskMissedCatchUpTest {
             task = task.copy(enabled = false)
         }
 
+        override suspend fun deleteExecutionHistory(id: String) {
+            executions.removeAll { it.taskId == id }
+        }
+
         override suspend fun claimTask(id: String, expectedNextRunAt: Long, claimedAt: Long, claimNextRun: Long): Int {
             if (task.id != id || task.nextRunAt != expectedNextRunAt) return 0
             task = task.copy(nextRunAt = claimNextRun, lastRunAt = claimedAt, updatedAt = claimedAt)
             return 1
         }
 
-        override suspend fun setEnabled(id: String, enabled: Boolean, now: Long) {
+        override suspend fun setEnabled(id: String, enabled: Boolean, now: Long): Int {
+            if (task.id != id) return 0
             task = task.copy(enabled = enabled, updatedAt = now)
+            return 1
         }
 
         override suspend fun updateRunState(id: String, nextRunAt: Long, lastRunAt: Long) {
@@ -272,8 +297,27 @@ class ScheduledTaskMissedCatchUpTest {
 
         override suspend fun getAll(): List<ScheduledTaskEntity> = listOf(task)
 
-        override suspend fun deleteAll() {
+        override suspend fun deleteAllTasks() {
             task = task.copy(enabled = false)
+        }
+
+        override suspend fun deleteAllCreations() = Unit
+
+        override suspend fun rescheduleWallClock(
+            id: String,
+            expected: Long,
+            updatedAt: Long,
+            expression: String,
+            period: String,
+            next: Long,
+        ): Int {
+            if (task.id != id || !task.enabled || task.retryCount != 0 || task.nextRunAt != expected ||
+                task.updatedAt != updatedAt || task.cronExpr != expression || task.interval != period
+            ) {
+                return 0
+            }
+            task = task.copy(nextRunAt = next)
+            return 1
         }
 
         override suspend fun triggerNextTasks(ids: List<String>, now: Long, requireEnabled: Boolean): Int {

@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -38,10 +39,11 @@ import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.navigation.MuseTopBar
 import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.settings.SettingsSubPageScaffold
+import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseMonoFontFamily
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.bodyMediumStrong
@@ -66,6 +68,7 @@ import org.koin.compose.koinInject
 @Composable
 fun LicensesScreen(onBack: () -> Unit, repository: LicenseRepository = koinInject()) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     var manifest by remember { mutableStateOf<LicenseManifest?>(null) }
     var showLicenseDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
     var dialogText by remember { mutableStateOf<String?>(null) }
@@ -85,87 +88,80 @@ fun LicensesScreen(onBack: () -> Unit, repository: LicenseRepository = koinInjec
         dialogLoading = false
     }
 
-    io.zer0.muse.ui.common.surface.MusePageScaffold(
-        topBar = {
-            MuseTopBar(
-                title = stringResource(R.string.licenses_title),
-                onBack = onBack,
-            )
-        },
-        containerColor = MaterialTheme.colorScheme.background,
-    ) { innerPadding ->
-        val m = manifest
-        if (m == null) {
-            // 加载中
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentAlignment = Alignment.Center,
-            ) {
-                MuseSpinner(
-                    size = 32.dp,
-                )
-            }
-            return@MusePageScaffold
-        }
-        if (m.dependencies.isEmpty()) {
-            // 解析失败 / manifest 为空
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentAlignment = Alignment.Center,
-            ) {
-                MuseEmptyState(
-                    icon = MuseIcons.info,
-                    title = stringResource(R.string.audit_licenses_empty),
-                )
-            }
-            return@MusePageScaffold
-        }
-
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            // ── 顶部统计卡片 ──
-            item {
-                HeaderSummary(manifest = m)
-            }
-
-            // ── 按协议分组的依赖列表 ──
-            m.groupedByLicense().forEach { (licenseId, entries) ->
-                item(key = "license_$licenseId") {
-                    LicenseGroupSection(
-                        licenseId = licenseId,
-                        entries = entries,
-                        onClickProtocolText = {
-                            showLicenseDialog = licenseId to licenseId.toLicenseLabel()
-                        },
-                        onClickUrl = { url ->
-                            // M11: 用 resultOf 替代 runCatching,捕获 ActivityNotFoundException 后提示用户
-                            resultOf {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                context.startActivity(intent)
-                            }.onError { msg, t ->
-                                MuseToast.show(context.getString(R.string.audit_licenses_no_link_app))
-                            }
-                        },
+    SettingsSubPageScaffold(
+        title = stringResource(R.string.licenses_title),
+        onBack = onBack,
+        body = {
+            val m = manifest
+            if (m == null) {
+                // 加载中
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MuseSpinner(
+                        size = 32.dp,
                     )
                 }
+                return@SettingsSubPageScaffold
+            }
+            if (m.dependencies.isEmpty()) {
+                // 解析失败 / manifest 为空
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MuseEmptyState(
+                        icon = MuseIcons.info,
+                        title = stringResource(R.string.audit_licenses_empty),
+                    )
+                }
+                return@SettingsSubPageScaffold
             }
 
-            // ── 底部说明 ──
-            item {
-                FooterNote()
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = MusePaddings.screen, vertical = MusePaddings.contentGap),
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.cardGap),
+            ) {
+                // ── 顶部统计卡片 ──
+                item {
+                    HeaderSummary(manifest = m)
+                }
+
+                // ── 按协议分组的依赖列表 ──
+                m.groupedByLicense().forEach { (licenseId, entries) ->
+                    item(key = "license_$licenseId") {
+                        LicenseGroupSection(
+                            licenseId = licenseId,
+                            entries = entries,
+                            onClickProtocolText = {
+                                showLicenseDialog = licenseId to licenseId.toLicenseLabel()
+                            },
+                            onClickUrl = { url ->
+                                // M11: 用 resultOf 替代 runCatching,捕获 ActivityNotFoundException 后提示用户
+                                resultOf {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    context.startActivity(intent)
+                                }.onError { msg, t ->
+                                    MuseToast.show(localizedResources.getString(R.string.audit_licenses_no_link_app))
+                                }
+                            },
+                        )
+                    }
+                }
+
+                // ── 底部说明 ──
+                item {
+                    FooterNote()
+                }
             }
-        }
-    }
+        },
+    )
 
     // 协议全文弹窗
     showLicenseDialog?.let { (licenseId, licenseLabel) ->
@@ -196,7 +192,7 @@ private fun HeaderSummary(manifest: LicenseManifest) {
         ) {
             Text(
                 // 27: 版本取真实安装包版本，不用 manifest 里 baked 的旧值（曾长期停在 2.1.0）。
-                text = "${manifest.appName} v${io.zer0.muse.BuildConfig.VERSION_NAME}",
+                text = "${stringResource(R.string.app_name)} v${io.zer0.muse.BuildConfig.VERSION_NAME}",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
@@ -351,6 +347,7 @@ private fun DependencyRow(entry: LicenseEntry, onClickUrl: (String) -> Unit) {
 @Composable
 private fun FooterNote() {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     Column(
         modifier = Modifier.padding(horizontal = 4.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -374,7 +371,7 @@ private fun FooterNote() {
                             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
                             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             context.startActivity(intent)
-                        }.onError { _, _ -> MuseToast.show(context.getString(R.string.audit_licenses_no_link_app)) }
+                        }.onError { _, _ -> MuseToast.show(localizedResources.getString(R.string.audit_licenses_no_link_app)) }
                     },
                 )
             }

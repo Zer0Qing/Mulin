@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import io.zer0.muse.computenode.ComputeNodeEvent
 import io.zer0.muse.computenode.ComputeNodeManager
@@ -21,11 +22,15 @@ import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.workspace.WorkspaceScriptScope
 import io.zer0.muse.workspace.WorkspaceSessionBindingStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -132,6 +137,10 @@ class ComputeNodeEventBridgeTest {
             outboxOwnerResolver = ownerResolver,
         )
 
+    private fun takeExpectedAck() = checkNotNull(server.takeRequest(5, TimeUnit.SECONDS)) {
+        "The node should receive an acknowledgement for the committed outbox item"
+    }
+
     private suspend fun insertSampleNode(nodeId: String = "node-1", name: String = "轻量测试机") {
         db.remoteComputeNodeDao().upsert(
             RemoteComputeNodeEntity(
@@ -185,6 +194,81 @@ class ComputeNodeEventBridgeTest {
     }
 
     @Test
+    fun subscriptionContinuesAfterRejectedAckAndResolvesTheNextReconnectCard() = runBlocking {
+        val session = sessionRepo.createAgentSession("default")
+        repo.ensureBinding("default", session)
+        insertSampleNode()
+        val events = MutableSharedFlow<ComputeNodeEvent>()
+        val manager = mockk<ComputeNodeManager>()
+        every { manager.events } returns events
+        coEvery { manager.acknowledgeOutbox("node-1", listOf("fail")) } throws
+            io.zer0.muse.computenode.MuseNodeException(io.zer0.muse.computenode.MuseNodeError.NETWORK, message = "offline")
+        coEvery { manager.acknowledgeOutbox("node-1", listOf("next")) } returns 1
+        val finished = CompletableDeferred<String>()
+        val bridge = ComputeNodeEventBridge(
+            context, manager, db.remoteComputeNodeDao(), repo, publication, SettingsRepository(context, mockk(relaxed = true)),
+            notifier = { _, _ -> },
+            outboxOwnerResolver = { _, _ -> OutboxOwner("default", session) },
+            outboxOwnerAcknowledged = { _, item -> finished.complete(item.eventId) },
+        )
+        bridge.start(nodeScope)
+        try {
+            withTimeout(10_000) {
+                events.subscriptionCount.first { it == 1 }
+                events.emit(ComputeNodeEvent.OutboxReceived("node-1", listOf(OutboxEvent(eventId = "fail", output = "one"))))
+                events.emit(
+                    ComputeNodeEvent.ReconnectRequired(
+                        "node-1",
+                        ReconnectCardPayload(action = ReconnectActionKind.COMPUTE_NODE, taskId = "node-1", reason = "offline"),
+                    ),
+                )
+                events.emit(ComputeNodeEvent.Online("node-1", NodeHealth(nodeVersion = "v22")))
+                events.emit(ComputeNodeEvent.OutboxReceived("node-1", listOf(OutboxEvent(eventId = "next", output = "two"))))
+                assertEquals("next", finished.await())
+            }
+            val card = db.botMessageCardDao().getById(ComputeNodeEventBridge.reconnectCardId("default", "node-1"))
+            assertEquals(BotCardStatus.RESOLVED, card?.status)
+        } finally {
+            bridge.stop()
+        }
+    }
+
+    @Test
+    fun failedNodeAckDoesNotBlockTheBatchOrDuplicateTheRetriedPublication() = runTest {
+        val session = sessionRepo.createAgentSession("default")
+        repo.ensureBinding("default", session)
+        insertSampleNode()
+        val bridge = newBridge { _, _ -> OutboxOwner("default", session) }
+        server.enqueue(MockResponse().setResponseCode(503))
+        repeat(2) { server.enqueue(MockResponse().setBody("""{"ok":true,"acked":1}""")) }
+        val first = OutboxEvent(eventId = "first", runId = "run-one", output = "one")
+        val next = OutboxEvent(eventId = "second", runId = "run-two", output = "two")
+        bridge.handleEvent(ComputeNodeEvent.OutboxReceived("node-1", listOf(first, next)))
+        bridge.handleEvent(ComputeNodeEvent.OutboxReceived("node-1", listOf(first)))
+        for (id in listOf("first", "second", "first")) {
+            assertTrue(takeExpectedAck().body.readUtf8().contains(id))
+        }
+        assertEquals(2, db.messageDao().observeBySession(session).first().size)
+        assertEquals(2, notified.size)
+    }
+
+    @Test
+    fun bootstrapProgressDoesNotChangeTrustOrRecreateDeletedNodes() = runTest {
+        val dao = db.remoteComputeNodeDao()
+        dao.upsert(RemoteComputeNodeEntity("id", tlsFingerprint = "old", isDefault = true))
+        assertEquals(1, dao.updateBootstrapFields("id", 123, "ciphertext", "{}", "[]", clock))
+        val saved = requireNotNull(dao.getById("id"))
+        assertEquals("old", saved.tlsFingerprint)
+        assertTrue(saved.isDefault)
+        assertEquals(1, dao.updateHostFingerprint("id", "verified", clock))
+        assertEquals("verified", dao.getById("id")?.tlsFingerprint)
+        dao.deleteById("id")
+        assertEquals(0, dao.updateBootstrapFields("id", 456, "ciphertext", "{}", "[]", clock))
+        assertEquals(0, dao.updateHostFingerprint("id", "late", clock))
+        assertTrue(dao.getById("id") == null)
+    }
+
+    @Test
     fun `outbox received publishes idempotently and acknowledges server`() = runTest {
         val sessionId = sessionRepo.createAgentSession("default")
         repo.ensureBinding("default", sessionId)
@@ -216,7 +300,7 @@ class ComputeNodeEventBridgeTest {
         assertTrue(messages.any { it.content.contains("run-9") })
         assertEquals(2, notified.size)
         assertEquals(4, server.requestCount)
-        val ackBodies = List(4) { server.takeRequest() }.map { request ->
+        val ackBodies = List(4) { takeExpectedAck() }.map { request ->
             assertEquals("/outbox/ack", request.path)
             request.body.readUtf8()
         }
@@ -258,6 +342,10 @@ class ComputeNodeEventBridgeTest {
         val event = OutboxEvent(type = "watcher", watcherId = "watch-1", eventId = "evt-watch")
         assertEquals(OutboxOwner("default", sessionId), resolver.resolve("node-1", event))
         assertEquals(null, resolver.resolve("node-2", event))
+        db.agentWatcherDao().setStatus("watch-1", AgentWatcherStatus.PAUSED, 1000L)
+        assertEquals(null, resolver.resolve("node-1", event))
+        db.agentWatcherDao().setStatus("watch-1", AgentWatcherStatus.ENDED, 2000L)
+        assertEquals(null, resolver.resolve("node-1", event))
     }
 
     @Test
@@ -267,12 +355,12 @@ class ComputeNodeEventBridgeTest {
         repo.ensureBinding("bot-a", sessionA)
         repo.ensureBinding("bot-b", sessionB)
         insertSampleNode()
-        repeat(3) { server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"acked":1}""")) }
+        repeat(3) { server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true,"removed":1}""")) }
         val flakyPublication = mockk<PublicationService>()
         val seenScopes = mutableMapOf<String, String>()
         val settled = mutableMapOf<String, PublicationService.PublicationResult>()
         var failFirst = true
-        coEvery { flakyPublication.publishIdempotent(any(), any(), any()) } coAnswers {
+        coEvery { flakyPublication.deliverNoticeToLocalUser(any(), any(), any()) } coAnswers {
             val key = firstArg<String>()
             val scope = secondArg<PublicationService.PublicationScope>()
             val eventId = if (key.endsWith("evt-a")) "evt-a" else "evt-b"
@@ -310,11 +398,11 @@ class ComputeNodeEventBridgeTest {
         )
 
         bridge.handleEvent(batch)
-        val firstAck = server.takeRequest()
+        val firstAck = takeExpectedAck()
         assertTrue(firstAck.body.readUtf8().contains("evt-b"))
         bridge.handleEvent(batch)
-        val secondAck = server.takeRequest()
-        val thirdAck = server.takeRequest()
+        val secondAck = takeExpectedAck()
+        val thirdAck = takeExpectedAck()
         val retryAckBodies = listOf(secondAck.body.readUtf8(), thirdAck.body.readUtf8())
 
         assertTrue(retryAckBodies.any { it.contains("evt-a") })
@@ -349,10 +437,9 @@ class ComputeNodeEventBridgeTest {
         val sessionId = sessionRepo.createAgentSession("default")
         repo.ensureBinding("default", sessionId)
         val bindings = WorkspaceSessionBindingStore(context)
-        suspend fun record(runId: String): Boolean =
-            WorkspaceScriptScope.execute(context, sessionId) {
-                repo.recordRemoteExecOwner("node-1", runId, "default", sessionId)
-            } == true
+        suspend fun record(runId: String): Boolean = WorkspaceScriptScope.execute(context, sessionId) {
+            repo.recordRemoteExecOwner("node-1", runId, "default", sessionId)
+        } == true
 
         assertTrue(record("expired-run"))
         assertTrue(bindings.replaceScope(sessionId, emptySet()))
@@ -396,7 +483,7 @@ class ComputeNodeEventBridgeTest {
         assertEquals("evt-retry", nodeManager.pullOutbox("node-1").single().eventId)
         assertEquals("evt-retry", nodeManager.pullOutbox("node-1").single().eventId)
 
-        val requests = List(2) { server.takeRequest() }
+        val requests = List(2) { takeExpectedAck() }
         assertTrue(requests.all { it.requestUrl?.queryParameter("since") == "0" })
     }
 
@@ -425,7 +512,7 @@ class ComputeNodeEventBridgeTest {
         nodeManager.refresh("node-1")
         nodeManager.refresh("node-1")
 
-        val requests = List(4) { server.takeRequest() }
+        val requests = List(4) { takeExpectedAck() }
         assertEquals(listOf("/health", "/outbox", "/health", "/outbox"), requests.map { it.requestUrl?.encodedPath })
         assertTrue(
             requests.filter { it.requestUrl?.encodedPath == "/outbox" }

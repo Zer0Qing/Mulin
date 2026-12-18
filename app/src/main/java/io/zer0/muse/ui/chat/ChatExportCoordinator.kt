@@ -1,16 +1,41 @@
 package io.zer0.muse.ui.chat
 
+import android.content.Context
+import android.content.Intent
 import androidx.annotation.StringRes
+import io.zer0.ai.core.CallReceipt
 import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.UIMessage
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.ShareTemplateConfig
 import io.zer0.muse.data.audit.AuditLogger
+import io.zer0.muse.data.chat.ConversationTree
+import io.zer0.muse.data.export.ConversationExporter
+import io.zer0.muse.data.export.SessionShareField
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.ui.theme.MuseDateFormats
+import io.zer0.muse.util.ShareIntentHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
+import java.util.Locale
+import io.zer0.muse.data.export.ExportFormat as ShareFormat
+
+private val ExportQuotePrefix = Regex("""^> """, RegexOption.MULTILINE)
+private val ExportHeadingPrefix = Regex("""^# """, RegexOption.MULTILINE)
+private val ExportSubheadingPrefix = Regex("""^### """, RegexOption.MULTILINE)
+private val ExportMoodTag = Regex("""</?mood>""")
+private val ExportSubheading = Regex("""^### (.+)$""", RegexOption.MULTILINE)
+private val ExportHeading = Regex("""^# (.+)$""", RegexOption.MULTILINE)
+private val ExportStrong = Regex("""\*\*(.+?)\*\*""")
+private val ExportQuote = Regex("""^&gt; (.+)$""", RegexOption.MULTILINE)
+private val ExportMoodBlock = Regex("""&lt;mood&gt;\n([\s\S]*?)\n&lt;/mood&gt;""")
 
 internal fun auditStateString(
     localizeString: ((Int, Array<out Any>) -> String)?,
@@ -29,6 +54,7 @@ data class ExportMessage(
     val mood: String? = null,
     val reasoning: String? = null,
     val createdAt: Long = 0,
+    val callReceipt: CallReceipt? = null,
 )
 
 @Serializable
@@ -37,6 +63,28 @@ data class ExportSession(
     val model: String = "",
     val exportedAt: String = "",
     val messages: List<ExportMessage> = emptyList(),
+)
+
+internal class ChatSessionSharePreview(
+    val request: ChatSessionExportRequest,
+    val format: ShareFormat,
+    val sessionTitle: String,
+    val exportTitle: String,
+    val modelName: String?,
+    val includesMood: Boolean,
+    val includesReasoning: Boolean,
+    val includesTimestamp: Boolean,
+    val includesTokenCount: Boolean,
+    val inlineImageCount: Int,
+    val imageLinkCount: Int,
+    val attachmentCount: Int,
+    internal val sessionTitleValue: String,
+    internal val template: ShareTemplateConfig,
+    internal val reasoningVisible: Boolean,
+    internal val sourceMessages: List<UIMessage>,
+    internal val pdfMessages: List<UIMessage>,
+    internal val locale: Locale,
+    internal val renderedText: String?,
 )
 
 /**
@@ -64,83 +112,232 @@ class ChatExportCoordinator(
         ignoreUnknownKeys = true
     }
 
+    internal suspend fun previewSessionShare(
+        request: ChatSessionExportRequest,
+        state: ChatUiState,
+        format: ShareFormat,
+        template: ShareTemplateConfig,
+    ): ChatSessionSharePreview? {
+        if (resolveSessionId(state) != request.sessionId || settings.shareTemplateFlow.first() != template) return null
+        val session = sessionRepository.getSessionById(request.sessionId)?.takeIf { it.deletedAt == null } ?: return null
+        val messages = readShareMessages(request) ?: return null
+        val sessionTitle = session.title.ifBlank { defaultTitle() }
+        val markdown = format == ShareFormat.MARKDOWN
+        val html = format == ShareFormat.HTML
+        val pdf = format == ShareFormat.PDF
+        val reasoningVisible = state.chatPreferences.showReasoning
+        val exportTitle = template.customTitle.takeIf { markdown && it.isNotBlank() } ?: sessionTitle
+        val modelName = shareModelName(state, format, template)
+        val allowReasoning = SessionShareField.REASONING.isIncluded(format, template, reasoningVisible) &&
+            settings.chatPreferencesFlow.first().showReasoning
+        val projected = messages.map { message ->
+            message.copy(
+                content = if ((html || pdf) && message.role != MessageRole.USER) {
+                    chatShareBody(message.content, isUser = false)
+                } else {
+                    message.content
+                },
+                mood = message.mood?.takeIf { SessionShareField.MOOD.isIncluded(format, template) }
+                    ?.let { chatShareBody(it, isUser = false).takeIf(String::isNotBlank) },
+                reasoning = if (allowReasoning) {
+                    chatShareBody(messageReasoningCopyText(message), isUser = false).takeIf(String::isNotBlank)
+                } else {
+                    null
+                },
+            )
+        }
+        val locale = Locale.getDefault()
+        val text = when (format) {
+            ShareFormat.MARKDOWN -> renderMarkdown(exportTitle, modelName, template, projected)
+            ShareFormat.PLAIN_TEXT -> renderPlainText(exportTitle, projected)
+            ShareFormat.HTML -> ConversationExporter.exportToHtml(projected, exportTitle, locale)
+            ShareFormat.PDF -> null
+        }
+        val transfersFile = when (format) {
+            ShareFormat.MARKDOWN, ShareFormat.PLAIN_TEXT ->
+                ShareIntentHelper.requiresFileForText(checkNotNull(text).encodeToByteArray().size)
+            ShareFormat.HTML, ShareFormat.PDF -> true
+        }
+        return ChatSessionSharePreview(
+            request = request,
+            format = format,
+            sessionTitle = sessionTitle,
+            exportTitle = exportTitle,
+            modelName = modelName,
+            includesMood = projected.any { !it.mood.isNullOrBlank() },
+            includesReasoning = projected.any { !it.reasoning.isNullOrBlank() },
+            includesTimestamp = SessionShareField.TIMESTAMP.isIncluded(format, template),
+            includesTokenCount = SessionShareField.TOKEN_COUNT.isIncluded(format, template),
+            inlineImageCount = if (html) projected.sumOf { it.imageBase64List.size } else 0,
+            imageLinkCount = if (html) projected.sumOf { it.imageUrls.size } else 0,
+            attachmentCount = if (transfersFile) 1 else 0,
+            sessionTitleValue = session.title,
+            template = template,
+            reasoningVisible = reasoningVisible,
+            sourceMessages = messages,
+            pdfMessages = if (pdf) projected else emptyList(),
+            locale = locale,
+            renderedText = text,
+        )
+    }
+
+    internal fun isSessionShareStateCurrent(preview: ChatSessionSharePreview, state: ChatUiState): Boolean =
+        resolveSessionId(state) == preview.request.sessionId &&
+            state.chatPreferences.showReasoning == preview.reasoningVisible &&
+            shareModelName(state, preview.format, preview.template) == preview.modelName
+
+    internal suspend fun prepareSessionShare(
+        context: Context,
+        preview: ChatSessionSharePreview,
+        isCurrent: () -> Boolean,
+        handOff: (Intent) -> Boolean,
+    ): Boolean {
+        var file: File? = null
+        var handedOff = false
+        try {
+            val intent = withContext(Dispatchers.IO) {
+                if (!isSharePreviewCurrent(preview, isCurrent)) return@withContext null
+                val subject = context.getString(R.string.chat_share_subject)
+                val (mime, extension) = when (preview.format) {
+                    ShareFormat.MARKDOWN -> "text/markdown" to "md"
+                    ShareFormat.PLAIN_TEXT -> "text/plain" to "txt"
+                    ShareFormat.HTML -> "text/html" to "html"
+                    ShareFormat.PDF -> "application/pdf" to "pdf"
+                }
+                val output = if (preview.format == ShareFormat.PDF) {
+                    ConversationExporter.exportToPdf(context, preview.pdfMessages, preview.exportTitle, preview.locale)
+                } else if (preview.attachmentCount > 0) {
+                    val text = checkNotNull(preview.renderedText)
+                    ShareIntentHelper.writeShareFile(context, "Mulin-chat", extension, text.encodeToByteArray())
+                } else {
+                    null
+                }
+                file = output
+                val prepared = if (output != null) {
+                    ShareIntentHelper.buildFileIntent(context, output, mime, subject)
+                } else {
+                    ShareIntentHelper.buildTextOrFileIntent(
+                        context, mime, checkNotNull(preview.renderedText), subject, "Mulin-chat", extension,
+                    )
+                }
+                // A large file can outlast edits or a change in sharing permission.
+                prepared.takeIf { isSharePreviewCurrent(preview, isCurrent) }
+            } ?: return false
+            if (isCurrent()) {
+                handedOff = handOff(intent)
+                if (handedOff) recordSessionShare(preview)
+            }
+            return handedOff
+        } finally {
+            val output = file
+            if (!handedOff && output != null) {
+                withContext(Dispatchers.IO + NonCancellable) {
+                    if (output.exists()) output.delete()
+                }
+            }
+        }
+    }
+
+    internal suspend fun isSharePreviewCurrent(preview: ChatSessionSharePreview, isCurrent: () -> Boolean): Boolean {
+        if (!isCurrent()) return false
+        val session = sessionRepository.getSessionById(preview.request.sessionId) ?: return false
+        if (session.deletedAt != null || session.title != preview.sessionTitleValue) return false
+        if (readShareMessages(preview.request) != preview.sourceMessages) return false
+        if (preview.includesReasoning && !settings.chatPreferencesFlow.first().showReasoning) return false
+        return settings.shareTemplateFlow.first() == preview.template && isCurrent()
+    }
+
+    private fun recordSessionShare(preview: ChatSessionSharePreview) {
+        auditLogger?.log(
+            category = "user_action",
+            action = "export_session",
+            target = preview.request.sessionId,
+            detail = mapOf("format" to preview.format.name.lowercase(Locale.ROOT)),
+        )
+    }
+
+    private suspend fun readShareMessages(request: ChatSessionExportRequest): List<UIMessage>? =
+        selectExportMessages(sessionRepository.readMessagesForExport(request.sessionId), request.selection)
+
+    private fun shareModelName(state: ChatUiState, format: ShareFormat, template: ShareTemplateConfig): String? =
+        if (SessionShareField.MODEL.isIncluded(format, template)) modelName(state) else null
+
+    private fun modelName(state: ChatUiState): String {
+        val model = state.providers.firstOrNull { it.id == state.activeProviderId }
+            ?.models?.firstOrNull { it.id == state.selectedModelId }
+        return model?.name ?: model?.id ?: auditStateString(localizeString, R.string.stats_unknown_model, "未知模型")
+    }
+
     /**
      * v0.29 P0-3: 导出当前会话为 Markdown 文本(用于分享/导出)。
      */
-    suspend fun exportSessionAsMarkdown(): String {
-        val state = accessor.snapshot
+    suspend fun exportSessionAsMarkdown(
+        state: ChatUiState = accessor.snapshot,
+        honorTemplateFormat: Boolean = true,
+        selection: ConversationTree? = null,
+        plainText: Boolean = false,
+    ): String {
         val tpl = settings.shareTemplateFlow.first()
         val title = if (tpl.customTitle.isNotBlank()) {
             tpl.customTitle
         } else {
             resolveTitle(state)
         }
-        val sb = StringBuilder()
-        sb.append("# ").append(title).append("\n\n")
+        val md = renderMarkdown(title, if (tpl.includeModelName) modelName(state) else null, tpl, loadAllMessages(state, selection))
 
-        val meta = mutableListOf<String>()
-        if (tpl.includeTimestamp) {
-            val now = java.text.SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL, java.util.Locale.getDefault())
-                .format(java.util.Date())
-            meta.add(auditStateString(localizeString, R.string.audit_export_time, "导出时间: %1\$s", now))
-        }
-        if (tpl.includeModelName) {
-            val model = state.providers.firstOrNull { it.id == state.activeProviderId }
-                ?.models?.firstOrNull { it.id == state.selectedModelId }
-            val modelName = model?.name ?: model?.id ?: auditStateString(localizeString, R.string.stats_unknown_model, "未知模型")
-            meta.add(auditStateString(localizeString, R.string.audit_export_model, "模型: %1\$s", modelName))
-        }
-        meta.forEach { sb.append("> ").append(it).append("  \n") }
-        if (meta.isNotEmpty()) sb.append("\n")
-
-        val allMessages = loadAllMessages(state)
-
-        var totalChars = 0
-        allMessages.forEach { msg ->
-            val role = auditStateString(
-                localizeString,
-                if (msg.role == MessageRole.USER) {
-                    R.string.worldbook_inject_target_user
-                } else {
-                    R.string.worldbook_inject_target_assistant
-                },
-                if (msg.role == MessageRole.USER) "用户" else "助手",
-            )
-            sb.append("**").append(role).append("**: ").append(msg.content).append("\n\n")
-            totalChars += msg.content.length
-            if (tpl.includeMoodBlock && !msg.mood.isNullOrBlank()) {
-                sb.append("<mood>\n").append(msg.mood).append("\n</mood>\n\n")
-            }
-            if (tpl.includeReasoning && !msg.reasoning.isNullOrBlank()) {
-                sb.append("### ").append(auditStateString(localizeString, R.string.chat_reasoning_title, "思考过程"))
-                    .append("\n\n").append(msg.reasoning).append("\n\n")
-            }
-        }
-
-        if (tpl.includeTokenCount) {
-            val estTokens = totalChars / 3
-            sb.append("> ").append(auditStateString(localizeString, R.string.audit_export_estimated_tokens, "估算 Token: ~%1\$d", estTokens))
-                .append("  \n\n")
-        }
-
-        val output = when (tpl.format) {
-            "plain_text" -> sb.toString()
-                .replace(Regex("""\*\*"""), "")
-                .replace(Regex("""^> """, RegexOption.MULTILINE), "")
-                .replace(Regex("""^# """, RegexOption.MULTILINE), "")
-                .replace(Regex("""^### """, RegexOption.MULTILINE), "")
-                .replace(Regex("""</?mood>"""), "")
-            "html" -> markdownToHtml(sb.toString())
-            else -> sb.toString()
+        val output = when (if (plainText) "plain_text" else tpl.format.takeIf { honorTemplateFormat }) {
+            "plain_text" ->
+                md
+                    .replace("**", "")
+                    .replace(ExportQuotePrefix, "")
+                    .replace(ExportHeadingPrefix, "")
+                    .replace(ExportSubheadingPrefix, "")
+                    .replace(ExportMoodTag, "")
+            "html" -> markdownToHtml(md)
+            else -> md
         }
         auditLogger?.log(
             category = "user_action",
             action = "export_session",
             target = resolveSessionId(state).orEmpty(),
-            detail = mapOf("format" to "markdown"),
+            detail = mapOf("format" to if (plainText) "plain_text" else "markdown"),
         )
         return output
     }
+
+    private fun renderMarkdown(title: String, modelName: String?, tpl: ShareTemplateConfig, messages: List<UIMessage>): String =
+        buildString {
+            append("# ").append(title).append("\n\n")
+            val includeTimestamp = SessionShareField.TIMESTAMP.isIncluded(ShareFormat.MARKDOWN, tpl)
+            if (includeTimestamp) {
+                val now = java.text.SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL, Locale.getDefault()).format(java.util.Date())
+                append("> ").append(auditStateString(localizeString, R.string.audit_export_time, "导出时间: %1\$s", now)).append("  \n")
+            }
+            if (modelName != null) {
+                append("> ").append(auditStateString(localizeString, R.string.audit_export_model, "模型: %1\$s", modelName)).append("  \n")
+            }
+            if (includeTimestamp || modelName != null) append("\n")
+
+            var totalChars = 0
+            messages.forEach { msg ->
+                val body = exportBody(msg)
+                append("**").append(exportRole(msg)).append("**: ").append(body).append("\n\n")
+                totalChars += body.length
+                if (tpl.includeMoodBlock && !msg.mood.isNullOrBlank()) {
+                    append("<mood>\n").append(msg.mood).append("\n</mood>\n\n")
+                }
+                if (tpl.includeReasoning && !msg.reasoning.isNullOrBlank()) {
+                    append("### ").append(auditStateString(localizeString, R.string.chat_reasoning_title, "思考过程"))
+                        .append("\n\n").append(msg.reasoning).append("\n\n")
+                }
+            }
+            if (SessionShareField.TOKEN_COUNT.isIncluded(ShareFormat.MARKDOWN, tpl)) {
+                append(
+                    "> ",
+                ).append(auditStateString(localizeString, R.string.audit_export_estimated_tokens, "估算 Token: ~%1\$d", totalChars / 3))
+                    .append("  \n\n")
+            }
+        }
 
     /**
      * 功能4: 导出当前会话为 JSON 格式。
@@ -162,6 +359,7 @@ class ChatExportCoordinator(
                 mood = msg.mood,
                 reasoning = msg.reasoning,
                 createdAt = msg.createdAt,
+                callReceipt = msg.callReceipt,
             )
         }
 
@@ -184,27 +382,8 @@ class ChatExportCoordinator(
     /**
      * 功能4: 导出当前会话为纯文本格式。
      */
-    suspend fun exportSessionAsPlainText(): String {
-        val state = accessor.snapshot
-        val title = resolveTitle(state)
-        val sb = StringBuilder()
-        sb.append(title).append("\n")
-        sb.append("=".repeat(title.length)).append("\n\n")
-
-        val allMessages = loadAllMessages(state)
-        allMessages.forEach { msg ->
-            val role = auditStateString(
-                localizeString,
-                if (msg.role == MessageRole.USER) {
-                    R.string.worldbook_inject_target_user
-                } else {
-                    R.string.worldbook_inject_target_assistant
-                },
-                if (msg.role == MessageRole.USER) "用户" else "助手",
-            )
-            sb.append("[$role]\n").append(msg.content).append("\n\n")
-        }
-        val output = sb.toString()
+    suspend fun exportSessionAsPlainText(state: ChatUiState = accessor.snapshot, selection: ConversationTree? = null): String {
+        val output = renderPlainText(resolveTitle(state), loadAllMessages(state, selection))
         auditLogger?.log(
             category = "user_action",
             action = "export_session",
@@ -212,6 +391,14 @@ class ChatExportCoordinator(
             detail = mapOf("format" to "plain_text"),
         )
         return output
+    }
+
+    private fun renderPlainText(title: String, messages: List<UIMessage>): String = buildString {
+        append(title).append("\n")
+        append("=".repeat(title.length)).append("\n\n")
+        messages.forEach { msg ->
+            append("[").append(exportRole(msg)).append("]\n").append(exportBody(msg)).append("\n\n")
+        }
     }
 
     /**
@@ -231,10 +418,9 @@ class ChatExportCoordinator(
      * 委托至 [io.zer0.muse.data.export.ConversationExporter.exportToHtml],
      * 消息列表与标题的加载逻辑与 [exportSessionAsMarkdown] 一致。
      */
-    suspend fun exportSessionAsHtml(): String {
-        val state = accessor.snapshot
+    suspend fun exportSessionAsHtml(state: ChatUiState = accessor.snapshot, selection: ConversationTree? = null): String {
         val title = resolveTitle(state)
-        val messages = loadAllMessages(state)
+        val messages = loadAllMessages(state, selection)
         // C-24: HTML 路径无 Context 可取应用 locale,用系统默认 locale 决定导出文案语言。
         val locale = java.util.Locale.getDefault()
         val output = io.zer0.muse.data.export.ConversationExporter.exportToHtml(messages, title, locale)
@@ -253,10 +439,13 @@ class ChatExportCoordinator(
      * 委托至 [io.zer0.muse.data.export.ConversationExporter.exportToPdf],
      * 返回的文件位于 cacheDir/export/,通过 FileProvider 暴露给分享 Intent。
      */
-    suspend fun exportSessionAsPdf(context: android.content.Context): java.io.File {
-        val state = accessor.snapshot
+    suspend fun exportSessionAsPdf(
+        context: android.content.Context,
+        state: ChatUiState = accessor.snapshot,
+        selection: ConversationTree? = null,
+    ): java.io.File {
         val title = resolveTitle(state)
-        val messages = loadAllMessages(state)
+        val messages = loadAllMessages(state, selection)
         // C-24: 用系统默认 locale 决定 PDF 内角色标签/日期等文案语言。
         val locale = java.util.Locale.getDefault()
         val output = io.zer0.muse.data.export.ConversationExporter.exportToPdf(context, messages, title, locale)
@@ -274,16 +463,44 @@ class ChatExportCoordinator(
         val sessionId = resolveSessionId(state)
         return state.sessions.find {
             it.id == sessionId
-        }?.title?.takeIf { it.isNotBlank() } ?: auditStateString(localizeString, R.string.audit_export_default_title, "muse 对话")
+        }?.title?.takeIf { it.isNotBlank() } ?: defaultTitle()
     }
 
-    private suspend fun loadAllMessages(state: ChatUiState): List<io.zer0.ai.core.UIMessage> {
+    private fun defaultTitle(): String = auditStateString(localizeString, R.string.audit_export_default_title, "沐聆对话")
+
+    private fun exportRole(message: UIMessage): String {
+        message.callReceipt?.let { return ConversationExporter.callLabel(it, Locale.getDefault()) }
+        val isUser = message.role == MessageRole.USER
+        return auditStateString(
+            localizeString,
+            if (isUser) R.string.worldbook_inject_target_user else R.string.worldbook_inject_target_assistant,
+            if (isUser) "用户" else "助手",
+        )
+    }
+
+    private fun exportBody(message: UIMessage): String = message.callReceipt?.let { ConversationExporter.callBody(it, Locale.getDefault()) }
+        ?: chatShareBody(message.content, message.role == MessageRole.USER)
+
+    private suspend fun loadAllMessages(state: ChatUiState, selection: ConversationTree? = null): List<UIMessage> {
         val sessionId = resolveSessionId(state)
         return if (sessionId != null) {
-            sessionRepository.observeMessages(sessionId).first()
+            val persisted = sessionRepository.readMessagesForExport(sessionId)
+            // Archive callers keep the full history. A share request supplies the branch captured when the menu opened.
+            if (selection == null) return persisted
+            checkNotNull(selectExportMessages(persisted, selection))
         } else {
             accessor.messagesSnapshot
         }
+    }
+
+    private fun selectExportMessages(persisted: List<UIMessage>, selection: ConversationTree): List<UIMessage>? {
+        val full = ConversationTree.build(persisted, selection)
+        val anchor = selection.lastDisplayedQuestion?.id
+        val branch = if (anchor == null) full else full.selectMessageVersion(anchor) ?: return null
+        val selected = branch.displayMessages
+        // The selected branch may extend beyond the loaded page, but a missing selection cannot fall back.
+        val selectedIds = selected.mapTo(HashSet()) { it.id }
+        return selected.takeIf { selection.displayMessages.all { it.id in selectedIds } }
     }
 
     private fun resolveSessionId(state: ChatUiState): String? = if (state.isAgentMode) state.agentSessionId else state.currentSessionId
@@ -301,11 +518,11 @@ class ChatExportCoordinator(
             .replace("&", "&amp;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
-            .replace(Regex("""^### (.+)$""", RegexOption.MULTILINE), "<h3>$1</h3>")
-            .replace(Regex("""^# (.+)$""", RegexOption.MULTILINE), "<h1>$1</h1>")
-            .replace(Regex("""\*\*(.+?)\*\*"""), "<strong>$1</strong>")
-            .replace(Regex("""^&gt; (.+)$""", RegexOption.MULTILINE), "<blockquote>$1</blockquote>")
-            .replace(Regex("""&lt;mood&gt;\n([\s\S]*?)\n&lt;/mood&gt;"""), "<pre><code>mood\n$1\n</code></pre>")
+            .replace(ExportSubheading, "<h3>$1</h3>")
+            .replace(ExportHeading, "<h1>$1</h1>")
+            .replace(ExportStrong, "<strong>$1</strong>")
+            .replace(ExportQuote, "<blockquote>$1</blockquote>")
+            .replace(ExportMoodBlock, "<pre><code>mood\n$1\n</code></pre>")
             .replace("\n\n", "</p><p>")
         return "<!DOCTYPE html><html><body><p>$body</p></body></html>"
     }

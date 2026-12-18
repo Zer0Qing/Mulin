@@ -58,8 +58,10 @@ class MiniPhoneRedPacketScreenTest {
                     onSend = { amount, note ->
                         sent += amount to note
                         rows.value = rows.value + packet("p-${nextId++}", amount, MpRedPacketStore.STATE_OPEN, note)
+                        true
                     },
                     onClaim = { claimed += it },
+                    onWithdraw = {},
                     onBack = { backClicks += 1 },
                 )
             }

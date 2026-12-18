@@ -2,16 +2,23 @@ package io.zer0.ai.core
 
 import io.zer0.common.Logger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * `abortedOnCancel` 的语义边界。
@@ -88,6 +95,35 @@ class AbortSignalBindingTest {
         testScheduler.advanceUntilIdle()
         job.cancel() // 再取消一次也不该翻回 false
         assertTrue(signal.aborted)
+    }
+
+    @Test
+    fun cancellingCompletionReleasesBlockingTransport() = runBlocking {
+        val signal = AbortSignal()
+        val started = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        signal.addAbortListener { release.countDown() }.use {
+            val request = launch {
+                signal.awaitCompletion {
+                    started.complete(Unit)
+                    assertTrue(release.await(5, TimeUnit.SECONDS))
+                }
+            }
+            withTimeout(3_000) { started.await() }
+            withTimeout(3_000) { request.cancelAndJoin() }
+            assertTrue(signal.aborted)
+        }
+    }
+
+    @Test
+    fun normalCompletionAndProviderFailureDoNotAbort() = runBlocking {
+        val signal = AbortSignal()
+        val failure = IllegalStateException("Provider error")
+        assertTrue(signal.awaitCompletion { true })
+        val caught = runCatching { signal.awaitCompletion { throw failure } }.exceptionOrNull()
+        assertTrue(caught is IllegalStateException)
+        assertEquals(failure.message, caught?.message)
+        assertFalse(signal.aborted)
     }
 
     private suspend fun <T> kotlinx.coroutines.flow.Flow<T>.toListCollect(): List<T> {

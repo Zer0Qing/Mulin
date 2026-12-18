@@ -8,7 +8,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import io.zer0.muse.R
@@ -38,19 +38,29 @@ fun SettingsFormScaffold(
     onSave: () -> Unit,
     onDismiss: () -> Unit,
     saveEnabled: Boolean = true,
+    saving: Boolean = false,
+    saveEmphasized: Boolean = dirty,
+    onRequestBack: (() -> Unit)? = null,
     extraActions: (@Composable androidx.compose.foundation.layout.RowScope.() -> Unit)? = null,
-    content: LazyListScope.() -> Unit,
+    body: (@Composable () -> Unit)? = null,
+    content: LazyListScope.() -> Unit = {},
 ) {
-    var showDiscardConfirm by remember { mutableStateOf(false) }
+    var showDiscardConfirm by rememberSaveable { mutableStateOf(false) }
     val handleBack: () -> Unit = {
-        if (dirty) showDiscardConfirm = true else onDismiss()
+        if (!saving) {
+            when {
+                onRequestBack != null -> onRequestBack()
+                dirty -> showDiscardConfirm = true
+                else -> onDismiss()
+            }
+        }
     }
     BackHandler(onBack = handleBack)
-    if (showDiscardConfirm) {
+    if (showDiscardConfirm && !saving) {
         MuseDialog(
             onDismissRequest = { showDiscardConfirm = false },
             title = stringResource(R.string.settings_unsaved_changes_title),
-            content = { Text(stringResource(R.string.settings_unsaved_changes_content)) },
+            content = { Text(stringResource(R.string.settings_form_discard_consequence)) },
             confirmText = stringResource(R.string.settings_unsaved_discard),
             onConfirm = {
                 showDiscardConfirm = false
@@ -69,12 +79,14 @@ fun SettingsFormScaffold(
             MuseCapsuleButton(
                 text = stringResource(R.string.common_save),
                 onClick = onSave,
-                enabled = saveEnabled,
-                variant = if (dirty) IosCapsuleButtonVariant.Primary else IosCapsuleButtonVariant.Secondary,
+                enabled = saveEnabled && !saving,
+                loading = saving,
+                variant = if (saveEmphasized) IosCapsuleButtonVariant.Primary else IosCapsuleButtonVariant.Secondary,
                 size = MuseButtonSize.Compact,
                 fillWidth = false,
             )
         },
+        body = body,
         content = content,
     )
 }

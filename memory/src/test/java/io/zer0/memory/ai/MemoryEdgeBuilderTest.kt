@@ -13,7 +13,7 @@ import org.junit.Test
 class MemoryEdgeBuilderTest {
 
     /** 记录插入的最小 fake DAO（只实现补边用到的两个方法）。 */
-    private class FakeLinkDao : MemoryLinkDao {
+    internal class FakeLinkDao : MemoryLinkDao {
         val inserted = mutableListOf<MemoryLinkEntity>()
         override suspend fun insert(link: MemoryLinkEntity): Long {
             inserted.add(link)
@@ -28,6 +28,22 @@ class MemoryEdgeBuilderTest {
         override suspend fun listBySpaceAndScope(spaceId: String, scope: String): List<MemoryLinkEntity> =
             inserted.filter { it.spaceId == spaceId && it.scope == scope }
 
+        override suspend fun neighborIds(spaceId: String, scope: String, factId: Long): List<Long> =
+            listBySpaceAndScope(spaceId, scope).mapNotNull {
+                when (factId) {
+                    it.sourceFactId -> it.targetFactId
+                    it.targetFactId -> it.sourceFactId
+                    else -> null
+                }
+            }.distinct()
+
+        override suspend fun linkedFactIds(spaceId: String, scope: String): List<Long> =
+            listBySpaceAndScope(spaceId, scope).flatMap { listOf(it.sourceFactId, it.targetFactId) }.distinct()
+
+        override suspend fun visibleEdges(spaceId: String, scope: String, ids: List<Long>, maxEdges: Int) =
+            listBySpaceAndScope(spaceId, scope).filter { it.sourceFactId in ids && it.targetFactId in ids }
+                .sortedByDescending { it.weight }.take(maxEdges)
+
         override suspend fun listBySpace(spaceId: String): List<MemoryLinkEntity> = inserted.filter { it.spaceId == spaceId }
         override fun observeBySpaceAndScope(spaceId: String, scope: String): kotlinx.coroutines.flow.Flow<List<MemoryLinkEntity>> =
             kotlinx.coroutines.flow.flowOf(emptyList())
@@ -37,8 +53,32 @@ class MemoryEdgeBuilderTest {
         override suspend fun migrateBySpaceId(sourceSpaceId: String, targetSpaceId: String): Int = 0
         override suspend fun countBySpaceAndScope(spaceId: String, scope: String): Int = 0
         override suspend fun deleteById(id: Long): Int = 0
+        override suspend fun strengthenOwned(id: Long, scope: String, spaceId: String): Int {
+            val index = inserted.indexOfFirst { it.id == id && it.scope == scope && it.spaceId == spaceId }
+            if (index < 0) return 0
+            val row = inserted[index]
+            inserted[index] = row.copy(weight = (row.weight + 0.2f).coerceAtMost(1f))
+            return 1
+        }
+        override suspend fun deleteOwned(id: Long, scope: String, spaceId: String): Int {
+            val oldSize = inserted.size
+            inserted.removeAll { it.id == id && it.scope == scope && it.spaceId == spaceId }
+            return oldSize - inserted.size
+        }
         override suspend fun deleteAll(): Int = 0
         override suspend fun deleteOrphans(): Int = 0
+    }
+
+    @Test
+    fun denseRebuildDeduplicatesAcrossBatchesAndRespectsScope() = kotlinx.coroutines.runBlocking {
+        val dao = FakeLinkDao()
+        val builder = MemoryEdgeBuilder(dao)
+        val facts = (1L..100L).map { fact(it, "node-$it", entityKey = "same") }
+        val first = builder.buildEdges(facts, facts, "main", "default")
+        assertTrue(first.total == 4950)
+        assertTrue(builder.buildEdges(facts.reversed(), facts, "main", "default").total == 0)
+        assertTrue(builder.buildEdges(facts.take(1), facts, "child", "default").total == 99)
+        assertTrue(dao.inserted.size == 5049)
     }
 
     @Suppress("LongParameterList")

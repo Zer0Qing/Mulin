@@ -8,6 +8,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.serialization.Serializable
 
 /**
@@ -34,6 +35,7 @@ import kotlinx.serialization.Serializable
         Index(value = ["assistantId"]),
         Index(value = ["groupChatId"]),
         Index(value = ["createdAt"]),
+        Index(value = ["groupChatId", "assistantId", "spaceId"]),
     ],
 )
 data class GroupChatMemoryEntity(
@@ -49,6 +51,7 @@ data class GroupChatMemoryEntity(
     val createdAt: Long = System.currentTimeMillis(),
     @ColumnInfo(name = "expiresAt")
     val expiresAt: Long? = null,
+    @ColumnInfo(defaultValue = "default") val spaceId: String = "default",
 )
 
 /**
@@ -86,10 +89,21 @@ interface GroupChatMemoryDao {
      */
     @Query(
         "SELECT * FROM group_chat_memories " +
-            "WHERE assistantId = :assistantId AND groupChatId = :groupChatId " +
+            "WHERE assistantId = :assistantId AND groupChatId = :groupChatId AND spaceId = :spaceId " +
             "ORDER BY createdAt DESC LIMIT :limit",
     )
-    suspend fun getByAssistantAndChat(assistantId: String, groupChatId: String, limit: Int = 10): List<GroupChatMemoryEntity>
+    suspend fun getByAssistantAndChat(
+        assistantId: String,
+        groupChatId: String,
+        limit: Int = 10,
+        spaceId: String = "default",
+    ): List<GroupChatMemoryEntity>
+
+    @Query(
+        "SELECT * FROM group_chat_memories WHERE assistantId = :assistantId AND groupChatId = :groupChatId " +
+            "AND spaceId = :spaceId AND id IN (:ids)",
+    )
+    suspend fun getPromptRows(assistantId: String, groupChatId: String, spaceId: String, ids: List<String>): List<GroupChatMemoryEntity>
 
     /** 按群聊 id 查全部记忆(供群聊详情页展示)。 */
     @Query("SELECT * FROM group_chat_memories WHERE groupChatId = :groupChatId ORDER BY createdAt DESC")
@@ -98,6 +112,49 @@ interface GroupChatMemoryDao {
     /** 写入一条新记忆(同 id 替换)。 */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(memory: GroupChatMemoryEntity)
+
+    @Query(
+        "SELECT * FROM group_chat_memories WHERE groupChatId = :groupChatId AND assistantId = :assistantId " +
+            "AND spaceId = :spaceId AND summary = :summary AND expiresAt IS :expiresAt " +
+            "AND createdAt > :after AND createdAt <= :now ORDER BY createdAt DESC, id DESC LIMIT 1",
+    )
+    suspend fun findDuplicateSummary(
+        groupChatId: String,
+        assistantId: String,
+        spaceId: String,
+        summary: String,
+        expiresAt: Long?,
+        after: Long,
+        now: Long,
+    ): GroupChatMemoryEntity?
+
+    @Transaction
+    suspend fun saveDistinctSummary(
+        memory: GroupChatMemoryEntity,
+        dedupWindowMs: Long,
+        checkAuthorized: () -> Unit,
+    ): GroupChatMemoryEntity {
+        checkAuthorized()
+        if (dedupWindowMs > 0) {
+            val duplicate = findDuplicateSummary(
+                groupChatId = memory.groupChatId,
+                assistantId = memory.assistantId,
+                spaceId = memory.spaceId,
+                summary = memory.summary,
+                expiresAt = memory.expiresAt,
+                after = memory.createdAt - dedupWindowMs,
+                now = memory.createdAt,
+            )
+            checkAuthorized()
+            if (duplicate != null) return duplicate
+        }
+        insert(memory)
+        checkAuthorized()
+        return memory
+    }
+
+    @Query("UPDATE group_chat_memories SET spaceId = :target WHERE spaceId = :source")
+    suspend fun moveToSpace(source: String, target: String): Int
 
     /** 清理 createdAt 早于 [before] 的记忆(供定期清理任务调用)。 */
     @Query("DELETE FROM group_chat_memories WHERE createdAt < :before")

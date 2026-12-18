@@ -3,7 +3,9 @@ package io.zer0.muse.ui.common.state
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -19,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -26,6 +29,7 @@ import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseShapes
 
 /**
  * 统一空状态组件,所有列表页空态复用。
@@ -80,19 +84,28 @@ fun MuseEmptyState(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
         ) {
-            // 小图标（不再用大圆圈包裹）
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(MuseIconSizes.iconLarge), // 32dp
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f), // 灰色
-            )
+            // 柔和主题色调图标容器，建立空态视觉重心
+            Box(
+                modifier = Modifier
+                    .size(MuseIconSizes.fab)
+                    .clip(MuseShapes.extraLarge)
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.36f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(MuseIconSizes.icon),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
             // 标题
             if (title.isNotBlank()) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
                 )
             }
             // 副标题
@@ -100,7 +113,7 @@ fun MuseEmptyState(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
             }

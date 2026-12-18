@@ -14,6 +14,13 @@ import org.junit.Test
  * 两个字段缺一都会让安装卡或工具重试逻辑失效。
  */
 class RuntimeMissingTest {
+    @Test
+    fun pythonRequirementSurvivesToolEnvelopes() {
+        val missing = RuntimeMissing.toJson(requiresPython = true)
+        assertTrue(RuntimeMissing.isRuntimeMissingPayload("prefix $missing", pythonOnly = true))
+        assertTrue(RuntimeMissing.isRuntimeMissingPayload(JsonPrimitive(missing).toString(), pythonOnly = true))
+        assertFalse(RuntimeMissing.isRuntimeMissingPayload(RuntimeMissing.toJson(), pythonOnly = true))
+    }
 
     @Test
     fun `payload carries stable code and readable message`() {

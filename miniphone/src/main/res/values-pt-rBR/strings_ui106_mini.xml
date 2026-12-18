@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui106_mini_title">Mini Phone</string>
+    <string name="ui106_mini_recent">Recentes</string>
+    <string name="ui106_mini_search_messages">Buscar conversas</string>
+    <string name="ui106_mini_search_contacts">Buscar contatos</string>
+    <string name="ui106_mini_clear_search">Limpar busca</string>
+    <string name="ui106_mini_no_message_matches">Nenhuma conversa encontrada</string>
+    <string name="ui106_mini_no_contact_matches">Nenhum contato encontrado</string>
+    <string name="ui106_mini_other_features">Mais recursos</string>
+    <string name="ui106_mini_moments_hint">Veja, curta ou comente publicações</string>
+    <string name="ui106_mini_messages_and_moments">Mensagens e publicações</string>
+    <string name="ui106_mini_management">Gerenciamento</string>
+    <string name="ui106_mini_proactive_hint">Personagens podem enviar mensagens fora do horário de silêncio</string>
+    <string name="ui106_mini_decrease_hour">Adiantar %1$s em uma hora</string>
+    <string name="ui106_mini_increase_hour">Atrasar %1$s em uma hora</string>
+    <string name="ui106_mini_pinned">Fixadas</string>
+</resources>

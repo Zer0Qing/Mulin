@@ -24,24 +24,18 @@ class FolderSessionCountContractTest {
     private val sessionDao: String by lazy { source("src/main/java/io/zer0/muse/data/session/SessionDao.kt") }
 
     @Test
-    fun `deleting a session decrements its folder count`() {
+    fun `deleting a session recomputes its folder count in the same transaction`() {
         val start = sessionRepo.indexOf("suspend fun deleteSession(")
         require(start >= 0) { "未找到 deleteSession" }
         val end = sessionRepo.indexOf("private suspend fun cleanSessionMemory(", start)
         require(end > start)
         val block = sessionRepo.substring(start, end)
-        assertTrue(
-            "删除会话必须递减所在文件夹计数",
-            block.contains("incrementSessionCount(folderId, -1)"),
-        )
-        assertTrue(
-            "必须在删除前读到归属文件夹",
-            block.contains("sessionDao.getById(id)?.folderId"),
-        )
-        assertTrue(
-            "递减必须在同一个事务里（否则进程被杀会留下漂移）",
-            block.indexOf("withTransaction") < block.indexOf("incrementSessionCount(folderId, -1)"),
-        )
+        val transactionStart = block.indexOf("database.withTransaction")
+        val read = block.indexOf("val folderId = session.folderId", transactionStart)
+        val delete = block.indexOf("sessionDao.deleteSessionRow(id)", read)
+        val recount = block.indexOf("refreshFolderSessionCount(folderId)", delete)
+        val transactionEnd = block.indexOf("} ?: return@withContext false", recount)
+        assertTrue(transactionStart >= 0 && read > transactionStart && delete > read && recount > delete && transactionEnd > recount)
     }
 
     @Test

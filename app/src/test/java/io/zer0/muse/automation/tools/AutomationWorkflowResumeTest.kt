@@ -83,14 +83,20 @@ class AutomationWorkflowResumeTest {
                 AutomationWorkflowStep(action = "input_text", text = "original-action"),
                 AutomationWorkflowStep(action = "input_text", textFrom = 1),
             )
-            assertTrue(workflow.runManaged(
-                steps, "manual-output", "owner-a", false, store,
-                beforeSteps = { runId ->
-                    assertTrue(journal.pathOf(runId).isFile)
-                    assertEquals(DeviceWorkflowCheckpointState.Busy, store.checkpoint(runId))
-                    linkedRunId = runId
-                },
-            ) {}.isError)
+            assertTrue(
+                workflow.runManaged(
+                    steps,
+                    "manual-output",
+                    "owner-a",
+                    false,
+                    store,
+                    beforeSteps = { runId ->
+                        assertTrue(journal.pathOf(runId).isFile)
+                        assertEquals(DeviceWorkflowCheckpointState.Busy, store.checkpoint(runId))
+                        linkedRunId = runId
+                    },
+                ) {}.isError,
+            )
             assertFalse(journal.deviceRunFile("manual-output").readText().contains("original-action"))
             val reopened = DeviceWorkflowRecovery(journal)
             val pause = reopened.observePending().first().single()

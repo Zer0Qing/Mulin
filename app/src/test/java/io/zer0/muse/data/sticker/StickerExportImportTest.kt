@@ -123,6 +123,18 @@ class StickerExportImportTest {
         assertEquals("没有 sidecar 就没有配文", null, items.first().caption)
     }
 
+    @Test
+    fun unwritableExportFailsWithoutChangingTheSourcePack() = runTest {
+        seedThreeStickers()
+        val before = repository.listStickers()
+        val broken = object : java.io.OutputStream() {
+            override fun write(b: Int): Unit = throw java.io.IOException("destination closed")
+        }
+        assertTrue(repository.exportCategoryZip(before.first().category, broken).isError)
+        assertEquals(before, repository.listStickers())
+        assertTrue(before.all { repository.fileOf(it).isFile })
+    }
+
     private fun readZip(bytes: ByteArray): Map<String, ByteArray> {
         val out = LinkedHashMap<String, ByteArray>()
         ZipInputStream(java.io.ByteArrayInputStream(bytes)).use { zis ->

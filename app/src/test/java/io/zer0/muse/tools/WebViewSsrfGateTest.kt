@@ -35,6 +35,7 @@ class WebViewSsrfGateTest {
     ) : SsrfGuard.HostResolver {
         val calls = AtomicInteger(0)
         val resolveThreads = CopyOnWriteArrayList<String>()
+        val ignoredInterrupts = AtomicInteger(0)
 
         override fun resolve(host: String): Array<InetAddress> {
             calls.incrementAndGet()
@@ -45,6 +46,7 @@ class WebViewSsrfGateTest {
                     Thread.sleep(10)
                 } catch (_: InterruptedException) {
                     // 解析替身不响应中断:模拟真实 DNS 不可取消
+                    ignoredInterrupts.incrementAndGet()
                 }
             }
             return addresses
@@ -85,6 +87,7 @@ class WebViewSsrfGateTest {
             "解析应落在 Dispatchers.IO 工作线程,实际=${resolver.resolveThreads.single()}",
             resolver.resolveThreads.single().startsWith("DefaultDispatcher-worker"),
         )
+        assertEquals("解析替身不应收到中断", 0, resolver.ignoredInterrupts.get())
     }
 
     @Test

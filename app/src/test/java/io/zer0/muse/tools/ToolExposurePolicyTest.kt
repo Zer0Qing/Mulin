@@ -1,6 +1,7 @@
 package io.zer0.muse.tools
 
 import io.zer0.ai.core.ToolDefinition
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -351,8 +352,11 @@ class ToolExposurePolicyTest {
     }
 
     @Test
-    fun `rag auto inject defaults to off so casual chat never pulls KB chunks uninvited`() {
-        assertFalse("RAG 自动注入默认应关闭，由模型工具或 @文档名 显式触发", io.zer0.muse.rag.RagConfig().enabled)
+    fun `automatic retrieval defaults to offline with a bounded injection budget`() {
+        val config = io.zer0.muse.rag.RagConfig()
+        assertTrue(config.enabled)
+        assertEquals(io.zer0.muse.rag.RagConfig.EmbeddingSource.LOCAL_KEYWORD, config.embeddingSource)
+        assertEquals(1024, config.tokenBudget)
     }
 
     @Test
@@ -475,6 +479,39 @@ class ToolExposurePolicyTest {
         assertTrue("应暴露规范点击工具 screen_tap_text", "screen_tap_text" in actionHit)
         assertFalse("不再并行暴露已废弃 ui_click", "ui_click" in actionHit)
         assertFalse("不再并行暴露已废弃 ui_long_press", "ui_long_press" in actionHit)
+    }
+
+    @Test
+    fun `tool access list separates direct on-demand confirmation and unavailable`() {
+        val entries = listOf(
+            ToolExposurePolicy.toolAccessEntry("calculator"),
+            ToolExposurePolicy.toolAccessEntry("screen_tap", onDemand = true, loaded = false),
+            ToolExposurePolicy.toolAccessEntry("screen_tap", onDemand = true, loaded = true),
+            ToolExposurePolicy.toolAccessEntry("workspace_write", needsConfirmation = true),
+            ToolExposurePolicy.toolAccessEntry("mcp_x__y", unavailableReason = "已被用户禁用"),
+        )
+        assertEquals(
+            listOf(
+                ToolExposurePolicy.ToolAccessLevel.DIRECT,
+                ToolExposurePolicy.ToolAccessLevel.ON_DEMAND,
+                ToolExposurePolicy.ToolAccessLevel.DIRECT,
+                ToolExposurePolicy.ToolAccessLevel.NEEDS_CONFIRMATION,
+                ToolExposurePolicy.ToolAccessLevel.UNAVAILABLE,
+            ),
+            entries.map { it.level },
+        )
+        assertEquals("已被用户禁用", entries.last().reason)
+
+        val report = ToolExposurePolicy.toolAccessReport(
+            assistantId = "assistant-a",
+            sessionId = "session-a",
+            effectiveAtMs = 1_700_000_000_000L,
+            entries = entries,
+        )
+        assertTrue(report.contains("助手：assistant-a"))
+        assertTrue(report.contains("生效时间：1700000000000"))
+        assertTrue(report.contains("UNAVAILABLE: mcp_x__y(已被用户禁用)"))
+        assertTrue(report.contains("ON_DEMAND: screen_tap(需先检索加载)"))
     }
 
     @Test

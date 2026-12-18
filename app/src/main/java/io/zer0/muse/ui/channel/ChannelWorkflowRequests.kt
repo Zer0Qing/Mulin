@@ -20,6 +20,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -55,6 +56,7 @@ import org.koin.compose.koinInject
 internal fun ChannelWorkflowRequests(config: ChannelConfig, from: String, contactName: String) {
     val service: ChannelWorkflowService = koinInject()
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
     val entries = remember(config.replyScope, config.platform, from, service) {
         service.observeTickets(config, from).catch { error ->
@@ -104,7 +106,9 @@ internal fun ChannelWorkflowRequests(config: ChannelConfig, from: String, contac
                     val title = stringResource(label, ticket.id.takeLast(8))
                     val member = if (ticket.origin.isGroup) {
                         stringResource(R.string.channel_workflow_group_actor, ticket.origin.groupSenderId.takeLast(8))
-                    } else ""
+                    } else {
+                        ""
+                    }
                     val notice = when (noticeStates[ticket.id]) {
                         ChannelWorkflowNoticeState.UNKNOWN -> stringResource(R.string.channel_workflow_notice_unknown)
                         ChannelWorkflowNoticeState.FAILED -> stringResource(R.string.channel_workflow_notice_failed)
@@ -118,19 +122,27 @@ internal fun ChannelWorkflowRequests(config: ChannelConfig, from: String, contac
                         } else {
                             scope.launch {
                                 val sessionId = resultOf { service.localRun(ticket) }
-                                    .onError { _, cause -> Logger.w("ChannelWorkflow", "Unable to open run: ${cause?.javaClass?.simpleName}") }
+                                    .onError { _, cause ->
+                                        Logger.w(
+                                            "ChannelWorkflow",
+                                            "Unable to open run: ${cause?.javaClass?.simpleName}",
+                                        )
+                                    }
                                     .getOrNull()
                                 val activity = context.findActivity()
                                 if (sessionId == null || activity == null) {
-                                    MuseToast.show(context.getString(R.string.channel_workflow_unavailable))
+                                    MuseToast.show(localizedResources.getString(R.string.channel_workflow_unavailable))
                                 } else {
                                     showList = false
                                     val intent = Intent(
-                                        Intent.ACTION_VIEW, MuseNotificationTarget.Session(sessionId).deepLink, activity, MainActivity::class.java,
+                                        Intent.ACTION_VIEW,
+                                        MuseNotificationTarget.Session(sessionId).deepLink,
+                                        activity,
+                                        MainActivity::class.java,
                                     ).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                                     resultOf { activity.startActivity(intent) }.onError { _, cause ->
                                         Logger.w("ChannelWorkflow", "Unable to open local run: ${cause?.javaClass?.simpleName}")
-                                        MuseToast.show(context.getString(R.string.channel_workflow_unavailable))
+                                        MuseToast.show(localizedResources.getString(R.string.channel_workflow_unavailable))
                                     }
                                 }
                             }
@@ -153,6 +165,7 @@ private fun ChannelWorkflowApprovalDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     var preview by remember(ticket) { mutableStateOf<ChannelWorkflowPreview?>(null) }
@@ -214,7 +227,7 @@ private fun ChannelWorkflowApprovalDialog(
                         }.onSuccess { outcome ->
                             when (outcome) {
                                 ChannelWorkflowApproval.STARTED -> {
-                                    MuseToast.show(context.getString(R.string.channel_workflow_queued))
+                                    MuseToast.show(localizedResources.getString(R.string.channel_workflow_queued))
                                     onDismiss()
                                 }
                                 ChannelWorkflowApproval.CHANGED -> {
@@ -247,7 +260,12 @@ private fun ChannelWorkflowApprovalDialog(
                     scope.launch {
                         try {
                             val denied = resultOf { service.deny(ticket) }
-                                .onError { _, cause -> Logger.w("ChannelWorkflow", "Unable to decline request: ${cause?.javaClass?.simpleName}") }
+                                .onError { _, cause ->
+                                    Logger.w(
+                                        "ChannelWorkflow",
+                                        "Unable to decline request: ${cause?.javaClass?.simpleName}",
+                                    )
+                                }
                                 .getOrNull()
                             if (denied == true) onDismiss() else feedback = R.string.channel_workflow_unavailable
                         } finally {

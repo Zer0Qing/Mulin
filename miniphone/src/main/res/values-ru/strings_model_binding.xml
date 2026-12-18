@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_role_model_unavailable">Модель персонажа недоступна. Выберите модель в настройках персонажа.</string>
+</resources>

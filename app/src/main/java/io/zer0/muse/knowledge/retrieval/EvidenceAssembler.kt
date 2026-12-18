@@ -60,6 +60,8 @@ data class EvidenceUnit(
     val generationId: String,
     val docTitle: String,
     val locator: String,
+    /** 文档版本 id（旧检索路径可空）。 */
+    val revisionId: String? = null,
     /** 实际发送给模型的片段(可能被截断)。 */
     val sentSnippet: String,
     val truncated: Boolean,
@@ -72,6 +74,7 @@ data class EvidenceBundle(
     /** 完整注入文本(含 [N] 标记);无证据时为空串。 */
     val finalText: String,
     val units: List<EvidenceUnit>,
+    /** Locators for the injected context budget and diagnostics. Tool results provide reply citations separately. */
     val citations: List<RagCitation>,
     val tokenEstimate: Int,
     val traceId: String,
@@ -187,6 +190,10 @@ class EvidenceAssembler(
                 matchType = "knowledge_v2",
                 // 引用可见性由装配时的判定推导,不写死 false。
                 isInternal = unit.visibility == EvidenceVisibility.INTERNAL,
+                sourceType = RagCitation.SOURCE_KNOWLEDGE,
+                locator = unit.locator,
+                generationId = unit.generationId,
+                revisionId = unit.revisionId,
             )
         }
         return EvidenceBundle(
@@ -242,6 +249,7 @@ class EvidenceAssembler(
                 generationId = candidate.generationId,
                 docTitle = title,
                 locator = locatorLabel,
+                revisionId = candidate.revisionId,
                 sentSnippet = snippet,
                 truncated = truncated,
                 tokenEstimate = estimator(snippet),

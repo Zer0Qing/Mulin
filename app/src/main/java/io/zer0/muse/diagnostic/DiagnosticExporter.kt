@@ -20,8 +20,10 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 object DiagnosticExporter {
-    suspend fun exportZip(context: Context): Uri? {
-        val file = buildDiagnosticZip(context) ?: return null
+    suspend fun exportZip(context: Context): Uri? = exportZip(context, captureEntries(context))
+
+    private suspend fun exportZip(context: Context, entries: Map<String, String>): Uri? {
+        val file = buildDiagnosticZip(context, entries) ?: return null
         return resultOf {
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         }.onError { _, _ ->
@@ -30,28 +32,36 @@ object DiagnosticExporter {
         }.getOrNull()
     }
 
-    internal suspend fun buildDiagnosticZip(context: Context): File? = withContext(Dispatchers.IO) {
+    internal suspend fun captureEntries(context: Context): Map<String, String> = withContext(Dispatchers.IO) {
         val background = resultOf {
             BackgroundWakeDiagnostics.collectWithSettings(context)
         }.onError { _, _ ->
             Logger.w("DiagnosticExporter", "Could not collect background work state")
         }.getOrNull()
+        buildMap {
+            val traces = SharedGenerationTrace.recent()
+            if (traces.isNotEmpty()) {
+                put(
+                    "generation-trace.jsonl",
+                    traces.joinToString("\n", postfix = "\n") {
+                        AppJson.encodeToString(SharedGenerationTrace.serializer(), it)
+                    },
+                )
+            }
+            put("device-info.txt", buildDeviceInfo())
+            put("background-work.txt", BackgroundWakeDiagnostics.formatSnapshot(background))
+        }
+    }
+
+    internal suspend fun buildDiagnosticZip(context: Context): File? = buildDiagnosticZip(context, captureEntries(context))
+
+    private suspend fun buildDiagnosticZip(context: Context, entries: Map<String, String>): File? = withContext(Dispatchers.IO) {
         resultOf {
             val file = File.createTempFile("muse-diagnostics-", ".zip", context.cacheDir)
             var complete = false
             try {
                 ZipOutputStream(file.outputStream().buffered()).use { zip ->
-                    val traces = SharedGenerationTrace.recent()
-                    if (traces.isNotEmpty()) {
-                        zip.putNextEntry(ZipEntry("generation-trace.jsonl"))
-                        traces.forEach { record ->
-                            val line = AppJson.encodeToString(SharedGenerationTrace.serializer(), record)
-                            zip.write((line + "\n").encodeToByteArray())
-                        }
-                        zip.closeEntry()
-                    }
-                    zip.writeTextEntry("device-info.txt", buildDeviceInfo())
-                    zip.writeTextEntry("background-work.txt", BackgroundWakeDiagnostics.formatSnapshot(background))
+                    entries.forEach { (name, content) -> zip.writeTextEntry(name, content) }
                 }
                 complete = true
                 file
@@ -63,8 +73,10 @@ object DiagnosticExporter {
         }.getOrNull()
     }
 
-    suspend fun share(context: Context) {
-        val uri = exportZip(context)
+    suspend fun share(context: Context) = share(context, captureEntries(context))
+
+    internal suspend fun share(context: Context, entries: Map<String, String>) {
+        val uri = exportZip(context, entries)
         if (uri == null) {
             MuseToast.show(context.getString(R.string.settings_diagnostics_export_failed))
             return

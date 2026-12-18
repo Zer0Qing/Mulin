@@ -2,6 +2,7 @@ package io.zer0.muse.mcp
 
 import android.content.Context
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -84,6 +85,17 @@ class McpStdioCommandTest {
     }
 
     @Test
+    fun guestMapsOnlyArgumentsInsideTheMountedFilesDirectory() {
+        val root = context.filesDir.absolutePath
+        val resolved = McpStdioCommand.resolveForGuest(
+            McpStdioCommand.join("npx", listOf("-y", "pkg", "$root/mcp work", "$root-other", "/tmp")),
+            context,
+        )
+        require(resolved is McpStdioCommand.Result.Ok)
+        assertEquals(listOf("/muse-files/mcp work", "$root-other", "/tmp"), resolved.argv.takeLast(3))
+    }
+
+    @Test
     fun resolveForGuestRejectsPathsOutsideFilesDir() {
         val r = McpStdioCommand.resolveForGuest("/data/local/tmp/x.js", context)
         assertTrue("只能放行 filesDir 内路径: $r", r is McpStdioCommand.Result.Error)
@@ -105,5 +117,97 @@ class McpStdioCommandTest {
     fun rejectAbsolutePathOutsideRuntime() {
         val r = McpStdioCommand.resolve("/system/bin/sh -c echo", context)
         assertTrue("应拒绝系统路径: $r", r is McpStdioCommand.Result.Error)
+    }
+
+    @Test
+    fun tokenizeGroupsSingleQuotesAndKeepsBackslashesLiteral() {
+        assertEquals(
+            listOf("node", "/tmp/my dir/x.js", "--flag"),
+            McpStdioCommand.tokenize("node '/tmp/my dir/x.js' --flag"),
+        )
+        assertEquals(
+            listOf("node", "C:\\Program Files\\app\\x.js"),
+            McpStdioCommand.tokenize("node 'C:\\Program Files\\app\\x.js'"),
+        )
+        assertEquals(
+            listOf("node", "C:\\Users\\me\\x.js", "it's"),
+            McpStdioCommand.tokenize("node C:\\Users\\me\\x.js \"it's\""),
+        )
+        assertEquals(
+            listOf("node", "a\\nb"),
+            McpStdioCommand.tokenize("node \"a\\nb\""),
+        )
+    }
+
+    @Test
+    fun tokenizePreservesEmptyArguments() {
+        assertEquals(listOf("node", "", "", "x"), McpStdioCommand.tokenize("node \"\" '' x"))
+        assertEquals(listOf("node", ""), McpStdioCommand.tokenize("node \"\""))
+    }
+
+    @Test
+    fun parseReportsUnterminatedQuotesAndTrailingEscape() {
+        assertEquals(
+            McpStdioCommand.Parsed.Invalid(McpStdioCommand.ParseError.UNTERMINATED_DOUBLE_QUOTE),
+            McpStdioCommand.parse("node \"abc"),
+        )
+        assertEquals(
+            McpStdioCommand.Parsed.Invalid(McpStdioCommand.ParseError.UNTERMINATED_SINGLE_QUOTE),
+            McpStdioCommand.parse("node 'abc"),
+        )
+        assertEquals(
+            McpStdioCommand.Parsed.Invalid(McpStdioCommand.ParseError.TRAILING_ESCAPE),
+            McpStdioCommand.parse("node \"abc\\"),
+        )
+        assertEquals(
+            McpStdioCommand.ParseError.TRAILING_ESCAPE,
+            McpStdioCommand.syntaxError("node \"abc\\"),
+        )
+        assertEquals(
+            McpStdioCommand.ParseError.EMPTY,
+            McpStdioCommand.syntaxError("'' --flag"),
+        )
+    }
+
+    @Test
+    fun resolveSurfacesSyntaxErrors() {
+        val double = McpStdioCommand.resolve("npx -y \"some pkg", context)
+        assertEquals(McpStdioCommand.Result.Error(McpStdioCommand.ParseError.UNTERMINATED_DOUBLE_QUOTE.message), double)
+        val single = McpStdioCommand.resolve("npx -y 'some pkg", context)
+        assertEquals(McpStdioCommand.Result.Error(McpStdioCommand.ParseError.UNTERMINATED_SINGLE_QUOTE.message), single)
+        val trailing = McpStdioCommand.resolve("npx -y \"pkg\\", context)
+        assertEquals(McpStdioCommand.Result.Error(McpStdioCommand.ParseError.TRAILING_ESCAPE.message), trailing)
+        val emptyHead = McpStdioCommand.resolve("\"\" --flag", context)
+        assertEquals(McpStdioCommand.Result.Error(McpStdioCommand.ParseError.EMPTY.message), emptyHead)
+        val guestSingle = McpStdioCommand.resolveForGuest("npx -y 'some pkg", context)
+        assertEquals(McpStdioCommand.Result.Error(McpStdioCommand.ParseError.UNTERMINATED_SINGLE_QUOTE.message), guestSingle)
+        val guestTrailing = McpStdioCommand.resolveForGuest("npx -y \"pkg\\", context)
+        assertEquals(McpStdioCommand.Result.Error(McpStdioCommand.ParseError.TRAILING_ESCAPE.message), guestTrailing)
+    }
+
+    @Test
+    fun joinTokenizeRoundTripsSpacesQuotesBackslashesAndEmptyArgs() {
+        val argSets = listOf(
+            listOf("-y", "some package", "arg"),
+            listOf("", "plain", "two words"),
+            listOf("it's", "a'b c", "\"quoted\""),
+            listOf("C:\\Program Files\\mcp server", "C:\\Users\\me\\data"),
+            listOf("a\\\"b", "trail\\", "sp ace\\"),
+            listOf("line1\nline2", "tab\there"),
+        )
+        for (args in argSets) {
+            val line = McpStdioCommand.join("npx", args)
+            assertEquals("往返失败: $line", listOf("npx") + args, McpStdioCommand.tokenize(line))
+            assertEquals("参数展示往返失败: $line", args, McpStdioCommand.tokenize(McpStdioCommand.formatArgs(args)))
+            assertNull("语法不应报错: $line", McpStdioCommand.syntaxError(line))
+        }
+    }
+
+    @Test
+    fun resolveKeepsWindowsStyleAndSingleQuotedArguments() {
+        val r = McpStdioCommand.resolve("node 'C:\\Program Files\\x.js' \"it's\"", context)
+        assertTrue("应为 Ok: $r", r is McpStdioCommand.Result.Ok)
+        val argv = (r as McpStdioCommand.Result.Ok).argv
+        assertEquals(listOf("C:\\Program Files\\x.js", "it's"), argv.drop(1))
     }
 }

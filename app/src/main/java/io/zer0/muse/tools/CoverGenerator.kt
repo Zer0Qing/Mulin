@@ -10,16 +10,25 @@ import io.zer0.ai.image.ImageService
 import io.zer0.common.Logger
 import io.zer0.common.Result
 import io.zer0.common.resultOf
+import io.zer0.muse.R
 import io.zer0.muse.data.cover.CoverItem
 import io.zer0.muse.data.cover.CoverLibraryRepository
+import io.zer0.muse.data.media.MediaGenerationRoute
+import io.zer0.muse.data.media.resolveImageToolDefaults
 import io.zer0.muse.transformer.PromptTemplateLoader
+import io.zer0.muse.web.executeAsync
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.InputStream
+import java.util.Base64
 
-internal class CoverImageProviderUnavailableException : IllegalStateException("Image generation model is not configured")
+internal class CoverImageProviderUnavailableException(val messageResource: Int = R.string.cover_generate_no_provider) :
+    IllegalStateException("Image generation model is unavailable")
 
 /**
  * v1.0.53: AI 封面生成服务(封面工作流的生图链路)。
@@ -67,6 +76,12 @@ class CoverGenerator(
     suspend fun generateCover(title: String, description: String? = null, locale: String? = null): Result<CoverItem> =
         withContext(Dispatchers.IO) {
             resultOf {
+                val service = imageService ?: throw CoverImageProviderUnavailableException()
+                val route = when (val resolved = settingsRepository?.resolveImageToolDefaults()) {
+                    is MediaGenerationRoute.Ready -> resolved
+                    is MediaGenerationRoute.Unavailable -> throw CoverImageProviderUnavailableException(resolved.issue.messageRes)
+                    null -> null
+                }
                 val effectiveLocale = locale?.takeIf { it.isNotBlank() && it != "system" }
                     ?: java.util.Locale.getDefault().language
                 val isZh = effectiveLocale.startsWith("zh", ignoreCase = true)
@@ -129,69 +144,75 @@ class CoverGenerator(
                     tools = null,
                     reasoningLevel = ReasoningLevel.OFF,
                     mode = ChatRequestMode.UTILITY,
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.IMAGE_PROMPT,
                 )
                 val rawCoverPrompt = io.zer0.muse.transformer.stripThinkTags(promptCompletion.text).trim()
                 // R-UI-06: 空 LLM 输出降级为固定绘图指令,不再抛 IllegalStateException。
                 val coverPrompt = resolveCoverPrompt(rawCoverPrompt, title)
 
                 // 2. 生图
-                val service = imageService
-                    ?: throw CoverImageProviderUnavailableException()
                 val urls = service.generate(
                     prompt = coverPrompt,
                     params = ImageGenParams(
-                        model = "",
+                        model = route?.modelId.orEmpty(),
                         size = COVER_SIZE,
                         responseFormat = "url",
                         n = 1,
                     ),
+                    providerConfig = route?.provider,
                 )
                 if (urls.isEmpty()) error("生图结果为空")
                 val url = urls.first()
 
                 // 3. 下载到临时文件
-                val tmpFile = downloadToTemp(url)
-
-                // 4. 入库(尺寸未知时传 0,registerGenerated 内部按文件实际处理)
-                val item = coverLibraryRepository.registerGenerated(
-                    file = tmpFile,
-                    width = 0,
-                    height = 0,
-                ).getOrThrow()
-
-                // 5. 清理临时文件
-                runCatching { tmpFile.delete() }
-                item
+                val tmpFile = File.createTempFile("cover_dl_", ".img", context.cacheDir)
+                try {
+                    copyGeneratedImage(url, tmpFile)
+                    coverLibraryRepository.registerGenerated(tmpFile).getOrThrow()
+                } finally {
+                    if (!tmpFile.delete() && tmpFile.exists()) Logger.w(TAG, "Could not remove the temporary cover image")
+                }
             }.onError { msg, t ->
                 Logger.w(TAG, "封面生成失败: $msg", t)
             }
         }
 
-    /** 下载图片 URL 到 cache 临时文件(带大小与超时限制)。 */
-    private suspend fun downloadToTemp(url: String): File = withContext(Dispatchers.IO) {
-        val request = Request.Builder().url(url).build()
-        val response = okHttpClient.newCall(request).execute()
-        response.use { resp ->
+    private suspend fun copyGeneratedImage(source: String, target: File) {
+        if (source.startsWith("data:", ignoreCase = true)) {
+            val data = coverBase64Payload(source, MAX_DOWNLOAD_BYTES)
+            Base64.getDecoder().wrap(data.byteInputStream(Charsets.US_ASCII)).use { copyCover(it, target) }
+            return
+        }
+        okHttpClient.executeAsync(Request.Builder().url(source).build()).use { resp ->
             if (!resp.isSuccessful) error("下载封面失败: HTTP ${resp.code}")
             val body = resp.body ?: error("下载封面失败: 空响应体")
-            val file = File.createTempFile("cover_dl_", ".img", context.cacheDir)
-            body.byteStream().use { input ->
-                file.outputStream().use { output ->
-                    val buf = ByteArray(8 * 1024)
-                    var total = 0L
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        total += read
-                        if (total > MAX_DOWNLOAD_BYTES) {
-                            runCatching { file.delete() }
-                            error("封面图片超过 ${MAX_DOWNLOAD_BYTES / 1024 / 1024}MB 限制")
-                        }
-                        output.write(buf, 0, read)
-                    }
-                }
-            }
-            file
+            check(body.contentLength() <= MAX_DOWNLOAD_BYTES) { "Cover image exceeds the size limit" }
+            body.byteStream().use { copyCover(it, target) }
         }
     }
+
+    private suspend fun copyCover(input: InputStream, target: File) {
+        target.outputStream().use { output ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            var total = 0L
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val count = input.read(buffer)
+                if (count < 0) break
+                total += count
+                check(total <= MAX_DOWNLOAD_BYTES) { "Cover image exceeds the size limit" }
+                output.write(buffer, 0, count)
+            }
+        }
+    }
+}
+
+internal fun coverBase64Payload(source: String, maxBytes: Long): String {
+    val separator = source.indexOf(',')
+    require(separator > 0)
+    val header = source.substring(0, separator)
+    require(header.startsWith("data:image/", ignoreCase = true) && header.endsWith(";base64", ignoreCase = true))
+    val encodedSize = source.length - separator - 1
+    require(encodedSize > 0 && encodedSize <= ((maxBytes + 2) / 3) * 4) { "Cover image exceeds the size limit" }
+    return source.substring(separator + 1)
 }

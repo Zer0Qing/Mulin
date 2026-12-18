@@ -69,7 +69,8 @@ class ThemeSchedulerTest {
         assertNotNullValue(store.schedule.solarCache?.sunriseAt)
         assertNotNullValue(store.schedule.solarCache?.sunsetAt)
         assertEquals(ThemeAutoPolicy.SUNRISE_SUNSET, store.schedule.autoPolicy)
-        assertEquals(decision.nextChangeAt, triggers.alarms.single())
+        assertNull(decision.nextChangeAt)
+        assertEquals(decision.nextRefreshAt, triggers.alarms.single())
         assertEquals(BaseThemeMode.SYSTEM, store.baseMode)
     }
 
@@ -195,6 +196,38 @@ class ThemeSchedulerTest {
         assertEquals(BaseThemeMode.SYSTEM, store.baseMode)
     }
 
+    @Test
+    fun `late solar calculation cannot restore a policy the user just changed`() = runTest {
+        val store = FakeThemeStore(BaseThemeMode.LIGHT, ThemeScheduleConfig(autoPolicy = ThemeAutoPolicy.SUNRISE_SUNSET))
+        store.beforeUpdate = {
+            store.schedule = store.schedule.copy(autoPolicy = ThemeAutoPolicy.OFF, wakeUpHour = 9)
+        }
+        val triggers = FakeThemeTriggers()
+        val location = FakeThemeLocationProvider(true, ThemeLocationCache(1.35, 103.82, now.toEpochMilli()))
+        val decision = scheduler(store, triggers, location, now).reconcile(ThemeReconcileReason.SETTINGS_CHANGED)
+
+        assertEquals(ThemeAutoPolicy.OFF, store.schedule.autoPolicy)
+        assertEquals(9, store.schedule.wakeUpHour)
+        assertNull(store.schedule.solarCache)
+        assertFalse(decision.isDark)
+        assertEquals(1, triggers.cancelAlarmCount)
+    }
+
+    @Test
+    fun `a schedule with identical times keeps dark without waking at midnight`() = runTest {
+        val store = FakeThemeStore(
+            BaseThemeMode.LIGHT,
+            ThemeScheduleConfig(autoPolicy = ThemeAutoPolicy.CUSTOM_TIME, wakeUpHour = 8, sleepHour = 8),
+        )
+        val triggers = FakeThemeTriggers()
+        val decision = scheduler(store, triggers, FakeThemeLocationProvider(), now).reconcile(ThemeReconcileReason.SETTINGS_CHANGED)
+
+        assertTrue(decision.isDark)
+        assertNull(decision.nextRefreshAt)
+        assertTrue(triggers.alarms.isEmpty())
+        assertEquals(1, triggers.cancelAlarmCount)
+    }
+
     private fun scheduler(
         store: FakeThemeStore,
         triggers: FakeThemeTriggers,
@@ -216,9 +249,11 @@ class ThemeSchedulerTest {
         val baseMode: BaseThemeMode,
         var schedule: ThemeScheduleConfig,
     ) : ThemeScheduleStore {
+        var beforeUpdate: () -> Unit = {}
         override suspend fun read() = ThemeSettingsSnapshot(baseMode, schedule)
-        override suspend fun saveSchedule(config: ThemeScheduleConfig) {
-            schedule = config
+        override suspend fun updateSchedule(update: (ThemeScheduleConfig) -> ThemeScheduleConfig) {
+            beforeUpdate()
+            schedule = update(schedule)
         }
     }
 

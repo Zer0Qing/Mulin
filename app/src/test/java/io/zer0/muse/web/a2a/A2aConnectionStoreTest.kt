@@ -30,6 +30,26 @@ class A2aConnectionStoreTest {
     val temp = TemporaryFolder()
 
     @Test
+    fun onlyCurrentConnectionRecordsAccessAndLateEventsCannotRestoreRevokedPairing() = runBlocking {
+        val file = File(temp.root, "last-access.preferences_pb")
+        var time = 1_000L
+        val fixture = A2aConnection("fixture-owner", "fixture-scope", "Laptop", time, 240_000L)
+        withStore(file, now = { time }) { store ->
+            assertTrue(store.register(fixture))
+            assertNull(store.getActive(fixture.id, fixture.signingScope)?.lastAccessAt)
+            store.recordAuthenticatedAccess(fixture.copy(signingScope = "other-scope"))
+            assertNull(store.getActive(fixture.id, fixture.signingScope)?.lastAccessAt)
+            time += 2_000L
+            store.recordAuthenticatedAccess(fixture)
+            assertEquals(time, store.getActive(fixture.id, fixture.signingScope)?.lastAccessAt)
+            store.revoke(fixture.id)
+            time += 65_000L
+            store.recordAuthenticatedAccess(fixture)
+            assertNull(store.getActive(fixture.id, fixture.signingScope))
+        }
+    }
+
+    @Test
     fun interruptedWorkflowApprovalKeepsItsReceiptAndDoesNotDispatchAgain() = runBlocking {
         val file = File(temp.root, "workflow-approval-restart.preferences_pb")
         val scope = "test-scope"
@@ -53,9 +73,11 @@ class A2aConnectionStoreTest {
         withStore(file, now = { 2_000L }) { store ->
             assertEquals(taskId, store.phoneTasks.submit(owner, scope, "message-one", action).id)
             assertEquals(A2aTaskState.FAILED, store.phoneTasks.get(owner, scope, taskId)?.state)
-            assertNull(store.phoneTasks.approveWorkflow(requireNotNull(approved), scope) {
-                error("An interrupted approval must not dispatch a new workflow")
-            })
+            assertNull(
+                store.phoneTasks.approveWorkflow(requireNotNull(approved), scope) {
+                    error("An interrupted approval must not dispatch a new workflow")
+                },
+            )
             assertTrue(store.phoneTasks.pending(scope).first().isEmpty())
         }
     }
@@ -81,13 +103,20 @@ class A2aConnectionStoreTest {
                 }}}
             """.trimIndent()
             val withoutGrant = requireNotNull(endpoint.handle(send(result.name), owner, "1.0", this, signingScope, phoneExtension = true))
-            assertEquals(A2aErrors.UNSUPPORTED_OPERATION.toString(), withoutGrant.getValue("error").jsonObject.getValue("code").jsonPrimitive.content)
+            assertEquals(
+                A2aErrors.UNSUPPORTED_OPERATION.toString(),
+                withoutGrant.getValue("error").jsonObject.getValue("code").jsonPrimitive.content,
+            )
             assertTrue(store.setPhoneTaskAccess(owner, signingScope, enabled = true, access = PhoneTaskAccess.WORKFLOW_RESULT))
             val noOptIn = requireNotNull(endpoint.handle(send(result.name), owner, "1.0", this, signingScope))
-            assertEquals(A2aErrors.EXTENSION_REQUIRED.toString(), noOptIn.getValue("error").jsonObject.getValue("code").jsonPrimitive.content)
+            assertEquals(
+                A2aErrors.EXTENSION_REQUIRED.toString(),
+                noOptIn.getValue("error").jsonObject.getValue("code").jsonPrimitive.content,
+            )
             val withPath = requireNotNull(endpoint.handle(send("../notes.txt"), owner, "1.0", this, signingScope, phoneExtension = true))
             assertEquals(A2aErrors.INVALID_PARAMS.toString(), withPath.getValue("error").jsonObject.getValue("code").jsonPrimitive.content)
-            val pendingResponse = requireNotNull(endpoint.handle(send(result.name), owner, "1.0", this, signingScope, phoneExtension = true))
+            val pendingResponse =
+                requireNotNull(endpoint.handle(send(result.name), owner, "1.0", this, signingScope, phoneExtension = true))
             taskId = pendingResponse.getValue("result").jsonObject.getValue("task").jsonObject.getValue("id").jsonPrimitive.content
             val pending = store.phoneTasks.pending(signingScope).first().single()
             assertEquals(taskId, pending.id)
@@ -105,10 +134,16 @@ class A2aConnectionStoreTest {
             val handler = mockk<A2aHandler>()
             coEvery { handler.listTasks(owner, any()) } returns A2aTaskPage(emptyList(), 0, null)
             val endpoint = A2aRpcEndpoint(handler, store.phoneTasks, supportsWorkflowResults = true)
-            suspend fun rpc(method: String, params: String, extension: Boolean) = requireNotNull(endpoint.handle(
-                """{"jsonrpc":"2.0","id":1,"method":"$method","params":$params}""",
-                owner, "1.0", this, signingScope, extension,
-            )).getValue("result").jsonObject
+            suspend fun rpc(method: String, params: String, extension: Boolean) = requireNotNull(
+                endpoint.handle(
+                    """{"jsonrpc":"2.0","id":1,"method":"$method","params":$params}""",
+                    owner,
+                    "1.0",
+                    this,
+                    signingScope,
+                    extension,
+                ),
+            ).getValue("result").jsonObject
             val query = """{"id":"$taskId"}"""
             assertFalse("artifacts" in rpc("GetTask", query, extension = false))
             val approved = rpc("GetTask", query, extension = true)
@@ -164,10 +199,16 @@ class A2aConnectionStoreTest {
 
         withStore(preferences, now = { 2_000L }, snapshots = snapshots) { store ->
             val endpoint = A2aRpcEndpoint(mockk(relaxed = true), store.phoneTasks, supportsWorkflowResults = true)
-            suspend fun getTask(extension: Boolean) = requireNotNull(endpoint.handle(
-                """{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":"$taskId"}}""",
-                owner, "1.0", this, scope, extension,
-            )).getValue("result").jsonObject
+            suspend fun getTask(extension: Boolean) = requireNotNull(
+                endpoint.handle(
+                    """{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":"$taskId"}}""",
+                    owner,
+                    "1.0",
+                    this,
+                    scope,
+                    extension,
+                ),
+            ).getValue("result").jsonObject
             assertNull(store.phoneTasks.get(stranger, scope, taskId, includeSharedResult = true))
             assertFalse("artifacts" in getTask(extension = false))
             val artifact = getTask(extension = true).getValue("artifacts").jsonArray.single().jsonObject

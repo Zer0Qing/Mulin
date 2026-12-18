@@ -160,10 +160,44 @@ def test_migration_registry_list_is_followed_through_room_wrapper():
         assert failures == [0], failures
 
 
+MINI_PHONE_SOURCE = """
+internal const val MINI_PHONE_DB_VERSION: Int = 3
+internal val MINI_PHONE_MIGRATION_1_2: Migration = object : Migration(1, 2) {}
+internal val MINI_PHONE_MIGRATION_2_3: Migration = object : Migration(2, 3) {}
+@Database(version = MINI_PHONE_DB_VERSION)
+abstract class MiniPhoneDb
+"""
+
+
+def test_mini_phone_registration_and_schema():
+    registrations = "MINI_PHONE_MIGRATION_1_2, MINI_PHONE_MIGRATION_2_3"
+    valid_schema = '{"database":{"version":3}}'
+    cases = [
+        (registrations, valid_schema, MINI_PHONE_SOURCE, 0),
+        ("MINI_PHONE_MIGRATION_1_2, /* MINI_PHONE_MIGRATION_2_3 */", valid_schema, MINI_PHONE_SOURCE, 2),
+        ("MINI_PHONE_MIGRATION_1_2, Other.MIGRATION_2_3", valid_schema, MINI_PHONE_SOURCE, 2),
+        (registrations + ", MINI_PHONE_MIGRATION_2_3", valid_schema, MINI_PHONE_SOURCE, 1),
+        (registrations, None, MINI_PHONE_SOURCE, 1),
+        (registrations, '{"database":{"version":2}}', MINI_PHONE_SOURCE, 1),
+        (registrations, '{"database":{"version":3.0}}', MINI_PHONE_SOURCE, 1),
+        (registrations, valid_schema, MINI_PHONE_SOURCE.replace("Migration(2, 3)", "Migration(2, 4)"), 1),
+    ]
+    for tokens, schema, source, expected_failures in cases:
+        with tempfile.TemporaryDirectory() as raw_dir:
+            root = Path(raw_dir)
+            db = write(root / "MiniPhoneDb.kt", source + f"\nroom.addMigrations({tokens})")
+            if schema is not None:
+                write(root / "3.json", schema)
+            failures = [0]
+            check_extra_db_static_chain(db, "MiniPhoneDb", 1, failures, mini_phone_schema_dir=root)
+            assert failures == [expected_failures], (tokens, schema, failures)
+
+
 if __name__ == "__main__":
     test_memory_database_registration_and_test_coverage()
     test_memory_database_missing_registration_fails()
     test_memory_database_missing_test_reference_fails()
     test_memory_database_companion_version_constant_resolves()
     test_migration_registry_list_is_followed_through_room_wrapper()
+    test_mini_phone_registration_and_schema()
     print("all migration coverage tests passed")

@@ -65,6 +65,17 @@ sealed class ProviderError {
         override val cause: Throwable? = null,
     ) : ProviderError() {
         override val isRetryable: Boolean = true
+
+        /** A long server cooldown ends the interactive retry instead of shortening it. */
+        fun interactiveDelayMillis(defaultMillis: Long): Long? = when {
+            retryAfterSec == null || retryAfterSec < 0 -> defaultMillis
+            retryAfterSec > MAX_INTERACTIVE_RETRY_AFTER_SECONDS -> null
+            else -> retryAfterSec.coerceAtLeast(1) * 1_000L
+        }
+
+        companion object {
+            const val MAX_INTERACTIVE_RETRY_AFTER_SECONDS = 30
+        }
     }
 
     /** 服务器错误(500-599,含 Anthropic 529 overloaded)。 */
@@ -263,10 +274,8 @@ sealed class ProviderError {
         fun parseRetryAfter(headerValue: String?): Int? {
             if (headerValue.isNullOrBlank()) return null
             val value = headerValue.trim()
-            value.toLongOrNull()?.let { seconds ->
-                return seconds
-                    .takeIf { it >= 0L && it <= Int.MAX_VALUE.toLong() }
-                    ?.toInt()
+            if (value.all { it in '0'..'9' }) {
+                return (value.toLongOrNull() ?: Long.MAX_VALUE).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             }
             val target = runCatching {
                 ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()

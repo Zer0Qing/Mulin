@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -82,5 +83,58 @@ class BubbleSkinStoreTest {
         // 未选中自定义皮肤时再一次写内置 id 仍为默认行为
         store.saveSelectedSkinId(BubbleSkinCatalog.DEFAULT_SKIN_ID)
         assertNull(store.selectedSkinFlow.first())
+        store.deleteSkin("store-skin")
+    }
+
+    @Test
+    fun importSeparatesConflictingStylesAndDoesNotRestoreAStaleSelection() = runBlocking {
+        val store = BubbleSkinStore(context)
+        val first = skin("first-skin")
+        val missing = skin("missing-skin")
+        val changed = first.copy(name = "Changed", light = mapOf(BubbleRole.USER to validStyle.copy(fontScale = 1.25f)))
+        try {
+            store.saveSelectedSkinId(missing.id)
+            assertEquals(BubbleSkinImportResult.Saved(missing, false), store.confirmImport(missing, select = false))
+            assertNull(store.libraryFlow.first().selectedSkin)
+
+            assertEquals(BubbleSkinImportResult.Saved(first, false), store.confirmImport(first, select = true))
+            val result = store.confirmImport(changed, select = false)
+            require(result is BubbleSkinImportResult.Saved)
+            assertNotEquals(first.id, result.skin.id)
+            assertEquals(first, store.libraryFlow.first().selectedSkin)
+
+            val reopened = BubbleSkinStore(context)
+            assertEquals(BubbleSkinImportResult.Saved(result.skin, true), reopened.confirmImport(changed, select = true))
+            assertEquals(result.skin, reopened.libraryFlow.first().selectedSkin)
+            assertEquals(setOf(first, missing, result.skin), reopened.customSkinsFlow.first().toSet())
+        } finally {
+            store.customSkinsFlow.first().forEach { store.deleteSkin(it.id) }
+            store.saveSelectedSkinId(BubbleSkinCatalog.DEFAULT_SKIN_ID)
+        }
+    }
+
+    @Test
+    fun fullLibraryRejectsNewSkinsButCanApplyAnExistingSkin() = runBlocking {
+        val store = BubbleSkinStore(context)
+        val first = skin("capacity-0")
+        val extra = skin("overflow")
+        try {
+            repeat(BubbleSkinCatalog.MAX_CUSTOM_SKINS) { index ->
+                assertTrue(store.upsertSkin(skin("capacity-$index")))
+            }
+            store.saveSelectedSkinId(first.id)
+            assertEquals(BubbleSkinImportResult.LibraryFull, store.confirmImport(extra, select = true))
+            assertFalse(store.upsertSkin(extra))
+            assertEquals(first, store.libraryFlow.first().selectedSkin)
+            assertEquals(BubbleSkinCatalog.MAX_CUSTOM_SKINS, store.customSkinsFlow.first().size)
+
+            assertEquals(BubbleSkinImportResult.Saved(first, true), store.confirmImport(first, select = true))
+            assertTrue(store.upsertSkin(first.copy(name = "Edited")))
+            store.deleteSkin("capacity-1")
+            assertEquals(BubbleSkinImportResult.Saved(extra, false), store.confirmImport(extra, select = true))
+            assertEquals(extra, store.libraryFlow.first().selectedSkin)
+        } finally {
+            store.customSkinsFlow.first().forEach { store.deleteSkin(it.id) }
+        }
     }
 }

@@ -12,6 +12,10 @@ class ToolRouteExecutionGuard(private val registry: ToolRegistry) {
         val current = registry.listTools().firstOrNull { it.name == name }
             ?: return "工具不存在或已注销: $name"
         if (snapshot != null) {
+            val registration = snapshot.registrations[name]
+            if (registration != null && !registry.registrationIsCurrent(name, registration)) {
+                return "工具已重新登记，请重新查找工具。"
+            }
             when (val route = snapshot.routeFor(name)) {
                 null -> return "工具未在当前路由中暴露: $name"
                 is ToolRouteSnapshot.Route.Skill -> return "工具路由已变更为 skill: $name"
@@ -21,7 +25,7 @@ class ToolRouteExecutionGuard(private val registry: ToolRegistry) {
                     // ToolDef.rawParametersJsonSchema is null for built-in tools whose schema is generated
                     // from parameters/required/parameterTypes; comparing it directly would reject every
                     // such tool as "definition changed" on resumed execution.
-                    val currentDefinition = registry.listToolsAsToolDefinitions()
+                    val currentDefinition = registry.listToolsAsToolDefinitions(includeAppUiVisibility = name == AppUiVisibilityTool.NAME)
                         .firstOrNull { it.name == name }
                     if (expected != null &&
                         (currentDefinition == null || !definitionMatches(expected, currentDefinition))
@@ -40,11 +44,27 @@ class ToolRouteExecutionGuard(private val registry: ToolRegistry) {
         snapshot: ToolRouteSnapshot? = null,
         executionContext: ToolExecutionContext? = null,
     ): String {
+        if (snapshot != null && !registry.currentSnapshotRoute(snapshot, name, executionContext)) {
+            return "Error: 工具或权限已变化。请重新查找工具。"
+        }
         validateLocal(name, snapshot)?.let { return "Error: $it" }
-        return if (executionContext == null) {
+        val registration = snapshot?.registrations?.get(name)
+        val execution = if (registration != null) {
+            val scope = executionContext ?: return "Error: 工具调用缺少会话上下文。"
+            val route = checkNotNull(snapshot)
+            scope.copy(
+                expectedRouteRegistration = registration,
+                mayExecute = {
+                    scope.mayExecute?.invoke() != false && registry.currentSnapshotRoute(route, name, scope)
+                },
+            )
+        } else {
+            executionContext
+        }
+        return if (execution == null) {
             registry.executeFromJson(name, argumentsJson)
         } else {
-            registry.executeFromJson(name, argumentsJson, executionContext)
+            registry.executeFromJson(name, argumentsJson, execution)
         }
     }
 

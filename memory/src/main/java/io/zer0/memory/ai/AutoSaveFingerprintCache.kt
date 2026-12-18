@@ -82,11 +82,11 @@ internal class AutoSaveFingerprintCache(
     }
 
     /** 记忆重置等主动作废入口。 */
-    fun invalidate() {
+    fun invalidate(strict: Boolean = false) {
         synchronized(lock) {
             entries.clear()
             seenRestoreGeneration = ProcessWriteGate.generation
-            persistLocked()
+            persistLocked(strict)
         }
     }
 
@@ -186,11 +186,12 @@ internal class AutoSaveFingerprintCache(
 
     /** 调用方必须持有 [lock]。 */
     @Suppress("TooGenericExceptionCaught")
-    private fun persistLocked() {
+    private fun persistLocked(strict: Boolean = false) {
         val target = file ?: return
         val payload = json.encodeToString(mapSerializer, LinkedHashMap(entries))
         val directory = target.parentFile
         if (directory != null && !directory.isDirectory && !directory.mkdirs()) {
+            if (strict) error("Cannot create fingerprint directory")
             Logger.w(TAG, "AutoSave 指纹缓存目录创建失败: ${directory.path}")
             return
         }
@@ -202,6 +203,7 @@ internal class AutoSaveFingerprintCache(
             // 缓存只是省一次模型调用的优化，落盘失败不能影响记忆写入本身。
             Logger.w(TAG, "AutoSave 指纹缓存落盘失败(内存缓存仍有效): ${err.message}", err)
             tmp.delete()
+            if (strict) throw err
         }
     }
 

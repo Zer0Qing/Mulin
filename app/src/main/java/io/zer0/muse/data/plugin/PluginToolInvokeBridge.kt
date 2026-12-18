@@ -1,5 +1,6 @@
 package io.zer0.muse.data.plugin
 
+import io.zer0.muse.tools.ToolApprovalScopeFactory
 import io.zer0.muse.tools.ToolCallGate
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -29,7 +30,17 @@ class PluginToolInvokeBridge(
     companion object {
         /** 生产装配：审批判定交给共享闸门，发起方在文案里称"插件"。 */
         fun of(gate: ToolCallGate): suspend (String, String, String) -> ToolCallGate.Outcome =
-            { name, id, args -> gate.gate(name, id, args, subject = "插件") }
+            { name, id, args ->
+                val scope = ToolApprovalScopeFactory.fromPluginContext(name, args)
+                if (scope == null) {
+                    ToolCallGate.Outcome(
+                        allowed = false,
+                        reason = "工具 '$name' 缺少可核验的审批作用域，未执行",
+                    )
+                } else {
+                    gate.gateScoped(scope, name, id, args, subject = "插件")
+                }
+            }
     }
 }
 
@@ -41,4 +52,9 @@ class PluginToolInvokeBridge(
  */
 class PluginToolCallMarker(val pluginId: String) : AbstractCoroutineContextElement(PluginToolCallMarker) {
     companion object Key : CoroutineContext.Key<PluginToolCallMarker>
+}
+
+internal class ToolPkgToolApproval(val recheck: suspend () -> Unit) :
+    AbstractCoroutineContextElement(ToolPkgToolApproval) {
+    companion object Key : CoroutineContext.Key<ToolPkgToolApproval>
 }

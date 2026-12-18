@@ -72,14 +72,27 @@ class EmbeddingProviderFailureTest {
                 .setBody("""{"data":[]}""")
                 .setBodyDelay(5, TimeUnit.SECONDS),
         )
+        var timeoutFailure: Exception? = null
         val elapsed = kotlin.system.measureTimeMillis {
             try {
                 withTimeout(3_000L) { provider.embed(listOf("slow")) }
                 fail("超时必须失败")
             } catch (e: Exception) {
                 // 预期:OkHttp callTimeout 或协程超时
+                timeoutFailure = e
             }
         }
+        val failure = timeoutFailure
+        val isExpectedTimeout = failure is kotlinx.coroutines.TimeoutCancellationException ||
+            failure is java.io.InterruptedIOException ||
+            (failure is java.io.IOException &&
+                listOf("timeout", "timed out", "cancel").any {
+                    failure.message?.contains(it, ignoreCase = true) == true
+                })
+        assertTrue(
+            "超时异常类型不符: ${failure?.javaClass?.name} ${failure?.message}",
+            isExpectedTimeout,
+        )
         assertTrue("必须快速失败而不是等到响应体完成: ${elapsed}ms", elapsed < 3_000L)
     }
 

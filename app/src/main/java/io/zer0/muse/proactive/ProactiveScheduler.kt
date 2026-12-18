@@ -4,7 +4,6 @@ import io.zer0.common.Logger
 import io.zer0.muse.data.ProactiveMessageConfig
 import io.zer0.muse.data.proactive.OutcomeState
 import io.zer0.muse.data.proactive.PendingThoughtEntity
-import io.zer0.muse.data.proactive.ProactiveTimingEngine
 import io.zer0.muse.data.proactive.ThoughtStatus
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -23,16 +22,7 @@ internal fun hasLiveSchedule(thought: PendingThoughtEntity, now: Long): Boolean 
 internal fun scheduledWakeAt(thought: PendingThoughtEntity, config: ProactiveMessageConfig?, now: Long): Long? {
     val triggerAt = thought.triggerAt?.takeIf { hasLiveSchedule(thought, now) } ?: return null
     val target = maxOf(now, triggerAt)
-    val effectiveAt = if (config == null) {
-        target
-    } else {
-        ProactiveTimingEngine.adjustTriggerForQuietHours(
-            targetAt = target,
-            allowedHourStart = config.allowedHourStart,
-            allowedHourEnd = config.allowedHourEnd,
-            allDayAllowed = config.allDayAllowed,
-        )
-    }
+    val effectiveAt = if (config == null) target else greetingWakeAt(config, target) ?: return null
     return effectiveAt.takeIf { thought.expiresAt == null || it < thought.expiresAt }
 }
 
@@ -148,10 +138,10 @@ class ProactiveScheduler(
                 }
                 val now = System.currentTimeMillis()
                 val nextScheduledAt = runCatching {
-                    io.zer0.muse.data.proactive.ProactiveTimingEngine.nextScheduledTriggerAt(
-                        stores.thoughts.getAllOpen(),
-                        now,
-                    )
+                    val config = settings?.proactiveMessageConfigFlow?.first()
+                    stores.thoughts.getAllOpen().mapNotNull { thought ->
+                        scheduledWakeAt(thought, config, now)?.takeIf { it > now }
+                    }.minOrNull()
                 }.getOrNull()
                 val effectiveDelayMs = if (nextScheduledAt != null) {
                     minOf(baseDelayMs, (nextScheduledAt - now).coerceAtLeast(60_000L))
@@ -237,25 +227,17 @@ class ProactiveScheduler(
     }
 
     /**
-     * 用户打开了会话：把该会话里最近一条还没反应的主动消息记为已读。
+     * 用户手动打开了会话：把该会话里最近一条还没反应的主动消息记为已读。
      *
      * 只看最近一条，不回头扫历史：用户打开会话这个动作只能说明「这一条他看到了」，
      * 而把更早那些一起标成 OPENED，等于凭空造出一堆「被点开过」的正反馈。
      *
-     * 通知入口、小手机、主聊天全部收敛到会话切换这一条路径上，
-     * 所以调用点只需要在那里接一次。
+     * 带明确结果账的通知不经过这里，而是在切换完成后按通知来源精确复核。
      */
     suspend fun onSessionOpened(sessionId: String) {
         runCatching {
             val pending = stores.outcomes.findPendingInSession(sessionId) ?: return@runCatching
             stores.outcomes.resolve(pending.id, OutcomeState.OPENED, System.currentTimeMillis())
-        }.onFailure { e -> Logger.w(TAG, "记录主动消息已读失败: ${e.message}") }
-    }
-
-    /** 通知点击携带的精确结果账 id，避免并发通知误标较新的记录。 */
-    suspend fun onProactiveOpened(outcomeId: String) {
-        runCatching {
-            stores.outcomes.resolve(outcomeId, OutcomeState.OPENED, System.currentTimeMillis())
         }.onFailure { e -> Logger.w(TAG, "记录主动消息已读失败: ${e.message}") }
     }
 

@@ -95,8 +95,7 @@ object ToolExposurePolicy {
      * @param authorizedToolNames 本会话内用户点过"本会话允许"的工具名集合
      * @param loadedToolNames find_tools 动态装载的工具名(命中后持续可见)
      * @param skillToolNames 本轮工具面里的技能名集合(技能未登记 ToolCategories 分类,
-     *        与 OPTIONAL 同口径收窄:需命中/装载/粘性/授权才发;MCP/插件等其它
-     *        未登记分类的动态工具仍保持既有可见性)
+     *        与 OPTIONAL 同口径收窄。较长的 MCP 目录用已加载或已按会话授权的条目控制暴露量。
      */
     @Suppress("LongParameterList")
     fun filterToolsForRequest(
@@ -108,33 +107,42 @@ object ToolExposurePolicy {
         skillToolNames: Set<String> = emptySet(),
         alwaysIncludeToolNames: Set<String> = emptySet(),
     ): List<ToolDefinition> {
-        return if (tools.size <= SIMPLE_TOOL_SUBSET_THRESHOLD) {
-            tools
+        val deferred = onDemandMcpNames(tools.map { it.name })
+        val normalized = userText.trim().lowercase()
+        val available = if (deferred.isEmpty()) tools else tools.filter { tool ->
+            tool.name !in deferred || tool.name in loadedToolNames || tool.name in authorizedToolNames ||
+                tool.name.lowercase() in normalized
+        }
+        return if (tools.size <= SIMPLE_TOOL_SUBSET_THRESHOLD || normalized.isBlank()) {
+            available
         } else {
-            val normalized = userText.trim().lowercase()
-            if (normalized.isBlank()) {
-                tools
-            } else {
-                val matched = TOOL_FAMILIES.filter { family -> family.keywords.any { normalized.contains(it) } }
-                val familyAllowed = matched.flatMapTo(mutableSetOf()) { it.toolNames }
-                val dynamicAllowed = familyAllowed + stickyToolNames + authorizedToolNames + loadedToolNames + alwaysIncludeToolNames
-                tools.filter { tool ->
-                    if (tool.name in alwaysIncludeToolNames) return@filter true
-                    when (ToolCategories.categoryOf(tool.name)) {
-                        // 未登记分类(MCP / 插件 / 技能等动态工具):
-                        //  - 技能:与 OPTIONAL 同口径收窄,按家族命中/粘性/动态装载按需放行;
-                        //  - 其余(MCP / 插件)保持既有可见性。
-                        null ->
-                            tool.name in ALWAYS_VISIBLE_SKILL_NAMES ||
-                                tool.name !in skillToolNames ||
-                                tool.name in dynamicAllowed
-                        ToolCategory.CORE, ToolCategory.STANDARD, ToolCategory.LEGACY -> true
-                        ToolCategory.OPTIONAL, ToolCategory.GLOBAL -> tool.name in dynamicAllowed
-                    }
+            val matched = TOOL_FAMILIES.filter { family -> family.keywords.any { normalized.contains(it) } }
+            val familyAllowed = matched.flatMapTo(mutableSetOf()) { it.toolNames }
+            val dynamicAllowed = familyAllowed + stickyToolNames + authorizedToolNames + loadedToolNames + alwaysIncludeToolNames
+            available.filter { tool ->
+                if (tool.name in alwaysIncludeToolNames) return@filter true
+                when (ToolCategories.categoryOf(tool.name)) {
+                    // 未登记分类(MCP / 插件 / 技能等动态工具):
+                    //  - 技能:与 OPTIONAL 同口径收窄,按家族命中/粘性/动态装载按需放行;
+                    //  - 其余(MCP / 插件)保持既有可见性。
+                    null ->
+                        tool.name in ALWAYS_VISIBLE_SKILL_NAMES ||
+                            tool.name !in skillToolNames ||
+                            tool.name in dynamicAllowed
+                    ToolCategory.CORE, ToolCategory.STANDARD, ToolCategory.LEGACY -> true
+                    ToolCategory.OPTIONAL, ToolCategory.GLOBAL -> tool.name in dynamicAllowed
                 }
             }
         }
     }
+
+    internal fun onDemandMcpNames(toolNames: Collection<String>): Set<String> {
+        if (FindToolsTool.TOOL_NAME !in toolNames) return emptySet()
+        val mcpNames = toolNames.filterTo(mutableSetOf()) { it.startsWith("mcp_") && it.contains("__") }
+        return mcpNames.takeIf { it.size > MCP_ON_DEMAND_THRESHOLD }.orEmpty()
+    }
+
+    private const val MCP_ON_DEMAND_THRESHOLD = 10
 
     /** 工具族:关键词 → 相关工具集合。 */
     private data class ToolFamily(val keywords: Set<String>, val toolNames: Set<String>)
@@ -305,6 +313,10 @@ object ToolExposurePolicy {
             ToolFamily(
                 keywords = setOf("随记", "灵感", "想法", "牵挂", "thought"),
                 toolNames = setOf("note_thought", "proactive_message_wish"),
+            ),
+            ToolFamily(
+                keywords = setOf("每日总结", "写总结", "存总结", "今日总结", "daily summary", "save a summary"),
+                toolNames = setOf(WriteHomeSummaryTool.NAME),
             ),
             ToolFamily(
                 // v2.6.2（用户反馈）: 助手翻看其他会话 —— session_* 工具族
@@ -626,6 +638,57 @@ object ToolExposurePolicy {
         )
 
     private fun String.containsAny(values: Set<String>): Boolean = values.any { contains(it) }
+
+    /** 单个工具在当前助手/对话里的实际可用档位（与 [io.zer0.muse.tools.ToolStatusTool] 同口径）。 */
+    enum class ToolAccessLevel {
+        DIRECT,
+        ON_DEMAND,
+        NEEDS_CONFIRMATION,
+        UNAVAILABLE,
+    }
+
+    data class ToolAccessEntry(
+        val name: String,
+        val level: ToolAccessLevel,
+        /** 不可用或需确认时的具体原因，直接展示给用户。 */
+        val reason: String,
+    )
+
+    /**
+     * 把“能不能发出去、要不要先加载、要不要审批”合成一份清单。
+     *
+     * 顺序固定：不可用 > 需确认 > 用时加载 > 可直接用。不可用优先，是因为已经撤权/断连的工具
+     * 即使以前发过也不能再执行，不能因为“曾经可用”就降到其他档。
+     */
+    fun toolAccessEntry(
+        name: String,
+        unavailableReason: String? = null,
+        needsConfirmation: Boolean = false,
+        onDemand: Boolean = false,
+        loaded: Boolean = false,
+    ): ToolAccessEntry = when {
+        unavailableReason != null -> ToolAccessEntry(name, ToolAccessLevel.UNAVAILABLE, unavailableReason)
+        needsConfirmation -> ToolAccessEntry(name, ToolAccessLevel.NEEDS_CONFIRMATION, "每次执行前需要确认")
+        onDemand && !loaded -> ToolAccessEntry(name, ToolAccessLevel.ON_DEMAND, "需先检索加载")
+        else -> ToolAccessEntry(name, ToolAccessLevel.DIRECT, "")
+    }
+
+    /** 按助手与会话生成清单；[effectiveAtMs] 是本份清单的生效时间。 */
+    fun toolAccessReport(
+        assistantId: String,
+        sessionId: String?,
+        effectiveAtMs: Long,
+        entries: List<ToolAccessEntry>,
+    ): String = buildString {
+        appendLine("助手：$assistantId")
+        appendLine("会话：${sessionId ?: "（无会话）"}")
+        appendLine("生效时间：$effectiveAtMs")
+        entries.groupBy { it.level }.forEach { (level, items) ->
+            appendLine("${level.name}: " + items.joinToString(", ") { item ->
+                if (item.reason.isBlank()) item.name else "${item.name}(${item.reason})"
+            })
+        }
+    }
 
     private const val SIMPLE_REQUEST_MAX_CHARS = 120
 

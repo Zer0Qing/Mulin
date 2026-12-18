@@ -2,6 +2,7 @@ package io.zer0.muse.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -12,7 +13,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.mcp.McpPrompt
 import io.zer0.muse.mcp.McpRegistry
@@ -20,6 +26,7 @@ import io.zer0.muse.mcp.McpRegistry.QueryResult
 import io.zer0.muse.mcp.McpResource
 import io.zer0.muse.mcp.McpServerConfig
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.state.MuseSpinner
@@ -76,6 +83,19 @@ internal fun McpContentBrowser(
     onDismiss: () -> Unit,
     onDraft: ((String) -> Unit)? = null,
 ) {
+    androidx.compose.runtime.key(server.copy(lastConnectedAt = 0), kind) {
+        McpContentSession(server, kind, registry, onDismiss, onDraft)
+    }
+}
+
+@Composable
+private fun McpContentSession(
+    server: McpServerConfig,
+    kind: McpContentBrowserKind,
+    registry: McpRegistry,
+    onDismiss: () -> Unit,
+    onDraft: ((String) -> Unit)?,
+) {
     val scope = rememberCoroutineScope()
     var list by remember(server.id, kind) { mutableStateOf<QueryResult<List<McpContentEntry>>?>(null) }
     var selected by remember(server.id, kind) { mutableStateOf<McpContentEntry?>(null) }
@@ -87,19 +107,21 @@ internal fun McpContentBrowser(
     LaunchedEffect(server.id, kind, retry) {
         list = null
         list = when (kind) {
-            McpContentBrowserKind.RESOURCES -> registry.listResources(server.id).map { items ->
+            McpContentBrowserKind.RESOURCES -> registry.listResources(server.id, server).map { items ->
                 items.map { McpContentEntry.Resource(it) }
             }
-            McpContentBrowserKind.PROMPTS -> registry.listPrompts(server.id).map { items ->
+            McpContentBrowserKind.PROMPTS -> registry.listPrompts(server.id, server).map { items ->
                 items.map { McpContentEntry.Prompt(it) }
             }
         }
     }
-    val readEntry: (McpContentEntry) -> Unit = { entry ->
+    val readEntry: (McpContentEntry) -> Unit = read@{ entry ->
+        if (working) return@read
+        val submitted = args.toMap()
         preview = null
         working = true
         scope.launch {
-            preview = loadMcpContentPreview(server.id, entry, registry, args)
+            preview = loadMcpContentPreview(server, entry, registry, submitted)
             working = false
         }
     }
@@ -127,12 +149,12 @@ internal fun McpContentBrowser(
 }
 
 private suspend fun loadMcpContentPreview(
-    serverId: String,
+    server: McpServerConfig,
     entry: McpContentEntry,
     registry: McpRegistry,
     args: Map<String, String>,
 ): QueryResult<McpContentPreview> = when (entry) {
-    is McpContentEntry.Resource -> registry.readResource(serverId, entry.item.uri).map { contents ->
+    is McpContentEntry.Resource -> registry.readResource(server.id, entry.item.uri, server).map { contents ->
         McpContentPreview(
             text = contents.mapNotNull { it.text }.joinToString("\n\n"),
             otherContentTypes = contents.filter { it.blob != null }.map {
@@ -140,7 +162,12 @@ private suspend fun loadMcpContentPreview(
             }.distinct(),
         )
     }
-    is McpContentEntry.Prompt -> registry.getPrompt(serverId, entry.item.name, args.filterValues(String::isNotBlank)).map { result ->
+    is McpContentEntry.Prompt -> registry.getPrompt(
+        server.id,
+        entry.item.name,
+        args.filterValues(String::isNotBlank),
+        server,
+    ).map { result ->
         val text = result.messages.mapNotNull { message ->
             val content = message.content as? JsonObject ?: return@mapNotNull null
             val resource = content["resource"] as? JsonObject
@@ -153,22 +180,26 @@ private suspend fun loadMcpContentPreview(
 }
 
 @Composable
-private fun McpContentDialog(
-    kind: McpContentBrowserKind,
-    state: McpContentDialogState,
-    actions: McpContentDialogActions,
-) {
+private fun McpContentDialog(kind: McpContentBrowserKind, state: McpContentDialogState, actions: McpContentDialogActions) {
     val details = state.selected
     val loadedPreview = (state.preview as? QueryResult.Success)?.value
     val canAdd = actions.onDraft != null && !loadedPreview?.text.isNullOrBlank()
+    val label = stringResource(kind.label())
     MuseDialog(
         title = details?.name ?: stringResource(kind.label()),
-        onDismissRequest = actions.onDismiss,
+        onDismissRequest = {
+            if (state.working) return@MuseDialog
+            if (details != null) actions.onBack() else actions.onDismiss()
+        },
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                 if (details == null) {
                     McpContentList(state.list, state.emptyLabel, actions)
                 } else {
+                    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    details.description?.takeIf(String::isNotBlank)?.let {
+                        Text(it, style = MaterialTheme.typography.bodyMedium)
+                    }
                     McpContentDetails(details, state, actions)
                 }
             }
@@ -193,18 +224,17 @@ private fun McpContentDialog(
         },
         dismissText = if (details != null && !state.working) stringResource(R.string.mcp_content_back) else null,
         onDismiss = {
-            if (details != null && !state.working) actions.onBack()
-            else actions.onDismiss()
+            if (details != null && !state.working) {
+                actions.onBack()
+            } else {
+                actions.onDismiss()
+            }
         },
     )
 }
 
 @Composable
-private fun McpContentList(
-    list: QueryResult<List<McpContentEntry>>?,
-    emptyLabel: String,
-    actions: McpContentDialogActions,
-) {
+private fun McpContentList(list: QueryResult<List<McpContentEntry>>?, emptyLabel: String, actions: McpContentDialogActions) {
     when (val result = list) {
         null -> MuseSpinner()
         is QueryResult.Failure -> {
@@ -234,11 +264,7 @@ private fun McpContentList(
 }
 
 @Composable
-private fun McpContentDetails(
-    details: McpContentEntry,
-    state: McpContentDialogState,
-    actions: McpContentDialogActions,
-) {
+private fun McpContentDetails(details: McpContentEntry, state: McpContentDialogState, actions: McpContentDialogActions) {
     if (details is McpContentEntry.Prompt && state.preview !is QueryResult.Success && !state.working) {
         details.item.arguments.forEach { argument ->
             SettingField(
@@ -251,9 +277,15 @@ private fun McpContentDetails(
     }
     when (val result = state.preview) {
         null -> if (state.working) MuseSpinner()
-        is QueryResult.Failure -> Text(stringResource(result.label()))
+        is QueryResult.Failure -> Text(
+            stringResource(result.label()),
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
         is QueryResult.Success -> {
-            Text(result.value.text.ifBlank { state.emptyLabel }, style = MaterialTheme.typography.bodyMedium)
+            SelectionContainer {
+                Text(result.value.text.ifBlank { state.emptyLabel }, style = MaterialTheme.typography.bodyMedium)
+            }
             result.value.otherContentTypes.forEach { mime ->
                 Text(
                     stringResource(R.string.mcp_content_nontext, mime),
@@ -262,10 +294,12 @@ private fun McpContentDetails(
             }
             if (actions.onDraft == null && result.value.text.isNotBlank()) {
                 val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                val copyFailure = stringResource(R.string.chat_copy_failed)
                 MuseCapsuleButton(
                     text = stringResource(R.string.mcp_copy_text),
                     onClick = {
-                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(result.value.text))
+                        resultOf { clipboard.setText(androidx.compose.ui.text.AnnotatedString(result.value.text)) }
+                            .onError { _, _ -> MuseToast.show(copyFailure) }
                     },
                     variant = IosCapsuleButtonVariant.Text,
                     fillWidth = false,

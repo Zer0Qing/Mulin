@@ -20,7 +20,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.memory.pin.PinnedMemoryStore
 import io.zer0.muse.R
@@ -32,6 +31,7 @@ import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.titleSmallStrong
 
 /**
  * 置顶核心记忆管理区（支持折叠、全中文化提示、精确去重与独立取消置顶/删除）。
@@ -42,6 +42,8 @@ fun PinnedMemorySection(
     onUnpin: (String) -> Unit,
     onDelete: (String) -> Unit,
     onDedup: () -> Unit,
+    failed: Boolean = false,
+    onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var expanded by rememberSaveable(pinnedEntries.size <= 3) {
@@ -49,7 +51,7 @@ fun PinnedMemorySection(
     }
 
     AnimatedVisibility(
-        visible = pinnedEntries.isNotEmpty(),
+        visible = pinnedEntries.isNotEmpty() || failed,
         modifier = modifier,
         enter = MuseMotion.expandFadeEnter(),
         exit = MuseMotion.expandFadeExit(),
@@ -77,9 +79,12 @@ fun PinnedMemorySection(
                         modifier = Modifier.size(MuseIconSizes.iconSmall),
                     )
                     Text(
-                        text = stringResource(R.string.memory_pinned_title, pinnedEntries.size),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        text = if (failed && pinnedEntries.isEmpty()) {
+                            stringResource(R.string.audit07_pinned_read_failed)
+                        } else {
+                            stringResource(R.string.memory_pinned_title, pinnedEntries.size)
+                        },
+                        style = MaterialTheme.typography.titleSmallStrong,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -90,6 +95,14 @@ fun PinnedMemorySection(
                             icon = MuseIcons.check,
                             onClick = onDedup,
                             contentDescription = stringResource(R.string.memory_pinned_dedup_cd),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (failed && pinnedEntries.isEmpty() && onRetry != null) {
+                        MuseTactileButton(
+                            icon = MuseIcons.history,
+                            onClick = onRetry,
+                            contentDescription = stringResource(R.string.common_retry),
                             tint = MaterialTheme.colorScheme.primary,
                         )
                     }
@@ -108,6 +121,28 @@ fun PinnedMemorySection(
                         modifier = Modifier.padding(top = MuseSpacing.xs),
                         verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                     ) {
+                        if (failed && pinnedEntries.isNotEmpty() && onRetry != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.finish_i_h42_pinned_failed_keep_existing),
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                MuseTactileButton(
+                                    icon = MuseIcons.history,
+                                    onClick = onRetry,
+                                    contentDescription = stringResource(R.string.common_retry),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
                         pinnedEntries.forEach { entry ->
                             Row(
                                 modifier = Modifier

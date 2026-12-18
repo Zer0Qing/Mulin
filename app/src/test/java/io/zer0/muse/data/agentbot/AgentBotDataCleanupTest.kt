@@ -60,6 +60,45 @@ class AgentBotDataCleanupTest {
         assertEquals(SESSION, graph.db.sessionDao().getById(SESSION)?.id)
     }
 
+    @Test
+    fun bulkClearStopsOwnedWatchersAndRejectsStaleCloudResponses() = runTest {
+        seedAgentBotRows()
+        val dao = graph.db.agentWatcherDao()
+        val remote = AgentWatcherEntity(
+            watcherId = "bound",
+            originSessionId = SESSION,
+            botId = BOT,
+            script = "local instruction",
+            remoteWatcherId = RemoteWatcherBinding("node", "binding").encode(),
+        )
+        dao.upsert(remote)
+        dao.upsert(AgentWatcherEntity("local", originSessionId = SESSION))
+        dao.upsert(AgentWatcherEntity("independent"))
+        graph.sessions.hardDeleteAllSessions()
+        assertEquals(emptyList<BotTaskEntity>(), graph.db.botTaskDao().getAll())
+        assertEquals(null, dao.getById("local"))
+        assertEquals(false, dao.createIfAvailable(remote.copy(watcherId = "delayed")))
+        assertEquals(false, dao.saveExisting(remote))
+        val queued = dao.listPendingRemoteRevocation().single()
+        assertEquals(AgentWatcherStatus.ENDED, queued.status)
+        assertEquals(remote.remoteWatcherId, queued.remoteWatcherId)
+        assertEquals("", queued.script)
+        assertEquals(listOf("independent"), dao.listActive().map { it.watcherId })
+    }
+
+    @Test
+    fun deletingAssistantQueuesRemoteStopsBeforeRemovingBindings() = runTest {
+        seedAgentBotRows()
+        val dao = graph.db.agentWatcherDao()
+        val bound = AgentWatcherEntity("bound", botId = BOT, remoteWatcherId = RemoteWatcherBinding("node", "remote").encode())
+        dao.upsert(bound)
+        dao.upsert(AgentWatcherEntity("local", botId = BOT))
+        AgentBotDataCleanup(graph.db).deleteForAssistant(ASSISTANT)
+        assertEquals(null, dao.getById("local"))
+        assertEquals(bound.remoteWatcherId, dao.listPendingRemoteRevocation().single().remoteWatcherId)
+        assertEquals(emptyList<BotBindingEntity>(), graph.db.botBindingDao().getAll())
+    }
+
     private suspend fun seedAgentBotRows() {
         graph.db.sessionDao().insert(
             SessionEntity(

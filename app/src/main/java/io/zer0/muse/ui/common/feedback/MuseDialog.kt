@@ -3,6 +3,7 @@
 package io.zer0.muse.ui.common.feedback
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
@@ -38,14 +40,19 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.surface.MuseDialogWindowEffect
 import io.zer0.muse.ui.common.surface.museModalScrim
 import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseAlpha
+import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseCapsuleButtonSizes
 import io.zer0.muse.ui.theme.MuseDialogSizes
 import io.zer0.muse.ui.theme.MuseElevation
@@ -53,9 +60,10 @@ import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.MuseSpringTier
-import io.zer0.muse.ui.theme.huge
 import io.zer0.muse.ui.theme.labelLargeStrong
+import io.zer0.muse.ui.theme.largeCard
 import io.zer0.muse.ui.theme.pill
 
 internal const val MUSE_DIALOG_SCRIM_TAG = "muse-dialog-scrim"
@@ -84,21 +92,34 @@ fun MuseDialog(
         decorFitsSystemWindows = false,
         usePlatformDefaultWidth = false,
     ),
+    scrollContent: Boolean = true,
+    confirmModifier: Modifier = Modifier,
+    dismissModifier: Modifier = Modifier,
 ) {
     val stackActions = LocalDensity.current.fontScale > 1.3f
     Dialog(onDismissRequest = onDismissRequest, properties = properties) {
         MuseDialogWindowEffect(forceFullScreen = true)
-        Box(
-            modifier = Modifier.fillMaxSize().museModalScrim()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    enabled = properties.dismissOnClickOutside,
-                    onClick = onDismissRequest,
-                ).testTag(MUSE_DIALOG_SCRIM_TAG),
-        ) {
+        MuseOverlayWindowExit(animate = !destructive && properties.securePolicy != SecureFlagPolicy.SecureOn)
+        val openness by rememberMuseModalOpenness(
+            enterDuration = MuseAnimation.FAST_NORMAL_MS,
+            backEnabled = properties.dismissOnBackPress,
+            onBack = onDismissRequest,
+            animate = !destructive,
+        )
+        val reduced = MuseMotion.isReducedMotion() || destructive
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Keep the dismiss action separate from the card's title and form fields.
+            Box(
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = if (reduced) 1f else openness }.museModalScrim()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = properties.dismissOnClickOutside,
+                        onClick = onDismissRequest,
+                    ).testTag(MUSE_DIALOG_SCRIM_TAG),
+            )
             BoxWithConstraints(
-                modifier = Modifier.fillMaxSize().statusBarsPadding().imePadding()
+                modifier = Modifier.fillMaxSize().statusBarsPadding().imePadding().navigationBarsPadding()
                     .padding(horizontal = MuseDialogSizes.edgePadding),
                 contentAlignment = BiasAlignment(0f, 0.1f),
             ) {
@@ -106,25 +127,28 @@ fun MuseDialog(
                 // 只给半屏会让下半部分字段完全不可见（不是滚动到底就完事）。
                 val contentHeight = minOf(MuseDialogSizes.contentMaxHeight, maxHeight * 0.78f)
                 Surface(
-                    shape = MuseShapes.huge,
+                    shape = MuseShapes.largeCard,
                     color = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     tonalElevation = MuseElevation.none,
                     shadowElevation = MuseElevation.modal,
+                    border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.widthIn(max = MuseDialogSizes.maxWidth)
                         .heightIn(max = maxHeight)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {},
-                        ).testTag(MUSE_DIALOG_CARD_TAG),
+                        .testTag(MUSE_DIALOG_CARD_TAG)
+                        .graphicsLayer { alpha = if (reduced) 1f else 0.5f + openness * 0.5f },
                 ) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(MuseDialogSizes.contentPadding),
+                        modifier = Modifier.fillMaxWidth().padding(
+                            horizontal = MuseDialogSizes.contentPadding,
+                            vertical = MuseSpacing.lg,
+                        ),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         if (title != null) {
                             Text(
                                 text = title,
+                                modifier = Modifier.semantics { heading() },
                                 style = MaterialTheme.typography.titleLarge,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 textAlign = TextAlign.Center,
@@ -134,28 +158,29 @@ fun MuseDialog(
                         Box(
                             // 固定标题和操作先测量，正文仅占剩余空间，避免键盘/横屏时把按钮挤出卡片。
                             modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
-                                .heightIn(max = contentHeight).verticalScroll(rememberScrollState()),
+                                .heightIn(max = contentHeight)
+                                .then(if (scrollContent) Modifier.verticalScroll(rememberScrollState()) else Modifier),
                             contentAlignment = Alignment.Center,
                         ) { Column(horizontalAlignment = Alignment.CenterHorizontally) { content() } }
                         if (onConfirm != null || dismissText != null) {
-                            Spacer(Modifier.height(MusePaddings.screen))
+                            Spacer(Modifier.height(MusePaddings.auxGap))
                             val actions: @Composable (Modifier) -> Unit = { buttonModifier ->
                                 if (dismissText != null) {
                                     MuseDialogButton(
                                         text = dismissText,
                                         backgroundColor = MaterialTheme.colorScheme.surfaceVariant,
                                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = buttonModifier,
+                                        modifier = buttonModifier.then(dismissModifier),
                                         onClick = { onDismiss?.invoke() ?: onDismissRequest() },
                                     )
                                 }
                                 if (onConfirm != null) {
                                     MuseDialogButton(
                                         text = confirmText,
-                                        backgroundColor = if (destructive) MuseActionColors.dangerContainer else MuseActionColors.container,
-                                        contentColor = if (destructive) MuseActionColors.dangerContent else MuseActionColors.content,
+                                        backgroundColor = if (destructive) MaterialTheme.colorScheme.surfaceContainer else MuseActionColors.container,
+                                        contentColor = if (destructive) MaterialTheme.colorScheme.error else MuseActionColors.content,
                                         enabled = confirmEnabled,
-                                        modifier = buttonModifier,
+                                        modifier = buttonModifier.then(confirmModifier),
                                         onClick = onConfirm,
                                     )
                                 }
@@ -168,7 +193,7 @@ fun MuseDialog(
                             } else {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                                    horizontalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
                                 ) { actions(Modifier.weight(1f)) }
                             }
                         }

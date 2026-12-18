@@ -23,6 +23,8 @@ val ScreenInfo.nodesHashCode: Int
 object WaitPrimitives {
 
     private const val TAG = "WaitPrimitives"
+    private fun changed(before: String?, after: String?): Boolean =
+        !before.isNullOrBlank() && !after.isNullOrBlank() && before != after
     const val DEFAULT_TIMEOUT_MS = 30_000L
     const val DEFAULT_POLL_INTERVAL_MS = 500L
     const val DEFAULT_STABILITY_WINDOW_MS = 1_000L
@@ -46,25 +48,21 @@ object WaitPrimitives {
         stabilityWindowMs: Long = DEFAULT_STABILITY_WINDOW_MS,
     ): Boolean = try {
         val deadline = System.currentTimeMillis() + timeoutMs
-        var lastSnapshot: ScreenSnapshot? = null
-        // v2.0.1: 初值改为当前时间 —— 屏幕本已静止时也能在稳定性窗口后正确返回 true,
-        // 旧实现 lastChangeTime 恒为 0 会导致"永远等不到静止"直到超时。
-        var lastChangeTime = System.currentTimeMillis()
+        var lastScreen: ScreenInfo? = null
+        var stableSince = 0L
         while (System.currentTimeMillis() < deadline) {
-            val current = snapshotProvider()
-            val changed = lastSnapshot?.let { snap ->
-                snap.info.packageName != current.info.packageName ||
-                    snap.info.activityName != current.info.activityName ||
-                    snap.info.nodesHashCode != current.info.nodesHashCode
-            } == true
-            if (changed) {
-                lastChangeTime = System.currentTimeMillis()
-            } else if (System.currentTimeMillis() - lastChangeTime >= stabilityWindowMs) {
-                Logger.i(TAG, "waitForIdle: screen stable for ${stabilityWindowMs}ms")
+            val info = snapshotProvider().info
+            val now = System.currentTimeMillis()
+            if (now >= deadline) break
+            if (info.nodes.isEmpty() || info.incompleteReason != null || info.requiresUserAction()) {
+                lastScreen = null
+            } else if (lastScreen != info) {
+                lastScreen = info
+                stableSince = now
+            } else if (now - stableSince >= stabilityWindowMs) {
                 return true
             }
-            lastSnapshot = current
-            delay(pollIntervalMs)
+            delay(pollIntervalMs.coerceAtLeast(1L))
         }
         Logger.w(TAG, "waitForIdle: timeout after ${timeoutMs}ms")
         false
@@ -98,15 +96,17 @@ object WaitPrimitives {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             delay(pollIntervalMs)
-            val snap = snapshotProvider()
-            val pkgChanged = targetPackage?.let { it != snap.info.packageName }
-                ?: (initialPackage != snap.info.packageName)
-            val actChanged = targetActivity?.let { it != snap.info.activityName }
-                ?: (initialActivity != snap.info.activityName)
-            if (pkgChanged || actChanged) {
-                Logger.i(TAG, "waitForWindowChange: detected change pkg=${snap.info.packageName} act=${snap.info.activityName}")
-                return true
+            val info = snapshotProvider().info
+            if (System.currentTimeMillis() >= deadline) break
+            if (info.incompleteReason != null || info.requiresUserAction()) continue
+            val hasTarget = targetPackage != null || targetActivity != null
+            val reached = if (hasTarget) {
+                (targetPackage == null || targetPackage == info.packageName) &&
+                    (targetActivity == null || targetActivity == info.activityName)
+            } else {
+                changed(initialPackage, info.packageName) || changed(initialActivity, info.activityName)
             }
+            if (reached) return true
         }
         Logger.w(TAG, "waitForWindowChange: timeout after ${timeoutMs}ms")
         false
@@ -135,24 +135,24 @@ object WaitPrimitives {
     ): Boolean = try {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            val snap = snapshotProvider()
-            val found = snap.info.nodes.any { node ->
-                val searchText = node.text ?: node.contentDescription
-                searchText?.contains(text, ignoreCase = true) == true
+            val info = snapshotProvider().info
+            if (System.currentTimeMillis() >= deadline) break
+            val found = info.nodes.any { node ->
+                node.text?.contains(text, ignoreCase = true) == true ||
+                    node.contentDescription?.contains(text, ignoreCase = true) == true
             }
-            val satisfied = if (appear) found else !found
-            if (satisfied) {
-                Logger.i(TAG, "waitForText: text '${text.take(30)}' ${if (appear) "appeared" else "disappeared"}")
-                return true
-            }
-            delay(pollIntervalMs)
+            val readable = info.nodes.isNotEmpty() || !info.packageName.isNullOrBlank()
+            if (!info.requiresUserAction() && readable && text.isNotBlank() &&
+                (if (appear) found else !found && info.incompleteReason == null)
+            ) return true
+            delay(pollIntervalMs.coerceAtLeast(1L))
         }
-        Logger.w(TAG, "waitForText: timeout waiting for text '${text.take(30)}'")
+        Logger.w(TAG, "waitForText: timeout")
         false
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        Logger.w(TAG, "waitForText exception: ${e.message}")
+        Logger.w(TAG, "waitForText exception: ${e.javaClass.simpleName}")
         false
     }
 }

@@ -14,18 +14,37 @@ val appToolModule = module {
 
     // Phase 5-H: 工具注册表(简化版 MCP 框架)
     // Phase 8.8: 传入 context 用于 Clipboard/UsageStats/Calendar 系统服务
-    single { ToolRegistry(androidContext(), get()) }
+    single {
+        val settings = get<io.zer0.muse.data.SettingsRepository>()
+        ToolRegistry(
+            androidContext(),
+            browserRegistry = get(),
+            screenAutomationAuthorization = settings::readScreenAutomationAuthorization,
+        ).also { registry ->
+            io.zer0.muse.tools.AppUiVisibilityTool.register(registry, androidContext(), settings)
+            val assistants = get<io.zer0.muse.data.assistant.AssistantRepository>()
+            val policies = get<ToolConfigStore>()
+            registry.catalogPolicy = { assistantId ->
+                currentToolCatalogPolicy(assistants, policies, assistantId ?: "default")
+            }
+        }
+    }
 
-    // P2-6: BrowserManager 浏览器自动化(Headless WebView,供 AI 工具调用)
-    // 注:ToolRegistry 与 UI(浏览器状态胶囊)共享同一实例,AI 操作实时可看
     // v1.0.92: 消息渠道(外部 IM 桥接) — 管理器 + 发送工具注册器
-    single { io.zer0.muse.channel.ChannelManager(androidContext()) }
+    single {
+        val assistants = get<io.zer0.muse.data.assistant.AssistantRepository>()
+        io.zer0.muse.channel.ChannelManager(androidContext()) { botId -> assistants.getById(botId)?.enabled == true }
+    }
     single { io.zer0.muse.channel.ChannelWorkflowTickets(androidContext()) }
     single { io.zer0.muse.channel.ChannelWorkflowService(androidContext(), get(), get(), get(), get(), get()) }
     single {
         val settings = get<io.zer0.muse.data.SettingsRepository>()
         io.zer0.muse.channel.ChannelWorkflowNoticeDelivery(
-            androidContext(), get(), get(), get(), enabled = { settings.scheduleWorkEnabledFlow.first() },
+            androidContext(),
+            get(),
+            get(),
+            get(),
+            enabled = { settings.scheduleWorkEnabledFlow.first() },
         )
     }
     single { io.zer0.muse.tools.ChannelToolsRegistrar(get(), get()) }
@@ -33,6 +52,7 @@ val appToolModule = module {
     single {
         io.zer0.muse.channel.ChannelAutoReply(
             get(), get(), get(), androidContext(), get(), get(), get(), get(), documentParser = get(), workflows = get(),
+            knowledgeContext = io.zer0.muse.channel.ChannelKnowledgeContext(get(), get(), get()),
         )
     }
     // v2.0: ClawBot(iLink)长轮询接收器
@@ -79,7 +99,24 @@ val appToolModule = module {
     single { io.zer0.muse.tools.quicknote.QuickNoteStore(androidContext()) }
 
     // P3: 会话级工具权限模式持久化
-    single { SessionPermissionStore(androidContext()) }
+    single {
+        val registry = get<ToolRegistry>()
+        val sessions = get<io.zer0.muse.data.session.SessionDao>()
+        val assistants = get<io.zer0.muse.data.assistant.AssistantDao>()
+        val bindings = io.zer0.muse.workspace.WorkspaceSessionBindingStore(androidContext())
+        SessionPermissionStore(androidContext()) { id ->
+            val session = sessions.getById(id)?.takeIf { it.deletedAt == null }
+            val assistant = session?.let { assistants.getById(it.assistantId) }?.takeIf { it.enabled }
+            if (session == null || assistant == null) null else bindings.exportAuthorization(id)?.let { revision ->
+                SessionPermissionStore.SessionPermissionOwner(
+                    workspaceId = revision,
+                    assistantId = assistant.id,
+                    assistantCreatedAt = assistant.createdAt,
+                    sessionCreatedAt = session.createdAt,
+                )
+            }
+        }.also { it.resolveGrant = registry::sessionGrant }
+    }
 
     // v1.0.20: 单工具审批策略持久化(DataStore)
     // 供 ToolsSettingsPage(koinInject)与 ToolPermissionResolver 共享同一实例
@@ -87,13 +124,7 @@ val appToolModule = module {
     // 但 Koin 中未注册,导致点击"为每个工具设置是否批准"按钮进入页面时 Compose 重组崩溃
     single { ToolConfigStore(androidContext()) }
 
-    // P2-6: BrowserManager 浏览器自动化(Headless WebView,供 AI 工具调用)
-    // 注:ToolRegistry 与 UI(浏览器状态胶囊)共享同一实例,AI 操作实时可看
-    single { io.zer0.muse.tools.BrowserManager(androidContext()) }
-
-    // P2-21: 浏览器注册表 — 转发到全局共享 BrowserManager(与 ToolRegistry/UI 胶囊同实例),
-    // 消除「会话级 registry vs 全局单例」的双实例状态分叉
-    single { io.zer0.muse.tools.BrowserManagerRegistry(androidContext(), get()) }
+    single { io.zer0.muse.tools.BrowserManagerRegistry(androidContext()) }
 
     // v2.0.1: 插件市场工具(检索 + 审批安装) — 与插件管理页共享市场组件(见 AppKoinModule)
     single<io.zer0.muse.data.plugin.market.PluginMarketToolGateway> {
@@ -106,4 +137,33 @@ val appToolModule = module {
         )
     }
     single { io.zer0.muse.tools.PluginMarketToolsRegistrar(get(), get()) }
+}
+
+
+private suspend fun currentToolCatalogPolicy(
+    assistants: io.zer0.muse.data.assistant.AssistantRepository,
+    policies: ToolConfigStore,
+    assistantId: String,
+): io.zer0.muse.tools.ToolSchemaRules.Criteria {
+    val rules = io.zer0.muse.tools.ToolSchemaRules
+    try {
+        val generation = io.zer0.common.ProcessWriteGate.generation
+        val assistant = assistants.getById(assistantId)
+        if (assistant?.enabled != true || io.zer0.common.ProcessWriteGate.restoring) {
+            return rules.criteriaFor(assistant, setOf(ToolConfigStore.UNREADABLE))
+        }
+        val global = policies.policiesFlow.first()
+        val local = policies.assistantPolicies.observe(assistant).first()
+        if (io.zer0.common.ProcessWriteGate.restoring || io.zer0.common.ProcessWriteGate.generation != generation) {
+            return rules.criteriaFor(assistant, setOf(ToolConfigStore.UNREADABLE))
+        }
+        val denied = global.filterValues { it == io.zer0.muse.tools.ToolApprovalPolicy.ALWAYS_DENY }.keys +
+            local.keys.filter { io.zer0.muse.tools.assistantToolPolicyOf(local, it) == io.zer0.muse.tools.AssistantToolPolicy.DENY }
+        return rules.criteriaFor(assistant, denied)
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        io.zer0.common.Logger.w("ToolCatalog", "Could not verify current tool access", error)
+        return rules.criteriaFor(null, setOf(ToolConfigStore.UNREADABLE))
+    }
 }

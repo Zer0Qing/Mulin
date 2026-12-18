@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -277,6 +278,42 @@ class AgentGoalEngineTest {
         assertTrue(context.contains("current_json:"))
         assertTrue(context.contains("学习吉他"))
         assertTrue(context.contains("upsert_goal"))
+    }
+
+    @Test
+    fun `plan backed goals refuse direct edits and deletion`() = runTest {
+        val dao = FakeGoalDao()
+        val engine = engine(dao)
+        val goalId = BOT_PLAN_GOAL_PREFIX + "request-message"
+        dao.upsert(
+            goal(
+                goalId = goalId,
+                milestonesJson = """[{"id":"0","title":"Read the fixture","done":false}]""",
+            ),
+        )
+
+        assertNull(engine.upsertGoal(goalId = goalId, title = "Replaced"))
+        assertNull(engine.updateMilestone(goalId = goalId, milestoneId = "0", done = true))
+        assertFalse(engine.setStatus(goalId, AgentGoalStatus.ABANDONED))
+        engine.delete(goalId)
+
+        val stored = requireNotNull(dao.getById(goalId))
+        assertEquals("长期目标", stored.title)
+        assertEquals(AgentGoalStatus.ACTIVE, stored.status)
+        assertEquals(0, engine.computeProgress(engine.parseMilestones(stored.milestonesJson)))
+    }
+
+    @Test
+    fun `abandoning one goal leaves another goal active`() = runTest {
+        val dao = FakeGoalDao()
+        val engine = engine(dao)
+        dao.upsert(goal(goalId = "first"))
+        dao.upsert(goal(goalId = "second"))
+
+        assertTrue(engine.abandon("first"))
+
+        assertEquals(AgentGoalStatus.ABANDONED, dao.getById("first")?.status)
+        assertEquals(AgentGoalStatus.ACTIVE, dao.getById("second")?.status)
     }
 
     private fun engine(dao: FakeGoalDao): AgentGoalEngine = AgentGoalEngine(

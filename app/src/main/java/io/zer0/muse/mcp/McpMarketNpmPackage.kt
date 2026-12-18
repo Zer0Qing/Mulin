@@ -32,8 +32,11 @@ internal class McpMarketNpmPackage private constructor(
 
         fun values(raw: String): List<String>? {
             if (raw.length > maxInputLength) return null
-            val values = if (repeated) raw.lineSequence().filter(String::isNotBlank).take(MAX_REPEATED + 1).toList()
-            else listOf(raw).filter(String::isNotBlank)
+            val values = if (repeated) {
+                raw.lineSequence().filter(String::isNotBlank).take(MAX_REPEATED + 1).toList()
+            } else {
+                listOf(raw).filter(String::isNotBlank)
+            }
             if ((required && values.isEmpty()) || values.size > MAX_REPEATED) return null
             return values.takeIf { it.all(::acceptsSingle) }
         }
@@ -57,8 +60,7 @@ internal class McpMarketNpmPackage private constructor(
 
         data class Editable(val field: Field) : Value {
             override val fields: List<Field> = listOf(field)
-            override fun resolve(inputs: Map<String, String>): List<String>? =
-                field.values(inputs[field.id] ?: field.suggestedValue)
+            override fun resolve(inputs: Map<String, String>): List<String>? = field.values(inputs[field.id] ?: field.suggestedValue)
         }
 
         data class Template(
@@ -130,7 +132,10 @@ internal class McpMarketNpmPackage private constructor(
         private const val MAX_VALUE_LENGTH = 4096
         private const val MAX_REPEATED = 16
         private val packageName = Regex("(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*")
-        private val versionName = Regex("(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?")
+        private val versionName =
+            Regex(
+                "(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?",
+            )
         private val flagName = Regex("--?[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
         private val variableToken = Regex("\\{([A-Za-z0-9_.-]{1,64})\\}")
 
@@ -202,9 +207,13 @@ internal class McpMarketNpmPackage private constructor(
         private fun readInput(row: JsonObject, id: String, label: String, secret: Boolean, repeated: Boolean): Value? {
             val fixed = row.string("value")
             if (!secret && fixed != null) return fixed.takeIf(::validSingleValue)?.let { Value.Fixed(it) }
-            val choices = if (secret) emptyList() else (row["choices"] as? JsonArray).orEmpty().mapNotNull {
-                (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content?.takeIf(::validSingleValue)
-            }.distinct().take(32)
+            val choices = if (secret) {
+                emptyList()
+            } else {
+                (row["choices"] as? JsonArray).orEmpty().mapNotNull {
+                    (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content?.takeIf(::validSingleValue)
+                }.distinct().take(32)
+            }
             val field = Field(
                 id, label, row.text("description").take(300), row.flag("isRequired") || (secret && fixed != null),
                 secret, repeated, "", choices, row.text("format"),
@@ -233,8 +242,7 @@ internal class McpMarketNpmPackage private constructor(
         private fun JsonObject.flag(key: String): Boolean =
             (get(key) as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.booleanOrNull == true
 
-        private fun JsonObject.string(key: String): String? =
-            (get(key) as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
+        private fun JsonObject.string(key: String): String? = (get(key) as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
 
         private fun JsonObject.text(key: String): String = string(key).orEmpty()
     }

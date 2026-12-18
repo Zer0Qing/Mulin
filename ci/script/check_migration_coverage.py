@@ -20,6 +20,7 @@
 """
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
@@ -32,6 +33,8 @@ FACT_DB_PATH = REPO_ROOT / "memory/src/main/java/io/zer0/memory/fact/FactDb.kt"
 MEMORY_DB_PATH = REPO_ROOT / "memory/src/main/java/io/zer0/memory/summary/MemoryDb.kt"
 MEMORY_DB_BUILDER_PATH = REPO_ROOT / "memory/src/main/java/io/zer0/memory/MemoryModule.kt"
 MEMORY_DB_TEST = REPO_ROOT / "memory/src/test/java/io/zer0/memory/summary/MemoryDbMigrationTest.kt"
+MINI_PHONE_DB_PATH = REPO_ROOT / "miniphone/src/main/java/io/zer0/muse/miniphone/data/db/MiniPhoneDb.kt"
+MINI_PHONE_SCHEMAS = REPO_ROOT / "miniphone/schemas/io.zer0.muse.miniphone.data.db.MiniPhoneDb"
 APP_SOURCE_ROOT = REPO_ROOT / "app/src/main/java"
 
 # 68 -> 74 is retained as a historical dead declaration. The live chain uses
@@ -41,6 +44,11 @@ KNOWN_UNREGISTERED_MUSE_MIGRATIONS = {(68, 74)}
 STATIC_DECL = re.compile(r"val\s+(MIGRATION_(\d+)_(\d+))\s*=\s*object\s*:\s*Migration")
 DYNAMIC_DECL = re.compile(r"fun\s+(migrate(\d+)To(\d+))\b")
 ADD_MIG_TOKEN = re.compile(r"\b(?:MIGRATION_(\d+)_(\d+)|migrate(\d+)To(\d+))\b")
+MINI_PHONE_TOKEN = re.compile(r"\bMINI_PHONE_MIGRATION_(\d+)_(\d+)\b")
+MINI_PHONE_DECL = re.compile(
+    r"\bval\s+(MINI_PHONE_MIGRATION_(\d+)_(\d+))\s*:\s*Migration\s*=\s*"
+    r"object\s*:\s*Migration\(\s*(\d+)\s*,\s*(\d+)\s*\)",
+)
 TEST_REF = re.compile(r"MuseDb\.(?:MIGRATION_(\d+)_(\d+)|migrate(\d+)To(\d+))")
 VERSION_RE = re.compile(r"version\s*=\s*(\d+)")
 # `version = SOME_CONST` 形式(如 FactDb 的 FACT_DB_VERSION)与其常量声明
@@ -66,7 +74,7 @@ def resolve_current_version(db_text: str) -> int | None:
     if not ref:
         return None
     symbol = re.escape(ref.group(1).rsplit(".", 1)[-1])
-    decl = re.search(rf"const\s+val\s+{symbol}\s*=\s*(\d+)", db_text)
+    decl = re.search(rf"const\s+val\s+{symbol}\s*(?::\s*Int\s*)?=\s*(\d+)", db_text)
     return int(decl.group(1)) if decl else None
 
 
@@ -98,13 +106,16 @@ def _balanced_call_block(text: str, start: int) -> str:
     return text[opening:]
 
 
+def _without_comments(text: str) -> str:
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.DOTALL)
+    return re.sub(r"//[^\r\n]*", "", text)
+
+
 def _extract_migration_tokens(block: str) -> list[tuple[int, int]]:
     """Extract migration names while ignoring Kotlin comments."""
-    without_comments = re.sub(r"/\*.*?\*/", "", block, flags=re.DOTALL)
-    without_comments = re.sub(r"//[^\r\n]*", "", without_comments)
     return [
         (int(a), int(b))
-        for a, b, c, d in ADD_MIG_TOKEN.findall(without_comments)
+        for a, b, c, d in ADD_MIG_TOKEN.findall(_without_comments(block))
         for a, b in ([(a, b)] if a else [(c, d)])
     ]
 
@@ -153,6 +164,17 @@ def fail(msg: str, count: list[int]) -> None:
     print(f"  FAIL: {msg}")
 
 
+def check_mini_phone_schema(schema_dir: Path, version: int, failures: list[int]) -> None:
+    schema = schema_dir / f"{version}.json"
+    try:
+        exported_version = json.loads(schema.read_text(encoding="utf-8"))["database"]["version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        fail(f"MiniPhoneDb: 无法读取导出 schema {schema.name}", failures)
+        return
+    if type(exported_version) is not int or exported_version != version:
+        fail(f"MiniPhoneDb: 导出 schema {schema.name} 版本与当前版本 {version} 不一致", failures)
+
+
 def check_extra_db_static_chain(
     db_path: Path,
     db_name: str,
@@ -160,6 +182,8 @@ def check_extra_db_static_chain(
     failures: list[int],
     registration_path: Path | None = None,
     test_path: Path | None = None,
+    *,
+    mini_phone_schema_dir: Path | None = None,
 ) -> None:
     """对其他数据库(如 FactDb、MemoryDb)做校验 A+B(静态注册一致 + 链完整)。
 
@@ -172,6 +196,8 @@ def check_extra_db_static_chain(
         fail(f"{db_name}: 未找到 {db_path}", failures)
         return
     db_text = db_path.read_text(encoding="utf-8")
+    if mini_phone_schema_dir is not None:
+        db_text = _without_comments(db_text)
     current_version = resolve_current_version(db_text)
     if current_version is None:
         fail(f"{db_name}: 无法解析当前 version", failures)
@@ -179,19 +205,40 @@ def check_extra_db_static_chain(
     declared_static = {
         (int(a), int(b)): name for name, a, b in STATIC_DECL.findall(db_text)
     }
+    if mini_phone_schema_dir is not None:
+        if current_version < min_version:
+            fail(f"MiniPhoneDb: 当前版本 {current_version} 小于最低版本 {min_version}", failures)
+            return
+        check_mini_phone_schema(mini_phone_schema_dir, current_version, failures)
+        for name, from_name, to_name, actual_from, actual_to in MINI_PHONE_DECL.findall(db_text):
+            pair = (int(from_name), int(to_name))
+            if pair != (int(actual_from), int(actual_to)):
+                fail(f"MiniPhoneDb: {name} 与实际 Migration({actual_from}, {actual_to}) 不一致", failures)
+            if pair in declared_static:
+                fail(f"MiniPhoneDb: 重复声明迁移 {pair}", failures)
+            declared_static[pair] = name
     registration_file = registration_path or db_path
     if not registration_file.is_file():
         fail(f"{db_name}: 未找到 migration builder {registration_file}", failures)
         return
     registration_text = registration_file.read_text(encoding="utf-8")
-    registered = extract_add_migrations(registration_text)
+    if mini_phone_schema_dir is not None:
+        registration_text = _without_comments(registration_text)
+        start = registration_text.find(".addMigrations(")
+        block = _balanced_call_block(registration_text, start) if start >= 0 else ""
+        registered = [(int(start), int(end)) for start, end in MINI_PHONE_TOKEN.findall(block)]
+    else:
+        registered = extract_add_migrations(registration_text)
     registered_set = set(registered)
+    historical_exclusions = KNOWN_UNREGISTERED_MUSE_MIGRATIONS if mini_phone_schema_dir is None else set()
     reachable_static = {
         (f, t)
         for (f, t) in declared_static
-        if f < current_version and (f, t) not in KNOWN_UNREGISTERED_MUSE_MIGRATIONS
+        if f < current_version and (f, t) not in historical_exclusions
     }
     print(f"{db_name} version = {current_version}, 注册迁移数 = {len(registered)} (min 版本 {min_version})")
+    if mini_phone_schema_dir is not None and len(registered_set) != len(registered):
+        fail("MiniPhoneDb: 存在重复注册的迁移", failures)
 
     missing_decl = sorted(registered_set - set(declared_static))
     for pair in missing_decl:
@@ -337,6 +384,9 @@ def main() -> int:
         failures,
         registration_path=MEMORY_DB_BUILDER_PATH,
         test_path=MEMORY_DB_TEST,
+    )
+    check_extra_db_static_chain(
+        MINI_PHONE_DB_PATH, "MiniPhoneDb", 1, failures, mini_phone_schema_dir=MINI_PHONE_SCHEMAS,
     )
 
     print()

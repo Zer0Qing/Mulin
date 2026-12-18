@@ -53,10 +53,11 @@ internal fun ActiveProcessBar(
     // 其次说「此刻正在跑的那一件事」，最后才退回整批的数量描述。
     val running = records.lastOrNull { it.finishedAt == null } ?: latest
     val statusText = when {
+        subagent.pending.any { it.terminal != null } -> stringResource(R.string.ux91_wake_waiting_result)
         subagent.count > 0 -> stringResource(R.string.chat_process_subagent_running, subagent.count)
         !progressMessage.isNullOrBlank() -> progressMessage
         running != null -> describeProcess(running)
-        else -> stringResource(R.string.chat_process_thinking_now)
+        else -> stringResource(R.string.reply_waiting_response)
     }
     val failed = records.count { !it.isSuccess }
 
@@ -125,6 +126,7 @@ internal fun ActiveProcessSheet(
     records: List<ToolCallRecord>,
     subagent: SubagentActivity = SubagentActivity(),
     onCancelSubagent: (String) -> Unit = {},
+    onCloseThread: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     MuseBottomSheet(onDismissRequest = onDismiss) {
@@ -137,23 +139,35 @@ internal fun ActiveProcessSheet(
             Spacer(Modifier.size(8.dp))
             if (!subagent.isEmpty) {
                 Text(
-                    text = stringResource(R.string.chat_process_subagent_section),
+                    text = stringResource(
+                        if (subagent.pending.any { it.terminal != null }) R.string.ux91_wake_waiting_result
+                        else R.string.chat_process_subagent_section,
+                    ),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                subagent.threads.forEach { thread ->
-                    SubagentRow(label = thread.assistantId, onCancel = { onCancelSubagent(thread.threadId) })
+                subagent.pending.forEach { task ->
+                    val assistant = subagent.threads.firstOrNull { it.threadId == task.threadId }?.assistantId
+                    val terminal = task.terminal
+                    val label = if (terminal != null) {
+                        stringResource(R.string.terminal_wait_pending, terminal.jobId.takeLast(8))
+                    } else {
+                        listOfNotNull(task.label ?: assistant, task.taskSummary.takeIf(String::isNotBlank))
+                            .joinToString(" · ").ifBlank { task.taskId }
+                    }
+                    val action = if (terminal != null) R.string.material_handoff_stop_waiting else R.string.common_cancel
+                    SubagentRow(label, action) { onCancelSubagent(task.taskId) }
                 }
-                subagent.pending
-                    .filter { task -> subagent.threads.none { it.threadId == task.taskId } }
-                    .forEach { task -> SubagentRow(label = task.taskId, onCancel = { onCancelSubagent(task.taskId) }) }
+                subagent.unpairedThreads.forEach { thread ->
+                    SubagentRow(thread.assistantId, R.string.common_close) { onCloseThread(thread.threadId) }
+                }
                 Spacer(Modifier.size(8.dp))
             }
             if (records.isEmpty()) {
                 Text(
                     text = stringResource(R.string.chat_process_sheet_empty),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -264,7 +278,7 @@ private fun extractDelegateTarget(arguments: String): String? =
 
 /** 一条后台子任务：谁在跑 + 取消。 */
 @Composable
-private fun SubagentRow(label: String, onCancel: () -> Unit) {
+private fun SubagentRow(label: String, action: Int, onCancel: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -281,7 +295,7 @@ private fun SubagentRow(label: String, onCancel: () -> Unit) {
             modifier = Modifier.weight(1f),
         )
         Text(
-            text = stringResource(R.string.common_cancel),
+            text = stringResource(action),
             style = MaterialTheme.typography.labelSmall,
             color = scheme.error,
             modifier = Modifier.clickable(onClick = onCancel),

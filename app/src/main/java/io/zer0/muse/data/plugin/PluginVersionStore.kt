@@ -5,6 +5,8 @@ import io.zer0.common.Logger
 import io.zer0.muse.data.AtomicFileStore
 import kotlinx.serialization.Serializable
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /** 一个已保留历史版本的元数据；用于回滚前的再校验与 UI 展示。 */
 @Serializable
@@ -60,20 +62,29 @@ class PluginVersionStore(
         root.mkdirs()
         val target = versionDirectory(pluginId, version)
         val staging = File(pluginIdDirectory(pluginId), ".staging_${version}_${System.nanoTime()}")
-        staging.deleteRecursively()
-        val filesTarget = File(staging, FILES_DIR)
-        require(filesTarget.mkdirs()) { "无法创建版本副本目录" }
-        copyPackageFiles(sourceDirectory, filesTarget)
-        AtomicFileStore.writeText(
-            File(staging, META_FILE),
-            AppJson.encodeToString(RetainedVersionRecord.serializer(), record.copy(retainedAtEpochMs = nowEpochMs)),
-        )
-
-        // 同版本已存在时先移除旧副本，再整体改名就位；改名失败不会留下半份副本。
-        target.deleteRecursively()
-        if (!staging.renameTo(target)) {
-            staging.copyRecursively(target, overwrite = true)
-            staging.deleteRecursively()
+        val backup = File(staging.parentFile, "${staging.name}.previous")
+        try {
+            val filesTarget = File(staging, FILES_DIR)
+            require(filesTarget.mkdirs()) { "无法创建版本副本目录" }
+            copyPackageFiles(sourceDirectory, filesTarget)
+            AtomicFileStore.writeText(
+                File(staging, META_FILE),
+                AppJson.encodeToString(RetainedVersionRecord.serializer(), record.copy(retainedAtEpochMs = nowEpochMs)),
+            )
+            if (target.exists()) Files.move(target.toPath(), backup.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            try {
+                Files.move(staging.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            } catch (error: Exception) {
+                if (backup.exists()) {
+                    runCatching {
+                        Files.move(backup.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                    }.onFailure(error::addSuppressed)
+                }
+                throw error
+            }
+            if (!backup.deleteRecursively()) Logger.w(TAG, "无法清理版本临时目录: $pluginId@$version")
+        } finally {
+            if (!staging.deleteRecursively()) Logger.w(TAG, "无法清理版本暂存目录: $pluginId@$version")
         }
         prune(pluginId)
         Logger.i(TAG, "已保留插件历史版本: $pluginId@$version")
@@ -101,17 +112,16 @@ class PluginVersionStore(
         }.onFailure { Logger.w(TAG, "删除历史版本失败: $pluginId@$version", it) }
     }
 
-    fun deleteAll(pluginId: String): Boolean =
-        runCatching { pluginIdDirectory(pluginId).deleteRecursively() }
-            .onFailure { Logger.w(TAG, "删除插件历史版本失败: $pluginId", it) }
-            .getOrDefault(false)
+    fun deleteAll(pluginId: String): Boolean = runCatching { pluginIdDirectory(pluginId).deleteRecursively() }
+        .onFailure { Logger.w(TAG, "删除插件历史版本失败: $pluginId", it) }
+        .getOrDefault(false)
 
     /** 只保留最新的 [maxRetained] 个版本，超出部分按旧到新删除。 */
     fun prune(pluginId: String) {
         val retained = list(pluginId)
         retained.drop(maxRetained).forEach { stale ->
             Logger.i(TAG, "清理过期历史版本: ${stale.pluginId}@${stale.version}")
-            stale.directory.deleteRecursively()
+            delete(stale.pluginId, stale.version)
         }
     }
 
@@ -129,13 +139,20 @@ class PluginVersionStore(
     }
 
     private fun copyPackageFiles(source: File, target: File) {
-        source.listFiles().orEmpty().forEach { entry ->
+        requireNotNull(source.listFiles()) { "无法读取版本源目录" }.forEach { entry ->
+            require(!Files.isSymbolicLink(entry.toPath())) { "版本源目录包含链接" }
             val destination = File(target, entry.name)
             if (entry.isDirectory) {
-                destination.mkdirs()
+                check(destination.mkdir())
                 copyPackageFiles(entry, destination)
             } else {
-                entry.copyTo(destination, overwrite = true)
+                require(entry.isFile)
+                entry.inputStream().use { input ->
+                    destination.outputStream().use { output ->
+                        input.copyTo(output)
+                        output.fd.sync()
+                    }
+                }
             }
         }
     }

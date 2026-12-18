@@ -47,6 +47,7 @@ data class DiagnosticsSnapshot(
      * 与「迁移用了 0 毫秒」是两件事,所以这里宁可缺席也不填零。
      */
     val migration: LastMigrationRun? = null,
+    val workflow: List<WorkflowTraceEntry> = emptyList(),
 ) {
     data class AppSection(
         val versionName: String,
@@ -116,26 +117,26 @@ data class DiagnosticsSnapshot(
                 slowestFromVersion = migration?.slowestFromVersion ?: 0,
                 failedAtVersion = migration?.failedAtVersion,
             ),
+            workflow = workflow,
         ),
     )
 
-    private fun exportDatabaseSizes(): List<ExportedDb> =
-        storage.databases.groupBy { db ->
-            when {
-                db.name in DatabaseFootprint.KNOWN_DB_NAMES -> db.name
-                db.name.startsWith("facts_") -> "scoped-facts"
-                db.name.startsWith("backup_") -> "backup"
-                else -> "other"
-            }
-        }.map { (name, entries) ->
-            ExportedDb(
-                name,
-                entries.sumOf { it.mainBytes },
-                entries.sumOf { it.walBytes },
-                entries.sumOf { it.shmBytes },
-                name != "other",
-            )
+    private fun exportDatabaseSizes(): List<ExportedDb> = storage.databases.groupBy { db ->
+        when {
+            db.name in DatabaseFootprint.KNOWN_DB_NAMES -> db.name
+            db.name.startsWith("facts_") -> "scoped-facts"
+            db.name.startsWith("backup_") -> "backup"
+            else -> "other"
         }
+    }.map { (name, entries) ->
+        ExportedDb(
+            name,
+            entries.sumOf { it.mainBytes },
+            entries.sumOf { it.walBytes },
+            entries.sumOf { it.shmBytes },
+            name != "other",
+        )
+    }
 
     suspend fun exportToCache(context: Context): File? = withContext(Dispatchers.IO) {
         resultOf {
@@ -201,7 +202,7 @@ data class DiagnosticsSnapshot(
                         WakeDiagnostics(
                             entries = emptyList(),
                             backgroundWorkEnabled = null,
-                            batteryOptimizationExempt = false,
+                            batteryOptimizationExempt = null,
                             exportedAtMillis = 0L,
                             appVersion = "",
                             androidVersion = "",
@@ -215,6 +216,7 @@ data class DiagnosticsSnapshot(
                     },
                     // S3:读不到就是 null(导出里 recorded=false),不填一个 0 毫秒的假记录。
                     migration = runCatching { MigrationRunStore.read(context) }.getOrNull(),
+                    workflow = WorkflowTraceRecorder.shared.snapshot(),
                 )
             }
     }
@@ -233,6 +235,7 @@ internal data class ExportedDiagnostics(
     val background: ExportedBackground,
     val memory: ExportedMemory,
     val migration: ExportedMigration,
+    val workflow: List<WorkflowTraceEntry>,
 )
 
 /**

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -37,7 +38,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.zer0.muse.R
@@ -56,12 +56,8 @@ import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.huge
+import io.zer0.muse.ui.theme.labelLargeStrong
 import io.zer0.muse.ui.theme.semiLarge
-
-// CMP-08: 弹窗内边距 / 元素间距 / 最大宽度统一走主题令牌(与 MuseDialog 同源),
-// 仅内容区最大高度因含中间结果预览而比 MuseDialog 更高,保留本文件局部档位。
-/** 弹窗内容区最大高度(比 [MuseDialogSizes.contentMaxHeight] 高一档,容纳中间结果预览)。 */
-private val DialogContentMaxHeight = 460.dp
 
 /** 中间结果预览字数上限(超出折叠 + 展开按钮)。 */
 private const val INTERMEDIATE_PREVIEW_CHARS = 500
@@ -76,20 +72,21 @@ private const val INTERMEDIATE_PREVIEW_CHARS = 500
  *  - 取消整个委派(CANCEL)
  *  - 修改后继续(MODIFY)— 切换到编辑模式,输入修改后的指令后再次确认
  *
- * 右上角 X 视为 CANCEL。
+ * 关闭对话框后仍可在原消息打开待批准项。
  *
  * @param pauseRequest 当前活跃的暂停请求;null 时不渲染任何内容
  * @param onSubmit 用户决策回调,携带 [DelegationPauseManager.PauseResponse]
  */
 @Composable
-fun DelegationConfirmDialog(pauseRequest: DelegationPauseManager.PauseRequest?, onSubmit: (DelegationPauseManager.PauseResponse) -> Unit) {
+fun DelegationConfirmDialog(
+    pauseRequest: DelegationPauseManager.PauseRequest?,
+    onDismiss: () -> Unit = {},
+    onSubmit: (DelegationPauseManager.PauseResponse) -> Unit,
+) {
     if (pauseRequest == null) return
 
     Dialog(
-        onDismissRequest = {
-            // 点外部 / 返回键 视为取消
-            onSubmit(DelegationPauseManager.PauseResponse(DelegationPauseManager.PauseDecision.CANCEL))
-        },
+        onDismissRequest = onDismiss,
         properties = DialogProperties(
             dismissOnClickOutside = false,
             dismissOnBackPress = true,
@@ -106,9 +103,7 @@ fun DelegationConfirmDialog(pauseRequest: DelegationPauseManager.PauseRequest?, 
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = {
-                        onSubmit(DelegationPauseManager.PauseResponse(DelegationPauseManager.PauseDecision.CANCEL))
-                    },
+                    onClick = onDismiss,
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -118,6 +113,9 @@ fun DelegationConfirmDialog(pauseRequest: DelegationPauseManager.PauseRequest?, 
                 tonalElevation = MuseElevation.none,
                 shadowElevation = MuseElevation.modal,
                 modifier = Modifier
+                    .statusBarsPadding()
+                    .imePadding()
+                    .navigationBarsPadding()
                     .widthIn(max = MuseDialogSizes.maxWidth)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -128,9 +126,7 @@ fun DelegationConfirmDialog(pauseRequest: DelegationPauseManager.PauseRequest?, 
                 DelegationConfirmDialogContent(
                     pauseRequest = pauseRequest,
                     onSubmit = onSubmit,
-                    onCancel = {
-                        onSubmit(DelegationPauseManager.PauseResponse(DelegationPauseManager.PauseDecision.CANCEL))
-                    },
+                    onCancel = onDismiss,
                 )
             }
         }
@@ -153,8 +149,7 @@ private fun DelegationConfirmDialogContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .imePadding()
-            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
             .padding(MuseDialogSizes.contentPadding),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -168,9 +163,7 @@ private fun DelegationConfirmDialogContent(
             Spacer(Modifier.size(MuseIconSizes.iconMedium))
             Text(
                 text = stringResource(R.string.delegation_confirm_title),
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontWeight = FontWeight.SemiBold,
-                ),
+                style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.weight(1f),
@@ -178,96 +171,86 @@ private fun DelegationConfirmDialogContent(
             MuseTactileButton(
                 icon = MuseIcons.x,
                 onClick = onCancel,
-                contentDescription = stringResource(R.string.delegation_option_cancel),
-                tint = MaterialTheme.colorScheme.outline,
+                contentDescription = stringResource(R.string.common_close),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 size = MuseIconSizes.touchTarget,
                 iconSize = MuseIconSizes.iconMedium,
             )
         }
         Spacer(Modifier.height(MusePaddings.auxGap))
 
-        // 内容区(可滚动,防长内容溢出)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = DialogContentMaxHeight)
-                .verticalScroll(rememberScrollState()),
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(MusePaddings.auxGap),
         ) {
-            Column(
+            // 任务标题
+            Text(
+                text = pauseRequest.taskTitle.ifBlank { pauseRequest.taskId },
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(MusePaddings.auxGap),
-            ) {
-                // 任务标题
-                Text(
-                    text = pauseRequest.taskTitle.ifBlank { pauseRequest.taskId },
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            )
 
-                // 任务描述
-                if (pauseRequest.taskDescription.isNotBlank()) {
-                    InfoLabelBlock(
-                        label = stringResource(R.string.delegation_confirm_task),
-                        value = pauseRequest.taskDescription,
+            // 任务描述
+            if (pauseRequest.taskDescription.isNotBlank()) {
+                InfoLabelBlock(
+                    label = stringResource(R.string.delegation_confirm_task),
+                    value = pauseRequest.taskDescription,
+                )
+            }
+
+            // 目标
+            InfoLabelBlock(
+                label = stringResource(R.string.delegation_confirm_target),
+                value = "[${pauseRequest.targetType}] ${pauseRequest.targetName}",
+            )
+
+            // 暂停原因
+            InfoLabelBlock(
+                label = stringResource(R.string.delegation_confirm_reason),
+                value = pauseRequest.reason,
+            )
+
+            // 中间结果(可折叠)
+            pauseRequest.intermediateResult?.let { intermediate ->
+                Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
+                    Text(
+                        text = stringResource(R.string.delegation_confirm_intermediate),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-
-                // 目标
-                InfoLabelBlock(
-                    label = stringResource(R.string.delegation_confirm_target),
-                    value = "[${pauseRequest.targetType}] ${pauseRequest.targetName}",
-                )
-
-                // 暂停原因
-                InfoLabelBlock(
-                    label = stringResource(R.string.delegation_confirm_reason),
-                    value = pauseRequest.reason,
-                )
-
-                // 中间结果(可折叠)
-                pauseRequest.intermediateResult?.let { intermediate ->
-                    Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
+                    val displayText = if (intermediate.length > INTERMEDIATE_PREVIEW_CHARS && !intermediateExpanded) {
+                        intermediate.take(INTERMEDIATE_PREVIEW_CHARS) + "..."
+                    } else {
+                        intermediate
+                    }
+                    Surface(
+                        shape = MuseShapes.semiLarge,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Text(
-                            text = stringResource(R.string.delegation_confirm_intermediate),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.outline,
+                            text = displayText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(MusePaddings.inputPadding),
                         )
-                        val displayText = if (intermediate.length > INTERMEDIATE_PREVIEW_CHARS && !intermediateExpanded) {
-                            intermediate.take(INTERMEDIATE_PREVIEW_CHARS) + "..."
-                        } else {
-                            intermediate
-                        }
-                        Surface(
-                            shape = MuseShapes.semiLarge,
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = displayText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(MusePaddings.inputPadding),
-                            )
-                        }
-                        if (intermediate.length > INTERMEDIATE_PREVIEW_CHARS) {
-                            Text(
-                                text = stringResource(
-                                    if (intermediateExpanded) R.string.taskcard_collapse else R.string.common_expand,
-                                ),
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                ) { intermediateExpanded = !intermediateExpanded },
-                            )
-                        }
+                    }
+                    if (intermediate.length > INTERMEDIATE_PREVIEW_CHARS) {
+                        Text(
+                            text = stringResource(
+                                if (intermediateExpanded) R.string.taskcard_collapse else R.string.common_expand,
+                            ),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) { intermediateExpanded = !intermediateExpanded },
+                        )
                     }
                 }
             }
@@ -354,7 +337,7 @@ private fun InfoLabelBlock(label: String, value: String) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
             text = value,
@@ -385,7 +368,7 @@ private fun DelegationDialogButton(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(MuseIconSizes.touchTarget)
+            .heightIn(min = MuseIconSizes.touchTarget)
             .background(
                 color = backgroundColor,
                 shape = MuseShapes.huge,
@@ -402,14 +385,13 @@ private fun DelegationDialogButton(
                 scaleY = scale
                 // 被按住时也要看得出来：原先内容清空后点按钮是静默什么都不做
                 alpha = if (enabled) 1f else DISABLED_ALPHA
-            },
+            }
+            .padding(horizontal = MusePaddings.contentGap, vertical = MusePaddings.tightGap),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelLarge.copy(
-                fontWeight = FontWeight.SemiBold,
-            ),
+            style = MaterialTheme.typography.labelLargeStrong,
             color = contentColor,
             textAlign = TextAlign.Center,
         )

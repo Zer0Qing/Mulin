@@ -17,6 +17,9 @@ enum class EvidenceSourceState {
     /** 文档已被删除:展示历史快照 + 来源不可用。 */
     DOC_DELETED,
 
+    /** 来源文件已移动/不在原路径:展示历史快照 + 来源不可用。 */
+    FILE_MOVED,
+
     /** 引用来自旧版本(缺少 revision/locator 信息):标注"旧版来源片段"。 */
     LEGACY_CITATION,
 
@@ -34,9 +37,11 @@ data class EvidenceSourceResolution(
     val snapshotText: String,
     /** 用户可读的状态说明。 */
     val message: String,
+    val sourceText: String? = null,
+    val documentAvailable: Boolean = true,
 ) {
     /** 是否允许跳转到文档详情(仅 AVAILABLE 允许)。 */
-    val canOpenDocument: Boolean get() = state == EvidenceSourceState.AVAILABLE
+    val canOpenDocument: Boolean get() = state == EvidenceSourceState.AVAILABLE && documentAvailable
 }
 
 object EvidenceSourceResolver {
@@ -58,9 +63,13 @@ object EvidenceSourceResolver {
         revisionExists: Boolean,
         hasRevisionInfo: Boolean,
         error: String? = null,
+        fileMoved: Boolean = false,
+        sourceText: String? = null,
+        documentAvailable: Boolean = true,
     ): EvidenceSourceResolution {
         val state = when {
             error != null -> EvidenceSourceState.ERROR
+            fileMoved -> EvidenceSourceState.FILE_MOVED
             !docExists -> EvidenceSourceState.DOC_DELETED
             !hasRevisionInfo -> EvidenceSourceState.LEGACY_CITATION
             !revisionExists -> EvidenceSourceState.SNAPSHOT_ONLY
@@ -73,6 +82,8 @@ object EvidenceSourceResolver {
                 "原件版本已不可用,仅显示当时引用的片段"
             EvidenceSourceState.DOC_DELETED ->
                 "来源文档已删除,以下为历史引用片段"
+            EvidenceSourceState.FILE_MOVED ->
+                "来源文件已移动,以下为历史引用片段"
             EvidenceSourceState.LEGACY_CITATION ->
                 "旧版来源片段(无版本与定位信息)"
             EvidenceSourceState.ERROR ->
@@ -86,6 +97,8 @@ object EvidenceSourceResolver {
             locator = locator,
             snapshotText = snapshotText,
             message = message,
+            sourceText = sourceText.takeIf { state == EvidenceSourceState.AVAILABLE },
+            documentAvailable = documentAvailable,
         )
     }
 

@@ -32,36 +32,30 @@ class PhoneToolsImpl(private val context: Context) {
             }
         // days_of_week:每周重复,如 "MON,TUE,WED,THU,FRI"
         // v1.47: weekdays 快捷参数 — true=工作日(MON-FRI), weekends=true=周末(SAT,SUN)
-        val weekdays = args["weekdays"]?.toBoolean() ?: false
-        val weekends = args["weekends"]?.toBoolean() ?: false
-        val daysStr =
-            when {
-                weekdays -> "MON,TUE,WED,THU,FRI"
-                weekends -> "SAT,SUN"
-                else -> args["days_of_week"]?.takeIf { it.isNotBlank() }
-            }
+        val weekdays = args["weekdays"]?.lowercase()?.toBooleanStrictOrNull()
+        val weekends = args["weekends"]?.lowercase()?.toBooleanStrictOrNull()
+        if (("weekdays" in args && weekdays == null) || ("weekends" in args && weekends == null)) {
+            return "[失败] ${context.getString(R.string.schedule_alarm_days_invalid)}"
+        }
+        val explicit = args["days_of_week"]?.takeIf { it.isNotBlank() }
+        if ((weekdays == true && weekends == true) || (explicit != null && alarmDays(explicit) == null)) {
+            return "[失败] ${context.getString(R.string.schedule_alarm_days_invalid)}"
+        }
+        val daysStr = when {
+            weekdays == true -> "MON,TUE,WED,THU,FRI"
+            weekends == true -> "SAT,SUN"
+            else -> explicit
+        }
         if (daysStr != null) {
-            val dayMap =
-                mapOf(
-                    "SUN" to java.util.Calendar.SUNDAY,
-                    "MON" to java.util.Calendar.MONDAY,
-                    "TUE" to java.util.Calendar.TUESDAY,
-                    "WED" to java.util.Calendar.WEDNESDAY,
-                    "THU" to java.util.Calendar.THURSDAY,
-                    "FRI" to java.util.Calendar.FRIDAY,
-                    "SAT" to java.util.Calendar.SATURDAY,
-                )
-            val days = daysStr.split(",").mapNotNull { dayMap[it.trim().uppercase()] }
-            if (days.isNotEmpty()) {
-                intent.putExtra(android.provider.AlarmClock.EXTRA_DAYS, ArrayList(days))
-            }
+            val days = alarmDays(daysStr) ?: return "[失败] ${context.getString(R.string.schedule_alarm_days_invalid)}"
+            intent.putExtra(android.provider.AlarmClock.EXTRA_DAYS, ArrayList(days))
         }
         // M-TR1: 改用 resultOf{}(正确重抛 CancellationException)
         val alarmResult =
             resultOf {
                 context.startActivity(intent)
                 val repeat = daysStr?.let { context.getString(R.string.tool_alarm_repeat, it) } ?: ""
-                context.getString(R.string.tool_alarm_set, "%02d".format(hour), "%02d".format(minute), label, repeat)
+                context.getString(R.string.schedule_alarm_requested, "%02d".format(hour), "%02d".format(minute), label, repeat)
             }.onError { msg, _ -> Logger.w("ToolRegistry", "设置闹钟失败: $msg") }
         // v2.x: 失败时加 [失败] 判定标记 — 裸文案"设置闹钟失败"不含标记,此前被 ToolResultJudge 误判为成功
         return alarmResult.getOrNull()
@@ -85,7 +79,7 @@ class PhoneToolsImpl(private val context: Context) {
         val timerResult =
             resultOf {
                 context.startActivity(intent)
-                context.getString(R.string.tool_timer_set, seconds, label)
+                context.getString(R.string.schedule_timer_requested, seconds, label)
             }.onError { msg, _ -> Logger.w("ToolRegistry", "设置倒计时失败: $msg") }
         // v2.x: 失败时加 [失败] 判定标记(同 set_alarm)
         return timerResult.getOrNull()
@@ -94,6 +88,9 @@ class PhoneToolsImpl(private val context: Context) {
 
     /** 打开应用:支持 Deep Link(data_uri)、自定义 action,或通过包名启动主界面。 */
     suspend fun execOpenApp(args: Map<String, String>): String {
+        if (kotlin.coroutines.coroutineContext[io.zer0.muse.data.plugin.ToolPkgToolApproval] != null) {
+            return io.zer0.muse.data.plugin.ToolPkgDeviceNavigation.startApp(context, args)
+        }
         val dataUri = args["data_uri"]?.takeIf { it.isNotBlank() }
         val action = args["action"]?.takeIf { it.isNotBlank() }
         val packageName = args["packageName"]?.takeIf { it.isNotBlank() }
@@ -165,6 +162,9 @@ class PhoneToolsImpl(private val context: Context) {
      * provider 参数可选 network/gps(默认遍历所有 provider);timeout 参数预留(本期基于最后已知位置,不阻塞等待)。
      */
     suspend fun execGetLocation(args: Map<String, String>): String {
+        if (io.zer0.muse.devicecontext.isLocationReservedForCity(context)) {
+            return context.getString(R.string.device_context_coordinates_unavailable)
+        }
         val hasPermission =
             androidx.core.content.ContextCompat.checkSelfPermission(
                 context, android.Manifest.permission.ACCESS_COARSE_LOCATION,
@@ -361,4 +361,13 @@ class PhoneToolsImpl(private val context: Context) {
         }.onError { msg, _ -> Logger.w("ToolRegistry", "打开地图失败: $msg") }
             .getOrNull() ?: context.getString(R.string.tool_open_url_failed, uri)
     }
+}
+
+internal fun alarmDays(days: String): List<Int>? {
+    val labels = listOf("SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT")
+    return days.split(',').map { raw ->
+        val index = labels.indexOf(raw.trim().uppercase())
+        if (index < 0) return null
+        java.util.Calendar.SUNDAY + index
+    }.distinct()
 }

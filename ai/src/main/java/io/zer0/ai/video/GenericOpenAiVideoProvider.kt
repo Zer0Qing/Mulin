@@ -180,6 +180,7 @@ class GenericOpenAiVideoProvider(
                     return@use VideoPollResult(
                         status = PollStatus.PENDING,
                         errorMessage = "GenericOpenAi poll HTTP ${resp.code}: $respBody",
+                        retryAfterMs = videoPollRetryAfterMs(resp.code, resp.header("Retry-After")),
                     )
                 }
                 val root = json.parseToJsonElement(respBody).jsonObject
@@ -298,7 +299,7 @@ class GenericOpenAiVideoProvider(
     }
 
     private fun readBody(resp: Response): String {
-        val bytes = resp.body?.bytes() ?: return ""
+        val bytes = resp.body.bytes()
         if (bytes.size > MAX_RESPONSE_BYTES) {
             error("视频生成响应过大: ${bytes.size} bytes")
         }

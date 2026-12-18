@@ -41,8 +41,9 @@ public final class Workarounds {
                 Field systemThread = activityThreadClass.getDeclaredField("mSystemThread");
                 systemThread.setAccessible(true);
                 systemThread.setBoolean(activityThread, true);
-            } catch (Throwable ignored) {
-                // 字段不存在时忽略
+            } catch (Throwable missingSystemThread) {
+                // 字段不存在时忽略，只记录异常类型
+                Main.log("Workarounds: mSystemThread skipped: " + missingSystemThread.getClass().getSimpleName());
             }
 
             if (android.os.Build.VERSION.SDK_INT >= 31) {
@@ -54,8 +55,9 @@ public final class Workarounds {
                     Field controllerField = activityThreadClass.getDeclaredField("mConfigurationController");
                     controllerField.setAccessible(true);
                     controllerField.set(activityThread, controller);
-                } catch (Throwable ignored) {
-                    // 高版本 ConfigurationController 形态变化时忽略
+                } catch (Throwable missingController) {
+                    // 高版本 ConfigurationController 形态变化时忽略，只记录异常类型
+                    Main.log("Workarounds: ConfigurationController skipped: " + missingController.getClass().getSimpleName());
                 }
             }
 

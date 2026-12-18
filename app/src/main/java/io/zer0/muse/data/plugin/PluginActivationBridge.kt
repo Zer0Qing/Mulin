@@ -3,11 +3,26 @@ package io.zer0.muse.data.plugin
 import android.content.Context
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
+import io.zer0.muse.runtime.RuntimeRecovery
+import io.zer0.muse.runtime.RuntimeRecoveryPolicy
+import io.zer0.muse.runtime.StartupStage
 import io.zer0.muse.tools.script.SkillEngineResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 插件激活事件派发。
@@ -45,13 +60,52 @@ class PluginActivationBridge(
 
     /** 已激活过的 `<id>@<version>`。 */
     private val activatedKeys = HashSet<String>()
+    private data class ToolEvent(
+        val name: String,
+        val payload: kotlinx.serialization.json.JsonObject,
+        val sessionId: String,
+        val listeners: List<PluginManager.InstalledPlugin>,
+    )
+    private val toolEvents = Channel<ToolEvent>(Channel.UNLIMITED)
+    private val started = AtomicBoolean()
+    private val startupLock = Mutex()
 
     /** 启动订阅（由装配处调用一次）。 */
     fun start() {
+        if (!started.compareAndSet(false, true)) return
+        appScope.launch { RuntimeRecovery.markStartupEntry(context) }
+        appScope.launch {
+            for (event in toolEvents) {
+                withTimeoutOrNull(8_000L) {
+                    ToolPkgEvents.deliver(
+                        "ToolLifecycleHook",
+                        PluginCapabilityGateway.EVENT_ON_TOOL_CALL,
+                        event.name,
+                        event.payload,
+                        event.sessionId,
+                        event.listeners,
+                    )
+                }
+            }
+        }.invokeOnCompletion { toolEvents.close() }
+        appScope.launch { settings.pluginsGloballyEnabledFlow.collect { dispatchStartup() } }
         appScope.launch {
             pluginManager.revisionFlow.collect { dispatchStartup() }
         }
         // revisionFlow 可能没有初始发射，首次同步单独跑一次。
+        appScope.launch {
+            val ledger = PluginCapabilityLedgers.shared(context)
+            ledger.permissions.map {
+                pluginManager.list().filter { plugin ->
+                    plugin.toolPkgMain && plugin.enabled && ToolPkgFeatures.LIFECYCLE in plugin.capabilities &&
+                        ToolPkgFeatures.LIFECYCLE in ledger.grantedCapabilities(plugin.id, plugin.capabilities)
+                }.map(::keyOf)
+            }.distinctUntilChanged().collect { allowed ->
+                val inactive = pluginManager.list().filter { it.toolPkgMain && keyOf(it) !in allowed }.map(::keyOf)
+                synchronized(activatedKeys) { activatedKeys.removeAll(inactive.toSet()) }
+                if (allowed.isNotEmpty()) dispatchStartup()
+            }
+        }
         appScope.launch { dispatchStartup() }
     }
 
@@ -72,6 +126,25 @@ class PluginActivationBridge(
     }
 
     /** 懒激活：每次工具调用叫醒一次（只给工具名，不给参数 —— 参数里常有敏感内容）。 */
+    internal fun toolPkgLifecycle(event: String) {
+        if (pluginManager.list().none { it.enabled && ToolPkgFeatures.LIFECYCLE in it.capabilities }) return
+        appScope.launch { ToolPkgEvents.deliver("AppLifecycleHook", ToolPkgFeatures.LIFECYCLE, event) }
+    }
+
+    internal fun toolPkgTool(event: String, tool: String, callId: String, sessionId: String, outcome: Boolean? = null) {
+        val listeners = ToolPkgEvents.eligible("ToolLifecycleHook", PluginCapabilityGateway.EVENT_ON_TOOL_CALL)
+        if (listeners.isEmpty()) return
+        val payload = buildJsonObject {
+            put("toolName", tool)
+            put("toolCallId", callId)
+            if (outcome != null) put(if (event == "tool_permission_checked") "granted" else "success", outcome)
+        }
+        if (!started.get()) return
+        if (toolEvents.trySend(ToolEvent(event, payload, sessionId, listeners)).isClosed) {
+            Logger.d(TAG, "Tool event observer stopped")
+        }
+    }
+
     fun dispatchToolCall(toolName: String) {
         appScope.launch {
             dispatchEvent(
@@ -90,6 +163,10 @@ class PluginActivationBridge(
      */
     suspend fun invokeServiceStart(pluginId: String): Boolean {
         if (PluginKillSwitch.isDisabled(context)) return false
+        if (RuntimeRecovery.isExtensionStartBlocked(context)) {
+            Logger.i(TAG, "临时安全模式或退避窗口内，跳过插件服务启动: $pluginId")
+            return false
+        }
         val verified = resultOf { pluginManager.loadVerifiedPlugin(pluginId) }.getOrNull() ?: return false
         val result = resultOf {
             invoker.call(
@@ -107,6 +184,14 @@ class PluginActivationBridge(
             }
             is SkillEngineResult.Error -> {
                 Logger.w(TAG, "插件服务启动失败: $pluginId — ${result.message}")
+                appScope.launch {
+                    RuntimeRecovery.recordStartupFailure(
+                        context = context,
+                        stage = StartupStage.SERVICE,
+                        kind = RuntimeRecoveryPolicy.classify(StartupStage.SERVICE, detail = pluginId),
+                        detail = pluginId,
+                    )
+                }
                 false
             }
             null -> false
@@ -118,17 +203,30 @@ class PluginActivationBridge(
      *
      * @return 是否成功；失败只记日志 —— 定时任务无人值守，报错也没人看，但不该影响下一次
      */
-    suspend fun invokeScheduled(pluginId: String, handler: String, scheduleName: String): Boolean {
+    internal suspend fun invokeScheduled(
+        pluginId: String,
+        schedule: PluginScheduleDeclaration,
+        claim: suspend (PluginManifest) -> Boolean,
+    ): Boolean {
         if (PluginKillSwitch.isDisabled(context)) return false
-        val verified = resultOf { pluginManager.loadVerifiedPlugin(pluginId) }.getOrNull() ?: return false
+        if (RuntimeRecovery.isExtensionStartBlocked(context)) {
+            Logger.i(TAG, "临时安全模式或退避窗口内，跳过插件定时任务: $pluginId")
+            return false
+        }
+        val verified = pluginManager.loadVerifiedPlugin(pluginId) ?: return false
+        if (schedule !in verified.manifest.schedules) return false
+        val scheduleName = schedule.name
         val argsJson = """[{"event":"$ACTIVATION_ON_SCHEDULE","name":${quote(scheduleName)}}]"""
         val result = resultOf {
             invoker.call(
                 manifest = verified.manifest,
                 entryCode = verified.entryCode,
-                functionName = handler,
+                functionName = schedule.handler,
                 argsJson = argsJson,
                 configJson = pluginManager.getPluginConfigJson(verified.manifest),
+                beforeDispatch = {
+                    !PluginKillSwitch.isDisabled(context) && claim(verified.manifest)
+                },
             )
         }.getOrNull()
         return when (result) {
@@ -152,14 +250,15 @@ class PluginActivationBridge(
      *
      * @return 拼好的片段；没有任何插件参与时返回 null
      */
-    suspend fun composeSystemPromptAppend(contextJson: String): String? {
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun composeSystemPromptAppend(contextJson: String, sessionId: String? = null, assistantId: String? = null): String? {
         if (PluginKillSwitch.isDisabled(context) || !settings.arePluginsGloballyEnabled()) return null
         val ledger = PluginCapabilityLedgers.shared(context)
         val parts = pluginManager.list()
-            .filter { it.enabled && it.kind == KIND_TOOL }
-            .filter { ledger.isApproved(it.id, PluginCapabilityGateway.HOOK_SYSTEM_PROMPT) }
+            .filter { it.enabled && it.kind == KIND_TOOL && !it.toolPkgMain }
+            .filter { ledger.hasHookAuthorization(it.id, PluginCapabilityGateway.HOOK_SYSTEM_PROMPT) }
             .take(MAX_EVENT_PLUGINS)
-            .mapNotNull { plugin -> systemPromptPart(plugin, contextJson) }
+            .mapNotNull { systemPromptPart(it, contextJson) }
         return parts.takeIf { it.isNotEmpty() }?.joinToString("\n\n")
     }
 
@@ -167,15 +266,13 @@ class PluginActivationBridge(
     private suspend fun systemPromptPart(plugin: PluginManager.InstalledPlugin, contextJson: String): String? {
         val verified = resultOf { pluginManager.loadVerifiedPlugin(plugin.id) }.getOrNull() ?: return null
         if (HOOK_SYSTEM_PROMPT !in verified.manifest.hooks) return null
-        val raw = resultOf {
-            invoker.call(
-                manifest = verified.manifest,
-                entryCode = verified.entryCode,
-                functionName = SYSTEM_PROMPT_FUNCTION,
-                argsJson = "[$contextJson]",
-                configJson = pluginManager.getPluginConfigJson(verified.manifest),
-            )
-        }.getOrNull()
+        val raw = runOrdinaryHook(
+            plugin,
+            verified,
+            PluginCapabilityGateway.HOOK_SYSTEM_PROMPT,
+            SYSTEM_PROMPT_FUNCTION,
+            "[$contextJson]",
+        )
         return when (raw) {
             is SkillEngineResult.Success ->
                 PluginPromptInjection
@@ -205,11 +302,24 @@ class PluginActivationBridge(
         val ledger = PluginCapabilityLedgers.shared(context)
         val targets = pluginManager.list()
             .filter { it.enabled && it.kind == KIND_TOOL }
-            .filter { ledger.isApproved(it.id, PluginCapabilityGateway.HOOK_TOOL_CALL_BEFORE) }
+            .filter {
+                if (it.toolPkgMain) {
+                    PluginCapabilityGateway.HOOK_TOOL_CALL_BEFORE in ledger.grantedCapabilities(it.id, it.capabilities)
+                } else {
+                    ledger.hasHookAuthorization(it.id, PluginCapabilityGateway.HOOK_TOOL_CALL_BEFORE)
+                }
+            }
             .take(MAX_EVENT_PLUGINS)
         // firstNotNullOfOrNull：第一个"说要拦"的插件决定结果，其余不再问
         return targets.firstNotNullOfOrNull { plugin ->
-            runCatching { askPluginToBlock(plugin, toolName, argsJson) }.getOrNull()
+            try {
+                askPluginToBlock(plugin, toolName, argsJson)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w(TAG, "Tool intercept failed for ${plugin.id}: ${error.javaClass.simpleName}")
+                if (plugin.toolPkgMain) "Plugin tool intercept failed (${plugin.name})" else null
+            }
         }
     }
 
@@ -217,26 +327,27 @@ class PluginActivationBridge(
     private suspend fun askPluginToBlock(plugin: PluginManager.InstalledPlugin, toolName: String, argsJson: String): String? {
         val verified = resultOf { pluginManager.loadVerifiedPlugin(plugin.id) }.getOrNull() ?: return null
         if (ACTIVATION_ON_TOOL_CALL_BEFORE !in verified.manifest.activationEvents) return null
-        val raw = resultOf {
+        val args = """[{"tool":${quote(toolName)},"args":$argsJson}]"""
+        val raw = if (plugin.toolPkgMain) {
             invoker.call(
                 manifest = verified.manifest,
                 entryCode = verified.entryCode,
                 functionName = TOOL_CALL_BEFORE_FUNCTION,
-                argsJson = """[{"tool":${quote(toolName)},"args":$argsJson}]""",
+                argsJson = args,
                 configJson = pluginManager.getPluginConfigJson(verified.manifest),
             )
-        }.getOrNull()
+        } else {
+            runOrdinaryHook(
+                plugin, verified, PluginCapabilityGateway.HOOK_TOOL_CALL_BEFORE, TOOL_CALL_BEFORE_FUNCTION, args,
+            ) ?: return null
+        }
         return when (raw) {
             is SkillEngineResult.Success -> PluginToolCallDecision.blockReason(raw.valueJson)?.also {
                 Logger.i(TAG, "插件 ${plugin.id} 阻止了工具调用: $toolName")
             }
             is SkillEngineResult.Error -> {
                 Logger.w(TAG, "工具决策钩子失败(按放行处理): ${plugin.id} — ${raw.message}")
-                null
-            }
-            null -> {
-                Logger.w(TAG, "工具决策钩子异常(按放行处理): ${plugin.id}")
-                null
+                if (plugin.toolPkgMain) "Plugin tool intercept failed (${plugin.name})" else null
             }
         }
     }
@@ -254,20 +365,32 @@ class PluginActivationBridge(
         val ledger = PluginCapabilityLedgers.shared(context)
         val targets = pluginManager.list()
             .filter { it.enabled && it.kind == KIND_TOOL }
-            .filter { ledger.isApproved(it.id, capability) }
+            .filterNot { it.toolPkgMain && event in setOf(ACTIVATION_ON_MESSAGE, ACTIVATION_ON_TOOL_CALL) }
+            .filter {
+                if (it.toolPkgMain) {
+                    capability in ledger.grantedCapabilities(it.id, it.capabilities)
+                } else {
+                    ledger.hasHookAuthorization(it.id, capability)
+                }
+            }
             .take(MAX_EVENT_PLUGINS)
         targets.forEach { plugin ->
             val verified = resultOf { pluginManager.loadVerifiedPlugin(plugin.id) }.getOrNull() ?: return@forEach
             if (event !in verified.manifest.activationEvents) return@forEach
-            val result = resultOf {
-                invoker.call(
-                    manifest = verified.manifest,
-                    entryCode = verified.entryCode,
-                    functionName = ACTIVATION_FUNCTION,
-                    argsJson = "[$payloadJson]",
-                    configJson = pluginManager.getPluginConfigJson(verified.manifest),
-                )
-            }.getOrNull()
+            val result = if (plugin.toolPkgMain) {
+                resultOf {
+                    invoker.call(
+                        manifest = verified.manifest,
+                        entryCode = verified.entryCode,
+                        functionName = ACTIVATION_FUNCTION,
+                        argsJson = "[$payloadJson]",
+                        configJson = pluginManager.getPluginConfigJson(verified.manifest),
+                    )
+                }.getOrNull()
+            } else {
+                runOrdinaryHook(plugin, verified, capability, ACTIVATION_FUNCTION, "[$payloadJson]")
+                    ?: return@forEach
+            }
             when (result) {
                 null -> Logger.w(TAG, "事件派发异常: ${plugin.id} / $event")
                 is SkillEngineResult.Success -> Logger.d(TAG, "事件已派发: ${plugin.id} / $event")
@@ -275,6 +398,50 @@ class PluginActivationBridge(
             }
         }
     }
+
+    private suspend fun runOrdinaryHook(
+        plugin: PluginManager.InstalledPlugin,
+        verified: PluginManager.VerifiedPlugin,
+        capability: String,
+        functionName: String,
+        argsJson: String,
+    ): SkillEngineResult? {
+        if (verified.manifest.isToolPkgHost() || verified.contentIdentity != plugin.contentSha256 ||
+            pluginManager.findPlugin(plugin.id) !== plugin ||
+            capability !in PluginCapabilityGateway.canonicalCapabilities(verified.capabilities)
+        ) {
+            return null
+        }
+        val ledger = PluginCapabilityLedgers.shared(context)
+        var grantIsCurrent: (() -> Boolean)? = null
+        val result = resultOf {
+            invoker.call(
+                manifest = verified.manifest,
+                entryCode = verified.entryCode,
+                functionName = functionName,
+                argsJson = argsJson,
+                configJson = pluginManager.getPluginConfigJson(verified.manifest),
+                beforeDispatch = {
+                    if (!isOrdinaryHookSourceCurrent(plugin)) {
+                        false
+                    } else {
+                        grantIsCurrent = ledger.claimHookAuthorization(plugin.id, verified.capabilities, capability)
+                        grantIsCurrent != null
+                    }
+                },
+            )
+        }.onError { _, error ->
+            Logger.w(TAG, "插件钩子调用失败: ${plugin.id} / ${error?.javaClass?.simpleName ?: "Unknown"}")
+        }.getOrNull() ?: return null
+        val stillAuthorized = grantIsCurrent ?: return null
+        return result.takeIf { isOrdinaryHookSourceCurrent(plugin) && stillAuthorized() }
+    }
+
+    private suspend fun isOrdinaryHookSourceCurrent(plugin: PluginManager.InstalledPlugin): Boolean =
+        !PluginKillSwitch.isDisabled(context) && settings.arePluginsGloballyEnabled() &&
+            pluginManager.findPlugin(plugin.id) === plugin &&
+            pluginManager.loadVerifiedPlugin(plugin.id)?.contentIdentity == plugin.contentSha256 &&
+            pluginManager.findPlugin(plugin.id) === plugin
 
     private fun quote(value: String): String = io.zer0.common.AppJson.encodeToString(
         String.serializer(),
@@ -291,14 +458,22 @@ class PluginActivationBridge(
     internal fun toolCallPayload(toolName: String): String = """{"event":"$ACTIVATION_ON_TOOL_CALL","tool":${quote(toolName)}}"""
 
     /** 对所有声明了 `onStartup` 且已启用的插件派发一次激活。 */
-    suspend fun dispatchStartup() {
+    suspend fun dispatchStartup() = startupLock.withLock {
+        pluginManager.recoverPendingPluginUpdates()
+        if (RuntimeRecovery.isExtensionStartBlocked(context)) {
+            synchronized(activatedKeys) { activatedKeys.clear() }
+            Logger.i(TAG, "临时安全模式或退避窗口内，跳过插件启动激活")
+            return@withLock
+        }
         // 总开关关闭时不叫醒任何插件。已激活记录同时清空：重新打开时要能再激活一次。
         if (!settings.arePluginsGloballyEnabled()) {
             synchronized(activatedKeys) { activatedKeys.clear() }
             Logger.i(TAG, "插件总开关关闭，跳过激活")
-            return
+            return@withLock
         }
-        val plugins = pluginManager.list().filter { it.enabled && it.kind == KIND_TOOL }
+        val plugins = withContext(Dispatchers.IO) {
+            pluginManager.toolPkgDependencyOrder(pluginManager.list().filter { it.enabled && it.kind == KIND_TOOL })
+        }
         // 只保留仍然存在的插件记录：被禁用/卸载的插件重新启用时要能再激活一次。
         val liveKeys = plugins.map { keyOf(it) }.toSet()
         synchronized(activatedKeys) { activatedKeys.retainAll(liveKeys) }
@@ -322,8 +497,24 @@ class PluginActivationBridge(
         when (result) {
             null -> Logger.w(TAG, "插件激活异常: ${plugin.id}")
             is SkillEngineResult.Success -> Logger.i(TAG, "插件已激活: ${plugin.id}")
-            is SkillEngineResult.Error -> Logger.w(TAG, "插件激活失败: ${plugin.id} — ${result.message}")
+            is SkillEngineResult.Error -> {
+                Logger.w(TAG, "插件激活失败: ${plugin.id} — ${result.message}")
+                appScope.launch {
+                    RuntimeRecovery.recordStartupFailure(
+                        context = context,
+                        stage = StartupStage.PLUGIN,
+                        kind = RuntimeRecoveryPolicy.classify(StartupStage.PLUGIN, detail = plugin.id),
+                        detail = plugin.id,
+                    )
+                }
+            }
         }
+    }
+
+    /** 退出临时安全模式后重新激活已启用插件（先清空启动激活去重记录）。 */
+    suspend fun resumeAfterSafeMode() {
+        synchronized(activatedKeys) { activatedKeys.clear() }
+        dispatchStartup()
     }
 
     /**
@@ -342,19 +533,35 @@ class PluginActivationBridge(
             return null
         }
         if (ACTIVATION_STARTUP !in verified.manifest.activationEvents) return null
+        if (verified.manifest.isToolPkgHost() &&
+            ToolPkgFeatures.LIFECYCLE !in PluginCapabilityLedgers.shared(context).grantedCapabilities(plugin.id, plugin.capabilities)
+        ) {
+            return null
+        }
 
         // 先登记再执行：激活函数可能很慢，期间 revision 又变了不该重复跑。
         val registered = synchronized(activatedKeys) { activatedKeys.add(key) }
         return if (registered) verified else null
     }
 
-    private fun keyOf(plugin: PluginManager.InstalledPlugin): String = "${plugin.id}@${plugin.version}"
+    private fun keyOf(plugin: PluginManager.InstalledPlugin): String = "${plugin.id}@${plugin.version}:${plugin.contentSha256}"
 
     companion object {
         private const val TAG = "PluginActivation"
 
         @Volatile
         private var shared: PluginActivationBridge? = null
+
+        internal fun publishToolEvent(name: String, tool: String, callId: String, sessionId: String, outcome: Boolean? = null) {
+            shared?.toolPkgTool(name, tool, callId, sessionId, outcome)
+        }
+
+        internal fun publishAssistantMessage(sessionId: String, message: io.zer0.ai.core.UIMessage) {
+            if (ToolPkgEvents.eligible("ChatMessageHook", PluginCapabilityGateway.EVENT_ON_MESSAGE).isEmpty()) return
+            shared?.appScope?.launch {
+                ToolPkgEvents.messagePersisted(sessionId, message, "ai", message.content)
+            }
+        }
 
         /** 由装配处在创建桥之后调用一次；界面/发送链路通过 [dispatchMessageGlobal] 使用。 */
         fun install(bridge: PluginActivationBridge) {

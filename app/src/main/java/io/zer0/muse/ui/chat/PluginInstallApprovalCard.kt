@@ -33,10 +33,12 @@ internal fun PluginInstallApprovalCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val noneLabel = stringResource(R.string.muse_plugins_none)
     val capabilities = (preview.capabilities + preview.permissions).distinct()
-    val capabilityText = capabilities.take(8).joinToString(" · ") { PluginCapabilityCopy.text(context, it) }
+    val capabilityText = capabilities.joinToString(" · ") { PluginCapabilityCopy.text(context, it) }
         .ifBlank { stringResource(R.string.muse_plugins_none) }
-    var showDetails by remember(preview.id, preview.contentSha256) { mutableStateOf(false) }
+    var showDetails by remember(preview) { mutableStateOf(false) }
+    val canReview = preview.marketInstalledVersion == null || preview.installedCapabilities != null
     MuseSurface(
         modifier = modifier.fillMaxWidth().padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xs),
         shape = MuseShapes.medium,
@@ -57,14 +59,40 @@ internal fun PluginInstallApprovalCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            preview.marketInstalledVersion?.let { version ->
+                Text(
+                    text = stringResource(R.string.plugin_market_installed_version, version),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (preview.description.isNotBlank()) {
                 Text(preview.description, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
+            val previous = preview.installedCapabilities
+            if (previous != null) {
+                io.zer0.muse.ui.settings.PluginUpdatePermissions(preview, previous, showRetained = false)
+            } else if (!canReview) {
+                Text(stringResource(R.string.plugin_market_install_baseline_changed))
+            } else {
+                Text(
+                    stringResource(R.string.muse_plugins_install_confirm_capabilities, capabilityText),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             Text(
-                stringResource(R.string.muse_plugins_install_confirm_capabilities, capabilityText),
+                stringResource(
+                    R.string.plugin_chat_install_tools,
+                    preview.tools.joinToString(", ") { it.name }.ifBlank { noneLabel },
+                ),
                 style = MaterialTheme.typography.bodySmall,
-                maxLines = 3,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                stringResource(R.string.plugin_chat_install_target),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             MuseCapsuleButton(
                 text = stringResource(R.string.plugin_chat_install_review_more),
@@ -80,9 +108,13 @@ internal fun PluginInstallApprovalCard(
             }
             MuseCapsuleButton(
                 text = stringResource(
-                    if (preview.requiresPublisherTrust) R.string.muse_plugins_install_trust_publisher_action
-                    else R.string.muse_plugins_install_confirm_action,
+                    if (preview.requiresPublisherTrust) {
+                        R.string.muse_plugins_install_trust_publisher_action
+                    } else {
+                        R.string.muse_plugins_install_confirm_action
+                    },
                 ),
+                enabled = canReview,
                 onClick = onApprove,
             )
             MuseCapsuleButton(
@@ -96,7 +128,12 @@ internal fun PluginInstallApprovalCard(
         MuseDialog(
             onDismissRequest = { showDetails = false },
             title = preview.name,
-            content = { io.zer0.muse.ui.settings.PluginInstallPreviewContent(preview) },
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                    preview.installedCapabilities?.let { io.zer0.muse.ui.settings.PluginUpdatePermissions(preview, it) }
+                    io.zer0.muse.ui.settings.PluginInstallPreviewContent(preview)
+                }
+            },
         )
     }
 }

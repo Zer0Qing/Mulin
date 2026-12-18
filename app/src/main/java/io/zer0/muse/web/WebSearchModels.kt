@@ -71,4 +71,11 @@ data class WebSearchPolicy(
     val maxResults: Int = 5,
     val maxConcurrent: Int = 1,
     val stopAfterEmpty: Int = 2,
+    val enabled: Boolean = true,
 )
+
+/** 同一服务可以并行处理多个查询，尝试记录只随本次协程传递。 */
+internal class SearchAttemptLog : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<SearchAttemptLog>
+    val attempts = mutableListOf<WebSearchAttempt>()
+}

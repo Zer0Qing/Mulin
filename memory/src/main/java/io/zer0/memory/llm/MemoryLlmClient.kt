@@ -12,6 +12,9 @@ import io.zer0.ai.core.Model
  */
 interface MemoryLlmClient {
 
+    /** Inputs that affect relation judgments outside the prompt. Null disables verdict reuse. */
+    suspend fun relationCacheIdentity(model: Model?): List<String>? = null
+
     /**
      * 非流式调用 LLM,返回完整文本。
      *

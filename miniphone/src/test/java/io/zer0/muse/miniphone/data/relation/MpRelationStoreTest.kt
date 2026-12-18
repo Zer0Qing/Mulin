@@ -52,6 +52,18 @@ class MpRelationStoreTest {
     }
 
     @Test
+    fun lateDescriptionsCannotUndoEditsOrDeletes() = runBlocking {
+        host.scene = "自动生成"
+        host.beforeReply = { store.setEdge("c1", "c2", "手动") }
+        assertEquals(false, store.describeEdge("c1", "c2", "甲", "乙"))
+        val edge = store.observeAll().first().single()
+        assertEquals("手动", edge.label)
+        host.beforeReply = { store.deleteEdge(edge.id) }
+        assertEquals(false, store.describeEdge("c1", "c2", "甲", "乙"))
+        assertEquals(0, store.observeAll().first().size)
+    }
+
+    @Test
     fun `记一条看法后两个端点各自能读到`() = runBlocking {
         store.setEdge("c1", "c2", "挚友", note = "一起长大")
         val from = store.observeFrom("c1").first()
@@ -169,6 +181,7 @@ class MpRelationStoreTest {
 /** 只实现关系网用得到的那一条生成桥；其余能力按「没有」处理。 */
 private class SceneHost : MiniPhoneHost {
     var scene: String? = null
+    var beforeReply: suspend () -> Unit = {}
 
     override fun observeCharacters(): Flow<List<MpCharacter>> = flowOf(emptyList())
 
@@ -180,7 +193,10 @@ private class SceneHost : MiniPhoneHost {
 
     override suspend fun composeProactiveMessage(characterId: String, hint: String?): String? = null
 
-    override suspend fun composeScene(characterId: String, brief: String): String? = scene
+    override suspend fun composeScene(characterId: String, brief: String): String? {
+        beforeReply()
+        return scene
+    }
 
     override suspend fun synthesizeVoice(text: String, emotion: String?): Pair<String, Long>? = null
 

@@ -38,6 +38,18 @@ object KnowledgeFolderBrowser {
         return if (slash < 0) "" else normalized.substring(0, slash)
     }
 
+    fun isValidName(name: String): Boolean {
+        val trimmed = name.trim()
+        return trimmed.isNotEmpty() && trimmed != "." && trimmed != ".." &&
+            trimmed.none { it == '/' || it == '\\' || it.isISOControl() }
+    }
+
+    fun isWithin(path: String, folder: String): Boolean = folder.isEmpty() || path == folder || path.startsWith("$folder/")
+
+    fun nearestExistingFolder(path: String, knownPaths: List<String>): String =
+        generateSequence(normalize(path)) { current -> current.takeIf(String::isNotEmpty)?.let(::parent) }
+            .first { current -> current.isEmpty() || knownPaths.any { isWithin(it, current) } }
+
     /** Import into the open folder only when it belongs to the selected KB and search is inactive. */
     fun importFolderPath(targetKbId: String, browsingKbId: String?, currentFolderPath: String, searchQuery: String): String =
         if (browsingKbId != null && targetKbId == browsingKbId && searchQuery.isBlank()) {
@@ -47,13 +59,15 @@ object KnowledgeFolderBrowser {
         }
 
     /** Explicit move metadata wins; archive imports retain their relative entry folders in filePath. */
-    fun folderPath(document: KnowledgeDocEntity): String {
+    fun folderPath(document: KnowledgeDocEntity): String = folderPath(document.filePath, document.metadataJson)
+
+    internal fun folderPath(filePath: String, metadataJson: String): String {
         val explicitFolder = runCatching {
-            json.parseToJsonElement(document.metadataJson).jsonObject[FOLDER_PATH_KEY]?.jsonPrimitive?.content
+            json.parseToJsonElement(metadataJson).jsonObject[FOLDER_PATH_KEY]?.jsonPrimitive?.content
         }.getOrNull()
         val archiveEntryFolder = ARCHIVE_SOURCE_SCHEMES
-            .firstOrNull { document.filePath.startsWith("$it://", ignoreCase = true) }
-            ?.let { document.filePath.substringAfter("://", "") }
+            .firstOrNull { filePath.startsWith("$it://", ignoreCase = true) }
+            ?.let { filePath.substringAfter("://", "") }
             ?.substringAfter('/', "")
             ?.let { entry ->
                 val slash = entry.lastIndexOf('/')
@@ -86,13 +100,16 @@ object KnowledgeFolderBrowser {
     }
 
     /** Update only the virtual folder property while retaining existing document metadata. */
-    fun withFolderPath(document: KnowledgeDocEntity, path: String): KnowledgeDocEntity {
-        val existing = runCatching { json.parseToJsonElement(document.metadataJson).jsonObject }
+    fun withFolderPath(document: KnowledgeDocEntity, path: String): KnowledgeDocEntity =
+        document.copy(metadataJson = withFolderPath(document.metadataJson, path))
+
+    internal fun withFolderPath(metadataJson: String, path: String): String {
+        val existing = runCatching { json.parseToJsonElement(metadataJson).jsonObject }
             .getOrDefault(JsonObject(emptyMap()))
         val normalized = normalize(path)
         // Keep an explicit empty path too: it lets a user move an archive entry to the KB root,
         // overriding the folder inferred from its immutable archive source path.
         val updated = JsonObject(existing + (FOLDER_PATH_KEY to JsonPrimitive(normalized)))
-        return document.copy(metadataJson = json.encodeToString(JsonObject.serializer(), updated))
+        return json.encodeToString(JsonObject.serializer(), updated)
     }
 }

@@ -45,7 +45,7 @@ SCHEMA_VERSION = 1
 
 MANIFEST_ORDER = [
     "id", "name", "version", "description", "author", "minAppVersion",
-    "entry", "kind", "trust", "hidden", "capabilities", "permissions",
+    "entry", "runtime", "kind", "trust", "hidden", "capabilities", "permissions",
     "activationEvents", "hooks", "enabled", "tools", "signature",
     # ── 可选字段：默认值不参与序列化（与 App 端 PluginManifest 逐字对齐）──
     #  · contributes / uiPanel：App 侧 explicitNulls=false，值为 null 时不输出；
@@ -60,13 +60,8 @@ MANIFEST_ORDER = [
 ]
 
 # 缺失时允许直接跳过的可选字段（不要求出现在 manifest 里，也不填默认值）。
-OPTIONAL_MANIFEST_FIELDS = ("contributes", "uiPanel", "uiView", "hooks", "toolCards", "commands", "schedules")
+OPTIONAL_MANIFEST_FIELDS = ("runtime", "contributes", "uiPanel", "uiView", "hooks", "toolCards", "commands", "schedules")
 
-# 作者可写入 manifest、但不进入签名载荷的字段。
-# App 端 PluginManifest.runtime 带 @EncodeDefault(NEVER) 且不在
-# SIGNED_TOP_LEVEL_FIELDS 里，任何取值都不会出现在签名 JSON 中；
-# 这里识别它只为校验入口扩展名与收集包内文件，序列化时丢弃。
-UNSIGNED_MANIFEST_FIELDS = ("runtime",)
 RUNTIME_JS = "js"
 RUNTIME_PYTHON = "python"
 # App 侧三档：js / node / python（PluginFunctionInvoker 按 manifest.runtime 分派，
@@ -308,9 +303,9 @@ def verify_signature(key_path: Path, payload: bytes, signature: bytes) -> None:
 
 # ─────────────────────────── manifest 规范化 ───────────────────────────
 
-def ordered(source: dict, order, defaults=None, label: str = "", optional=(), allowed_extra=()) -> dict:
+def ordered(source: dict, order, defaults=None, label: str = "", optional=()) -> dict:
     defaults = defaults or {}
-    unknown = [key for key in source if key not in order and key not in allowed_extra]
+    unknown = [key for key in source if key not in order]
     if unknown:
         fail(f"{label} 含未知字段 {unknown}；为避免与 App 序列化不一致，必须删除或改名")
     result = {}
@@ -329,11 +324,13 @@ def ordered(source: dict, order, defaults=None, label: str = "", optional=(), al
 
 
 def normalize_manifest(raw: dict, with_signature: bool) -> dict:
+    runtime = declared_runtime(raw)
     manifest = ordered(
         raw, MANIFEST_ORDER, MANIFEST_DEFAULTS, "manifest.json",
         optional=OPTIONAL_MANIFEST_FIELDS,
-        allowed_extra=UNSIGNED_MANIFEST_FIELDS,
     )
+    if runtime == RUNTIME_JS:
+        manifest.pop("runtime", None)
     manifest["tools"] = [
         ordered(tool, TOOL_ORDER, TOOL_DEFAULTS, f"tools[{index}]")
         for index, tool in enumerate(manifest["tools"])
@@ -421,10 +418,7 @@ def finalize_optional_fields(manifest: dict) -> None:
 
 
 def declared_runtime(raw: dict) -> str:
-    """读取作者声明的运行时；缺省按 App 端默认值 js。
-
-    该字段不参与签名载荷，只影响入口扩展名校验与包内文件收集。
-    """
+    """读取作者声明的运行时，缺省使用 js。"""
     value = raw.get("runtime", RUNTIME_JS)
     if value not in KNOWN_RUNTIMES:
         fail(f"不支持的 runtime: {value}（可用：{', '.join(KNOWN_RUNTIMES)}）")
@@ -709,8 +703,8 @@ def command_pack(args) -> None:
         fail(f"发行者 ID 非法: {args.publisher_id}")
 
     raw = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
-    runtime = declared_runtime(raw)
     manifest = normalize_manifest(raw, with_signature=False)
+    runtime = manifest.get("runtime", RUNTIME_JS)
     validate_manifest(manifest, runtime)
 
     publisher = public_key_info(key_path)

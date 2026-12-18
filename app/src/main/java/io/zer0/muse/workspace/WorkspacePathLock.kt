@@ -6,6 +6,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
+
+/** 账本事务只允许立即取得锁。文件操作也可能反向等待同一事务。 */
+internal class ImmediateWorkspaceRead : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ImmediateWorkspaceRead>
+}
 
 /**
  * 按路径分配的进程内互斥锁。
@@ -61,7 +69,11 @@ internal class WorkspacePathLock(
         val key = keyOf(mountId, relative)
         val entry = registry.withLock { entries.getOrPut(key) { Entry() }.also { it.participants++ } }
         val acquired = try {
-            withTimeoutOrNull(acquireTimeoutMs) { entry.mutex.lock() }
+            if (coroutineContext[ImmediateWorkspaceRead] != null) {
+                if (entry.mutex.tryLock()) Unit else null
+            } else {
+                withTimeoutOrNull(acquireTimeoutMs) { entry.mutex.lock() }
+            }
         } catch (e: CancellationException) {
             release(key, entry)
             throw e

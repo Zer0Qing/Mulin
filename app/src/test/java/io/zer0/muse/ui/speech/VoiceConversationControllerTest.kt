@@ -175,12 +175,82 @@ class VoiceConversationControllerTest {
         assertEquals(listOf("question"), voice.bridge.sent)
     }
 
-    private class VoiceFixture(scope: CoroutineScope) {
+    @Test
+    fun polishedTranscriptCanBeRestoredAndRawNamesSurvive() = runTest {
+        val voice = VoiceFixture(backgroundScope)
+        voice.controller.startConversation()
+        runCurrent()
+        voice.asr.finish("把 v2.1 发给张三，房间号 3021")
+        runCurrent()
+        assertEquals(VoiceConversationState.REVIEW, voice.controller.state.value)
+        val raw = voice.controller.transcript.value
+
+        voice.controller.applyPolishedText("把 v2.2 发给张三，房间号 3022。")
+        assertEquals(raw, voice.controller.transcript.value)
+        assertFalse(voice.controller.polished.value)
+
+        voice.controller.applyPolishedText("把 v2.1 发给张三，房间号 3021。")
+        assertTrue(voice.controller.polished.value)
+        assertEquals("把 v2.1 发给张三，房间号 3021。", voice.controller.transcript.value)
+
+        voice.controller.restoreRawTranscript()
+        assertFalse(voice.controller.polished.value)
+        assertEquals(raw, voice.controller.transcript.value)
+        assertTrue(voice.bridge.sent.isEmpty())
+    }
+
+    @Test
+    fun interruptedPlaybackRecordsOnlySpokenPosition() = runTest {
+        val voice = VoiceFixture(backgroundScope)
+        voice.controller.startConversation()
+        runCurrent()
+        voice.asr.finish("question")
+        runCurrent()
+        voice.controller.sendDraft()
+        voice.bridge.finish("a long answer")
+        runCurrent()
+        val utterance = "voice-turn-${voice.bridge.reply.id}"
+        voice.tts.playbackState.value = PlaybackState(
+            PlaybackStatus.Playing,
+            utteranceId = utterance,
+            positionMs = 1_200L,
+            durationMs = 5_000L,
+        )
+        runCurrent()
+        voice.controller.toggleConversation()
+        val cut = voice.controller.spokenCut.value
+        assertEquals(1_200L, cut?.spokenMs)
+        assertEquals(5_000L, cut?.totalMs)
+        assertEquals(VoiceConversationState.IDLE, voice.controller.state.value)
+    }
+
+    @Test
+    fun speculativeCancellationDropsDraftAndSendsNothing() = runTest {
+        val voice = VoiceFixture(backgroundScope, speculation = VoiceSpeculationConfig(enabled = true))
+        voice.controller.startConversation()
+        runCurrent()
+        voice.asr.finish("给他发算了别发")
+        runCurrent()
+        assertEquals(VoiceConversationState.IDLE, voice.controller.state.value)
+        assertEquals("", voice.controller.transcript.value)
+        assertTrue(voice.bridge.sent.isEmpty())
+
+        val disabled = VoiceFixture(backgroundScope, speculation = VoiceSpeculationConfig(enabled = true, lowBattery = true))
+        disabled.controller.startConversation()
+        runCurrent()
+        disabled.asr.finish("给他发算了别发")
+        runCurrent()
+        // 低电量强制关闭预想：不自动丢弃，仍由用户在可编辑原稿里决定。
+        assertEquals(VoiceConversationState.REVIEW, disabled.controller.state.value)
+        assertTrue(disabled.bridge.sent.isEmpty())
+    }
+
+    private class VoiceFixture(scope: CoroutineScope, speculation: VoiceSpeculationConfig = VoiceSpeculationConfig()) {
         val bridge = FakeBridge()
         val asr = FakeAsr()
         val tts = FakeTts()
         val controller = VoiceConversationController(
-            bridge, asr, tts, "unavailable", "try again", "send failed", "no reply", "read failed", scope,
+            bridge, asr, tts, "unavailable", "try again", "send failed", "no reply", "read failed", scope, speculation,
         )
     }
 

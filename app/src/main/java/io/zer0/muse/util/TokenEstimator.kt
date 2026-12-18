@@ -131,9 +131,10 @@ object TokenEstimator {
 
     /**
      * 启发式回退(中文 1.5 字/token,英文 4 字符/token)。
-     * 仅在 jtokkit 初始化失败时使用。
+     * 仅在 jtokkit 初始化失败或计数抛错时使用。
+     * 两类计数合并后统一向上取整,非空短文本(单字、混排)不会估成 0;纯空白仍为 0。
      */
-    private fun fallbackEstimate(text: String): Int {
+    internal fun fallbackEstimate(text: String): Int {
         var chineseCount = 0
         var otherCount = 0
         text.forEach { ch ->
@@ -144,9 +145,9 @@ object TokenEstimator {
                 otherCount++
             }
         }
-        val cnTokens = (chineseCount / 1.5).toInt()
-        val enTokens = otherCount / 4
-        return cnTokens + enTokens
+        // 中文权重 1/1.5 = 8/12,其余权重 1/4 = 3/12,合并后向上取整
+        val numerator = chineseCount.toLong() * 8 + otherCount.toLong() * 3
+        return ((numerator + 11) / 12).toInt()
     }
 }
 

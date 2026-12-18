@@ -8,8 +8,11 @@ import io.zer0.muse.miniphone.api.MpReplyEvent
 import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.MpActorType
 import io.zer0.muse.miniphone.data.db.MpMessageType
+import io.zer0.muse.miniphone.data.db.MpMomentSource
 import io.zer0.muse.miniphone.data.db.entity.MpMessageEntity
+import io.zer0.muse.miniphone.data.db.entity.MpMomentEntity
 import io.zer0.muse.miniphone.data.db.entity.MpThreadEntity
+import io.zer0.muse.miniphone.data.moment.MP_LOCAL_ACTOR_ID
 import io.zer0.muse.miniphone.newInMemoryMiniPhoneDb
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -67,6 +70,42 @@ class MpCheckupStoreTest {
                 ),
             )
         }
+    }
+
+    @Test
+    fun incomingEvidenceIncludesOnlyMySharedContent() = runBlocking {
+        seedMessages(1)
+        db.messageDao().insert(MpMessageEntity("u", "t1", "c1", MpActorType.USER, MpMessageType.TEXT, "本人", createdAt = 5L))
+        db.threadDao().upsert(MpThreadEntity(id = "g", characterId = "c2", isGroup = true))
+        db.threadMemberDao().upsertAll(listOf(io.zer0.muse.miniphone.data.db.entity.MpThreadMemberEntity("g", "c1", 10L)))
+        for (at in listOf(1L, 11L)) {
+            db.messageDao().insert(MpMessageEntity("g$at", "g", "", MpActorType.USER, MpMessageType.TEXT, "群$at", createdAt = at))
+        }
+        for (id in listOf("c1", "c2", MP_LOCAL_ACTOR_ID)) {
+            db.momentDao().insert(
+                MpMomentEntity(id, MP_LOCAL_ACTOR_ID, "我", id, visibleToJson = id, createdAt = 2L, source = MpMomentSource.USER),
+            )
+        }
+        val id = store.openCase("c1", MpCheckupDirection.INCOMING, MpCheckupIntensity.DEEP)
+        assertEquals(setOf("本人", "c1", "群11"), store.observeEvidence(id).first().map { it.excerpt }.toSet())
+    }
+
+    @Test
+    fun interruptedInterpretationCanRetryWithoutErasingExistingVerdicts() = runBlocking {
+        seedMessages(2)
+        val id = store.openCase("c1", MpCheckupDirection.OUTGOING, MpCheckupIntensity.LIGHT)
+        host.interrupt = true
+        assertTrue(runCatching { store.interpret(id) }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(MpCheckupStore.STATUS_FAILED, db.checkupCaseDao().get(id)?.status)
+        host.interrupt = false
+        host.scene = "原结论"
+        assertTrue(store.interpret(id))
+        val saved = db.checkupCaseDao().get(id)
+        val evidence = store.observeEvidence(id).first()
+        host.scene = """{"verdicts":[{"index":1,"verdict":"不应覆盖"}],"summary":""}"""
+        assertEquals(false, store.interpret(id))
+        assertEquals(saved, db.checkupCaseDao().get(id))
+        assertEquals(evidence, store.observeEvidence(id).first())
     }
 
     @Test
@@ -153,6 +192,7 @@ class MpCheckupStoreTest {
 /** 只实现查岗用得到的那一条生成桥；其余能力按「没有」处理。 */
 private class SceneHost : MiniPhoneHost {
     var scene: String? = null
+    var interrupt = false
 
     override fun observeCharacters(): Flow<List<MpCharacter>> = flowOf(emptyList())
 
@@ -164,7 +204,10 @@ private class SceneHost : MiniPhoneHost {
 
     override suspend fun composeProactiveMessage(characterId: String, hint: String?): String? = null
 
-    override suspend fun composeScene(characterId: String, brief: String): String? = scene
+    override suspend fun composeScene(characterId: String, brief: String): String? {
+        if (interrupt) throw kotlinx.coroutines.CancellationException("离开页面")
+        return scene
+    }
 
     override suspend fun synthesizeVoice(text: String, emotion: String?): Pair<String, Long>? = null
 

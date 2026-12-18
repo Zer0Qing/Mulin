@@ -5,9 +5,13 @@ import io.zer0.muse.computenode.ComputeTarget
 import io.zer0.muse.computenode.ComputeTargetRouter
 import io.zer0.muse.computenode.ExecKind
 import io.zer0.muse.computenode.ExecRequest
+import io.zer0.muse.computenode.ExecutionRunBindingStore
+import io.zer0.muse.computenode.ExecutionRunOutcome
 import io.zer0.muse.computenode.MuseNodeException
 import io.zer0.muse.computenode.RemoteComputeRuntime
 import io.zer0.muse.computenode.TaskCategory
+import io.zer0.muse.computenode.executionRunIdentity
+import io.zer0.muse.computenode.localExecutionEnvironmentVersion
 import io.zer0.muse.tools.system.sanitizeShellCommandForLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -92,6 +96,10 @@ object ShellSandboxTool {
         target: String = ComputeTargetRouter.TARGET_AUTO,
         remoteRuntime: RemoteComputeRuntime? = null,
         onRemoteExecStarted: (suspend (nodeId: String, remoteRunId: String) -> Unit)? = null,
+        executionTarget: String? = null,
+        taskId: String? = null,
+        sessionId: String? = null,
+        workspaceScope: String? = null,
     ): String = withContext(Dispatchers.IO) {
         // 安全检查 0:规则型硬边界防线
         // v1.0.52: 调用 ToolPermissionResolver.isUnsafeCommand 做第一道拦截,
@@ -143,11 +151,32 @@ object ShellSandboxTool {
             }
         }
 
-        if (target.trim().equals(ComputeTargetRouter.TARGET_CLOUD, ignoreCase = true) && remoteRuntime == null) {
+        val hostTarget = executionTarget?.trim().orEmpty()
+        val requested = ComputeTargetRouter.normalizeTarget(
+            raw = hostTarget.ifBlank { target },
+            allowNode = hostTarget.isNotBlank(),
+        ) ?: return@withContext "[错误] 执行设备无效"
+        if (ComputeTargetRouter.requiresRemote(requested) && remoteRuntime == null) {
             return@withContext "[错误] 云端电脑未配置"
         }
         val computeTarget = try {
-            remoteRuntime?.resolve(target, TaskCategory.SHELL) ?: ComputeTarget.LocalProot
+            if (remoteRuntime != null) {
+                when (
+                    val outcome = remoteRuntime.resolveForRun(
+                        requested = requested,
+                        taskCategory = TaskCategory.SHELL,
+                        identity = executionRunIdentity(taskId, sessionId, workspaceScope),
+                        explicit = hostTarget.isNotBlank(),
+                        store = ExecutionRunBindingStore.forAppFiles(workDir),
+                        localEnvironmentVersion = localExecutionEnvironmentVersion(workDir),
+                    )
+                ) {
+                    is ExecutionRunOutcome.Ready -> outcome.target
+                    is ExecutionRunOutcome.Blocked -> return@withContext "[错误] " + outcome.message
+                }
+            } else {
+                ComputeTarget.LocalProot
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: MuseNodeException) {
@@ -167,7 +196,10 @@ object ShellSandboxTool {
                 .directory(workDir)
                 .redirectErrorStream(true)
 
+            val attempt = kotlinx.coroutines.currentCoroutineContext()[io.zer0.muse.data.agentbot.TaskDeviceAttempt]
+            attempt?.prepareLocal()
             val process = builder.start()
+            attempt?.observed(io.zer0.muse.data.agentbot.TaskDeviceChoice.phone)
             val capture = ToolOutputCapture(File(workDir, TOOL_OUTPUTS_DIR), "execute_shell")
             val readFailure = AtomicReference<Throwable?>(null)
             val reader = thread(name = "muse-shell-output") {
@@ -187,6 +219,7 @@ object ShellSandboxTool {
             val finished = process.waitFor(TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
             if (!finished) {
                 process.destroyForcibly()
+                attempt?.ended(interrupted = true)
                 reader.join()
                 readFailure.get()?.let { throw it }
                 return@withContext capture.finish(
@@ -197,6 +230,7 @@ object ShellSandboxTool {
             reader.join()
             readFailure.get()?.let { throw it }
             val exitCode = process.exitValue()
+            attempt?.ended()
             val result = capture.finish(
                 header = if (exitCode == 0) "" else "[退出码 $exitCode]",
                 emptyMessage = if (exitCode == 0) "[成功] 命令执行完成,无输出" else "(无输出)",
@@ -208,6 +242,7 @@ object ShellSandboxTool {
             )
             result
         }.getOrElse {
+            if (it is CancellationException) throw it
             Logger.w("ShellSandbox", "execute 失败: ${it.message}", it)
             "[错误] 执行失败: ${it.message}"
         }
@@ -275,6 +310,10 @@ class ShellSandboxToolRegistrar(
                     args["target"].orEmpty(),
                     remoteRuntime,
                     executionContext?.onRemoteExecStarted,
+                    executionContext?.executionTarget,
+                    executionContext?.taskId,
+                    executionContext?.sessionId,
+                    executionContext?.resourceScope,
                 ),
             )
         }

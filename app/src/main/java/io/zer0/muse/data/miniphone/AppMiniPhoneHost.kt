@@ -3,6 +3,7 @@ package io.zer0.muse.data.miniphone
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
+import io.zer0.ai.core.hasProviderCredentials
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
@@ -13,17 +14,23 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.UserProfile
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.assistant.AssistantRoleSpeechVoice
+import io.zer0.muse.data.assistant.roleVoiceSettings
 import io.zer0.muse.data.moment.MiniContextBuilder
 import io.zer0.muse.miniphone.api.MiniPhoneHost
+import io.zer0.muse.miniphone.api.MiniPhoneModelBindingException
 import io.zer0.muse.miniphone.api.MpCharacter
 import io.zer0.muse.miniphone.api.MpChatTurn
 import io.zer0.muse.miniphone.api.MpProfile
 import io.zer0.muse.miniphone.api.MpReplyEvent
+import io.zer0.muse.miniphone.data.chat.MpChatModel
 import io.zer0.muse.miniphone.data.db.MpActorType
 import io.zer0.muse.transformer.stripThinkTags
 import io.zer0.muse.ui.speech.TtsSynthResult
 import io.zer0.muse.ui.speech.VoiceMessageArchiver
 import io.zer0.muse.ui.speech.VoiceSynthesizer
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -31,6 +38,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.nio.file.Files
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -46,7 +55,8 @@ fun interface MiniPhoneTextGenerator {
      * @param assistant 角色身份（人设 / 世界书 / 提示词注入绑定的来源）
      * @param material 交给模型的素材正文
      * @param maxTokens 本次生成的 token 上限
-     * @return 模型原始输出（think 标签尚未剥离）；失败返回 null
+     * @return 模型原始输出（think 标签尚未剥离）；一般失败返回 null
+     * @throws MiniPhoneModelBindingException 显式指定的供应商或模型无法解析
      */
     suspend fun generate(assistant: AssistantEntity?, material: String, maxTokens: Int): String?
 }
@@ -60,7 +70,7 @@ fun interface MiniPhoneTextGenerator {
  * `ChatViewModel` 与对话相关 Transformer。
  *
  * 采样参数跟角色走：角色绑了模型就用它自己的供应商与模型，温度 / topP 取角色设置，
- * 没绑或绑定的模型已被删掉时回落到默认模型。
+ * 未指定供应商时可以使用默认模型。
  *
  * [chatService] 为空（模型未配置）时一律返回 null，不抛异常。
  */
@@ -71,14 +81,15 @@ class MomentChainTextGenerator(
 ) : MiniPhoneTextGenerator {
 
     override suspend fun generate(assistant: AssistantEntity?, material: String, maxTokens: Int): String? {
+        val binding = resolveBinding(assistant)
         val service = chatService ?: return null
         val messages = resultOf { contextBuilder.buildMessages(assistant = assistant, userContent = material) }
             .onError { msg, t -> Logger.w(TAG, "组装角色上下文失败: ${t?.message ?: msg}") }
             .getOrNull()
             ?: return null
-        val binding = resolveBinding(assistant)
         return resultOf {
             service.completeText(
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.MINIPHONE,
                 messages = messages,
                 model = binding?.model,
                 providerConfig = binding?.providerConfig,
@@ -92,46 +103,28 @@ class MomentChainTextGenerator(
         }.getOrNull()
     }
 
-    /**
-     * 角色自己绑的模型与供应商。
-     *
-     * 绑了 `providerId` 就精确命中那一家；只绑了 `modelId` 时先看激活供应商，再跨供应商找。
-     * 解析不到（没绑 / 供应商或模型被删）返回 null，调用方交回给默认模型。
-     */
     private suspend fun resolveBinding(assistant: AssistantEntity?): ModelBinding? {
-        val modelId = assistant?.modelId?.takeIf { it.isNotBlank() } ?: return null
+        assistant ?: return null
         val providerId = assistant.providerId?.takeIf { it.isNotBlank() }
-        val providers = resultOf { settings.providersFlow.first() }
-            .onError { msg, t -> Logger.w(TAG, "读取供应商列表失败: ${t?.message ?: msg}") }
-            .getOrNull()
-            .orEmpty()
-        val model = findModel(providers, providerId, modelId)
-        if (model == null) {
-            Logger.w(TAG, "角色绑定的模型不可用(provider=${providerId ?: "-"}, model=$modelId)，回退默认模型")
-            return null
-        }
-        val provider = providers.firstOrNull { it.id == model.providerId }
-            ?: providerId?.let { id -> providers.firstOrNull { it.id == id } }
-        if (provider == null) {
-            Logger.w(TAG, "角色绑定的模型没有可用供应商(provider=${providerId ?: "-"})，回退默认模型")
-            return null
-        }
-        return ModelBinding(model = model, providerConfig = provider)
-    }
-
-    /** 按 providerId → 激活供应商 → 全部供应商的顺序找模型。 */
-    private suspend fun findModel(providers: List<ProviderConfig>, providerId: String?, modelId: String): Model? {
+        val modelId = assistant.modelId?.takeIf { it.isNotBlank() }
+        if (providerId == null && modelId == null) return null
+        val providers = resultOf { settings.providersFlow.first() }.onError { message, error ->
+            if (providerId != null) throw MiniPhoneModelBindingException(error)
+            Logger.w(TAG, "读取供应商列表失败: $message")
+        }.getOrNull().orEmpty()
         if (providerId != null) {
-            providers.firstOrNull { it.id == providerId }
-                ?.models
-                ?.firstOrNull { it.id == modelId }
-                ?.let { return it }
+            val provider = providers.firstOrNull { it.id == providerId && it.enabled }
+                ?: throw MiniPhoneModelBindingException()
+            val model = provider.models.firstOrNull { it.id == modelId && it.providerId == providerId }
+                ?: throw MiniPhoneModelBindingException()
+            return ModelBinding(model, provider)
         }
         val activeProviderId = resultOf { settings.activeProviderIdFlow.first() }.getOrNull()
-        return providers.firstOrNull { it.id == activeProviderId }
-            ?.models
-            ?.firstOrNull { it.id == modelId }
-            ?: providers.firstNotNullOfOrNull { provider -> provider.models.firstOrNull { it.id == modelId } }
+        val orderedProviders = providers.filter { it.enabled }.sortedBy { it.id != activeProviderId }
+        return orderedProviders.firstNotNullOfOrNull { provider ->
+            provider.models.firstOrNull { it.id == modelId && it.providerId == provider.id }
+                ?.let { ModelBinding(it, provider) }
+        }
     }
 
     private data class ModelBinding(val model: Model, val providerConfig: ProviderConfig)
@@ -251,13 +244,14 @@ internal class MiniPhoneTextComposer(
         return result
     }
 
-    /** 超时（[GENERATION_TIMEOUT_MS]）与失败都归一成 null，不向调用方抛。 */
+    /** 超时和一般生成失败返回 null，角色绑定错误保留给调用方。 */
     private suspend fun generate(assistant: AssistantEntity, material: String, maxTokens: Int): String? {
         // 实际额度取「角色 maxTokens」与「场景上限」的较小者:角色填了多少都不该把一句话放成几百 token
         val budget = assistant.maxTokens?.takeIf { it > 0 }?.let { minOf(it, maxTokens) } ?: maxTokens
         return resultOf {
             withTimeoutOrNull(GENERATION_TIMEOUT_MS) { textGenerator.generate(assistant, material, budget) }
         }.onError { msg, t ->
+            if (t is MiniPhoneModelBindingException) throw t
             Logger.w(TAG, "角色文本生成失败: ${t?.message ?: msg}")
         }.getOrNull()
     }
@@ -409,6 +403,8 @@ class AppMiniPhoneHost(
     /** 用户录音的一次性转写:与流式识别共用同一份语音设置,不共用采集链路。 */
     private val voiceTranscriber = OneShotAsrTranscriber(settingsRepository)
 
+    override fun primaryCharacterId(): Flow<String?> = settingsRepository.defaultAssistantIdFlow
+
     override fun observeCharacters(): Flow<List<MpCharacter>> = assistantRepository.observeAll
         .map { assistants -> assistants.map { it.toMpCharacter() } }
         .catch { t ->
@@ -426,17 +422,62 @@ class AppMiniPhoneHost(
     override fun respond(characterId: String, history: List<MpChatTurn>): Flow<MpReplyEvent> =
         respond(characterId = characterId, history = history, isVoiceCall = false)
 
-    override fun respond(characterId: String, history: List<MpChatTurn>, isVoiceCall: Boolean): Flow<MpReplyEvent> = flow {
+    override fun backgroundSchedulingEnabled(): Boolean = io.zer0.muse.feature.FeatureFlags.MINI_PHONE
+
+    override suspend fun selectedChatModel(): MpChatModel {
+        val selected = checkNotNull(settingsRepository.getPreferredModel())
+        val config = checkNotNull(settingsRepository.getProviderById(selected.providerId))
+        return checkNotNull(config.chatBinding(selected.id))
+    }
+
+    override fun respondInSegment(
+        characterId: String,
+        history: List<MpChatTurn>,
+        model: MpChatModel,
+        retry: Boolean,
+        verify: suspend () -> Unit,
+    ): Flow<MpReplyEvent> = replyTo(characterId, history, false, model, verify, retry)
+
+    override fun respond(characterId: String, history: List<MpChatTurn>, isVoiceCall: Boolean): Flow<MpReplyEvent> =
+        replyTo(characterId, history, isVoiceCall, null)
+
+    private fun replyTo(
+        characterId: String,
+        history: List<MpChatTurn>,
+        isVoiceCall: Boolean,
+        binding: MpChatModel?,
+        verify: (suspend () -> Unit)? = null,
+        retry: Boolean = false,
+    ): Flow<MpReplyEvent> = flow {
+        val provider = binding?.let { settingsRepository.getProviderById(it.provider) }
+        if (binding != null && provider?.chatBinding(binding.model) != binding) {
+            emit(MpReplyEvent.Failed)
+            return@flow
+        }
+        val model = binding?.let { key -> checkNotNull(provider).models.single { it.id == key.model } }
+        val beforeDispatch: (suspend () -> Unit)? = if (binding == null) null else {
+            {
+                checkNotNull(verify).invoke()
+                val current = settingsRepository.getProviderById(binding.provider)
+                check(current?.chatBinding(binding.model) == binding)
+                check(textComposer.findAssistant(characterId) != null)
+            }
+        }
         val assistant = textComposer.findAssistant(characterId)
         val messages = assistant?.let { textComposer.buildConversation(it, history, isVoiceCall = isVoiceCall) }
         if (assistant == null || messages.isNullOrEmpty()) {
             emit(MpReplyEvent.Failed)
             return@flow
         }
+        val voice = assistant.roleVoiceSettings().speech?.takeIf { it.valid }
         toolTurnRunner.reply(
             messages = messages,
             temperature = assistant.temperature,
             maxTokens = assistant.maxTokens,
+            model = model,
+            provider = provider,
+            beforeDispatch = beforeDispatch,
+            retry = retry,
         ).collect { event ->
             if (event !is MpReplyEvent.Text) {
                 emit(event)
@@ -444,7 +485,9 @@ class AppMiniPhoneHost(
             }
             // 文本要拆:标记内的段落合成语音,其余照常当文本发;剥完是空的就是「这句没说出口」
             val script = textComposer.cleanOutput(event.content)
-            if (script == null) emit(MpReplyEvent.Failed) else emitVoiceScript(script) { synthesizeVoice(it, null) }
+            if (script == null) emit(MpReplyEvent.Failed) else emitVoiceScript(script) { text ->
+                if (retry) null else synthesizeVoice(text, null, voice)
+            }
         }
     }
 
@@ -470,17 +513,41 @@ class AppMiniPhoneHost(
 
     override suspend fun listStickers(): List<io.zer0.muse.miniphone.api.MpSticker> = libraryBridge?.listStickers() ?: emptyList()
 
-    override suspend fun synthesizeVoice(text: String, emotion: String?): Pair<String, Long>? {
+    override suspend fun synthesizeVoice(text: String, emotion: String?): Pair<String, Long>? = synthesizeVoice(text, emotion, voice = null)
+
+    private suspend fun synthesizeVoice(text: String, emotion: String?, voice: AssistantRoleSpeechVoice?): Pair<String, Long>? {
         if (text.isBlank()) return null
         val tempFile = File(cacheDir, "$VOICE_TEMP_PREFIX${UUID.randomUUID()}$VOICE_TEMP_EXTENSION")
         return try {
             // 取消原样抛出（resultOf 内部重抛 CancellationException），其余异常归一成 null
-            resultOf { synthesizeToArchive(text, emotion, tempFile) }
+            resultOf { synthesizeToArchive(text, emotion, tempFile, voice) }
                 .onError { msg, t -> Logger.w(TAG, "语音合成流程异常: ${t?.message ?: msg}") }
                 .getOrNull()
         } finally {
-            // 成功/失败/取消三条路径都删临时文件（存档已是独立副本）
-            tempFile.delete()
+            cleanupVoiceTempFiles(tempFile)
+        }
+    }
+
+    /**
+     * 只清理当前请求的临时文件及其已知短暂重命名形式。
+     *
+     * 合成器在 Windows 上可能在返回前把文件改成大写的 `.WAV.tmp` 暂存名。
+     * 候选名由本次 UUID 逐字生成，不扫描或删除其他请求的文件；
+     * 大小写敏感的文件系统上小写与大写 stem 是两个不同路径，逐个尝试删除，不能按忽略大小写去重。
+     */
+    private fun cleanupVoiceTempFiles(tempFile: File) {
+        val stem = tempFile.nameWithoutExtension
+        val candidates = listOf(
+            tempFile,
+            File(tempFile.parentFile, "$stem.WAV.tmp"),
+            File(tempFile.parentFile, "${stem.uppercase(Locale.ROOT)}.WAV.tmp"),
+        )
+        for (candidate in candidates) {
+            try {
+                Files.deleteIfExists(candidate.toPath())
+            } catch (e: Exception) {
+                Logger.w(TAG, "语音临时文件清理失败", e)
+            }
         }
     }
 
@@ -503,17 +570,35 @@ class AppMiniPhoneHost(
     /** 宿主版本名:取自应用自己的构建信息,不在这里写死。 */
     override fun appVersionName(): String = BuildConfig.VERSION_NAME
 
-    /** 合成 → 落盘 → 探测时长。任一步失败返回 null。 */
-    private suspend fun synthesizeToArchive(text: String, emotion: String?, tempFile: File): Pair<String, Long>? {
-        val outcome = resultOf { voiceSynthesizer.synthesizeTo(text, tempFile, emotion) }
+    /** 合成 → 探测时长 → 落盘。任一步失败返回 null。 */
+    private suspend fun synthesizeToArchive(
+        text: String,
+        emotion: String?,
+        tempFile: File,
+        voice: AssistantRoleSpeechVoice?,
+    ): Pair<String, Long>? {
+        val outcome = resultOf {
+            if (voice == null) {
+                voiceSynthesizer.synthesizeTo(text, tempFile, emotion)
+            } else {
+                voiceSynthesizer.synthesizeToWithVoice(text, tempFile, emotion, voice.voiceId, voice.engine)
+            }
+        }
             .onError { msg, t -> Logger.w(TAG, "语音合成失败: ${t?.message ?: msg}") }
             .getOrNull()
         // 回落系统音色也算合成出来了（音频可用），只有彻底失败才放弃
         if (outcome == null || outcome is TtsSynthResult.Failure) return null
         // key 稳定：同文本同情绪重复合成命中同一存档文件
-        val uri = voiceStore.persist(tempFile, text + VOICE_KEY_SEPARATOR + (emotion ?: "")) ?: return null
-        // 时长只给界面显示用，探测不出来（0）也照常返回
-        return uri to voiceStore.probeDurationMs(tempFile)
+        val voiceKey = if (voice == null) {
+            ""
+        } else {
+            VOICE_KEY_SEPARATOR + if (outcome is TtsSynthResult.SystemFallback) "system" else "${voice.engine}:${voice.voiceId}"
+        }
+        // 在发布归档前完成探测，探测异常时不会留下无人引用的归档。
+        val durationMs = voiceStore.probeDurationMs(tempFile)
+        currentCoroutineContext().ensureActive()
+        val uri = voiceStore.persist(tempFile, text + VOICE_KEY_SEPARATOR + emotion.orEmpty() + voiceKey) ?: return null
+        return uri to durationMs
     }
 
     private fun AssistantEntity.toMpCharacter(): MpCharacter = MpCharacter(
@@ -554,4 +639,19 @@ class AppMiniPhoneHost(
         /** 语音存档 key 的分隔符：与 `send_voice` 同构，保证同文本同情绪命中同一份音频。 */
         private const val VOICE_KEY_SEPARATOR = "\u0000"
     }
+}
+
+// 同名配置可被替换。只保存所选路由的摘要，不把连接参数写进聊天库或日志。
+internal fun ProviderConfig.chatBinding(modelId: String): MpChatModel? {
+    val selected = models.singleOrNull { it.id == modelId } ?: return null
+    if (selected.providerId != id || !enabled || selected.catalogUnavailable ||
+        modelId in hiddenModelIds || !hasProviderCredentials(modelId)
+    ) return null
+    val route = copy(models = listOf(selected), hiddenModelIds = emptySet())
+    val bytes = kotlinx.serialization.json.Json.encodeToString(ProviderConfig.serializer(), route).toByteArray()
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    digest.update(bytes)
+    digest.update(catalogRequestId(modelId).toByteArray())
+    val fingerprint = digest.digest()
+    return MpChatModel(id, modelId, kotlin.io.encoding.Base64.encode(fingerprint))
 }

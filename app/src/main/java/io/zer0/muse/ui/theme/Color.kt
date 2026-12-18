@@ -5,124 +5,120 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 /**
- * Muse 配色系统(对齐前端设计完整方案 §2)。
+ * Mulin 墨白原感配色令牌。
  *
- * 设计哲学:90% 黑白灰 + <5% 品牌色。品牌绿是稀缺资源,只用在
- * 交互元素(发送按钮 / Tab 选中 / 开关激活 / 深色模式用户气泡),
- * 绝不大面积铺底。
- *
- * 浅色模式:暖白底(#FAFAF8,非纯白,长时间不刺眼)
- *           用户气泡由 colorScheme.primary 承载(浅色=品牌绿,见 PresetTheme)
- *           AI 气泡暖灰(#F0F0EC,比背景深一点,让气泡浮起来)
- * 深色模式:OLED 纯黑底(#000000,省电 + 对比度最高)
- *           用户气泡由 colorScheme.primary 承载(品牌绿,用颜色区分用户和 AI)
- *           AI 气泡深灰(#1C1C1E,比背景亮一点,刚好看出边界)
- *
- * 注(M-PT1):历史上此文件曾定义 LightUserBubble / DarkUserBubble /
- * LightOnUserBubble / DarkOnUserBubble 等气泡专用色,但全项目气泡实际通过
- * MaterialTheme.colorScheme.primary / onPrimary 渲染(见 PresetTheme),这些
- * 色值从未被引用,已删除以消除死代码。气泡配色统一在 PresetTheme 中维护。
+ * 设计原则：95% 黑白灰精密层级 + ≤ 5% 克制点睛色。
+ * 浅色以微暖中性画布（#F6F6F5）承托纯白卡片（#FFFFFF），主操作与用户气泡使用深墨（#18181B）；
+ * 深色以深邃近黑画布（#0A0A0C）承托暗炭卡片（#161619），主操作与用户气泡使用暖白（#F4F4F6）。
+ * 点睛色集中在 [MuseAccentColors]，仅用于开关开启、细进度条、在线圆点与激活微标。
  */
 
-// ── 品牌色 ──────────────────────────────────────────────────────────────
-/**
- * 月桂绿:主品牌色(浅色模式)。来源于缪斯的月桂叶象征,偏深偏沉的墨绿。
- * v1.0.21: #2D8C5F -> #2A7A55,对比度 4.0:1 -> 4.8:1,达到 WCAG AA 标准,
- * 同时保持月桂绿品牌识别度(可读性优先)。
- */
-val LaurelGreen = Color(0xFF2A7A55)
+// ── 点睛色（≤ 5% 面积）────────────────────────────────────────
+val AccentMonoLight = Color(0xFF18181B)
+val AccentMonoDark = Color(0xFFF4F4F6)
+val AccentForestLight = Color(0xFF2E6F52)
+val AccentForestDark = Color(0xFF58B387)
+val AccentSlateLight = Color(0xFF3F647E)
+val AccentSlateDark = Color(0xFF74A9CE)
+val AccentAmberLight = Color(0xFF9A6628)
+val AccentAmberDark = Color(0xFFDDA458)
+val AccentPlumLight = Color(0xFF754966)
+val AccentPlumDark = Color(0xFFD5A3C3)
+val AccentTerracottaLight = Color(0xFF9E4436)
+val AccentTerracottaDark = Color(0xFFF0A28B)
 
-/**
- * 月桂绿提亮版:深色模式专用 primary。
- * v1.0.21 新增:深色模式下纯黑背景用原 LaurelGreen 可见性偏低(对比度 3.5:1),
- * 提亮到 #4A9F70 后对比度提升到 5.5:1,按钮/气泡在 OLED 屏幕更清晰。
- */
-val LaurelGreenBright = Color(0xFF4A9F70)
+// ── 品牌兼容色常量（与森木点睛色对齐，保持既有调用编译稳定）────────────
+val LaurelGreen = AccentForestLight
+val LaurelGreenBright = AccentForestDark
+val LaurelGreenLightContainer = Color(0xFFE7F0EC)
+val LaurelGreenDark = Color(0xFF1B4A35)
+val LaurelGreenLight = Color(0xFFA7DFC2)
+val LaurelGreenDarkContainer = Color(0xFF1A2E25)
+val StarGold = Color(0xFFD4A24C)
 
-/** 品牌绿浅容器(浅色模式选中态背景)。 */
-val LaurelGreenLightContainer = Color(0xFFD4EBDD)
+// ── 浅色黑白灰双平面色板 ────────────────────────────────────────────────
+/** 页面根底色：克制中性微暖白。 */
+val LightBg = Color(0xFFF6F6F5)
 
-/** 品牌绿深文字(浅色模式 onContainer)。 */
-val LaurelGreenDark = Color(0xFF0F3D2A)
+/** 卡片 / 浮岛 / 弹层 / AI 气泡表面：纯白。 */
+val LightSurface = Color(0xFFFFFFFF)
 
-/** 品牌绿浅文字(深色模式 onContainer)。 */
-val LaurelGreenLight = Color(0xFFA8DBC4)
+/** 柔和中性层：抽屉常驻 Agent 卡、次级胶囊、3-Tab 选中滑块、快选宫格。 */
+val LightSurfaceSoft = Color(0xFFECECEB)
 
-/** 品牌绿深容器(深色模式选中态背景)。 */
-val LaurelGreenDarkContainer = Color(0xFF1F4D38)
+/** 高阶中性层：按压态、Sheet 把手、关闭态开关轨道。 */
+val LightSurfaceHigh = Color(0xFFE2E2E0)
 
-/** 星光金:辅助强调色。仅用于 Logo / 会员标识 / 里程碑徽章,日常界面不出现。 */
-val StarGold = Color(0xFFF5C842)
+/** 浅色 AI 气泡表面：与纯白卡片同源，在 #F6F6F5 画布上自然分层。 */
+val LightAiBubble = LightSurface
 
-// ── 浅色模式色板 ────────────────────────────────────────────────────────
-/** 页面背景:暖白,非纯白,带极微暖黄调。 */
-val LightBg = Color(0xFFFAFAF8)
+/** 主文字与高反差操作墨黑。 */
+val Ink = Color(0xFF18181B)
 
-/** AI 气泡:暖灰,比背景深一点让气泡浮起来。用户气泡改用 colorScheme.primary。 */
-val LightAiBubble = Color(0xFFF0F0EC)
+/** 辅助文字与次级图标（在浅色画布上对比度 > 5.1:1）。 */
+val LightInkMuted = Color(0xFF68686E)
 
-/** 正文文字:近黑。 */
-val Ink = Color(0xFF1A1A1A)
+/** 时间戳、占位提示与分组小标。 */
+val Secondary = Color(0xFF929298)
 
-/** 次要文字:时间戳 / 模型名 / 提示。 */
-val Secondary = Color(0xFF8E8E93)
+/** 极细发丝分隔线与描边。 */
+val Divider = Color(0xFFE5E5E3)
 
-/** 分割线:极浅,存在但不抢眼。 */
-val Divider = Color(0xFFE8E8E4)
+/** 危险色：仅用于危险项文字、图标与错误反馈。 */
+val Danger = Color(0xFFC9362E)
+val DangerLightContainer = Color(0xFFFBEAE9)
 
-/**
- * 危险色:删除 / 停止生成。
- * v1.0.21: #FF3B30(冷红) -> #D94034(暖砖红),与暖调质感协调,
- * 降低视觉攻击性,同时保持足够的警示对比度。
- */
-val Danger = Color(0xFFD94034)
+// ── 深色黑白灰双平面色板 ────────────────────────────────────────────────
+/** 深色页面根底色：深邃近黑。 */
+val DarkBg = Color(0xFF0A0A0C)
 
-/** 危险色浅容器。v1.0.21: 配套暖化调整。 */
-val DangerLightContainer = Color(0xFFF8DCD8)
+/** 深色卡片 / 浮岛 / 弹层 / AI 气泡表面：克制暗炭。 */
+val DarkSurface = Color(0xFF161619)
 
-// ── 深色模式色板 ────────────────────────────────────────────────────────
-/** 深色页面背景:OLED 纯黑,省电 + 对比度最高。 */
-val DarkBg = Color(0xFF000000)
+/** 深色柔和中性层：抽屉 Agent 卡、次级胶囊、3-Tab 滑块。 */
+val DarkSurfaceSoft = Color(0xFF222226)
 
-/** 深色 AI 气泡:深灰,比背景亮一点。用户气泡改用 colorScheme.primary。 */
-val DarkAiBubble = Color(0xFF1C1C1E)
+/** 深色高阶中性层：按压态、Sheet 把手、关闭态开关轨道。 */
+val DarkSurfaceHigh = Color(0xFF2C2C32)
 
-/** 深色正文:略偏暖的白,不用纯白减少对比度疲劳。 */
-val DarkInk = Color(0xFFE8E8E8)
+/** 深色 AI 气泡表面。 */
+val DarkAiBubble = DarkSurface
 
-/** 深色分割线:极暗。 */
-val DarkDivider = Color(0xFF2C2C2E)
+/** 深色主文字与高反差操作暖白。 */
+val DarkInk = Color(0xFFF4F4F6)
 
-/** 深色危险色容器。v1.0.21: 配套暖化调整。 */
-val DangerDarkContainer = Color(0xFF3D1818)
+/** 深色暖白主操作上的反相深墨文字。 */
+val DarkOnAction = Color(0xFF111113)
 
-// ── 情感色板(关系可视化 / 记忆回顾 / 情绪轨迹)───────────────────────────
-/** 珊瑚粉:关怀、心动。用于里程碑徽章、AI 主动关怀卡片。 */
-val CoralWhisper = Color(0xFFFF6B6B)
+/** 深色辅助文字与次级图标（在深色卡片上对比度 > 6.8:1）。 */
+val DarkInkMuted = Color(0xFF9E9EA7)
 
-/** 薰衣草:梦境、回忆。用于记忆回顾时间轴节点、回忆录封面。 */
-val LavenderDream = Color(0xFF9B8EC4)
+/** 深色时间戳、占位提示与分组小标。 */
+val DarkInkQuiet = Color(0xFF6E6E77)
 
-/** 琥珀橙:温暖、怀旧。用于关系时长进度条、年度回顾高亮。 */
-val AmberWarmth = Color(0xFFE8A838)
+/** 深色发丝分隔线与描边。 */
+val DarkDivider = Color(0xFF252529)
 
-/** 鼠尾草绿:平静、成长。用于情绪轨迹正面区域。 */
-val SageCalm = Color(0xFF7DB88F)
+/** 深色危险色与容器。 */
+val DarkDanger = Color(0xFFF06A63)
+val DangerDarkContainer = Color(0xFF3B1A19)
 
-/** 雾灰:中性、过渡。用于空状态插画、分割线、禁用态。 */
-val MistGray = Color(0xFFC7C7CC)
+// ── 语义图表辅助色（低饱和，仅用于记忆时间轴与统计可视化）────────────────
+val CoralWhisper = Color(0xFFD16D6A)
+val LavenderDream = Color(0xFF8B82A8)
+val AmberWarmth = Color(0xFFC89242)
+val SageCalm = Color(0xFF5D9476)
+val MistGray = Color(0xFFA8A8AE)
 
-// ── 会话列表首字母头像 8 色循环 ────────────────────────────────────────
-/** 首字母头像预设色板,从 [MaterialTheme.colorScheme] 动态生成,不再用固定 8 色调色板。 */
+/** 会话列表单色头像托盘：保持黑白灰克制，不输出多色循环。 */
 @Composable
 fun avatarColors(): List<Color> = buildList {
     val scheme = MaterialTheme.colorScheme
-    add(scheme.primary.copy(alpha = 0.8f))
-    add(scheme.secondary.copy(alpha = 0.8f))
-    add(scheme.tertiary.copy(alpha = 0.8f))
-    add(scheme.error.copy(alpha = 0.8f))
-    add(scheme.primaryContainer)
-    add(scheme.secondaryContainer)
-    add(scheme.tertiaryContainer)
-    add(scheme.inversePrimary.copy(alpha = 0.7f))
+    add(scheme.surfaceContainer)
+    add(scheme.surfaceContainerHigh)
+    add(scheme.surfaceVariant)
+    add(scheme.surfaceContainerHighest)
 }
+
+internal val LightHairline = Color(0x1418181B)
+internal val DarkHairline = Color(0x16FFFFFF)

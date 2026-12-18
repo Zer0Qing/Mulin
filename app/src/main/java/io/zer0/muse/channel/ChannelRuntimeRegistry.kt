@@ -213,14 +213,14 @@ object ChannelRuntimeRegistry {
     /** 已启用且当前在线的渠道数量。 */
     fun onlineCount(channels: List<ChannelConfig>): Int {
         val current = _statuses.value
-        return channels.count { it.enabled && current[it.id]?.state == ChannelConnectionState.CONNECTED }
+        return channels.count { it.hasActiveBinding && current[it.id]?.state == ChannelConnectionState.CONNECTED }
     }
 
     /** 已启用但处于错误/鉴权失效状态的渠道数量。 */
     fun issueCount(channels: List<ChannelConfig>): Int {
         val current = _statuses.value
         return channels.count { cfg ->
-            if (!cfg.enabled) return@count false
+            if (!cfg.hasActiveBinding) return@count false
             val state = current[cfg.id]?.state
             state == ChannelConnectionState.AUTH_ERROR || state == ChannelConnectionState.ERROR
         }

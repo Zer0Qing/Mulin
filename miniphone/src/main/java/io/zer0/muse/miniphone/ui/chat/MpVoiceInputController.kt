@@ -5,6 +5,7 @@ import io.zer0.muse.miniphone.ui.launchGuarded
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -69,6 +70,7 @@ internal class MpVoiceInputController(
 
     /** 正在跑的秒表;离开录音状态就取消。 */
     private var ticker: Job? = null
+    private var transcription: Job? = null
 
     /**
      * 开始录音。只在 [MpVoiceInputState.Idle] 且当前设置支持录音时生效。
@@ -93,7 +95,7 @@ internal class MpVoiceInputController(
         ticker?.cancel()
         ticker = null
         mutableState.value = MpVoiceInputState.Transcribing
-        scope.launchGuarded(TAG_VOICE_INPUT, "结束录音并转写") { finishTranscription() }
+        transcription = scope.launchGuarded(TAG_VOICE_INPUT, "结束录音并转写") { finishTranscription() }
     }
 
     /** 取消这一次录音:音频丢掉,不转写。 */
@@ -107,6 +109,8 @@ internal class MpVoiceInputController(
 
     /** 页面离开时收尾:不管在录音还是转写,都回到空闲并确保临时文件被删。 */
     fun release() {
+        transcription?.cancel()
+        transcription = null
         ticker?.cancel()
         ticker = null
         recorder.cancel()
@@ -115,11 +119,20 @@ internal class MpVoiceInputController(
 
     /** 停采 → 转写 → 交文字。空结果也走这条路,只是交给 [onEmptyTranscript]。 */
     private suspend fun finishTranscription() {
-        val wav = recorder.stop()
-        val text = if (wav == null) null else transcribe(wav)
-        val trimmed = text?.trim().orEmpty()
-        if (trimmed.isEmpty()) onEmptyTranscript() else onTranscript(trimmed)
-        mutableState.value = MpVoiceInputState.Idle
+        try {
+            val wav = recorder.stop()
+            val text = if (wav == null) null else transcribe(wav)
+            kotlin.coroutines.coroutineContext.ensureActive()
+            val trimmed = text?.trim().orEmpty()
+            if (trimmed.isEmpty()) onEmptyTranscript() else onTranscript(trimmed)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            io.zer0.common.Logger.w(TAG_VOICE_INPUT, "Transcription failed (${failure.javaClass.simpleName})")
+            onEmptyTranscript()
+        } finally {
+            mutableState.value = MpVoiceInputState.Idle
+        }
     }
 
     /** 秒表:一秒一跳,跳到上限就自己按「结束」。 */

@@ -1,7 +1,13 @@
 package io.zer0.muse.data.agentbot
 
 import io.zer0.common.Logger
+import io.zer0.muse.data.isUi107DailyAction
+import io.zer0.common.ProcessWriteGate
+import io.zer0.muse.workspace.PreviewSnapshotResult
+import io.zer0.muse.workspace.SaveCommitOutcome
 import io.zer0.muse.workspace.WorkspaceManager
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * 审核 → 应用 的闭环。
@@ -42,6 +48,7 @@ class BotResultApplier(
         val findings: List<String> = emptyList(),
         /** 失败/冲突原因；空表示没出问题。 */
         val blockedReason: String = "",
+        val reviewRecorded: Boolean = false,
     )
 
     suspend fun recover(task: BotTaskEntity, run: TaskRunEntity, payloadRef: String): Outcome {
@@ -77,12 +84,13 @@ class BotResultApplier(
         return applyAcceptedReview(task, run, preparation)
     }
 
-    private suspend fun recordRejectedReview(
-        task: BotTaskEntity,
-        run: TaskRunEntity,
-        preparation: ReviewPreparation,
-    ): Outcome {
-        val decision = preparation.decision
+    private suspend fun recordRejectedReview(task: BotTaskEntity, run: TaskRunEntity, preparation: ReviewPreparation): Outcome {
+        val original = preparation.decision
+        val decision = if (task.nativeLive && original.disposition in setOf(ReviewDisposition.REWORK, ReviewDisposition.PARTIAL)) {
+            original.copy(disposition = ReviewDisposition.NEEDS_USER)
+        } else {
+            original
+        }
         val settled = recordReview(
             task = task,
             run = run,
@@ -91,7 +99,7 @@ class BotResultApplier(
             evidence = ReviewEvidence(preparation.verifiedChecks, preparation.sideEffects, preparation.candidateRefs),
         )
         if (settled != AgentBotRepository.ReviewCommitResult.STALE &&
-            (decision.disposition == ReviewDisposition.REWORK || decision.disposition == ReviewDisposition.REJECT)
+            (original.disposition == ReviewDisposition.REWORK || original.disposition == ReviewDisposition.REJECT)
         ) {
             preparation.stagedIds.forEach { staging?.discard(it) }
         }
@@ -99,14 +107,12 @@ class BotResultApplier(
             disposition = decision.disposition,
             findings = decision.findings,
             blockedReason = decision.findings.firstOrNull().orEmpty(),
+            reviewRecorded = settled == AgentBotRepository.ReviewCommitResult.COMMITTED ||
+                settled == AgentBotRepository.ReviewCommitResult.ALREADY_COMMITTED,
         )
     }
 
-    private suspend fun recordSummaryReview(
-        task: BotTaskEntity,
-        run: TaskRunEntity,
-        preparation: ReviewPreparation,
-    ): Outcome {
+    private suspend fun recordSummaryReview(task: BotTaskEntity, run: TaskRunEntity, preparation: ReviewPreparation): Outcome {
         val committed = recordReview(
             task = task,
             run = run,
@@ -124,11 +130,7 @@ class BotResultApplier(
         )
     }
 
-    private suspend fun applyAcceptedReview(
-        task: BotTaskEntity,
-        run: TaskRunEntity,
-        preparation: ReviewPreparation,
-    ): Outcome {
+    private suspend fun applyAcceptedReview(task: BotTaskEntity, run: TaskRunEntity, preparation: ReviewPreparation): Outcome {
         val decision = preparation.decision
         val stagedIds = preparation.stagedIds
         val candidates = preparation.candidates
@@ -177,7 +179,9 @@ class BotResultApplier(
                 blockedReason = "没有暂存区，无法应用",
             )
         }
-        val verificationFailed = stagedIds.any { store.updateVerificationState(it, VerificationState.VERIFIED) == null }
+        val verificationFailed = candidates.any { (id, candidate) ->
+            candidate.workspaceVersion == null && store.updateVerificationState(id, VerificationState.VERIFIED) == null
+        }
         if (verificationFailed) {
             return recordBlockedOutcome(
                 task = task,
@@ -222,12 +226,28 @@ class BotResultApplier(
         ) {
             for ((id, candidate) in candidates) {
                 val targetHash = if (candidate.generatedFile != null) currentTargetHash(task, candidate) else currentHashes[id].orEmpty()
-                val result = store.apply(
-                    stagedId = id,
-                    currentTaskRevision = task.revision,
-                    currentTargetHash = targetHash,
-                    expectedCandidate = candidate,
-                ) { targetRef, content -> writeArtifact(task, targetRef, content, candidate) }
+                // 相同摘要可直接复用既有产物，不能据此声称本轮执行了本机写入。
+                val attemptWrite = workspaceManager != null && (candidate.workspaceVersion != null || targetHash != candidate.contentHash)
+                if (attemptWrite) repository.recordFileDevice(task, run, id, DeviceReceiptPhase.PREPARED)
+                val result = if (candidate.workspaceVersion != null) {
+                    applyWorkspaceCandidate(task, run, store, id, candidate)
+                } else {
+                    store.apply(
+                        stagedId = id,
+                        currentTaskRevision = task.revision,
+                        currentTargetHash = targetHash,
+                        expectedCandidate = candidate,
+                    ) { targetRef, content -> writeArtifact(task, targetRef, content, candidate) }
+                }
+                if (attemptWrite) {
+                    val phase = when {
+                        result is StagedArtifactStore.ApplyResult.Applied -> DeviceReceiptPhase.ENDED
+                        result is StagedArtifactStore.ApplyResult.WorkspaceBlocked &&
+                            result.receipt.state is WorkspaceCandidateSaveState.CheckRequired -> DeviceReceiptPhase.INTERRUPTED
+                        else -> DeviceReceiptPhase.BLOCKED
+                    }
+                    repository.recordFileDevice(task, run, id, phase)
+                }
                 if (result !is StagedArtifactStore.ApplyResult.Applied) {
                     failure = result
                     return@recordReview false
@@ -280,6 +300,7 @@ class BotResultApplier(
             val reason = when (failedApply) {
                 is StagedArtifactStore.ApplyResult.Conflict -> failedApply.reason
                 is StagedArtifactStore.ApplyResult.Stale -> failedApply.reason
+                is StagedArtifactStore.ApplyResult.WorkspaceBlocked -> failedApply.reason
                 is StagedArtifactStore.ApplyResult.Applied -> "候选写入完成，但审核事务未能结算"
             }
             val unknownDecision = decision.copy(
@@ -297,16 +318,16 @@ class BotResultApplier(
             Logger.w("BotResultApplier", "候选未能结算为成功: ${task.taskId} | $reason")
             return Outcome(
                 disposition = ReviewDisposition.UNKNOWN,
-                applied = appliedTargets.isNotEmpty(),
-                accepted = unknownCommit != AgentBotRepository.ReviewCommitResult.STALE,
+                accepted = unknownCommit == AgentBotRepository.ReviewCommitResult.COMMITTED ||
+                    unknownCommit == AgentBotRepository.ReviewCommitResult.ALREADY_COMMITTED,
                 findings = unknownDecision.findings,
                 blockedReason = reason,
             )
         }
         return Outcome(
             disposition = ReviewDisposition.UNKNOWN,
-            applied = appliedTargets.isNotEmpty(),
-            findings = decision.findings + "审核状态已变化，候选未能结算",
+            findings = decision.findings + "审核状态已变化，候选未能结算" +
+                appliedTargets.map { "已写入：$it" },
             blockedReason = "审核状态已变化，候选未能结算",
         )
     }
@@ -321,7 +342,12 @@ class BotResultApplier(
         val stagedIds = parseStagedIds(payloadRef)
         val markerAt = payloadRef.lastIndexOf(STAGED_MARKER)
         val summary = if (markerAt >= 0) payloadRef.substring(0, markerAt).trim() else payloadRef.trim()
-        val candidates = stagedIds.mapNotNull { id -> staging?.read(id)?.let { id to it } }
+        val candidates = stagedIds.mapNotNull { id ->
+            val store = staging ?: return@mapNotNull null
+            val candidate = store.read(id) ?: return@mapNotNull null
+            val versioned = prepareWorkspaceVersion(task, run, store, id, candidate)
+            id to noticeExternalChange(task, run, store, id, versioned)
+        }
         val malformedReference = markerAt >= 0 && !stagedReferencesAreValid(payloadRef, markerAt)
         val missingCandidates = malformedReference || candidates.size != stagedIds.size
         val summaryOnly = stagedIds.isEmpty() && markerAt < 0 && task.resourceScope.isBlank()
@@ -433,11 +459,21 @@ class BotResultApplier(
             candidates.any { (_, candidate) ->
                 candidate.taskRevision != run.taskRevision ||
                     (candidate.sourceRunId.isNotBlank() && candidate.sourceRunId != run.runId) ||
-                    candidate.verificationState == VerificationState.CONFLICTED
+                    candidate.verificationState == VerificationState.CONFLICTED ||
+                    candidate.workspaceReceipt != null
             } -> {
                 result = result.copy(
                     disposition = ReviewDisposition.UNKNOWN,
                     findings = result.findings + "候选与当前执行轮次或任务版本不匹配，或此前已发生冲突",
+                )
+            }
+            workspaceManager != null && candidates.any { (_, candidate) ->
+                candidate.generatedFile == null && candidate.workspaceVersion == null &&
+                    candidate.verificationState != VerificationState.APPLIED_PENDING_COMMIT
+            } -> {
+                result = result.copy(
+                    disposition = ReviewDisposition.NEEDS_USER,
+                    findings = result.findings + "无法确认候选的文件版本，目标未修改",
                 )
             }
             safety.duplicateTargets -> {
@@ -569,7 +605,9 @@ class BotResultApplier(
             ),
             taskRevision = run.taskRevision,
         ).copy(candidateContentHashes = candidateContentHashes, generatedFileRefs = generatedFileRefs)
-        val fact = if (summaryOnly) {
+        val fact = if (task.isUi107DailyAction && summaryOnly) {
+            reviewedFact.copy(userVisibleSummary = resultSummary.trim())
+        } else if (summaryOnly) {
             reviewedFact.copy(
                 userVisibleSummary = "「${task.goal.trim().ifBlank { "这件事" }}」只读任务摘要（未独立验证）：\n${resultSummary.trim()}",
                 unverifiedItems = (reviewedFact.unverifiedItems + "摘要来自执行回合，未独立验证").distinct(),
@@ -625,6 +663,122 @@ class BotResultApplier(
         return StagedArtifactStore.hashSnapshot(readTarget?.invoke(targetRef))
     }
 
+    private fun workspaceCandidateOwner(task: BotTaskEntity, run: TaskRunEntity) = WorkspaceCandidateOwner(
+        taskId = task.taskId, botId = task.botId, sessionId = task.originSessionId, runId = run.runId,
+        revision = task.revision, resourceScope = task.resourceScope, permissionScopeId = task.permissionScopeId,
+    )
+
+    private suspend fun prepareWorkspaceVersion(
+        task: BotTaskEntity, run: TaskRunEntity, store: StagedArtifactStore, stagedId: String, candidate: StagedArtifactStore.Candidate,
+    ): StagedArtifactStore.Candidate {
+        val manager = workspaceManager ?: return candidate
+        if (candidate.workspaceVersion != null || candidate.generatedFile != null || !candidate.hasBaseSnapshot ||
+            candidate.sourceRunId != run.runId || run.taskId != task.taskId || run.taskRevision != task.revision ||
+            candidate.taskRevision != task.revision || candidate.verificationState !in setOf(VerificationState.PROPOSED, VerificationState.VERIFIED) ||
+            task.originSessionId.isBlank()
+        ) return candidate
+        val preview = manager.previewTextSave(candidate.targetRef, task.originSessionId, task.botId)
+            as? PreviewSnapshotResult.Captured ?: return candidate
+        val bytes = candidate.baseContent?.toByteArray(Charsets.UTF_8)
+        val baseline = if (bytes != null) {
+            preview.snapshot.copy(
+                exists = true,
+                contentSha256 = io.zer0.common.Hashing.sha256Hex(bytes),
+                sizeBytes = bytes.size.toLong(),
+            )
+        } else {
+            io.zer0.muse.workspace.WorkspaceFileSnapshot.missing(
+                preview.snapshot.resourceId, preview.snapshot.path, task.botId, preview.snapshot.sourceDevice,
+            )
+        }
+        return store.promoteWorkspaceVersion(stagedId, candidate, baseline) ?: candidate
+    }
+
+    private suspend fun noticeExternalChange(
+        task: BotTaskEntity, run: TaskRunEntity, store: StagedArtifactStore,
+        stagedId: String, candidate: StagedArtifactStore.Candidate,
+    ): StagedArtifactStore.Candidate {
+        val expected = candidate.workspaceVersion ?: return candidate
+        val manager = workspaceManager ?: return candidate
+        if (candidate.workspaceReceipt != null || candidate.sourceRunId != run.runId || run.taskId != task.taskId ||
+            expected.ownerAssistantId != task.botId || expected.path != candidate.targetRef ||
+            candidate.taskRevision != run.taskRevision || task.revision != run.taskRevision || task.originSessionId.isBlank()
+        ) return candidate
+        val preview = manager.previewTextSave(expected.path, task.originSessionId, expected.ownerAssistantId)
+            as? PreviewSnapshotResult.Captured ?: return candidate
+        val actual = preview.snapshot
+        if (expected.resourceId != actual.resourceId || expected.path != actual.path || expected.matchesExpectedState(actual)) {
+            return candidate
+        }
+        val receipt = WorkspaceCandidateReceipt(
+            workspaceCandidateOwner(task, run), WorkspaceCandidateSaveState.Conflict(actual),
+            repository.taskDeviceSelection(task).copy(pairing = ""), run.attempt,
+        )
+        return store.recordWorkspaceReceipt(stagedId, candidate, receipt, VerificationState.CONFLICTED)
+            ?: store.read(stagedId) ?: candidate
+    }
+
+    private suspend fun applyWorkspaceCandidate(
+        task: BotTaskEntity, run: TaskRunEntity, store: StagedArtifactStore,
+        stagedId: String, candidate: StagedArtifactStore.Candidate,
+    ): StagedArtifactStore.ApplyResult {
+        val expected = candidate.workspaceVersion ?: return StagedArtifactStore.ApplyResult.Stale("缺少文件基线")
+        val manager = workspaceManager ?: return StagedArtifactStore.ApplyResult.Stale("无法访问工作区")
+        val owner = workspaceCandidateOwner(task, run)
+        if (candidate.sourceRunId != run.runId || candidate.taskRevision != task.revision || owner.sessionId.isBlank() ||
+            expected.ownerAssistantId != owner.botId || expected.path != candidate.targetRef
+        ) {
+            return StagedArtifactStore.ApplyResult.Stale("候选已变化")
+        }
+        candidate.workspaceReceipt?.let { return StagedArtifactStore.ApplyResult.WorkspaceBlocked(it, "候选待核对") }
+        val pending = WorkspaceCandidateReceipt(
+            owner, WorkspaceCandidateSaveState.CheckRequired(expected, copy = false),
+            repository.taskDeviceSelection(task).copy(pairing = ""), run.attempt,
+        )
+        val recorded = store.recordWorkspaceReceipt(stagedId, candidate, pending)
+            ?: return StagedArtifactStore.ApplyResult.Stale("无法保存候选回执")
+        val response = manager.confirmTextSave(expected, candidate.content, owner.sessionId)
+        val state = when (response) {
+            is SaveCommitOutcome.Saved -> WorkspaceCandidateSaveState.Verified(response.resultingSnapshot, copy = false)
+            is SaveCommitOutcome.Conflict -> WorkspaceCandidateSaveState.Conflict(response.actualSnapshot)
+            is SaveCommitOutcome.UnknownStatus -> pending.state
+            is SaveCommitOutcome.Refused -> if (response.canSaveCopy) {
+                WorkspaceCandidateSaveState.CopyOnly(expected)
+            } else {
+                WorkspaceCandidateSaveState.Refused
+            }
+            is SaveCommitOutcome.PermissionRevoked, is SaveCommitOutcome.Cancelled -> WorkspaceCandidateSaveState.Refused
+        }
+        if (state == pending.state) return StagedArtifactStore.ApplyResult.WorkspaceBlocked(pending, "保存结果待核对")
+        val receipt = pending.copy(state = state)
+        val verification = if (response is SaveCommitOutcome.Saved) {
+            VerificationState.APPLIED_PENDING_COMMIT
+        } else {
+            VerificationState.CONFLICTED
+        }
+        return if (store.recordWorkspaceReceipt(stagedId, recorded, receipt, verification) == null) {
+            StagedArtifactStore.ApplyResult.WorkspaceBlocked(pending, "保存结果待核对")
+        } else if (response is SaveCommitOutcome.Saved) {
+            StagedArtifactStore.ApplyResult.Applied(response.resultingSnapshot.path)
+        } else {
+            StagedArtifactStore.ApplyResult.WorkspaceBlocked(receipt, "候选未应用")
+        }
+    }
+
+    internal val workspaceReceiptChanges: kotlinx.coroutines.flow.Flow<Long>
+        get() = staging?.workspaceReceiptChanges ?: kotlinx.coroutines.flow.emptyFlow()
+
+    internal suspend fun actOnWorkspaceCandidate(
+        stagedId: String, receipt: WorkspaceCandidateReceipt, botId: String, sessionId: String, generation: Long,
+        action: WorkspaceCandidateAction, stillCurrent: () -> Boolean,
+    ): WorkspaceCandidateActionResult {
+        val store = staging ?: return WorkspaceCandidateActionResult.Rejected
+        val manager = workspaceManager ?: return WorkspaceCandidateActionResult.Rejected
+        return WorkspaceCandidateRecovery(repository, store, manager).act(
+            stagedId, receipt, botId, sessionId, generation, action, stillCurrent,
+        )
+    }
+
     private suspend fun writeArtifact(task: BotTaskEntity, targetRef: String, content: String, candidate: StagedArtifactStore.Candidate) {
         val manager = workspaceManager
         val generated = candidate.generatedFile
@@ -637,19 +791,10 @@ class BotResultApplier(
             }
         }
         if (manager != null) {
-            val mountScope = manager.sessionMountIds(task.originSessionId)
-            val expectedSnapshot = if (!candidate.hasBaseSnapshot) {
-                null
-            } else if (candidate.baseContent == null) {
-                io.zer0.muse.workspace.WorkspaceManager.WriteSnapshot.Missing
-            } else {
-                io.zer0.muse.workspace.WorkspaceManager.WriteSnapshot.Existing(candidate.baseContent)
-            }
-            val result = if (expectedSnapshot == null) {
-                manager.writeFile(targetRef, content, mountScope)
-            } else {
-                manager.writeFileIfSnapshot(targetRef, expectedSnapshot, content, mountScope)
-            }
+            check(candidate.hasBaseSnapshot) { "缺少文件基线，请重新预览" }
+            val expectedSnapshot = candidate.baseContent?.let { WorkspaceManager.WriteSnapshot.Existing(it) }
+                ?: WorkspaceManager.WriteSnapshot.Missing
+            val result = manager.writeFileIfSnapshot(targetRef, expectedSnapshot, content, sessionId = task.originSessionId)
             when (result) {
                 is io.zer0.muse.workspace.WorkspaceManager.OpResult.Success -> return
                 is io.zer0.muse.workspace.WorkspaceManager.OpResult.Error -> error(result.message)
@@ -703,9 +848,7 @@ class BotResultApplier(
     }
 
     /** 用户确认后丢弃某条候选。 */
-    fun discardCandidate(stagedId: String) {
-        staging?.discard(stagedId)
-    }
+    fun discardCandidate(stagedId: String): Boolean = staging?.discard(stagedId) == true
 
     fun readCandidate(stagedId: String): StagedArtifactStore.Candidate? = staging?.read(stagedId)
 
@@ -780,6 +923,64 @@ class BotResultApplier(
         compositeBaselineHash(entries.map { (target, _, hash) -> target to hash })
 
     companion object {
+        internal suspend fun applyReviewedGoalMarkdown(
+            workspace: WorkspaceManager,
+            store: StagedArtifactStore,
+            task: BotTaskEntity,
+            run: TaskRunEntity,
+            file: BotGoalFileDelivery.Prepared,
+            generation: Long,
+            mayWrite: suspend () -> Boolean,
+        ): Boolean {
+            val candidate = store.read(file.stagedId) ?: return false
+            val bytes = candidate.generatedFile?.decodeBytes() ?: return false
+            if (candidate.targetRef != file.path || candidate.contentHash != file.sha256 ||
+                candidate.sourceRunId != run.runId || candidate.taskRevision != run.taskRevision ||
+                candidate.verificationState !in setOf(
+                    VerificationState.PROPOSED, VerificationState.VERIFIED, VerificationState.APPLIED_PENDING_COMMIT,
+                )
+            ) {
+                return false
+            }
+            val baseline = workspace.generatedFileState(file.path, task.originSessionId)
+            val currentHash = when (baseline) {
+                is WorkspaceManager.GeneratedFileState.Missing -> StagedArtifactStore.MISSING_TARGET_HASH
+                is WorkspaceManager.GeneratedFileState.Existing -> baseline.sha256
+                WorkspaceManager.GeneratedFileState.Unavailable -> return false
+            }
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return false
+            // A matching file can be reused only after this run recorded its own completed write.
+            if (baseline !is WorkspaceManager.GeneratedFileState.Missing &&
+                candidate.verificationState != VerificationState.APPLIED_PENDING_COMMIT
+            ) {
+                store.updateVerificationState(file.stagedId, VerificationState.CONFLICTED)
+                return false
+            }
+            if (candidate.verificationState == VerificationState.PROPOSED &&
+                store.updateVerificationState(file.stagedId, VerificationState.VERIFIED) == null
+            ) return false
+            val result = store.apply(
+                stagedId = file.stagedId,
+                currentTaskRevision = task.revision,
+                currentTargetHash = currentHash,
+                expectedCandidate = candidate,
+            ) { target, _ ->
+                check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+                val write = workspace.createGeneratedFile(
+                    target, bytes, task.originSessionId,
+                    readbackSha256 = file.sha256,
+                    expectedRestoreGeneration = generation,
+                    beforeWrite = mayWrite,
+                )
+                check(write is WorkspaceManager.GeneratedFileResult.Created)
+            }
+            currentCoroutineContext().ensureActive()
+            if (result !is StagedArtifactStore.ApplyResult.Applied) return false
+            val readback = workspace.generatedFileState(file.path, task.originSessionId)
+            return readback == WorkspaceManager.GeneratedFileState.Existing(file.sha256) && mayWrite() &&
+                !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation
+        }
+
         /** 事件 payloadRef 里的暂存标记。与 [BotTaskScheduler] 写入侧必须一致。 */
         const val STAGED_MARKER = "[staged="
 

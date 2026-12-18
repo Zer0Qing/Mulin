@@ -52,6 +52,8 @@ class PermissionCoordinatorTest {
         every { a11y.isEnabled() } returns false
         every { a11y.isProviderInstalled() } returns false
         every { a11y.isProviderApkBundled() } returns false
+        every { a11y.providerNeedsAbortUpdate() } returns false
+        every { a11y.installedProviderServiceLabel() } returns null
         every { shizukuInstaller.isInstalled() } returns false
         coEvery { shizuku.diagnose() } returns ShizukuAuthorizer.ShizukuStatus(
             ShizukuAuthorizer.ShizukuState.NOT_INSTALLED,
@@ -60,6 +62,28 @@ class PermissionCoordinatorTest {
         every { root.grantState() } returns RootAuthorizer.GrantState.NoRoot
         every { root.installedManager() } returns null
         every { termux.availability() } returns TermuxChannel.Availability.NotInstalled
+    }
+
+    @Test
+    fun `a bundled companion update is offered for an installed legacy label`() = runTest {
+        stubDefaults()
+        every { a11y.isProviderInstalled() } returns true
+        every { a11y.isProviderApkBundled() } returns true
+        every { a11y.hasLegacyProviderLabel() } returns true
+        val coordinator = coordinator()
+
+        every { a11y.installedProviderServiceLabel() } returns "Installed accessibility label"
+        val installed = coordinator.refresh()
+        assertTrue(installed.providerNeedsBrandUpdate)
+        assertEquals("Installed accessibility label", installed.providerServiceLabel)
+        assertFalse(installed.accessibilityEnabled)
+
+        every { a11y.hasLegacyProviderLabel() } returns false
+        assertFalse(coordinator.refresh().providerNeedsBrandUpdate)
+        every { a11y.providerNeedsAbortUpdate() } returns true
+        assertTrue(coordinator.refresh().providerNeedsAbortUpdate)
+        every { a11y.providerNeedsAbortUpdate() } returns false
+        assertFalse(coordinator.refresh().providerNeedsAbortUpdate)
     }
 
     @Test

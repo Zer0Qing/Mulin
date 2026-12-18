@@ -2,6 +2,7 @@ package io.zer0.muse.workspace
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import io.zer0.common.Logger
 import kotlinx.coroutines.CancellationException
@@ -101,14 +102,12 @@ internal class SafDocumentBackend(
     }
 
     override fun publish(stagingId: String, targetName: String): SafWriteBackend.PublishResult {
+        if (!replaceExisting) return publishNew(stagingId, targetName)
         val stagingName = displayName(stagingId)
         val staging = childById(stagingId)?.takeIf { it.name == stagingName }
             ?: return SafWriteBackend.PublishResult.Failed(null, stagingName)
         beginPublication()
         val target = parent.findFile(targetName)
-        if (target != null && !replaceExisting) {
-            return SafWriteBackend.PublishResult.Failed(null, stagingName, cause = WorkspaceIoException("目标已存在"))
-        }
         if (target?.isDirectory == true) {
             return SafWriteBackend.PublishResult.Failed(null, stagingName, cause = WorkspaceIoException("目标是文件夹"))
         }
@@ -177,10 +176,66 @@ internal class SafDocumentBackend(
         }
     }
 
+    override fun publishNew(stagingId: String, targetName: String): SafWriteBackend.PublishResult {
+        val stagingName = displayName(stagingId)
+        val staging = childById(stagingId)?.takeIf { it.name == stagingName }
+            ?: return SafWriteBackend.PublishResult.Failed(null, stagingName)
+        beginPublication()
+        // 只写提供方刚创建的文档句柄，绝不把暂存改名到一个可能已被占用的目标。
+        if (findConfirmedChild(targetName) != null) {
+            finishCopy()
+            throw WorkspaceSaveRefused("目标已存在，请换个名称")
+        }
+        val created = parent.createFile(SafWorkspaceFs.Companion.MIME_BINARY, targetName)
+            ?: return SafWriteBackend.PublishResult.Failed(null, stagingName)
+        if (created.uri == staging.uri || !created.isFile || created.name != targetName ||
+            findConfirmedChild(targetName)?.uri != created.uri
+        ) {
+            return SafWriteBackend.PublishResult.Failed(null, stagingName, incompleteName = created.name)
+        }
+        val resolver = context.contentResolver
+        val input = resolver.openInputStream(staging.uri) ?: throw WorkspaceIoException("无法读取暂存文件")
+        input.use { source ->
+            checkActive()
+            if (findConfirmedChild(targetName)?.uri != created.uri) throw WorkspaceSaveRefused("目标已变化")
+            val output = resolver.openOutputStream(created.uri, "wt") ?: throw WorkspaceIoException("无法写入新文件")
+            output.use { copyWorkspaceStream(source, it, Long.MAX_VALUE, checkActive) }
+        }
+        checkActive()
+        if (findConfirmedChild(targetName)?.uri != created.uri) throw WorkspaceSaveRefused("目标已变化")
+        finishCopy()
+        return SafWriteBackend.PublishResult.Published(created.uri.toString())
+    }
+
+    fun findConfirmedChild(name: String): DocumentFile? {
+        // 查询异常必须向上传递，避免把撤权或提供方掉线当成目标不存在。
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(
+            tree, DocumentsContract.getDocumentId(parent.uri),
+        )
+        val documentId = DocumentsContract.Document.COLUMN_DOCUMENT_ID
+        val displayName = DocumentsContract.Document.COLUMN_DISPLAY_NAME
+        val matches = checkNotNull(context.contentResolver.query(children, arrayOf(documentId, displayName), null, null, null)) {
+            "无法读取目标文件夹"
+        }.use { cursor ->
+            if (cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING) ||
+                cursor.extras.containsKey(DocumentsContract.EXTRA_ERROR)
+            ) throw WorkspaceIoException("无法核对目标文件夹")
+            buildList {
+                while (cursor.moveToNext()) {
+                    checkActive()
+                    if (cursor.getString(1) == name) add(cursor.getString(0))
+                }
+            }
+        }
+        if (matches.size > 1) throw WorkspaceIoException("目录中有多个同名文件")
+        val id = matches.singleOrNull() ?: return null
+        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+        return parent.listFiles().singleOrNull { it.uri == uri } ?: throw WorkspaceIoException("文件已变化")
+    }
+
     override fun delete(documentId: String): Boolean = stage?.uri == documentId && discardStage()
 
-    override fun find(name: String): String? =
-        parent.findFile(name)?.uri?.toString()
+    override fun find(name: String): String? = parent.findFile(name)?.uri?.toString()
 
     override fun displayName(documentId: String): String = stage?.takeIf { it.uri == documentId }?.name ?: "暂存文件"
 }

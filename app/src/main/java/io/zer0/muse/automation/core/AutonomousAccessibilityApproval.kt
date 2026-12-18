@@ -31,7 +31,6 @@ object AutonomousAccessibilityApproval {
             return Result(pending, "")
         }
         val action = actionFor(toolName) ?: return Result(pending, "")
-        // 输入不再硬挡：是否放行完全交给下方动作白名单（window.allowedActions）与时段/白名单/额度策略。
         if (currentPackage.isNullOrBlank()) {
             return Result(pending, "无法确认当前前台应用")
         }
@@ -58,7 +57,6 @@ object AutonomousAccessibilityApproval {
         "screen_tap", "screen_tap_text", "screen_back", "screen_home" -> AutomationAction.CLICK
         "screen_swipe", "screen_swipe_path", "screen_pinch" -> AutomationAction.SCROLL
         "screen_input" -> AutomationAction.INPUT
-        "ui_agent", "automation_workflow" -> AutomationAction.CLICK
         else -> null
     }
 }

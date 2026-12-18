@@ -1,5 +1,6 @@
 package io.zer0.muse.miniphone.data.moment.auto
 
+import io.zer0.muse.miniphone.data.settings.MpMomentAutoSettings
 import java.time.Instant
 import java.time.ZoneId
 
@@ -27,13 +28,23 @@ enum class MpMomentSkipReason(
     val value: String,
 ) {
     /** 「自动发朋友圈」开关关着。 */
+    SETTINGS_CHANGED("settings_changed"),
     DISABLED("disabled"),
 
     /** 安静时段([MpMomentAutoPlan.QUIET_FROM_HOUR]–[MpMomentAutoPlan.QUIET_TO_HOUR]),不打扰。 */
     QUIET_HOURS("quiet_hours"),
 
+    /** 上一轮失败后的退避还没到点。 */
+    BACKOFF("backoff"),
+
     /** 离上次生成不足 [MpMomentAutoPlan.MIN_INTERVAL_MS]:WorkManager 的周期不精确,可能连着触发。 */
     TOO_SOON("too_soon"),
+
+    /** 同一事件已经登记过,或者同一短窗口里已经发过一条。 */
+    DUPLICATE("duplicate"),
+
+    /** 最近对话与上一条动态都没变,再生成只会重复同一话题。 */
+    NO_NEW_INPUT("no_new_input"),
 
     /** 概率没中:留白比刷屏重要。 */
     PROBABILITY("probability"),
@@ -68,27 +79,45 @@ object MpMomentAutoPlan {
     /** 取当前小时(调用方给的时区,用户看到的「现在几点」)。 */
     fun hourOf(nowMillis: Long, zone: ZoneId): Int = Instant.ofEpochMilli(nowMillis).atZone(zone).hour
 
-    /** 是否落在安静时段:[QUIET_FROM_HOUR] 起、到次日 [QUIET_TO_HOUR] 止,跨零点。 */
-    fun isQuietHour(hourOfDay: Int): Boolean = hourOfDay >= QUIET_FROM_HOUR || hourOfDay < QUIET_TO_HOUR
+    /** 是否落在默认安静时段:[QUIET_FROM_HOUR] 起、到次日 [QUIET_TO_HOUR] 止,跨零点。 */
+    fun isQuietHour(hourOfDay: Int): Boolean = isQuietHour(hourOfDay, QUIET_FROM_HOUR, QUIET_TO_HOUR)
+
+    /**
+     * 是否落在用户配置的安静时段。
+     *
+     * [startHour] 与 [endHour] 相等表示不设静默;起点大于终点表示跨零点(例如 22–8)。
+     * 小时都先收敛到 0..23,坏配置最多退化成默认边界,不会抛异常。
+     */
+    fun isQuietHour(hourOfDay: Int, startHour: Int, endHour: Int): Boolean {
+        val hour = hourOfDay.coerceIn(0, 23)
+        val start = startHour.coerceIn(0, 23)
+        val end = endHour.coerceIn(0, 23)
+        if (start == end) return false
+        return if (start < end) hour in start until end else hour >= start || hour < end
+    }
 
     /**
      * 这一轮发不发。
      *
-     * @param lastGeneratedAtMillis 上次成功生成的时间;`null`/`0` 表示从没生成过
-     * @param roll 本次的概率骰子,取值 `[0, 1)`;`>=` [PUBLISH_PROBABILITY] 就跳过
-     * @param hasCharacter 宿主当前是否有可用角色
+     * @param settings 本轮读取的启用、静默、间隔与退避设置。
+     * @param roll 本次的概率骰子，达到 [PUBLISH_PROBABILITY] 时跳过。
+     * @param hasCharacter 宿主当前是否有可用角色。
      */
     fun decide(
         nowMillis: Long,
-        lastGeneratedAtMillis: Long?,
+        settings: MpMomentAutoSettings,
         roll: Double,
         hasCharacter: Boolean,
-        enabled: Boolean = true,
         zone: ZoneId = ZoneId.systemDefault(),
     ): MpMomentAutoDecision = when {
-        !enabled -> MpMomentAutoDecision.Skip(MpMomentSkipReason.DISABLED)
-        isQuietHour(hourOf(nowMillis, zone)) -> MpMomentAutoDecision.Skip(MpMomentSkipReason.QUIET_HOURS)
-        isTooSoon(nowMillis, lastGeneratedAtMillis) -> MpMomentAutoDecision.Skip(MpMomentSkipReason.TOO_SOON)
+        !settings.enabled -> MpMomentAutoDecision.Skip(MpMomentSkipReason.DISABLED)
+        settings.nextEligibleAt != null && settings.nextEligibleAt > nowMillis ->
+            MpMomentAutoDecision.Skip(MpMomentSkipReason.BACKOFF)
+
+        isQuietHour(hourOf(nowMillis, zone), settings.quietHours.startHour, settings.quietHours.endHour) ->
+            MpMomentAutoDecision.Skip(MpMomentSkipReason.QUIET_HOURS)
+
+        isTooSoon(nowMillis, settings.lastGeneratedAt) -> MpMomentAutoDecision.Skip(MpMomentSkipReason.TOO_SOON)
         roll >= PUBLISH_PROBABILITY -> MpMomentAutoDecision.Skip(MpMomentSkipReason.PROBABILITY)
         !hasCharacter -> MpMomentAutoDecision.Skip(MpMomentSkipReason.NO_CHARACTER)
         else -> MpMomentAutoDecision.Generate

@@ -25,6 +25,21 @@ interface MpMessageDao {
     @Query("SELECT * FROM mp_message WHERE id = :messageId LIMIT 1")
     suspend fun getMessage(messageId: String): MpMessageEntity?
 
+    @Query(
+        "SELECT * FROM mp_message WHERE threadId = :threadId AND characterId = :owner " +
+            "AND type = 'text' AND sender IN ('user','character') AND mediaUri IS NULL " +
+            "AND (status = 0 OR id = :target) AND (createdAt < :time OR (createdAt = :time AND id <= :target)) " +
+            "ORDER BY createdAt DESC, id DESC LIMIT 80",
+    )
+    suspend fun dialogue(threadId: String, owner: String, target: String, time: Long): List<MpMessageEntity>
+
+    @Query(
+        "SELECT * FROM mp_message WHERE threadId = :threadId AND characterId = :owner " +
+            "AND type = 'image' AND sender = 'user' AND status = 0 AND content = :marker AND mediaUri IS NOT NULL " +
+            "ORDER BY createdAt DESC, id DESC",
+    )
+    fun findableImages(threadId: String, owner: String, marker: String): Flow<List<MpMessageEntity>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(message: MpMessageEntity)
 
@@ -32,7 +47,7 @@ interface MpMessageDao {
     @Query("UPDATE mp_message SET status = :status WHERE id = :messageId")
     suspend fun updateStatus(messageId: String, status: MpMessageStatus)
 
-    /** 本机删掉一条;会话行不动,预览文案与时间保留删除前的样子。 */
+    /** 本机删掉一条;预览和待答队列由写入方在同一事务内维护。 */
     @Query("DELETE FROM mp_message WHERE id = :messageId")
     suspend fun deleteMessage(messageId: String)
 

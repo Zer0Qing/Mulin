@@ -18,6 +18,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
@@ -48,6 +50,14 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 internal fun CardRuntime(spec: CardSpec, host: CardHost, modifier: Modifier = Modifier) {
+    // JS 接口仅在创建 WebView 时注册。身份或写入权限变化时旧页面不能再使用原桥。
+    androidx.compose.runtime.key(host.cardId, host.onAction != null, host.onSaveState != null, host.onChecklistChange != null) {
+        CardRuntimePage(spec, host, modifier)
+    }
+}
+
+@Composable
+private fun CardRuntimePage(spec: CardSpec, host: CardHost, modifier: Modifier) {
     var contentHeightPx by remember(spec.code) { mutableIntStateOf(0) }
 
     val sink = remember { CardHeightSink() }
@@ -61,7 +71,13 @@ internal fun CardRuntime(spec: CardSpec, host: CardHost, modifier: Modifier = Mo
     val coroutineScope = rememberCoroutineScope()
     var webViewRef by remember { mutableStateOf<android.webkit.WebView?>(null) }
 
-    val bridge = remember(host.onAction, host.onSilentAsk, host.onSaveState, host.readData, host.cardId) {
+    val resources = androidx.compose.ui.platform.LocalResources.current
+    // 页面活着才允许派发回答：旧卡被关闭或切走后，它已挂起的点击不再送到当前会话/新卡。
+    val originActive = remember(host.cardId, host.sourceSessionId, spec.code) { java.util.concurrent.atomic.AtomicBoolean(true) }
+    DisposableEffect(originActive) { onDispose { originActive.set(false) } }
+    val revisionReader by rememberUpdatedState(host.readCardRevision)
+    val sourceSession = host.sourceSessionId
+    val bridge = remember(resources, host.onAction, host.onSilentAsk, host.onSaveState, host.readData, host.cardId, originActive) {
         val canAttach = host.onAction != null || host.onSilentAsk != null || host.onSaveState != null || host.readData != null
         if (!canAttach) {
             null
@@ -85,6 +101,17 @@ internal fun CardRuntime(spec: CardSpec, host: CardHost, modifier: Modifier = Mo
                     }
                 },
                 onSaveState = host.onSaveState,
+                sourceSessionId = sourceSession,
+                readCardRevision = { revisionReader?.invoke() },
+                isOriginActive = { originActive.get() },
+                onStateFailure = { tooLong ->
+                    val message = if (tooLong) {
+                        io.zer0.muse.R.string.interactive_card_too_long
+                    } else {
+                        io.zer0.muse.R.string.interactive_card_state_failed
+                    }
+                    io.zer0.muse.ui.common.feedback.MuseToast.show(resources.getString(message))
+                },
             )
         }
     }
@@ -100,8 +127,8 @@ internal fun CardRuntime(spec: CardSpec, host: CardHost, modifier: Modifier = Mo
     // 只以真正决定 HTML 内容的字段为键：`spec.data` 不参与装配（卡片通过桥读数据），
     // 若拿整个 spec 当键，每次 saveState 写回数据都会重拼并重载 WebView，
     // 正在进行的 ask Promise 和内存中的棋盘状态都会被一并冲掉。
-    val html = remember(spec.language, spec.code, spec.size, bridge, themeCss, componentCss, pushEnabled) {
-        assembleHtml(spec, host, themeCss, componentCss, pushEnabled).also { assembled ->
+    val html = remember(resources, spec.language, spec.code, spec.size, bridge, themeCss, componentCss, pushEnabled) {
+        assembleHtml(spec, host, themeCss, componentCss, pushEnabled, formMessages(resources)).also { assembled ->
             // 卡片 HTML 每装配一次，WebView 就要重载一次。这行是「卡片重载次数」的唯一权威来源，
             // 流式生成一张卡时数它就知道渐进渲染到底把重载压到了几次（P1 的核心断言）。
             Logger.d("CardPerf", "assemble card=${host.cardId} len=${assembled.length}")
@@ -139,7 +166,19 @@ internal fun CardRuntime(spec: CardSpec, host: CardHost, modifier: Modifier = Mo
         view.evaluateJavascript(CardScript.DATA_EVENT_JS, null)
     }
 
-    Box(modifier = modifier.fillMaxWidth()) {
+    DisposableEffect(focusController, cardId) {
+        onDispose {
+            if (cardId != null && focusController.isFocused(cardId)) focusController.clearFocus()
+        }
+    }
+    if (focused) {
+        androidx.activity.compose.BackHandler { focusController.clearFocus() }
+    }
+    Box(
+        modifier = modifier.fillMaxWidth().onGloballyPositioned {
+            if (cardId != null) focusController.updateBounds(cardId, it.boundsInWindow())
+        },
+    ) {
         LifecycleAwareWebViewContainer(
             htmlContent = html,
             baseUrl = null,
@@ -148,7 +187,7 @@ internal fun CardRuntime(spec: CardSpec, host: CardHost, modifier: Modifier = Mo
             scrollable = scrollable,
             onWebViewCreated = { webView ->
                 // 高度接口无条件注册：与「能不能回传」无关。
-                webView.addJavascriptInterface(sink, CardScript.HEIGHT_SINK_NAME)
+                sink.attachTo(webView, CardScript.HEIGHT_SINK_NAME)
                 bridge?.let { webView.addJavascriptInterface(it, CardScript.BRIDGE_NAME) }
                 host.onChecklistChange?.let {
                     webView.addJavascriptInterface(ChecklistChangeBridge(it), ChecklistChangeBridge.NAME)
@@ -231,7 +270,7 @@ private val MIN_CARD_HEIGHT = 88.dp
  * 主题令牌与 CSP 由 [MuseCardTheme] 统一提供，卡片自己不定义颜色 —— 深浅色切换
  * 不需要卡片配合。脚本永远最后注入。
  */
-private fun assembleHtml(spec: CardSpec, host: CardHost, themeCss: String, componentCss: String, pushEnabled: Boolean): String {
+private fun assembleHtml(spec: CardSpec, host: CardHost, themeCss: String, componentCss: String, pushEnabled: Boolean, formMessages: Map<String, String>): String {
     val safe = SanitizedHtmlCache.get(spec.code)
     val idBoot = host.cardId
         ?.takeIf { it.isNotBlank() }
@@ -245,7 +284,7 @@ private fun assembleHtml(spec: CardSpec, host: CardHost, themeCss: String, compo
     // 门面必须在卡片正文之前：卡片内联脚本在挂载时就会同步调用
     // window.muse.getJSON() / data.onChange()，晚一步就只能抛 TypeError 并彻底错过订阅。
     // 顺序：身份 → 推送标记 → 门面 → 图表 → 卡片正文 → 高度观测。
-    val preludeScripts = PRELUDE_SCRIPTS_TAG
+    val preludeScripts = PRELUDE_SCRIPTS_TAG + CardScript.formTextBootJs(formMessages)
     // 三段样式按覆盖顺序排列：静态默认 → 当前主题精确值 → 组件词汇。
     val styles = "<style>${MuseCardTheme.styleBlock}</style>" +
         "<style>$themeCss</style>" +
@@ -258,6 +297,14 @@ private fun assembleHtml(spec: CardSpec, host: CardHost, themeCss: String, compo
         <body style="margin:0;padding:$padding;background:transparent;">$idBoot$pushBoot$preludeScripts$safe$scripts</body></html>
     """.trimIndent()
 }
+
+/** 字段校验的逐字段提示；由宿主文案包提供，卡片可在具体字段用 data-m-message 覆盖。 */
+private fun formMessages(resources: android.content.res.Resources): Map<String, String> = mapOf(
+    "required" to resources.getString(io.zer0.muse.R.string.finish_f_card_field_required),
+    "type" to resources.getString(io.zer0.muse.R.string.finish_f_card_field_type),
+    "range" to resources.getString(io.zer0.muse.R.string.finish_f_card_field_range),
+    "pattern" to resources.getString(io.zer0.muse.R.string.finish_f_card_field_pattern),
+)
 
 /** 卡片正文之前注入：交互门面与图表渲染器。 */
 private val PRELUDE_SCRIPTS_TAG: String by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {

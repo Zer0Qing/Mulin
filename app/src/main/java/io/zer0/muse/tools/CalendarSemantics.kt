@@ -37,8 +37,7 @@ object CalendarSemantics {
     internal data class EventTime(val epochMillis: Long, val date: LocalDate, val time: LocalTime) {
         fun exclusiveDate(): LocalDate = if (time == LocalTime.MIDNIGHT) date else date.plusDays(1)
 
-        fun isAfterOnCalendar(other: EventTime): Boolean =
-            date > other.date || date == other.date && time > other.time
+        fun isAfterOnCalendar(other: EventTime): Boolean = date > other.date || date == other.date && time > other.time
     }
 
     internal data class EventWindow(
@@ -90,23 +89,25 @@ object CalendarSemantics {
         return EventTime(local.toInstant(offset).toEpochMilli(), local.toLocalDate(), local.toLocalTime())
     }
 
+    internal fun allDayDates(start: Long, end: Long): String {
+        val first = Instant.ofEpochMilli(start).atOffset(ZoneOffset.UTC).toLocalDate()
+        val last = Instant.ofEpochMilli(if (end > start) end - 1 else start).atOffset(ZoneOffset.UTC).toLocalDate()
+        return if (first == last) first.toString() else "$first ~ $last"
+    }
+
     internal fun utcMidnight(date: LocalDate): Long = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
 
-    internal fun createWindow(start: EventTime, end: EventTime?, allDay: Boolean): EventWindow? =
-        if (allDay) {
-            if (end != null && !end.isAfterOnCalendar(start)) null
-            else allDayWindow(start.date, end?.exclusiveDate() ?: start.date.plusDays(1))
+    internal fun createWindow(start: EventTime, end: EventTime?, allDay: Boolean): EventWindow? = if (allDay) {
+        if (end != null && !end.isAfterOnCalendar(start)) {
+            null
         } else {
-            eventWindow(start.epochMillis, end?.epochMillis ?: (start.epochMillis + HOUR_MS), allDay = false)
+            allDayWindow(start.date, end?.exclusiveDate() ?: start.date.plusDays(1))
         }
+    } else {
+        eventWindow(start.epochMillis, end?.epochMillis ?: (start.epochMillis + HOUR_MS), allDay = false)
+    }
 
-    internal fun changeWindow(
-        original: EventWindow,
-        start: EventTime?,
-        end: EventTime?,
-        allDay: Boolean,
-        zone: ZoneId,
-    ): EventWindow? {
+    internal fun changeWindow(original: EventWindow, start: EventTime?, end: EventTime?, allDay: Boolean, zone: ZoneId): EventWindow? {
         val originalZone = if (original.allDay) ZoneOffset.UTC else zone
         val originalStart = Instant.ofEpochMilli(original.start).atZone(originalZone)
         val originalEnd = Instant.ofEpochMilli(original.end).atZone(originalZone)
@@ -129,8 +130,7 @@ object CalendarSemantics {
         return eventWindow(newStart, newEnd, allDay = false)
     }
 
-    internal fun eventWindow(start: Long, end: Long, allDay: Boolean): EventWindow? =
-        EventWindow(start, end, allDay).takeIf { end > start }
+    internal fun eventWindow(start: Long, end: Long, allDay: Boolean): EventWindow? = EventWindow(start, end, allDay).takeIf { end > start }
 
     private fun allDayWindow(start: LocalDate, end: LocalDate): EventWindow? =
         eventWindow(utcMidnight(start), utcMidnight(end), allDay = true)
@@ -173,9 +173,9 @@ object CalendarSemantics {
      */
     fun normalizeAllDay(startMs: Long, endMsExclusive: Long, zone: TimeZone = TimeZone.getDefault()): Pair<Long, Long> {
         val zoneId = zone.toZoneId()
-        val startDate = LocalDate.ofInstant(Instant.ofEpochMilli(startMs), zoneId)
+        val startDate = Instant.ofEpochMilli(startMs).atZone(zoneId).toLocalDate()
         // 结束时间按"最后一毫秒所属的那一天"算，避免 23:59:59.999 被判成次日
-        val endDate = LocalDate.ofInstant(Instant.ofEpochMilli(endMsExclusive - 1), zoneId).plusDays(1)
+        val endDate = Instant.ofEpochMilli(endMsExclusive - 1).atZone(zoneId).toLocalDate().plusDays(1)
         val startUtc = startDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
         val endUtc = endDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
         return startUtc to endUtc

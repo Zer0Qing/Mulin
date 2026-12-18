@@ -56,4 +56,15 @@ class UserPreferencePromptTest {
 
         assertTrue(out.contains("- 别用空泛鼓励"))
     }
+
+    @Test
+    fun `ordered preferences give explicit conflict precedence`() {
+        val out = SystemPromptAssembler.renderUserPreferences(
+            rules = listOf("[高优先级] Use tables", "[低优先级] Use diagrams"),
+            ordered = true,
+        )
+
+        assertTrue(out.contains("发生冲突时，遵守排在前面的偏好"))
+        assertTrue(out.indexOf("Use tables") < out.indexOf("Use diagrams"))
+    }
 }

@@ -27,6 +27,7 @@ private const val TAG_FORUM = "MiniPhoneForum"
 @Composable
 internal fun MiniPhoneForumFeature(
     characters: List<MpCharacter>,
+    hidden: Set<String> = emptySet(),
     onOpenCharacterChat: suspend (String) -> String? = { null },
     onBack: () -> Unit,
 ) {
@@ -41,11 +42,12 @@ internal fun MiniPhoneForumFeature(
         commentsFor = { postId -> store.observeComments(postId) },
         currentUserId = MP_LOCAL_ACTOR_ID,
         characters = characters,
+        hidden = hidden,
         onPublish = { content ->
-            scope.launchGuarded(TAG_FORUM, "发帖") { store.publish(MP_LOCAL_ACTOR_ID, selfName, content) }
+            checkNotNull(store.publish(MP_LOCAL_ACTOR_ID, selfName, content))
         },
         onComment = { postId, content ->
-            scope.launchGuarded(TAG_FORUM, "写评论") { store.comment(postId, MP_LOCAL_ACTOR_ID, selfName, content) }
+            checkNotNull(store.comment(postId, MP_LOCAL_ACTOR_ID, selfName, content))
         },
         onToggleLike = { postId ->
             scope.launchGuarded(TAG_FORUM, "点赞/取消点赞") { store.toggleLike(postId, MP_LOCAL_ACTOR_ID) }

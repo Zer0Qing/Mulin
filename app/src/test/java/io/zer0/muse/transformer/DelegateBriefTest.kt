@@ -116,4 +116,17 @@ class DelegateBriefTest {
 
         assertEquals("a、b、c、d", out)
     }
+
+    @Test
+    fun delegationRosterIncludesSavedCapabilitiesAlongsideThePersonaBrief() {
+        val a = assistant(name = "designer", personaDefinition = "Reviewed reference maps").copy(
+            capabilitiesJson = """["code","海图校核","Bad\nInjected"]""",
+        )
+        val line = SystemPromptAssembler.delegateRosterEntryOf(a)
+
+        assertTrue(line.contains("assistantId=\"designer\""))
+        assertTrue(line.contains("code · 海图校核"))
+        assertTrue(line.contains("Reviewed reference maps"))
+        assertTrue(!line.contains("Injected"))
+    }
 }

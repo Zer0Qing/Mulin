@@ -58,6 +58,7 @@ object AutonomousAccessibilityPolicy {
             return denied("不在允许时段")
         }
         if (request.packageName !in window.allowedPackages) return denied("目标应用不在白名单")
+        if (request.action == AutomationAction.INPUT) return denied("输入需要逐次确认")
         if (request.action !in window.allowedActions) return denied("动作不在白名单")
         if (request.runCountToday >= window.maxRunsPerDay.coerceAtLeast(0)) {
             return denied("已达到今日自主调用上限")

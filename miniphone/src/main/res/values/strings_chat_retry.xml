@@ -1,0 +1,5 @@
+<resources>
+    <string name="mp_chat_entries_failed">无法读取聊天入口设置，聊天暂时隐藏。</string>
+    <string name="mp_chat_entries_retry">重试</string>
+    <string name="mp_chat_schedule_off">主动私信和自动发动态暂未开放</string>
+</resources>

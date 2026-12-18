@@ -8,6 +8,14 @@ import org.junit.Test
 class ProviderPayloadNormalizerTest {
 
     @Test
+    fun emptyAssistantToolHistoryIsAbsentWithoutMutatingTheOriginal() {
+        val reply = UIMessage(role = MessageRole.ASSISTANT, content = "answer", toolCalls = emptyList())
+        val clean = ProviderPayloadNormalizer.normalizeMessages(listOf(reply), Model(id = "m", providerId = "test"))
+        assertEquals(reply.copy(toolCalls = null), clean.single())
+        assertEquals(emptyList<ToolCall>(), reply.toolCalls)
+    }
+
+    @Test
     fun `reasoning payload is stripped from non assistant messages`() {
         val user = UIMessage(
             role = MessageRole.USER,

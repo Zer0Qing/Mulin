@@ -1,12 +1,16 @@
 package io.zer0.muse.data.plugin
 
 import android.content.Context
+import io.zer0.muse.extension.ExtensionRunHistory
 import android.net.Uri
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
-import io.zer0.common.resultOf
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.BuildConfig
 import io.zer0.muse.data.AtomicFileStore
+import io.zer0.muse.data.plugin.market.MarketInstallBaseline
+import io.zer0.muse.data.plugin.market.PluginSubmissionPreparer
+import io.zer0.muse.data.plugin.market.PluginSubmissionPreview
 import io.zer0.muse.data.skill.SkillEntity
 import io.zer0.muse.data.skill.SkillRepository
 import io.zer0.muse.tools.script.ToolDeclaration
@@ -25,6 +29,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import java.io.File
 import java.io.InputStream
@@ -41,8 +46,7 @@ data class PluginConfigStore(val configs: Map<String, Map<String, JsonElement>> 
     companion object {
         fun fromFile(file: File): PluginConfigStore {
             if (!file.exists()) return PluginConfigStore()
-            return runCatching { AppJson.decodeFromString<PluginConfigStore>(file.readText()) }
-                .getOrElse { PluginConfigStore() }
+            return AppJson.decodeFromString<PluginConfigStore>(file.readText())
         }
         fun toFile(file: File, store: PluginConfigStore) {
             AtomicFileStore.writeText(file, AppJson.encodeToString(PluginConfigStore.serializer(), store))
@@ -119,6 +123,11 @@ class PluginManager(
          * 旧注册表缺失该字段时为空列表，此时回退到当前 manifest 推导清理目标。
          */
         val registeredSkillIds: List<String> = emptyList(),
+        val userDisabled: Boolean = installationConfirmed && !enabled,
+        val toolPkgApi: String? = null,
+        val toolPkgMain: Boolean = false,
+        val toolPkgFeatures: List<String> = emptyList(),
+        val toolPkgSubpackageOverrides: Map<String, Boolean> = emptyMap(),
     )
 
     /**
@@ -133,15 +142,28 @@ class PluginManager(
         val capabilities: List<String>,
         val tools: List<ToolDeclaration>,
         val entryCode: String,
+        val extraFiles: Map<String, String> = emptyMap(),
+        val contentIdentity: String = "",
+        val toolPkgArchive: File? = null,
+        internal val enabledToolPkgSubpackages: Set<String> = emptySet(),
+        val publisherKeyFingerprint: String = "",
     )
 
     @Serializable
     private data class PluginRegistry(val plugins: List<InstalledPlugin> = emptyList())
 
+    private val ENV_PREFIX = "@toolpkg/"
     private val pluginsDir = File(context.filesDir, "plugins")
     private val registryFile = File(context.filesDir, "plugin_registry.json")
+    private val updateRecovery = PluginInstallRecovery(pluginsDir, File(context.filesDir, "plugin_update_recovery"))
     private val configStoreFile = File(context.filesDir, "plugin_configs.json")
-    private var configStore: PluginConfigStore = PluginConfigStore.fromFile(configStoreFile)
+    private val configMutex = Mutex()
+    private val configs = MutableStateFlow(
+        runCatching { PluginConfigStore.fromFile(configStoreFile) }
+            .onFailure { Logger.w(TAG, "无法读取配置，保留原文件", it) }.getOrNull(),
+    )
+    val configFlow: StateFlow<PluginConfigStore?> = configs.asStateFlow()
+    val publisherFlow get() = trustStore.changes
 
     @Volatile
     private var cached: List<InstalledPlugin> = loadRegistry()
@@ -160,7 +182,26 @@ class PluginManager(
      * 读取并审查外部插件包，返回不含源码的安全决策和安装预览。
      */
     suspend fun reviewFromUri(uri: Uri): Result<PluginSecurityGate.Decision> =
-        withTempPluginFile(uri, "muse-plugin") { file -> reviewFromFile(file, allowToolPkg = true) }
+        withTempPluginFile(uri, allowToolPkg = true) { file -> reviewFromFile(file, allowToolPkg = true) }
+
+    /**
+     * 投稿前离线预检：只解析包并生成公开字段，不安装、不写注册表、不发起网络请求。
+     *
+     * 返回的预览只含白名单字段；本机 URI、目录路径和用户输入不会进入投稿正文。
+     */
+    suspend fun prepareSubmission(uri: Uri): Result<PluginSubmissionPreview> = withTempPluginFile(uri, allowToolPkg = true) { file ->
+        val loaded = loadPackage(file, allowToolPkg = true)
+            .getOrElse { error -> return@withTempPluginFile Result.failure(error) }
+        val packageSha = ToolPkgBinaryArchive.digest(file)
+        Result.success(
+            PluginSubmissionPreparer.prepare(
+                pluginPackage = loaded,
+                fileName = file.name,
+                packageSha256 = packageSha,
+                contentSha256 = PluginSecurityGate.catalogSha256(loaded),
+            ),
+        )
+    }
 
     /**
      * 将预览绑定的无签名包保存为禁用草稿。
@@ -169,7 +210,7 @@ class PluginManager(
      * 预览后 URI 被替换成另一份包。有效签名包应使用 [installConfirmedFromUri]。
      */
     suspend fun installDraftFromUri(uri: Uri, expectedPreview: PluginSecurityGate.InstallPreview): Result<InstalledPlugin> =
-        withTempPluginFile(uri, "muse-plugin") { file ->
+        withTempPluginFile(uri, allowToolPkg = true) { file ->
             installDraftFromFile(file, expectedPreview, allowToolPkg = true)
         }
 
@@ -177,34 +218,34 @@ class PluginManager(
         file: File,
         expectedPreview: PluginSecurityGate.InstallPreview,
         allowToolPkg: Boolean = false,
-    ): Result<InstalledPlugin> =
+    ): Result<InstalledPlugin> = withContext(Dispatchers.IO) {
+        val loaded = loadPackage(file, allowToolPkg)
+            .getOrElse { error -> return@withContext Result.failure(error) }
+        val decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
+        if (!decision.allowed) {
+            return@withContext Result.failure(
+                IllegalStateException(decision.reason ?: "插件安全审查未通过"),
+            )
+        }
+        if (!PluginSecurityGate.hasSameContentIdentity(expectedPreview, decision.preview)) {
+            return@withContext Result.failure(
+                IllegalStateException("插件内容在确认后发生变化，请重新预览"),
+            )
+        }
+        commitInstall(
+            loaded,
+            installationConfirmed = false,
+            signature = decision.signature,
+        )
+    }
+
+    /** 读取文件并返回纯逻辑安全门的决策，供确认 UI 和单测使用。 */
+    suspend fun reviewFromFile(file: File, allowToolPkg: Boolean = false): Result<PluginSecurityGate.Decision> =
         withContext(Dispatchers.IO) {
             val loaded = loadPackage(file, allowToolPkg)
                 .getOrElse { error -> return@withContext Result.failure(error) }
-            val decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
-            if (!decision.allowed) {
-                return@withContext Result.failure(
-                    IllegalStateException(decision.reason ?: "插件安全审查未通过"),
-                )
-            }
-            if (!PluginSecurityGate.hasSameContentIdentity(expectedPreview, decision.preview)) {
-                return@withContext Result.failure(
-                    IllegalStateException("插件内容在确认后发生变化，请重新预览"),
-                )
-            }
-            commitInstall(
-                loaded,
-                installationConfirmed = false,
-                signature = decision.signature,
-            )
+            Result.success(PluginSecurityGate.review(loaded, trustedPublisherKeys()))
         }
-
-    /** 读取文件并返回纯逻辑安全门的决策，供确认 UI 和单测使用。 */
-    suspend fun reviewFromFile(file: File, allowToolPkg: Boolean = false): Result<PluginSecurityGate.Decision> = withContext(Dispatchers.IO) {
-        val loaded = loadPackage(file, allowToolPkg)
-            .getOrElse { error -> return@withContext Result.failure(error) }
-        Result.success(PluginSecurityGate.review(loaded, trustedPublisherKeys()))
-    }
 
     /** 当前 Android 私有信任根的只读公钥映射；不把私钥或存储路径暴露给调用方。 */
     private fun trustedPublisherKeys(): Map<String, String> = trustStore.list().associate { it.publisherId to it.publicKey }
@@ -219,8 +260,9 @@ class PluginManager(
         uri: Uri,
         expectedPreview: PluginSecurityGate.InstallPreview,
         trustPublisher: Boolean = false,
-    ): Result<InstalledPlugin> = withTempPluginFile(uri, "muse-plugin") { file ->
-        installConfirmedFromFile(file, expectedPreview, trustPublisher)
+        installedBaseline: MarketInstallBaseline? = null,
+    ): Result<InstalledPlugin> = withTempPluginFile(uri) { file ->
+        installConfirmedFromFile(file, expectedPreview, trustPublisher, installedBaseline)
     }
 
     /**
@@ -234,54 +276,89 @@ class PluginManager(
         file: File,
         expectedPreview: PluginSecurityGate.InstallPreview,
         trustPublisher: Boolean = false,
+        installedBaseline: MarketInstallBaseline? = null,
     ): Result<InstalledPlugin> = withContext(Dispatchers.IO) {
-        publisherInstallMutex.withLock {
+        withConfirmedFileInstallLock(expectedPreview.id.takeIf { installedBaseline != null }) {
+            if (installedBaseline != null && !installedBaseline.matches(expectedPreview.id, cached)) {
+                return@withConfirmedFileInstallLock Result.failure(MarketInstallBaselineChanged())
+            }
             var newlyTrusted: String? = null
             var committed = false
             try {
                 val loaded = loadPackage(file)
-                    .getOrElse { error -> return@withContext Result.failure(error) }
+                    .getOrElse { error -> return@withConfirmedFileInstallLock Result.failure(error) }
+                if (updateRecovery.pending(loaded.manifest.id)) {
+                    val error = if (installedBaseline != null) {
+                        MarketInstallBaselineChanged()
+                    } else {
+                        IllegalStateException("插件更新尚未恢复")
+                    }
+                    return@withConfirmedFileInstallLock Result.failure(error)
+                }
                 var decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
                 if (!decision.allowed) {
-                    return@withContext Result.failure(
+                    return@withConfirmedFileInstallLock Result.failure(
                         IllegalStateException(decision.reason ?: "插件安全审查未通过"),
                     )
                 }
                 if (!PluginSecurityGate.hasSameContentIdentity(expectedPreview, decision.preview)) {
-                    return@withContext Result.failure(
+                    return@withConfirmedFileInstallLock Result.failure(
                         IllegalStateException("插件内容在确认后发生变化，请重新预览"),
                     )
                 }
                 if (decision.requiresPublisherTrust) {
                     if (!trustPublisher) {
-                        return@withContext Result.failure(
+                        return@withConfirmedFileInstallLock Result.failure(
                             IllegalStateException("发行者尚未受信，请明确选择信任发行者后再安装"),
                         )
                     }
                     val signature = loaded.manifest.signature
-                        ?: return@withContext Result.failure(IllegalStateException("插件缺少发行者签名"))
+                        ?: return@withConfirmedFileInstallLock Result.failure(IllegalStateException("插件缺少发行者签名"))
                     val alreadyTrusted = trustStore.find(signature.publisherId) != null
                     trustStore.trust(signature.publisherId, signature.publicKey)
-                        .getOrElse { error -> return@withContext Result.failure(error) }
+                        .getOrElse { error -> return@withConfirmedFileInstallLock Result.failure(error) }
                     if (!alreadyTrusted) newlyTrusted = signature.publisherId
                     // 信任根写入成功后，用同一份包重新计算决策；不能仅凭 UI 的 preview 状态放行。
                     decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
                 }
                 if (!decision.isInstallable) {
-                    return@withContext Result.failure(
+                    return@withConfirmedFileInstallLock Result.failure(
                         IllegalStateException(decision.reason ?: "插件必须具有受本机信任根信任的有效签名"),
                     )
                 }
-                val installed = commitInstall(
-                    loaded,
-                    installationConfirmed = true,
-                    signature = decision.signature,
-                )
+                val installed = if (installedBaseline == null) {
+                    commitInstall(loaded, installationConfirmed = true, signature = decision.signature)
+                } else {
+                    commitInstallLocked(
+                        loaded,
+                        installationConfirmed = true,
+                        signature = decision.signature,
+                        installedBaseline = installedBaseline,
+                    )
+                }
                 committed = installed.isSuccess
                 installed
             } finally {
-                if (!committed) newlyTrusted?.let { publisher -> trustStore.revoke(publisher) }
+                if (!committed) {
+                    newlyTrusted?.let { publisher ->
+                        runCatching { trustStore.revoke(publisher) }
+                            .onFailure { Logger.w(TAG, "安装失败后无法移除新增信任", it) }
+                    }
+                }
             }
+        }
+    }
+
+    internal class MarketInstallBaselineChanged : IllegalStateException("插件安装状态已变化，请重新预览")
+
+    internal suspend fun captureMarketInstallBaseline(id: String): MarketInstallBaseline =
+        installLocks.getOrPut(id) { Mutex() }.withLock { MarketInstallBaseline(id, cached) }
+
+    private suspend fun <T> withConfirmedFileInstallLock(marketId: String?, action: suspend () -> T): T = publisherInstallMutex.withLock {
+        if (marketId == null) {
+            action()
+        } else {
+            installLocks.getOrPut(marketId) { Mutex() }.withLock { action() }
         }
     }
 
@@ -293,71 +370,94 @@ class PluginManager(
      * 不能变成可执行插件。
      */
     suspend fun confirmInstallation(id: String, trustPublisher: Boolean = false): Result<InstalledPlugin> = withContext(Dispatchers.IO) {
-        val plugin = findPlugin(id)
-            ?: return@withContext Result.failure(IllegalStateException("插件未安装: $id"))
-        if (plugin.contentSha256.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("插件缺少内容摘要，无法确认"))
-        }
-        val directory = File(pluginsDir, plugin.id)
-        val loaded = loadInstalledPackage(directory)
-            ?: return@withContext Result.failure(IllegalStateException("插件内容无法完整读取，无法确认"))
-        var decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
-        if (!decision.allowed) {
-            return@withContext Result.failure(
-                IllegalStateException(decision.reason ?: "插件安全审查未通过"),
-            )
-        }
-        val actual = PluginSecurityGate.contentSha256(loaded)
-        if (actual != plugin.contentSha256) {
-            return@withContext Result.failure(IllegalStateException("插件内容摘要不匹配，请重新导入"))
-        }
-        if (decision.requiresPublisherTrust) {
-            if (!trustPublisher) {
-                return@withContext Result.failure(
-                    IllegalStateException("发行者尚未受信，请明确选择信任发行者后再安装"),
-                )
+        publisherInstallMutex.withLock {
+            installLocks.getOrPut(id) { Mutex() }.withLock {
+                if (!recoverPluginUpdateLocked(id)) {
+                    return@withContext Result.failure(IllegalStateException("插件更新尚未恢复"))
+                }
+                val plugin = findPlugin(id)
+                    ?: return@withContext Result.failure(IllegalStateException("插件未安装: $id"))
+                if (plugin.contentSha256.isBlank()) {
+                    return@withContext Result.failure(IllegalStateException("插件缺少内容摘要，无法确认"))
+                }
+                val directory = File(pluginsDir, plugin.id)
+                val loaded = loadInstalledPackage(directory)
+                    ?: return@withContext Result.failure(IllegalStateException("插件内容无法完整读取，无法确认"))
+                var decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
+                if (!decision.allowed) {
+                    return@withContext Result.failure(
+                        IllegalStateException(decision.reason ?: "插件安全审查未通过"),
+                    )
+                }
+                val actual = PluginSecurityGate.contentSha256(loaded)
+                if (actual != plugin.contentSha256) {
+                    return@withContext Result.failure(IllegalStateException("插件内容摘要不匹配，请重新导入"))
+                }
+                var newlyTrusted: String? = null
+                var committed = false
+                try {
+                    if (decision.requiresPublisherTrust) {
+                        if (!trustPublisher) {
+                            return@withContext Result.failure(
+                                IllegalStateException("发行者尚未受信，请明确选择信任发行者后再安装"),
+                            )
+                        }
+                        val signature = loaded.manifest.signature
+                            ?: return@withContext Result.failure(IllegalStateException("插件缺少发行者签名"))
+                        val alreadyTrusted = trustStore.find(signature.publisherId) != null
+                        trustStore.trust(signature.publisherId, signature.publicKey)
+                            .getOrElse { error -> return@withContext Result.failure(error) }
+                        if (!alreadyTrusted) newlyTrusted = signature.publisherId
+                        decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
+                    }
+                    if (!decision.isInstallable) {
+                        return@withContext Result.failure(
+                            IllegalStateException(decision.reason ?: "插件必须具有受本机信任根信任的有效签名"),
+                        )
+                    }
+                    if (loaded.manifest.isToolPkgHost() && loaded.manifest.enabled) {
+                        runCatching { checkDependencies(ToolPkgBundle.decode(loaded.extraFiles)) }
+                            .exceptionOrNull()?.let { return@withContext Result.failure(it) }
+                    }
+                    val confirmed = plugin.copy(
+                        installationConfirmed = true,
+                        // A revalidation call must not turn a deliberately disabled plugin back on.
+                        enabled = if (plugin.installationConfirmed) {
+                            plugin.enabled
+                        } else {
+                            // P2-29: 确认时尊重 manifest.enabled — 声明禁用的包确认后仍保持禁用,
+                            // 由用户手动启用,不再一律强制启用
+                            loaded.manifest.enabled && !plugin.userDisabled
+                        },
+                        signatureStatus = decision.signature.status,
+                        publisherId = decision.signature.publisherId,
+                        publisherKeyFingerprint = decision.signature.fingerprint,
+                        // 确认即激活：同步记录当前 manifest 的 skill id，并清理旧格式/已移除的 skill。
+                        registeredSkillIds = collectRegisteredSkillIds(plugin, loaded.manifest),
+                    )
+                    try {
+                        syncSkills(plugin, confirmed)
+                        writeRegistry { current -> current.map { if (it.id == id) confirmed else it } }
+                    } catch (error: Exception) {
+                        withContext(kotlinx.coroutines.NonCancellable) {
+                            runCatching { syncSkills(confirmed, plugin) }.onFailure { error.addSuppressed(it) }
+                        }
+                        if (error is CancellationException) throw error
+                        return@withContext Result.failure(error)
+                    }
+                    committed = true
+                    markRegistryChanged()
+                    Result.success(confirmed)
+                } finally {
+                    if (!committed) {
+                        newlyTrusted?.let { publisher ->
+                            runCatching { trustStore.revoke(publisher) }
+                                .onFailure { Logger.w(TAG, "确认失败后无法移除新增信任", it) }
+                        }
+                    }
+                }
             }
-            val signature = loaded.manifest.signature
-                ?: return@withContext Result.failure(IllegalStateException("插件缺少发行者签名"))
-            trustStore.trust(signature.publisherId, signature.publicKey)
-                .getOrElse { error -> return@withContext Result.failure(error) }
-            decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
         }
-        if (!decision.isInstallable) {
-            return@withContext Result.failure(
-                IllegalStateException(decision.reason ?: "插件必须具有受本机信任根信任的有效签名"),
-            )
-        }
-        val confirmed = plugin.copy(
-            installationConfirmed = true,
-            // A revalidation call must not turn a deliberately disabled plugin back on.
-            enabled = if (plugin.installationConfirmed) {
-                plugin.enabled
-            } else {
-                // P2-29: 确认时尊重 manifest.enabled — 声明禁用的包确认后仍保持禁用,
-                // 由用户手动启用,不再一律强制启用
-                loaded.manifest.enabled
-            },
-            signatureStatus = decision.signature.status,
-            publisherId = decision.signature.publisherId,
-            publisherKeyFingerprint = decision.signature.fingerprint,
-            // 确认即激活：同步记录当前 manifest 的 skill id，并清理旧格式/已移除的 skill。
-            registeredSkillIds = collectRegisteredSkillIds(plugin, loaded.manifest),
-        )
-        try {
-            registryMutex.withLock {
-                cached = cached.map { if (it.id == id) confirmed else it }
-                persistRegistryOrThrow()
-            }
-        } catch (error: Exception) {
-            Logger.e(TAG, "插件确认写入失败: $id", error)
-            return@withContext Result.failure(error)
-        }
-        // upsert 会按 confirmed.enabled 落库，避免“插件已确认但 skill 仍禁用”或
-        // “插件禁用但确认调用把 skill 重新启用”的状态撕裂。
-        syncSkills(plugin, confirmed)
-        markRegistryChanged()
-        Result.success(confirmed)
     }
 
     /**
@@ -428,8 +528,9 @@ class PluginManager(
         if (plugin.contentSha256.isBlank()) {
             return@withContext Result.failure(IllegalStateException("插件缺少内容摘要，无法签名"))
         }
-        val loaded = loadInstalledPackage(File(pluginsDir, plugin.id))
-            ?: return@withContext Result.failure(IllegalStateException("插件内容无法完整读取，无法签名"))
+        val loaded = readInstalledPackage(File(pluginsDir, plugin.id)).getOrElse { cause ->
+            return@withContext Result.failure(IllegalStateException("插件内容无法完整读取，无法签名", cause))
+        }
         if (loaded.manifest.id != plugin.id) {
             return@withContext Result.failure(IllegalStateException("插件目录与注册表 id 不一致，拒绝签名"))
         }
@@ -453,6 +554,9 @@ class PluginManager(
         val signedManifest = packageForSigning.manifest.copy(
             signature = envelope.copy(signature = Base64.getEncoder().encodeToString(signatureBytes)),
         )
+        if (loaded.toolPkgArchive != null) {
+            return@withContext installSignedToolPkgDraft(plugin, loaded.copy(manifest = signedManifest))
+        }
         val zipBytes = runCatching {
             PluginAuthoringRules.buildZip(signedManifest, packageForSigning.entryCode, packageForSigning.extraFiles)
         }.getOrElse { error ->
@@ -461,21 +565,10 @@ class PluginManager(
         val temp = File(context.cacheDir, "authored_signed_${System.nanoTime()}.muse-plugin")
         try {
             temp.writeBytes(zipBytes)
-            var decision = reviewFromFile(temp).getOrElse { error -> return@withContext Result.failure(error) }
+            val decision = reviewFromFile(temp).getOrElse { error -> return@withContext Result.failure(error) }
             if (!decision.allowed) {
                 return@withContext Result.failure(
                     IllegalStateException(decision.reason ?: "签名后的插件安全审查未通过"),
-                )
-            }
-            if (decision.signature.status == PluginSecurityGate.SignatureStatus.VALID_UNTRUSTED) {
-                // 用户已在确认对话框明确同意信任本机作者密钥；同一个发行者 id 不允许换钥。
-                trustStore.trust(localAuthorKeyStore.publisherId, publicKey)
-                    .getOrElse { error -> return@withContext Result.failure(error) }
-                decision = reviewFromFile(temp).getOrElse { error -> return@withContext Result.failure(error) }
-            }
-            if (!decision.isInstallable) {
-                return@withContext Result.failure(
-                    IllegalStateException(decision.reason ?: "本机作者签名未受信任，拒绝启用"),
                 )
             }
             installConfirmedFromFile(temp, decision.preview, trustPublisher = true)
@@ -489,27 +582,70 @@ class PluginManager(
         }
     }
 
-    private suspend fun <T> withTempPluginFile(uri: Uri, suffix: String, operation: suspend (File) -> Result<T>): Result<T> =
-        withContext(Dispatchers.IO) {
-            val temp = File(context.cacheDir, "plugin_import_${System.nanoTime()}.$suffix")
+    private suspend fun installSignedToolPkgDraft(
+        draft: InstalledPlugin,
+        signed: PluginPackageLoader.LoadedPluginPackage,
+    ): Result<InstalledPlugin> = publisherInstallMutex.withLock {
+        installLocks.getOrPut(draft.id) { Mutex() }.withLock signing@{
+            val publisher = requireNotNull(signed.manifest.signature)
+            var newlyTrusted = false
+            var committed = false
             try {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    temp.outputStream().use { output -> copyLimited(input, output, MAX_PLUGIN_PACKAGE_BYTES) }
-                } ?: return@withContext Result.failure(IllegalStateException("无法打开所选文件"))
-                operation(temp)
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (error: Exception) {
-                Result.failure(error)
+                if (findPlugin(draft.id) != draft) return@signing Result.failure(IllegalStateException("ToolPkg draft changed"))
+                val review = PluginSecurityGate.review(signed, trustedPublisherKeys())
+                if (!review.allowed || !review.signature.isCryptographicallyValid) {
+                    return@signing Result.failure(IllegalStateException(review.reason ?: "ToolPkg signature verification failed"))
+                }
+                if (review.requiresPublisherTrust) {
+                    trustStore.trust(publisher.publisherId, publisher.publicKey).getOrElse { return@signing Result.failure(it) }
+                    newlyTrusted = true
+                }
+                val trusted = PluginSecurityGate.review(signed, trustedPublisherKeys())
+                if (!trusted.isInstallable) return@signing Result.failure(IllegalStateException(trusted.reason ?: "ToolPkg signing failed"))
+                commitInstallLocked(signed, installationConfirmed = true, signature = trusted.signature, enableToolPkg = true)
+                    .also { committed = it.isSuccess }
             } finally {
-                runCatching { if (temp.exists()) temp.delete() }
+                if (newlyTrusted && !committed) {
+                    runCatching { trustStore.revoke(publisher.publisherId) }
+                        .onFailure { Logger.w(TAG, "无法移除签名失败的发行者信任", it) }
+                }
             }
         }
+    }
+
+    private suspend fun <T> withTempPluginFile(
+        uri: Uri,
+        allowToolPkg: Boolean = false,
+        operation: suspend (File) -> Result<T>,
+    ): Result<T> = withContext(Dispatchers.IO) {
+        var temp: File? = null
+        try {
+            val incoming = File.createTempFile("plugin_import_", ".muse-plugin", context.cacheDir)
+            temp = incoming
+            val limit = if (allowToolPkg) ToolPkgBinaryArchive.MAX_ARCHIVE_BYTES else MAX_PLUGIN_PACKAGE_BYTES
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                incoming.outputStream().use { output -> copyLimited(input, output, limit) }
+            } ?: return@withContext Result.failure(IllegalStateException("无法打开所选文件"))
+            operation(incoming)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (error: Exception) {
+            Result.failure(error)
+        } finally {
+            if (temp?.delete() == false) Logger.w(TAG, "无法清理插件导入暂存文件")
+        }
+    }
 
     private fun loadPackage(file: File, allowToolPkg: Boolean = false): Result<PluginPackageLoader.LoadedPluginPackage> {
-        val bytes = readPluginPackage(file).getOrElse { error -> return Result.failure(error) }
-        return when (val loaded = PluginPackageLoader.loadFromZip(bytes, allowToolPkg)) {
-            is PluginPackageLoader.Result.Err -> Result.failure(IllegalStateException(loaded.reason))
+        if (allowToolPkg && file.length() > ToolPkgBinaryArchive.MAX_ARCHIVE_BYTES) {
+            return Result.failure(IllegalArgumentException("ToolPkg archive exceeds its size limit"))
+        }
+        val loaded = (if (allowToolPkg) PluginPackageLoader.loadToolPkgFile(file) else null) ?: run {
+            val bytes = readPluginPackage(file).getOrElse { error -> return Result.failure(error) }
+            PluginPackageLoader.loadFromZip(bytes, allowToolPkg)
+        }
+        return when (loaded) {
+            is PluginPackageLoader.Result.Err -> Result.failure(loaded.toolPkgError ?: IllegalStateException(loaded.reason))
             is PluginPackageLoader.Result.Ok -> Result.success(loaded.package_)
         }
     }
@@ -543,10 +679,23 @@ class PluginManager(
             ),
         /** 仅回滚入口传 true：用户主动回退到历史版本时放行降级。 */
         allowDowngrade: Boolean = false,
+        enableToolPkg: Boolean = false,
+        installedBaseline: MarketInstallBaseline? = null,
     ): Result<InstalledPlugin> {
         val manifest = loaded.manifest
+        if (!recoverPluginUpdateLocked(manifest.id)) {
+            return Result.failure(IllegalStateException("插件更新尚未恢复"))
+        }
+        val bundle = if (manifest.isToolPkgHost()) ToolPkgBundle.decode(loaded.extraFiles) else null
+        val subpackages = bundle?.let { ToolPkgSubpackages.from(it, loaded.entryCode, manifest.tools) }
+        if (installationConfirmed && bundle != null) {
+            runCatching { checkDependencies(bundle) }.exceptionOrNull()?.let { return Result.failure(it) }
+        }
         val contentSha256 = PluginSecurityGate.contentSha256(loaded)
         val previous = cached.firstOrNull { it.id == manifest.id }
+        if (installedBaseline != null && !installedBaseline.matches(manifest.id, cached)) {
+            return Result.failure(MarketInstallBaselineChanged())
+        }
         // 版本策略：降级安装、发行者换人、未签名包覆盖已签名安装、minAppVersion 高于当前 App
         // 都在写盘之前拦下。放在这里是因为它是所有安装路径（草稿/导入/市场/回滚）的唯一收口。
         val versionDecision = PluginVersionPolicy.evaluate(
@@ -587,14 +736,40 @@ class PluginManager(
             return Result.failure(IllegalStateException(conflict))
         }
         val affectedIds = skillIdsOwnedBy(previous) + manifest.tools.map { skillId(manifest.id, it.name) }
-        val previousSkills = runCatching { affectedIds.mapNotNull { skillRepository.getById(it) } }
+        val previousSkills = runCatching { affectedIds.mapNotNull { ownedSkill(manifest.id, it) } }
             .getOrElse { return Result.failure(it) }
+        // 旧版卸载或上次清理中断可能留下同 ID 的授权。
+        if (previous == null) {
+            runCatching {
+                clearPrivateState(manifest.id)
+                if (bundle != null) {
+                    ToolPkgStorage.removePackage(context.filesDir, manifest.id)
+                    ToolPkgFiles(toolPkgPrivateDir(manifest.id)).clear()
+                }
+            }.getOrElse { return Result.failure(it) }
+        }
+        if (previous?.installationConfirmed == true && installationConfirmed) {
+            runCatching {
+                PluginCapabilityLedgers.shared(context).prepareUpdatePermissions(
+                    manifest.id,
+                    (previous.capabilities - PluginCapabilityGateway.RUNTIME_PYTHON) + listOfNotNull(
+                        PluginCapabilityGateway.RUNTIME_PYTHON.takeIf { previous.entry.endsWith(".py", ignoreCase = true) },
+                    ),
+                    (manifest.capabilities - PluginCapabilityGateway.RUNTIME_PYTHON) + listOfNotNull(
+                        PluginCapabilityGateway.RUNTIME_PYTHON.takeIf { PluginFunctionInvoker.isPython(manifest) },
+                    ),
+                )
+            }.getOrElse { return Result.failure(it) }
+        }
         val targetDir = File(pluginsDir, manifest.id)
-        val stagingDir = File(pluginsDir, ".staging_${manifest.id}_${System.nanoTime()}")
+        val token = updateRecovery.newToken()
+        val stagingDir = updateRecovery.staging(manifest.id, token)
+        val transactionBackup = updateRecovery.backup(manifest.id, token)
         var backupDir: File? = null
-        // 替换前先把当前生效版本留一份历史副本：升级后用户仍能回退到它。
-        // 保留失败只记日志，绝不阻断安装（历史副本是便利能力，不是安装前置条件）。
-        previous?.let { installed ->
+        var journal: PluginInstallRecovery.Update? = null
+        fun retainPrevious() {
+            val installed = previous ?: return
+            if (installed.toolPkgApi != null && !installed.installationConfirmed) return
             if (targetDir.isDirectory) {
                 versionStore.retain(
                     pluginId = installed.id,
@@ -608,26 +783,15 @@ class PluginManager(
                         retainedAtEpochMs = 0L,
                     ),
                 ).onFailure { error ->
+                    if ((loaded.toolPkgArchive != null || File(targetDir, ToolPkgBinaryArchive.FILE_NAME).exists()) &&
+                        installed.installationConfirmed
+                    ) {
+                        throw error
+                    }
                     Logger.w(TAG, "保留历史版本失败(不影响安装): ${installed.id}@${installed.version}", error)
                 }
             }
         }
-        val installResult = runCatching {
-            // 先完整写入同一文件系统下的 staging 目录，再切换 active 目录。
-            // 旧版本保留到临时备份，切换失败时恢复，避免安装中断留下半安装插件。
-            writePluginDirectory(stagingDir, manifest, loaded)
-            backupDir = replacePluginDirectory(stagingDir, targetDir)
-        }
-        if (installResult.isFailure) {
-            if (stagingDir.exists()) stagingDir.deleteRecursively()
-            installResult.exceptionOrNull()?.let { error ->
-                Logger.e(TAG, "插件安装提交失败: ${manifest.id}", error)
-            }
-            return Result.failure(
-                installResult.exceptionOrNull() ?: IllegalStateException("插件安装提交失败"),
-            )
-        }
-
         val installed = InstalledPlugin(
             id = manifest.id,
             name = manifest.name,
@@ -638,10 +802,16 @@ class PluginManager(
             kind = manifest.kind,
             trust = manifest.trust,
             capabilities = manifest.capabilities,
+            toolPkgApi = bundle?.api,
+            toolPkgMain = bundle?.main != null,
+            toolPkgFeatures = bundle?.features.orEmpty(),
+            toolPkgSubpackageOverrides = previous?.toolPkgSubpackageOverrides.orEmpty(),
             permissions = manifest.permissions,
             tools = manifest.tools,
             // 未确认的外部包永远禁用；manifest.enabled 只有在明确确认后才可生效。
-            enabled = installationConfirmed && manifest.enabled,
+            enabled = installationConfirmed && (manifest.enabled || enableToolPkg || (bundle != null && previous?.enabled == true)) &&
+                previous?.userDisabled != true,
+            userDisabled = previous?.userDisabled == true,
             installationConfirmed = installationConfirmed,
             signatureStatus = signature.status,
             publisherId = signature.publisherId,
@@ -652,44 +822,90 @@ class PluginManager(
             // skill，而不只依赖当前 manifest。
             registeredSkillIds = collectRegisteredSkillIds(previous, manifest),
         )
-        try {
-            syncSkills(previous, installed)
-            registryMutex.withLock {
-                val previousCached = cached
-                cached = cached.filterNot { it.id == installed.id } + installed
-                try {
-                    persistRegistryOrThrow()
-                } catch (error: Exception) {
-                    cached = previousCached
-                    throw error
+        val recoverable = previous != null && previous.installationConfirmed && installationConfirmed &&
+            previous.contentSha256 != contentSha256
+        val installResult = runCatching {
+            writePluginDirectory(stagingDir, manifest, loaded)
+            if (recoverable) {
+                val update = PluginInstallRecovery.Update(
+                    token,
+                    previous.recoveryIdentity(),
+                    installed.recoveryIdentity(),
+                    previousSkills.associate { it.id to it.enabled },
+                    affectedIds.toSet(),
+                )
+                requireTrustedUpdatePackage(targetDir, previous.id, update.previous)
+                requireTrustedUpdatePackage(stagingDir, installed.id, update.next)
+                retainPrevious()
+                updateRecovery.begin(installed.id, update)
+                journal = update
+            } else {
+                retainPrevious()
+            }
+            backupDir = replacePluginDirectory(stagingDir, targetDir, transactionBackup)
+        }
+        if (installResult.isFailure) {
+            if (journal == null && stagingDir.exists()) stagingDir.deleteRecursively()
+            val failure = installResult.exceptionOrNull() ?: IllegalStateException("插件安装提交失败")
+            if (journal != null) {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    recoverPluginUpdateLocked(installed.id)
                 }
             }
+            if (failure is CancellationException) throw failure
+            Logger.e(TAG, "插件安装提交失败: ${manifest.id}", failure)
+            return Result.failure(failure)
+        }
+
+        try {
+            syncSkills(previous, installed, subpackages)
+            writeRegistry { current -> current.filterNot { it.id == installed.id } + installed }
         } catch (error: Exception) {
             withContext(kotlinx.coroutines.NonCancellable) {
-                runCatching {
-                    affectedIds.forEach { deleteSkillIfOwned(installed.id, it) }
-                    previousSkills.forEach { skillRepository.upsert(it) }
-                    rollbackActivatedPlugin(targetDir, backupDir)
-                }.onFailure { rollbackError -> error.addSuppressed(rollbackError) }
+                if (journal != null) {
+                    recoverPluginUpdateLocked(installed.id)
+                } else {
+                    runCatching {
+                        affectedIds.forEach { deleteSkillIfOwned(installed.id, it) }
+                        previousSkills.forEach { skillRepository.upsert(it) }
+                    }.onFailure { rollbackError -> error.addSuppressed(rollbackError) }
+                    runCatching {
+                        rollbackActivatedPlugin(targetDir, backupDir)
+                    }.onFailure { rollbackError -> error.addSuppressed(rollbackError) }
+                }
             }
+            if (error is CancellationException) throw error
             Logger.e(TAG, "插件安装失败，已尝试恢复旧工具与版本: ${manifest.id}", error)
             return Result.failure(error)
         }
-        backupDir?.deleteRecursively()
+        if (installed.installationConfirmed && installed.toolPkgApi != null) {
+            PluginCapabilityLedgers.shared(context).seedFromDeclaration(installed.id, installed.capabilities)
+        }
+        val committedUpdate = journal
+        if (committedUpdate == null) {
+            backupDir?.deleteRecursively()
+        } else {
+            runCatching { updateRecovery.finish(installed.id, committedUpdate) }.getOrElse { error ->
+                Logger.w(TAG, "插件注册已提交，更新收尾待恢复", error)
+                return Result.failure(error)
+            }
+        }
         // 保留刚装好的版本：回滚方向是可逆的（回退后还能再切回来）。
-        versionStore.retain(
-            pluginId = installed.id,
-            version = installed.version,
-            sourceDirectory = targetDir,
-            record = RetainedVersionRecord(
+        if (bundle == null || installed.installationConfirmed) {
+            versionStore.retain(
+                pluginId = installed.id,
                 version = installed.version,
-                publisherId = installed.publisherId,
-                publisherKeyFingerprint = installed.publisherKeyFingerprint,
-                contentSha256 = installed.contentSha256,
-                retainedAtEpochMs = 0L,
-            ),
-        ).onFailure { error ->
-            Logger.w(TAG, "保留已安装版本失败(不影响安装): ${installed.id}@${installed.version}", error)
+                sourceDirectory = targetDir,
+                record = RetainedVersionRecord(
+                    version = installed.version,
+                    publisherId = installed.publisherId,
+                    publisherKeyFingerprint = installed.publisherKeyFingerprint,
+                    contentSha256 = installed.contentSha256,
+                    retainedAtEpochMs = 0L,
+                ),
+            ).onFailure { error ->
+                Logger.w(TAG, "保留已安装版本失败(不影响安装): ${installed.id}@${installed.version}", error)
+            }
         }
         // P0: 更新时删除新 manifest 已移除的旧 skill，再注册当前声明的 skill。
         markRegistryChanged()
@@ -701,8 +917,88 @@ class PluginManager(
         return Result.success(installed)
     }
 
+    private fun InstalledPlugin.recoveryIdentity(): PluginInstallRecovery.Identity =
+        PluginInstallRecovery.Identity(version, contentSha256, publisherId, publisherKeyFingerprint)
+
+    private fun requireTrustedUpdatePackage(
+        directory: File,
+        id: String,
+        expected: PluginInstallRecovery.Identity,
+    ): PluginPackageLoader.LoadedPluginPackage {
+        check(java.nio.file.Files.isDirectory(directory.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        val loaded = readInstalledPackage(directory).getOrThrow()
+        val decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
+        check(
+            decision.isInstallable && loaded.manifest.id == id && loaded.manifest.version == expected.version &&
+                decision.signature.publisherId == expected.publisher && decision.signature.fingerprint == expected.fingerprint &&
+                PluginSecurityGate.contentSha256(loaded) == expected.digest,
+        ) { "插件更新恢复无法验证包的身份" }
+        return loaded
+    }
+
+    internal suspend fun recoverPendingPluginUpdates() = withContext(Dispatchers.IO) {
+        publisherInstallMutex.withLock {
+            for (id in updateRecovery.pendingIds()) {
+                installLocks.getOrPut(id) { Mutex() }.withLock { recoverPluginUpdateLocked(id) }
+            }
+        }
+    }
+
+    private suspend fun recoverPluginUpdateLocked(id: String): Boolean {
+        if (!updateRecovery.pending(id)) return true
+        if (ProcessWriteGate.restoring) return false
+        val generation = ProcessWriteGate.generation
+        try {
+            val update = updateRecovery.read(id)
+            val installed = registryMutex.withLock {
+                AppJson.decodeFromString<PluginRegistry>(registryFile.readText()).plugins.single { it.id == id }
+            }
+            check(installed.installationConfirmed)
+            val side = updateRecovery.side(update, installed.recoveryIdentity())
+            val active = updateRecovery.recoverActive(id, update, side) { dir, identity ->
+                runCatching { requireTrustedUpdatePackage(dir, id, identity) }.isSuccess
+            }
+            val verified = requireTrustedUpdatePackage(active, id, installed.recoveryIdentity())
+            val parts = if (verified.manifest.isToolPkgHost()) {
+                ToolPkgSubpackages.from(ToolPkgBundle.decode(verified.extraFiles), verified.entryCode, verified.manifest.tools)
+            } else {
+                null
+            }
+            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+            val currentIds = skillIdsOwnedBy(installed)
+            val retainedSkills = if (side == PluginInstallRecovery.Side.PREVIOUS) update.previousEnabledSkills else null
+            val targetIds = retainedSkills?.keys ?: installed.tools.map { skillId(id, it.name) }.toSet()
+            check(currentIds.containsAll(targetIds))
+            for (skillId in targetIds) {
+                val existing = skillRepository.getById(skillId)
+                check(existing == null || existing.implementationKotlin.startsWith("plugin:$id:"))
+            }
+            for (staleId in (currentIds + update.affectedSkillIds) - targetIds) {
+                if (ownedSkill(id, staleId) != null) skillRepository.delete(staleId)
+            }
+            registerSkills(installed, parts, retainedSkills)
+            requireTrustedUpdatePackage(active, id, installed.recoveryIdentity())
+            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+            registryMutex.withLock { cached = cached.map { if (it.id == id) installed else it } }
+            updateRecovery.finish(id, update)
+            markRegistryChanged()
+            return true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.w(TAG, "插件更新待恢复，暂不加载: ${error.javaClass.simpleName}")
+            return false
+        }
+    }
+
     suspend fun uninstall(id: String): Result<Unit> = mutateInstalledPlugin(id) { plugin ->
         writeRegistry { plugins -> plugins.filterNot { it.id == id } }
+        try {
+            clearPrivateState(id)
+        } catch (error: Exception) {
+            writeRegistry { it + plugin }
+            throw error
+        }
         try {
             var cleanupFailure: Exception? = null
             for (skillId in skillIdsOwnedBy(plugin)) {
@@ -717,6 +1013,11 @@ class PluginManager(
             }
             val removedFiles = File(pluginsDir, id).deleteRecursively()
             val removedVersions = versionStore.deleteAll(id)
+            if (plugin.toolPkgApi != null) {
+                ToolPkgStorage.removePackage(context.filesDir, id)
+                ToolPkgFiles(toolPkgPrivateDir(id)).clear()
+                toolPkgMemoryStore.clear(id)
+            }
             if (!removedFiles || !removedVersions || cleanupFailure != null) {
                 throw IllegalStateException("插件已移除，部分本地数据未能清理", cleanupFailure)
             }
@@ -725,12 +1026,38 @@ class PluginManager(
         }
     }
 
-    suspend fun setEnabled(id: String, enabled: Boolean): Result<Unit> = mutateInstalledPlugin(id) { plugin ->
+    internal val toolPkgMemoryStore by lazy { ToolPkgMemorySqliteStore(context) }
+
+    internal suspend fun <T> withToolPkgMemoryWrite(id: String, write: suspend () -> T): T =
+        installLocks.getOrPut(id) { Mutex() }.withLock { write() }
+
+    internal suspend fun clearToolPkgMemory(id: String) = withContext(Dispatchers.IO) {
+        withToolPkgMemoryWrite(id) {
+            require(findPlugin(id)?.toolPkgApi != null) { "ToolPkg unavailable" }
+            toolPkgMemoryStore.clear(id)
+        }
+    }
+
+    suspend fun setEnabled(id: String, enabled: Boolean): Result<Unit> = mutateInstalledPlugin(id, disablePending = !enabled) { plugin ->
         check(!enabled || plugin.installationConfirmed) { "请先确认安装，再启用插件" }
-        writeRegistry { plugins -> plugins.map { if (it.id == id) it.copy(enabled = enabled) else it } }
+        check(!enabled || plugin.publisherId.isBlank() || trustStore.find(plugin.publisherId) != null) {
+            "请重新确认发行者后再启用插件"
+        }
+        val subpackages = if (enabled && plugin.toolPkgApi != null) {
+            val loaded = requireNotNull(loadInstalledPackage(File(pluginsDir, id)))
+            check(verifyInstalledPackage(plugin, loaded))
+            val bundle = ToolPkgBundle.decode(loaded.extraFiles)
+            checkDependencies(bundle)
+            ToolPkgSubpackages.from(bundle, loaded.entryCode, loaded.manifest.tools)
+        } else {
+            null
+        }
+        writeRegistry { plugins -> plugins.map { if (it.id == id) it.copy(enabled = enabled, userDisabled = !enabled) else it } }
         try {
+            val active = (subpackages?.available(plugin.tools, plugin.toolPkgSubpackageOverrides) ?: plugin.tools)
+                .flatMap { listOf(skillId(id, it.name), legacySkillId(id, it.name)) }.toSet()
             skillIdsOwnedBy(plugin).forEach { skillId ->
-                if (ownedSkill(id, skillId) != null) skillRepository.setEnabled(skillId, enabled)
+                if (ownedSkill(id, skillId) != null) skillRepository.setEnabled(skillId, enabled && skillId in active)
             }
         } catch (error: CancellationException) {
             throw error
@@ -741,14 +1068,52 @@ class PluginManager(
         }
     }
 
+    internal fun toolPkgSubpackages(id: String): List<Pair<ToolPkgSubpackage, Boolean>> {
+        val installed = findPlugin(id) ?: return emptyList()
+        val parts = signedToolPkgMetadata(installed)?.second ?: return emptyList()
+        return parts.definitions.map { it to parts.enabled(it.id, installed.toolPkgSubpackageOverrides) }
+    }
+
+    internal suspend fun setToolPkgSubpackageEnabled(id: String, child: String, enabled: Boolean, expectedIdentity: String): Result<Unit> =
+        mutateInstalledPlugin(id) { plugin ->
+            check(plugin.contentSha256 == expectedIdentity) { "ToolPkg changed while editing" }
+            val parts = requireNotNull(signedToolPkgMetadata(plugin)?.second)
+            val selected = parts.definitions.single { it.id.equals(child, true) }
+            if (enabled) check(loadVerifiedPlugin(id) != null) { "Enable the signed container and its dependencies first" }
+            val updated = plugin.copy(toolPkgSubpackageOverrides = plugin.toolPkgSubpackageOverrides + (selected.id.lowercase() to enabled))
+            val previous = selected.tools.flatMap { tool ->
+                listOf(skillId(id, tool.alias), legacySkillId(id, tool.alias))
+            }.mapNotNull { ownedSkill(id, it) }
+            try {
+                if (!enabled) writeRegistry { entries -> entries.map { if (it.id == id) updated else it } }
+                previous.forEach { skillRepository.setEnabled(it.id, plugin.enabled && enabled) }
+                if (enabled) writeRegistry { entries -> entries.map { if (it.id == id) updated else it } }
+            } catch (error: Exception) {
+                if (enabled) previous.forEach { skillRepository.upsert(it) }
+                throw error
+            } finally {
+                markRegistryChanged()
+            }
+        }
+
     private suspend fun mutateInstalledPlugin(
         id: String,
+        disablePending: Boolean = false,
         mutate: suspend (InstalledPlugin) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         installLocks.getOrPut(id) { Mutex() }.withLock {
-            val plugin = findPlugin(id) ?: return@withLock Result.failure(IllegalStateException("插件未安装"))
             try {
-                mutate(plugin)
+                checkToolPkgSettingsCommit()
+                if (disablePending && updateRecovery.pending(id)) {
+                    writeRegistry { plugins ->
+                        plugins.map { if (it.id == id) it.copy(enabled = false, userDisabled = true) else it }
+                    }
+                    markRegistryChanged()
+                    return@withLock Result.success(Unit)
+                }
+                if (!recoverPluginUpdateLocked(id)) return@withLock Result.failure(IllegalStateException("插件更新尚未恢复"))
+                val plugin = findPlugin(id) ?: return@withLock Result.failure(IllegalStateException("插件未安装"))
+                withContext(kotlinx.coroutines.NonCancellable) { mutate(plugin) }
                 Result.success(Unit)
             } catch (error: CancellationException) {
                 throw error
@@ -762,6 +1127,7 @@ class PluginManager(
     private suspend fun writeRegistry(transform: (List<InstalledPlugin>) -> List<InstalledPlugin>) {
         registryMutex.withLock {
             val updated = transform(cached)
+            checkToolPkgSettingsCommit()
             try {
                 persistRegistryOrThrow(updated)
             } catch (error: Exception) {
@@ -771,12 +1137,17 @@ class PluginManager(
         }
     }
 
-    fun list(): List<InstalledPlugin> = cached
+    fun list(): List<InstalledPlugin> = cached.map(::maskPendingUpdate)
 
-    fun findPlugin(id: String): InstalledPlugin? = cached.firstOrNull { it.id == id }
+    fun findPlugin(id: String): InstalledPlugin? = cached.firstOrNull { it.id == id }?.let(::maskPendingUpdate)
+
+    private fun maskPendingUpdate(plugin: InstalledPlugin): InstalledPlugin =
+        if (updateRecovery.pending(plugin.id)) plugin.copy(enabled = false) else plugin
 
     /** P0-9: 当前信任的发行者列表(与安装校验共用同一 trust store 实例)。 */
     fun trustedPublishers(): List<PluginTrustStore.TrustedPublisher> = trustStore.list()
+
+    class PartialRevocation : IllegalStateException("部分插件未能停用")
 
     /**
      * P0-9: 撤销一个发行者的信任根。
@@ -786,15 +1157,17 @@ class PluginManager(
      *
      * @return 被撤销的发行者 id;发行者不存在返回 null
      */
-    suspend fun revokePublisher(publisherId: String): String? {
-        val revoked = trustStore.revoke(publisherId)
-        if (!revoked) return null
-        cached.filter { it.publisherId == publisherId && it.enabled }.forEach { plugin ->
-            setEnabled(plugin.id, false).onSuccess {
-                Logger.w(TAG, "发行者 $publisherId 信任已撤销,自动禁用插件 ${plugin.id}")
+    suspend fun revokePublisher(publisherId: String): String? = withContext(Dispatchers.IO) {
+        publisherInstallMutex.withLock {
+            withContext(kotlinx.coroutines.NonCancellable) revoke@{
+                if (!trustStore.revoke(publisherId)) return@revoke null
+                val failures = cached.filter { it.publisherId == publisherId && it.enabled }.mapNotNull {
+                    setEnabled(it.id, false).exceptionOrNull()
+                }
+                if (failures.isNotEmpty()) throw PartialRevocation().apply { failures.forEach(::addSuppressed) }
+                publisherId
             }
         }
-        return publisherId
     }
 
     /** 注册表变更信号:安装/卸载/确认/启停成功后自增,驱动皮肤列表重新读取。 */
@@ -812,36 +1185,41 @@ class PluginManager(
      * （显式允许降级），因此技能注册、活跃目录切换与失败恢复都与正常安装完全一致。
      */
     suspend fun rollbackTo(id: String, version: String): Result<InstalledPlugin> = withContext(Dispatchers.IO) {
-        val retained = versionStore.find(id, version)
-            ?: return@withContext Result.failure(
-                IllegalStateException("没有可回滚的版本: $id@$version"),
-            )
-        val loaded = loadInstalledPackage(retained.directory)
-            ?: return@withContext Result.failure(IllegalStateException("历史版本内容不可读"))
-        if (loaded.manifest.id != id) {
-            return@withContext Result.failure(IllegalStateException("历史版本插件 id 与目标不一致"))
+        publisherInstallMutex.withLock {
+            installLocks.getOrPut(id) { Mutex() }.withLock {
+                if (findPlugin(id) == null) return@withContext Result.failure(IllegalStateException("插件未安装"))
+                val retained = versionStore.find(id, version)
+                    ?: return@withContext Result.failure(
+                        IllegalStateException("没有可回滚的版本: $id@$version"),
+                    )
+                val loaded = loadInstalledPackage(retained.directory)
+                    ?: return@withContext Result.failure(IllegalStateException("历史版本内容不可读"))
+                if (loaded.manifest.id != id) {
+                    return@withContext Result.failure(IllegalStateException("历史版本插件 id 与目标不一致"))
+                }
+                if (PluginSecurityGate.contentSha256(loaded) != retained.record.contentSha256) {
+                    return@withContext Result.failure(IllegalStateException("历史版本内容已被改动，拒绝回滚"))
+                }
+                val decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
+                if (!decision.isInstallable) {
+                    return@withContext Result.failure(
+                        IllegalStateException(decision.reason ?: "历史版本签名校验失败，拒绝回滚"),
+                    )
+                }
+                val signature = decision.signature
+                if (signature.publisherId != retained.record.publisherId ||
+                    !signature.fingerprint.equals(retained.record.publisherKeyFingerprint, ignoreCase = true)
+                ) {
+                    return@withContext Result.failure(IllegalStateException("历史版本发行者与保留记录不一致"))
+                }
+                commitInstallLocked(
+                    loaded,
+                    installationConfirmed = true,
+                    signature = signature,
+                    allowDowngrade = true,
+                )
+            }
         }
-        if (PluginSecurityGate.contentSha256(loaded) != retained.record.contentSha256) {
-            return@withContext Result.failure(IllegalStateException("历史版本内容已被改动，拒绝回滚"))
-        }
-        val decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
-        if (!decision.isInstallable) {
-            return@withContext Result.failure(
-                IllegalStateException(decision.reason ?: "历史版本签名校验失败，拒绝回滚"),
-            )
-        }
-        val signature = decision.signature
-        if (signature.publisherId != retained.record.publisherId ||
-            !signature.fingerprint.equals(retained.record.publisherKeyFingerprint, ignoreCase = true)
-        ) {
-            return@withContext Result.failure(IllegalStateException("历史版本发行者与保留记录不一致"))
-        }
-        commitInstall(
-            loaded,
-            installationConfirmed = true,
-            signature = signature,
-            allowDowngrade = true,
-        )
     }
 
     /**
@@ -858,7 +1236,8 @@ class PluginManager(
     override fun listInstalledSkins(includeDisabled: Boolean): List<InstalledSkin> = cached.asSequence()
         .filter { it.kind == PluginSecurityGate.UI_SKIN_KIND }
         .mapNotNull { plugin -> skinEntry(plugin, includeDisabled) }
-        // 皮肤 id 是选择与回退的唯一键:同一 id 只保留一个来源,避免选择语义歧义。
+        // 同一皮肤 ID 先保留可用来源，保证目录与渲染走到同一条目。
+        .sortedByDescending { it.enabled }
         .distinctBy { it.skin.id }
         .toList()
 
@@ -869,6 +1248,7 @@ class PluginManager(
      * 不支持的文件类型);[includeDisabled] 只影响可用性标记,不影响格式与校验严格度。
      */
     private fun skinEntry(plugin: InstalledPlugin, includeDisabled: Boolean): InstalledSkin? {
+        if (updateRecovery.pending(plugin.id)) return null
         val loaded = loadInstalledPackage(File(pluginsDir, plugin.id)) ?: run {
             Logger.w(TAG, "插件皮肤读取失败,无法重建插件包: ${plugin.id}")
             return null
@@ -931,32 +1311,180 @@ class PluginManager(
      * 返回的 [VerifiedPlugin.capabilities] 与 [VerifiedPlugin.tools] 来自该次复核的
      * manifest，而不是 [InstalledPlugin.capabilities] 等注册表缓存字段。
      */
-    fun loadVerifiedPlugin(id: String): VerifiedPlugin? {
+    fun loadVerifiedPlugin(id: String): VerifiedPlugin? = runCatching { verify(id, emptySet(), linkedMapOf(), dependencyResolver()) }
+        .onFailure { Logger.w(TAG, "Plugin verification rejected: $id", it) }.getOrNull()
+
+    internal suspend fun <T> withToolPkgFiles(id: String, operation: suspend () -> T): T =
+        installLocks.getOrPut(id) { Mutex() }.withLock { operation() }
+
+    private fun checkDependencies(
+        bundle: ToolPkgBundle,
+        active: Set<String> = setOf(ToolPkgBundle.pluginId(bundle.packageId)),
+        validated: MutableMap<String, VerifiedPlugin> = mutableMapOf(),
+        resolver: ToolPkgSubpackageDependencies = dependencyResolver(),
+    ) {
+        for (dep in bundle.dependencies) {
+            val target = checkNotNull(resolver.resolve(dep.id)) { "Missing ToolPkg dependency: ${dep.id}" }
+            val id = target.installation.id
+            check(id !in active) { "ToolPkg dependency cycle: ${(active + dep.id).joinToString(" → ")}" }
+            check(active.size <= 16 && (id in validated || validated.size < 64)) { "ToolPkg dependency graph exceeds its budget" }
+            val loaded = validated[id] ?: verify(id, active, validated, resolver)
+            check(
+                loaded != null && dep.accepts(loaded.manifest.version) &&
+                    (target.subpackage == null || target.subpackage in loaded.enabledToolPkgSubpackages),
+            ) { "ToolPkg requires an enabled, signed package: ${dep.id} (${dep.minimum ?: "*"} – ${dep.maximum ?: "*"})" }
+        }
+    }
+
+    private fun dependencyResolver() = ToolPkgSubpackageDependencies(list()) { signedToolPkgMetadata(it, includeUntrusted = true) }
+
+    private fun signedToolPkgMetadata(
+        plugin: InstalledPlugin,
+        includeUntrusted: Boolean = false,
+    ): Pair<ToolPkgBundle, ToolPkgSubpackages>? {
+        if (!plugin.installationConfirmed || plugin.toolPkgApi == null) return null
+        val loaded = loadInstalledPackage(File(pluginsDir, plugin.id)) ?: return null
+        if (loaded.manifest.id != plugin.id) return null
+        return runCatching {
+            val decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
+            check(decision.isInstallable || (includeUntrusted && decision.allowed && decision.signature.isCryptographicallyValid))
+            check(PluginSecurityGate.contentSha256(loaded) == plugin.contentSha256)
+            val bundle = ToolPkgBundle.decode(loaded.extraFiles)
+            bundle to ToolPkgSubpackages.from(bundle, loaded.entryCode, loaded.manifest.tools)
+        }.onFailure { Logger.w(TAG, "Invalid ToolPkg metadata: ${plugin.id}", it) }.getOrNull()
+    }
+
+    internal fun toolPkgDependencyOrder(plugins: List<InstalledPlugin>): List<InstalledPlugin> {
+        if (plugins.none { it.toolPkgApi != null }) return plugins
+        val resolver = dependencyResolver()
+        val verified = linkedMapOf<String, VerifiedPlugin>()
+        val selected = plugins.associateBy { it.id }
+        for (plugin in plugins) {
+            if (plugin.id in verified) continue
+            val graph = linkedMapOf<String, VerifiedPlugin>()
+            runCatching { verify(plugin.id, emptySet(), graph, resolver) }
+                .onSuccess { if (it != null) verified.putAll(graph) }
+                .onFailure { Logger.w(TAG, "ToolPkg registration skipped: ${plugin.id}", it) }
+        }
+        return verified.keys.mapNotNull(selected::get)
+    }
+
+    internal suspend fun availableToolPkgSkills(skills: List<SkillEntity>): List<SkillEntity> = withContext(Dispatchers.IO) {
+        val active = mutableMapOf<String, Set<String>>()
+        skills.filter { skill ->
+            val route = skill.implementationKotlin
+            if (!route.startsWith("plugin:toolpkg-")) return@filter true
+            val id = route.substringAfter(':').substringBefore(':')
+            val function = route.substringAfterLast(':')
+            val allowed = active.getOrPut(id) {
+                if (PluginKillSwitch.isDisabled(context)) {
+                    emptySet()
+                } else {
+                    loadVerifiedPlugin(id)?.tools.orEmpty()
+                        .flatMap { tool ->
+                            listOf(
+                                "${skillId(id, tool.name)}:${tool.functionName}",
+                                "${legacySkillId(id, tool.name)}:${tool.functionName}",
+                            )
+                        }.toSet()
+                }
+            }
+            "${skill.id}:$function" in allowed
+        }
+    }
+
+    internal fun resolveToolPkgTool(caller: VerifiedPlugin, reference: String): String {
+        val segments = reference.split(':')
+        require(segments.size in 2..3 && segments.all(ToolPkgBundle.idPattern::matches)) { "Invalid ToolPkg tool reference" }
+        val owner = segments.dropLast(1).joinToString(":")
+        val resolver = dependencyResolver()
+        val target = checkNotNull(resolver.resolve(owner)) { "Unknown ToolPkg tool owner: $owner" }
+        val verified = checkNotNull(loadVerifiedPlugin(target.installation.id)) { "ToolPkg tool owner is unavailable" }
+        val tool = if (target.subpackage != null) {
+            val parts = ToolPkgSubpackages.from(ToolPkgBundle.decode(verified.extraFiles), verified.entryCode, verified.manifest.tools)
+            val binding = parts.resolve(target.subpackage, segments.last())
+            verified.tools.singleOrNull { it.functionName == binding?.function }
+        } else {
+            verified.tools.singleOrNull { it.name == segments.last() }
+        }
+        val available = checkNotNull(tool) { "ToolPkg tool is unavailable: $reference" }
+        checkToolPkgToolAccess(caller, verified, available.name, resolver)
+        return skillId(verified.id, available.name)
+    }
+
+    internal fun requireToolPkgToolId(caller: VerifiedPlugin, reference: String): String {
+        val (id, name) = checkNotNull(parsePluginToolId(reference)) { "Invalid plugin tool ID" }
+        check(reference == skillId(id, name)) { "Invalid plugin tool ID" }
+        val target = checkNotNull(loadVerifiedPlugin(id)) { "Tool owner is unavailable" }
+        checkToolPkgToolAccess(caller, target, name, dependencyResolver())
+        return reference
+    }
+
+    private fun checkToolPkgToolAccess(
+        caller: VerifiedPlugin,
+        target: VerifiedPlugin,
+        name: String,
+        resolver: ToolPkgSubpackageDependencies,
+    ) {
+        check(target.tools.any { it.name == name }) { "Tool is unavailable: $name" }
+        if (caller.id == target.id) return
+        val bundle = ToolPkgBundle.decode(caller.extraFiles)
+        val owner = if (target.manifest.isToolPkgHost()) {
+            ToolPkgSubpackages.from(ToolPkgBundle.decode(target.extraFiles), target.entryCode, target.manifest.tools)
+                .definitions.singleOrNull { part -> part.tools.any { it.alias == name } }?.id
+        } else {
+            null
+        }
+        check(
+            bundle.dependencies.any { dependency ->
+                resolver.resolve(dependency.id)?.let {
+                    it.installation.id == target.id && (it.subpackage == null || it.subpackage == owner)
+                } == true
+            },
+        ) { "ToolPkg tool owner must be a declared dependency" }
+    }
+
+    private fun verify(
+        id: String,
+        active: Set<String>,
+        validated: MutableMap<String, VerifiedPlugin>,
+        resolver: ToolPkgSubpackageDependencies,
+    ): VerifiedPlugin? {
         val plugin = findPlugin(id) ?: return null
         if (!plugin.installationConfirmed || !plugin.enabled) {
             Logger.w(TAG, "拒绝加载未确认或已禁用的外部插件: $id")
             return null
         }
         val directory = File(pluginsDir, plugin.id)
-        return runCatching {
-            val loaded = loadInstalledPackage(directory)
-                ?: error("插件内容无法完整读取")
-            val decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
-            check(decision.isInstallable) {
-                decision.reason ?: "插件必须具有受本机信任根信任的有效签名"
-            }
-            val actual = PluginSecurityGate.contentSha256(loaded)
-            check(actual == plugin.contentSha256) { "插件内容摘要不匹配" }
-            VerifiedPlugin(
-                id = plugin.id,
-                manifest = loaded.manifest,
-                capabilities = loaded.manifest.capabilities,
-                tools = loaded.manifest.tools,
-                entryCode = loaded.entryCode,
-            )
-        }.onFailure { error ->
-            Logger.e(TAG, "插件签名或完整性校验失败，拒绝加载: ${plugin.id}", error)
-        }.getOrNull()
+        val loaded = loadInstalledPackage(directory)
+            ?: error("插件内容无法完整读取")
+        val decision = PluginSecurityGate.review(loaded, trustedPublisherKeys())
+        check(decision.isInstallable) {
+            decision.reason ?: "插件必须具有受本机信任根信任的有效签名"
+        }
+        val actual = PluginSecurityGate.contentSha256(loaded)
+        check(actual == plugin.contentSha256) { "插件内容摘要或完整性规则已变化，请重新导入" }
+        check(loaded.manifest.id == id)
+        val parts = if (loaded.manifest.isToolPkgHost()) {
+            val bundle = ToolPkgBundle.decode(loaded.extraFiles)
+            checkDependencies(bundle, active + id, validated, resolver)
+            ToolPkgSubpackages.from(bundle, loaded.entryCode, loaded.manifest.tools)
+        } else {
+            null
+        }
+        return VerifiedPlugin(
+            id = plugin.id,
+            manifest = loaded.manifest,
+            capabilities = loaded.manifest.capabilities,
+            tools = parts?.available(loaded.manifest.tools, plugin.toolPkgSubpackageOverrides) ?: loaded.manifest.tools,
+            entryCode = loaded.entryCode,
+            extraFiles = loaded.extraFiles,
+            contentIdentity = actual,
+            toolPkgArchive = loaded.toolPkgArchive,
+            publisherKeyFingerprint = decision.signature.fingerprint,
+            enabledToolPkgSubpackages = parts?.definitions.orEmpty()
+                .filter { parts?.enabled(it.id, plugin.toolPkgSubpackageOverrides) == true }.map { it.id }.toSet(),
+        ).also { validated[id] = it }
     }
 
     /**
@@ -974,8 +1502,11 @@ class PluginManager(
     }
 
     /** 从已安装目录重建完整包，仅读取 loader 支持的安全相对路径。 */
-    private fun loadInstalledPackage(directory: File): PluginPackageLoader.LoadedPluginPackage? = runCatching {
-        require(directory.isDirectory) { "插件目录不存在" }
+    private fun loadInstalledPackage(directory: File): PluginPackageLoader.LoadedPluginPackage? =
+        readInstalledPackage(directory).getOrNull()
+
+    private fun readInstalledPackage(directory: File): Result<PluginPackageLoader.LoadedPluginPackage> = runCatching {
+        require(directory.isDirectory && !java.nio.file.Files.isSymbolicLink(directory.toPath())) { "插件目录不可用" }
         val canonicalRoot = directory.canonicalFile
         val manifestFile = File(canonicalRoot, "manifest.json").canonicalFile
         require(manifestFile.parentFile == canonicalRoot) { "插件清单路径非法" }
@@ -993,7 +1524,9 @@ class PluginManager(
             ""
         }
         val extraFiles = linkedMapOf<String, String>()
-        directory.walkTopDown()
+        var toolPkgArchive: File? = null
+        // Compare paths from one canonical root so Android's app-storage aliases do not reject a real archive.
+        canonicalRoot.walkTopDown()
             .filter { it.isFile }
             .forEach { file ->
                 val canonicalFile = file.canonicalFile
@@ -1002,6 +1535,13 @@ class PluginManager(
                 val relative = canonicalFile.relativeTo(canonicalRoot).invariantSeparatorsPath
                 require(relative.isNotBlank() && !relative.contains("..") && !relative.contains('\\')) {
                     "插件额外文件路径非法"
+                }
+                if (manifest.isToolPkgHost() && relative == ToolPkgBinaryArchive.FILE_NAME) {
+                    require(file == canonicalFile && file.length() in 1..ToolPkgBinaryArchive.MAX_ARCHIVE_BYTES) {
+                        "插件归档必须是大小有效的普通文件"
+                    }
+                    toolPkgArchive = canonicalFile
+                    return@forEach
                 }
                 require(
                     relative.endsWith(".js") || relative.endsWith(".json") ||
@@ -1015,24 +1555,40 @@ class PluginManager(
             manifest = manifest,
             entryCode = entryCode,
             extraFiles = extraFiles,
+            toolPkgArchive = toolPkgArchive,
         )
-    }.getOrNull()
+    }
 
     private fun isWithin(root: File, file: File): Boolean = file == root || file.path.startsWith(root.path + File.separator)
 
-    private suspend fun registerSkills(plugin: InstalledPlugin) {
+    private suspend fun registerSkills(
+        plugin: InstalledPlugin,
+        subpackages: ToolPkgSubpackages?,
+        retainedSkills: Map<String, Boolean>? = null,
+    ) {
+        val active = subpackages?.available(plugin.tools, plugin.toolPkgSubpackageOverrides)?.toSet()
         plugin.tools.forEach { tool ->
-            val entity = SkillEntity(
-                id = skillId(plugin.id, tool.name),
-                name = "${plugin.name} · ${tool.name}",
-                description = tool.description,
-                parametersJson = tool.parametersJson.ifBlank { "{}" },
-                requiredJson = tool.requiredJson.ifBlank { "[]" },
-                implementationKotlin = "plugin:${plugin.id}:${tool.functionName}",
-                enabled = plugin.enabled,
-                category = "plugin",
-            )
-            skillRepository.upsert(entity)
+            val canonicalId = skillId(plugin.id, tool.name)
+            val ids = if (retainedSkills == null) {
+                listOf(canonicalId)
+            } else {
+                listOf(canonicalId, legacySkillId(plugin.id, tool.name)).distinct().filter(retainedSkills::containsKey)
+            }
+            for (id in ids) {
+                val enabled = plugin.enabled && (active == null || tool in active) && retainedSkills?.get(id) != false
+                skillRepository.upsert(
+                    SkillEntity(
+                        id = id,
+                        name = "${plugin.name} · ${tool.name}",
+                        description = tool.description,
+                        parametersJson = tool.parametersJson.ifBlank { "{}" },
+                        requiredJson = tool.requiredJson.ifBlank { "[]" },
+                        implementationKotlin = "plugin:${plugin.id}:${tool.functionName}",
+                        enabled = enabled,
+                        category = "plugin",
+                    ),
+                )
+            }
         }
     }
 
@@ -1041,12 +1597,16 @@ class PluginManager(
      * 1. 删除旧版本注册过、但新 manifest 已移除的 skill（含长度前缀编码前的旧格式 id）；
      * 2. 重新注册当前 manifest 声明的 skill。
      */
-    private suspend fun syncSkills(previous: InstalledPlugin?, installed: InstalledPlugin) {
+    private suspend fun syncSkills(
+        previous: InstalledPlugin?,
+        installed: InstalledPlugin,
+        subpackages: ToolPkgSubpackages? = signedToolPkgMetadata(installed)?.second,
+    ) {
         val currentIds = installed.tools.map { skillId(installed.id, it.name) }.toSet()
         (skillIdsOwnedBy(previous) - currentIds).forEach { staleId ->
-            deleteSkillIfOwned(installed.id, staleId)
+            if (ownedSkill(installed.id, staleId) != null) skillRepository.delete(staleId)
         }
-        registerSkills(installed)
+        registerSkills(installed, subpackages)
     }
 
     /**
@@ -1130,11 +1690,19 @@ class PluginManager(
             out.parentFile?.mkdirs()
             out.writeText(content)
         }
+        pluginPackage.toolPkgArchive?.let { source ->
+            val expected = requireNotNull(ToolPkgBundle.decode(pluginPackage.extraFiles).archiveSha256)
+            val out = File(directory, ToolPkgBinaryArchive.FILE_NAME)
+            check(out.parentFile?.isDirectory == true)
+            out.outputStream().use { stream ->
+                require(ToolPkgBinaryArchive.digest(source, stream) == expected) { "ToolPkg archive changed before installation" }
+                stream.fd.sync()
+            }
+        }
     }
 
     @Suppress("TooGenericExceptionCaught")
-    private fun replacePluginDirectory(stagingDir: File, targetDir: File): File? {
-        val backupDir = File(pluginsDir, ".backup_${targetDir.name}_${System.nanoTime()}")
+    private fun replacePluginDirectory(stagingDir: File, targetDir: File, backupDir: File): File? {
         var oldMoved = false
         try {
             if (targetDir.exists()) {
@@ -1145,12 +1713,12 @@ class PluginManager(
             // 保留旧目录直到注册表原子提交成功，由调用方完成最终清理。
             return backupDir.takeIf { oldMoved }
         } catch (error: Exception) {
-            if (targetDir.exists()) targetDir.deleteRecursively()
-            if (oldMoved && backupDir.exists()) backupDir.renameTo(targetDir)
+            if (oldMoved && !backupDir.renameTo(targetDir)) {
+                error.addSuppressed(IllegalStateException("无法恢复旧插件目录"))
+            }
             throw error
         } finally {
             if (stagingDir.exists()) stagingDir.deleteRecursively()
-            if (backupDir.exists() && targetDir.exists() && !oldMoved) backupDir.deleteRecursively()
         }
     }
 
@@ -1277,6 +1845,8 @@ class PluginManager(
      * 因为那串路径来自插件 JSON，属于外部输入。
      */
     fun pluginDirFor(pluginId: String): File = File(pluginsDir, pluginId)
+
+    internal fun toolPkgPrivateDir(pluginId: String): File = File(context.filesDir, "workspace/plugins/$pluginId/toolpkg")
 
     /**
      * 读取插件声明的**声明式界面**（`manifest.uiView` 指向的 JSON）。
@@ -1416,7 +1986,7 @@ class PluginManager(
      * @return 用户配置值或默认值
      */
     fun getPluginConfig(pluginId: String, key: String, defaultVal: JsonElement? = null): JsonElement? {
-        val pluginConfigs = configStore.configs[pluginId] ?: return defaultVal
+        val pluginConfigs = configs.value?.configs?.get(pluginId) ?: return defaultVal
         return pluginConfigs[key] ?: defaultVal
     }
 
@@ -1427,17 +1997,180 @@ class PluginManager(
      * @param key      配置项 key
      * @param value    用户配置值
      */
-    suspend fun setPluginConfig(pluginId: String, key: String, value: JsonElement?) = withContext(Dispatchers.IO) {
-        val current = configStore.configs.toMutableMap()
-        val pluginConfigs = current[pluginId]?.toMutableMap() ?: mutableMapOf()
-        if (value != null) {
-            pluginConfigs[key] = value
-        } else {
-            pluginConfigs.remove(key)
+    suspend fun setPluginConfig(pluginId: String, key: String, value: JsonElement?, expected: InstalledPlugin? = findPlugin(pluginId)) {
+        installLocks.getOrPut(pluginId) { Mutex() }.withLock {
+            check(expected != null && findPlugin(pluginId) == expected) { "插件已变化，请重新打开设置" }
+            withContext(Dispatchers.IO) {
+                editConfigs { current ->
+                    val fields = current[pluginId].orEmpty()
+                    current + (pluginId to if (value == null) fields - key else fields + (key to value))
+                }
+            }
         }
-        current[pluginId] = pluginConfigs
-        configStore = PluginConfigStore(current)
-        PluginConfigStore.toFile(configStoreFile, configStore)
+    }
+
+    private suspend fun editConfigs(edit: suspend (Map<String, Map<String, JsonElement>>) -> Map<String, Map<String, JsonElement>>) {
+        configMutex.withLock {
+            val current = PluginConfigStore.fromFile(configStoreFile)
+            val next = PluginConfigStore(edit(current.configs))
+            if (current != next) {
+                checkToolPkgSettingsCommit()
+                PluginConfigStore.toFile(configStoreFile, next)
+            }
+            configs.value = next
+        }
+    }
+
+    internal suspend fun toolPkgWorkflows(plugin: VerifiedPlugin, args: JsonObject, authorize: suspend () -> Unit): JsonObject {
+        val id = plugin.id
+        require(plugin.manifest.isToolPkgHost())
+        val storeKey = "@workflows"
+        val initial = buildJsonObject {
+            put("revision", kotlinx.serialization.json.JsonPrimitive(0))
+            put("flows", kotlinx.serialization.json.JsonArray(emptyList()))
+        }
+        return installLocks.getOrPut(id) { Mutex() }.withLock {
+            require(findPlugin(id)?.let { it.enabled && it.contentSha256 == plugin.contentIdentity } == true)
+            var result = initial
+            editConfigs { configs ->
+                authorize()
+                val nested = configs[id].orEmpty()
+                val current = nested[storeKey]?.let { requireNotNull(it as? JsonObject) } ?: initial
+                when (args.string("op")) {
+                    "read" -> {
+                        result = current
+                        configs
+                    }
+                    "write", "record" -> {
+                        val next = if (args.string("op") == "write") {
+                            check(current["revision"] == args["revision"]) { "Workflow changed; reload before saving" }
+                            requireNotNull(args["flows"] as? kotlinx.serialization.json.JsonArray)
+                        } else {
+                            val target = requireNotNull(args.string("id"))
+                            val success = args.bool("success")
+                            val key = if (success) "successfulExecutions" else "failedExecutions"
+                            val flows = requireNotNull(current["flows"] as? kotlinx.serialization.json.JsonArray)
+                            check(flows.any { (it as? JsonObject)?.string("id") == target }) { "Workflow was deleted during execution" }
+                            buildJsonArray {
+                                for (item in flows) {
+                                    val flow = requireNotNull(item as? JsonObject)
+                                    if (flow.string("id") != target) {
+                                        add(flow)
+                                    } else {
+                                        add(
+                                            buildJsonObject {
+                                                flow.forEach { (name, value) -> put(name, value) }
+                                                put(key, kotlinx.serialization.json.JsonPrimitive((flow.int(key) ?: 0) + 1))
+                                                put(
+                                                    "totalExecutions",
+                                                    kotlinx.serialization.json.JsonPrimitive((flow.int("totalExecutions") ?: 0) + 1),
+                                                )
+                                                put(
+                                                    "lastExecutionTime",
+                                                    kotlinx.serialization.json.JsonPrimitive(System.currentTimeMillis()),
+                                                )
+                                                put(
+                                                    "lastExecutionStatus",
+                                                    kotlinx.serialization.json.JsonPrimitive(if (success) "SUCCESS" else "FAILED"),
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        require(next.size <= 32 && next.toString().length <= 131072)
+                        val identities = mutableSetOf<String>()
+                        for (entry in next) {
+                            require(entry is JsonObject && identities.add(requireNotNull(entry.string("id"))))
+                        }
+                        result = buildJsonObject {
+                            put("revision", kotlinx.serialization.json.JsonPrimitive(requireNotNull(current.int("revision")) + 1))
+                            put("flows", next)
+                        }
+                        configs + (id to (nested + (storeKey to result)))
+                    }
+                    else -> error("Unknown workflow operation")
+                }
+            }
+            result
+        }
+    }
+
+    internal fun importedToolPkgWorkflows(id: String): List<JsonObject> =
+        ((configs.value?.configs?.get(id)?.get("@workflows") as? JsonObject)?.get("flows") as? kotlinx.serialization.json.JsonArray)
+            .orEmpty().filterIsInstance<JsonObject>().filter { it.string("templateId") != null }
+
+    // The caller holds the installation lock until the confirmed copy has been saved.
+    internal suspend fun importToolPkgWorkflow(plugin: VerifiedPlugin, workflow: JsonObject, checkActive: suspend () -> Unit) {
+        editConfigs { current ->
+            checkActive()
+            val nested = current[plugin.id].orEmpty()
+            val existing = nested["@workflows"] as? JsonObject
+            val flows = (existing?.get("flows") as? kotlinx.serialization.json.JsonArray).orEmpty()
+            val next = kotlinx.serialization.json.JsonArray(flows + workflow)
+            require(next.size <= 32 && next.toString().length <= 131072) { "Remove a saved workflow before importing another" }
+            val data = buildJsonObject {
+                put("revision", kotlinx.serialization.json.JsonPrimitive((existing?.int("revision") ?: 0) + 1))
+                put("flows", next)
+            }
+            current + (plugin.id to (nested + ("@workflows" to data)))
+        }
+    }
+
+    internal suspend fun setToolPkgEnvironment(plugin: VerifiedPlugin, updates: JsonObject, authorize: suspend () -> Unit) {
+        val id = plugin.id
+        require(plugin.manifest.isToolPkgHost() && updates.size in 1..128)
+        val schema = plugin.manifest.contributes?.configuration.orEmpty().associateBy { it.key }
+        val values = updates.entries.associate { (key, value) ->
+            require(Regex("[A-Za-z_][A-Za-z0-9_.-]{0,63}").matches(key))
+            require(
+                value == kotlinx.serialization.json.JsonNull ||
+                    (value is kotlinx.serialization.json.JsonPrimitive && value.isString && value.content.length <= 16384),
+            )
+            val declared = schema[key]
+            require(declared?.secret != true && !Regex("(?i)key|token|secret|pass(word)?|credential|cookie|auth").containsMatchIn(key)) {
+                "Change sensitive values in plugin settings"
+            }
+            (if (declared != null) key else ENV_PREFIX + key) to value
+        }
+        installLocks.getOrPut(id) { Mutex() }.withLock {
+            require(findPlugin(id)?.let { it.enabled && it.contentSha256 == plugin.contentIdentity } == true)
+            editConfigs { configs ->
+                authorize()
+                val fields = (configs[id].orEmpty() + values).filterValues { it != kotlinx.serialization.json.JsonNull }
+                require(fields.size <= 256 && JsonObject(fields).toString().length <= 256 * 1024)
+                configs + (id to fields)
+            }
+        }
+    }
+
+    internal fun toolPkgSettingsEnvironmentValue(plugin: VerifiedPlugin, key: String): String? {
+        val schema = plugin.manifest.contributes?.configuration.orEmpty().firstOrNull { it.key == key }
+        require(
+            Regex("[A-Za-z_][A-Za-z0-9_.-]{0,63}").matches(key) && schema?.secret != true &&
+                !Regex("(?i)key|token|secret|pass(word)?|credential|cookie|auth").containsMatchIn(key),
+        ) { "This environment setting is unavailable" }
+        val current = getPluginConfig(plugin.id, if (schema == null) ENV_PREFIX + key else key)
+        return (current as? kotlinx.serialization.json.JsonPrimitive)?.takeIf {
+            it != kotlinx.serialization.json.JsonNull && it.isString
+        }?.content
+    }
+
+    private suspend fun clearPrivateState(id: String) {
+        configMutex.withLock {
+            val current = PluginConfigStore.fromFile(configStoreFile)
+            val next = PluginConfigStore(current.configs - id)
+            if (next != current) PluginConfigStore.toFile(configStoreFile, next)
+            try {
+                PluginCapabilityLedgers.shared(context).revokeAll(id)
+            } catch (error: Exception) {
+                if (next != current) PluginConfigStore.toFile(configStoreFile, current)
+                throw error
+            }
+            configs.value = next
+        }
+        ExtensionRunHistory.get(context, ExtensionRunHistory.Domain.PLUGIN).forget(ExtensionRunHistory.key(id))
     }
 
     /**
@@ -1459,8 +2192,13 @@ class PluginManager(
      * 返回 JSON 字符串，格式：{"key": value, ...}
      */
     fun getPluginConfigJson(manifest: PluginManifest): String {
-        val configList = manifest.contributes?.configuration ?: return "{}"
+        val configList = manifest.contributes?.configuration.orEmpty()
         val obj = buildJsonObject {
+            if (manifest.isToolPkgHost()) {
+                configs.value?.configs?.get(manifest.id)?.forEach { (key, value) ->
+                    if (key.startsWith(ENV_PREFIX)) put(key.removePrefix(ENV_PREFIX), value)
+                }
+            }
             for (item in configList) {
                 val value = getPluginConfig(manifest.id, item.key, item.defaultVal)
                 if (value != null) put(item.key, value)

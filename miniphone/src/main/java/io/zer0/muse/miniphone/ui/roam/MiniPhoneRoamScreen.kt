@@ -2,6 +2,7 @@ package io.zer0.muse.miniphone.ui.roam
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -18,14 +21,18 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -36,7 +43,9 @@ import io.zer0.muse.miniphone.data.db.entity.MpRoamNpcEntity
 import io.zer0.muse.miniphone.data.db.entity.MpRoamStateEntity
 import io.zer0.muse.miniphone.ui.icons.MiniPhoneIcons
 import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 
 /**
  * 漫游页：选一个角色、输入一个虚拟地点就能出发；下面列出谁在哪，点进一处就能在这一带遇见路人。
@@ -51,7 +60,7 @@ internal fun MiniPhoneRoamScreen(
     characters: List<MpCharacter>,
     npcsFor: (String) -> Flow<List<MpRoamNpcEntity>>,
     onDepart: (String, String) -> Unit,
-    onEncounter: (String, String, String) -> Unit,
+    onEncounter: suspend (String, String, String) -> Boolean,
     onClearNpcs: (String) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -59,7 +68,7 @@ internal fun MiniPhoneRoamScreen(
     val typography = MiniPhoneTheme.typography
     val dimens = MiniPhoneTheme.dimens
     val rows by locations.collectAsStateWithLifecycle(initialValue = emptyList())
-    var selectedCharacter by remember { mutableStateOf<String?>(null) }
+    var selectedCharacter by rememberSaveable { mutableStateOf<String?>(null) }
     val namesById = remember(characters) { characters.associate { it.id to it.name } }
     val selected = rows.firstOrNull { it.characterId == selectedCharacter } ?: rows.firstOrNull()
     Column(
@@ -80,17 +89,21 @@ internal fun MiniPhoneRoamScreen(
                     Text(stringResource(R.string.mp_roam_empty), style = typography.caption, color = colors.textSecondary)
                 }
             } else {
-                rows.forEach { state ->
-                    RoamLocationRow(
-                        state = state,
-                        characterName = namesById[state.characterId] ?: state.characterId,
-                        selected = selected?.characterId == state.characterId,
-                        onClick = { selectedCharacter = state.characterId },
-                    )
+                Column(Modifier.selectableGroup()) {
+                    rows.forEach { state ->
+                        RoamLocationRow(
+                            state = state,
+                            characterName = namesById[state.characterId] ?: state.characterId,
+                            selected = selected?.characterId == state.characterId,
+                            onClick = { selectedCharacter = state.characterId },
+                        )
+                    }
                 }
                 if (selected != null) {
                     Spacer(Modifier.size(8.dp))
-                    RoamNpcPanel(selected, dimens.pageMargin, npcsFor, onEncounter, onClearNpcs)
+                    key(selected.characterId, selected.locationId) {
+                        RoamNpcPanel(selected, dimens.pageMargin, npcsFor, onEncounter, onClearNpcs)
+                    }
                 }
             }
         }
@@ -128,7 +141,10 @@ private fun RoamDepartPanel(characters: List<MpCharacter>, pageMargin: Dp, onDep
     Column(Modifier.fillMaxWidth().padding(horizontal = pageMargin, vertical = 4.dp)) {
         Text(stringResource(R.string.mp_roam_who), style = typography.caption, color = colors.textSecondary)
         Spacer(Modifier.size(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             characters.forEach { character ->
                 RoamChip(character.name, selected == character.id, MiniPhoneRoamTags.character(character.id)) {
                     selected = character.id
@@ -167,7 +183,8 @@ private fun RoamChip(label: String, active: Boolean, tag: String, onClick: () ->
         style = MiniPhoneTheme.typography.caption.copy(
             color = if (active) colors.accent else colors.textSecondary,
         ),
-        modifier = Modifier.clip(CircleShape).clickable(onClick = onClick)
+        modifier = Modifier.clip(CircleShape)
+            .selectable(selected = active, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp).testTag(tag),
     )
 }
@@ -178,7 +195,8 @@ private fun RoamLocationRow(state: MpRoamStateEntity, characterName: String, sel
     val typography = MiniPhoneTheme.typography
     Column(
         modifier = Modifier.fillMaxWidth().testTag(MiniPhoneRoamTags.locationRow(state.characterId))
-            .clickable(onClick = onClick).padding(horizontal = MiniPhoneTheme.dimens.pageMargin, vertical = 8.dp),
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = MiniPhoneTheme.dimens.pageMargin, vertical = 8.dp),
     ) {
         Text(characterName, style = typography.body.copy(color = if (selected) colors.accent else colors.textPrimary))
         Text(
@@ -201,12 +219,16 @@ private fun RoamNpcPanel(
     state: MpRoamStateEntity,
     pageMargin: Dp,
     npcsFor: (String) -> Flow<List<MpRoamNpcEntity>>,
-    onEncounter: (String, String, String) -> Unit,
+    onEncounter: suspend (String, String, String) -> Boolean,
     onClearNpcs: (String) -> Unit,
 ) {
     val colors = MiniPhoneTheme.colors
     val typography = MiniPhoneTheme.typography
-    val npcs by npcsFor(state.locationId).collectAsStateWithLifecycle(initialValue = emptyList())
+    val npcs by remember(state.locationId) { npcsFor(state.locationId) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val scope = rememberCoroutineScope()
+    var request by remember { mutableStateOf<Job?>(null) }
+    var working by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = pageMargin).testTag(MiniPhoneRoamTags.NPC_PANEL),
     ) {
@@ -217,20 +239,50 @@ private fun RoamNpcPanel(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = stringResource(R.string.mp_roam_encounter),
+                text = stringResource(if (working) R.string.mp_cancel else R.string.mp_roam_encounter),
                 style = typography.body.copy(color = colors.accent),
                 modifier = Modifier.clip(CircleShape)
-                    .clickable { onEncounter(state.characterId, state.locationId, state.locationName) }
+                    .clickable {
+                        if (working) {
+                            request?.cancel()
+                        } else {
+                            working = true
+                            failed = false
+                            request = scope.launch {
+                                try {
+                                    failed = !onEncounter(state.characterId, state.locationId, state.locationName)
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    io.zer0.common.Logger.w("MiniPhoneRoam", "生成路人失败", error)
+                                    failed = true
+                                } finally {
+                                    working = false
+                                }
+                            }
+                        }
+                    }
                     .padding(horizontal = 10.dp, vertical = 6.dp).testTag(MiniPhoneRoamTags.ENCOUNTER),
             )
             Spacer(Modifier.size(6.dp))
             Text(
                 text = stringResource(R.string.mp_roam_clear),
                 style = typography.caption.copy(color = colors.textSecondary),
-                modifier = Modifier.clip(CircleShape).clickable { onClearNpcs(state.locationId) }
+                modifier = Modifier.clip(CircleShape).clickable(enabled = !working && npcs.isNotEmpty()) { onClearNpcs(state.locationId) }
                     .padding(horizontal = 10.dp, vertical = 6.dp).testTag(MiniPhoneRoamTags.CLEAR),
             )
         }
+        Text(
+            text = stringResource(
+                when {
+                    working -> R.string.mp_roam_generating
+                    failed -> R.string.mp_roam_encounter_failed
+                    else -> R.string.mp_roam_model_required
+                },
+            ),
+            style = typography.caption,
+            color = colors.textSecondary,
+        )
         if (npcs.isEmpty()) {
             Text(
                 text = stringResource(R.string.mp_roam_no_npc),

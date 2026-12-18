@@ -3,6 +3,31 @@ package io.zer0.muse.tools
 import io.zer0.common.Logger
 
 /**
+ * 一次工具审批绑定的身份、参数版本和授权修订。
+ *
+ * 没有单一资源、没有具体设备或由桥接实时读取策略时，调用方必须使用显式标记；不能用空值
+ * 表示未知，否则桥接方无法区分“目标不存在”和“尚未核对”。
+ */
+data class ToolApprovalScope(
+    val assistantId: String,
+    val sessionId: String,
+    val argumentsHash: String,
+    val resourceVersion: String,
+    val deviceId: String,
+    val permissionRevision: String,
+) {
+    internal fun hasRequiredBinding(): Boolean =
+        assistantId.isNotBlank() && sessionId.isNotBlank() && argumentsHash.isNotBlank() &&
+            resourceVersion.isNotBlank() && deviceId.isNotBlank() && permissionRevision.isNotBlank()
+
+    companion object {
+        const val NO_RESOURCE = "none"
+        const val NO_DEVICE = "none"
+        const val LIVE_POLICY = "live"
+    }
+}
+
+/**
  * B2-04: 子代理/主会话共享的工具审批桥接。
  *
  * [SubagentRunner] 遇到 ASK_EVERY_TIME 工具时不再直接拒绝,而是通过
@@ -15,6 +40,27 @@ interface ToolApprovalBridge {
         argsPreview: String,
         args: Map<String, Any?> = emptyMap(),
     ): ToolApprovalState
+
+    /**
+     * 绑定审批对象的兼容入口。旧桥接未实现时直接拒绝，避免缺少作用域校验的桥接放行。
+     */
+    suspend fun requestToolApproval(
+        toolName: String,
+        toolCallId: String,
+        argsPreview: String,
+        args: Map<String, Any?>,
+        scope: ToolApprovalScope,
+    ): ToolApprovalState = ToolApprovalState.Denied(
+        "审批通道尚未支持作用域校验",
+        source = DenySource.SYSTEM,
+    )
+
+    /** 在任何决定返回前，由桥接方按当前会话、参数、资源与权限重新确认本次作用域仍然有效。 */
+    suspend fun isToolApprovalScopeCurrent(
+        toolName: String,
+        toolCallId: String,
+        scope: ToolApprovalScope,
+    ): Boolean = false
 }
 
 /**
@@ -63,15 +109,57 @@ class ToolApprovalRouter {
         argsPreview: String,
         args: Map<String, Any?> = emptyMap(),
     ): ToolApprovalState {
-        val bridge = backingDelegate ?: return ToolApprovalState.Denied(
+        val bridge = acquireBridge() ?: return ToolApprovalState.Denied(
             "审批通道未就绪",
             source = DenySource.SYSTEM,
         )
-        inFlight.incrementAndGet()
         return try {
             bridge.requestToolApproval(toolName, toolCallId, argsPreview, args)
         } finally {
             inFlight.decrementAndGet()
         }
+    }
+
+    /**
+     * 作用域审批入口：审批前后都要求桥接方确认助手、会话、参数、资源与权限仍属于同一请求。
+     * 未知或已变化的作用域一律拒绝，不返回可直接执行的批准状态。
+     */
+    suspend fun request(
+        toolName: String,
+        toolCallId: String,
+        argsPreview: String,
+        args: Map<String, Any?>,
+        scope: ToolApprovalScope,
+    ): ToolApprovalState {
+        if (!scope.hasRequiredBinding()) {
+            return ToolApprovalState.Denied(
+                "审批请求缺少作用域绑定",
+                source = DenySource.POLICY,
+            )
+        }
+        val bridge = acquireBridge() ?: return ToolApprovalState.Denied(
+            "审批通道未就绪",
+            source = DenySource.SYSTEM,
+        )
+        return try {
+            if (!bridge.isToolApprovalScopeCurrent(toolName, toolCallId, scope)) {
+                return ToolApprovalState.Denied("审批作用域已变化", source = DenySource.POLICY)
+            }
+            val decision = bridge.requestToolApproval(toolName, toolCallId, argsPreview, args, scope)
+            if (decision.isExecutable && !bridge.isToolApprovalScopeCurrent(toolName, toolCallId, scope)) {
+                ToolApprovalState.Denied("审批作用域已变化", source = DenySource.POLICY)
+            } else {
+                decision
+            }
+        } finally {
+            inFlight.decrementAndGet()
+        }
+    }
+
+    /** 同一临界区内捕获桥接并登记在途请求，避免替换桥接插入两者之间。 */
+    private fun acquireBridge(): ToolApprovalBridge? = synchronized(lock) {
+        val current = backingDelegate
+        if (current != null) inFlight.incrementAndGet()
+        current
     }
 }

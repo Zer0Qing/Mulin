@@ -38,24 +38,25 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseDialog
-import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
-import io.zer0.muse.ui.common.form.MuseBottomSheet
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.markdown.MarkdownText
 import io.zer0.muse.ui.theme.MuseMonoFontFamily
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.bodyMediumStrong
+import io.zer0.muse.ui.theme.bodySmallMedium
+import io.zer0.muse.ui.theme.headlineMediumStrong
 import io.zer0.muse.ui.theme.pill
+import io.zer0.muse.ui.theme.titleMediumStrong
 
 /**
  * P2: 通用内容编辑对话框。
@@ -95,6 +96,7 @@ internal fun FactEditDialog(
                 }
                 MuseTextField(
                     value = text,
+                    enabled = !isSaving,
                     onValueChange = { text = it },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -197,7 +199,7 @@ internal fun ImportanceOptionRow(title: String, desc: String, selected: Boolean,
             Text(
                 text = desc,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         if (selected) {
@@ -224,8 +226,7 @@ internal fun OverviewStatColumn(
     ) {
         Text(
             text = value,
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.headlineMediumStrong,
             color = valueColor,
             fontFamily = MuseMonoFontFamily,
         )
@@ -233,7 +234,7 @@ internal fun OverviewStatColumn(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -261,8 +262,7 @@ internal fun StatChip(label: String, value: String) {
         ) {
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMediumStrong,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.padding(horizontal = MusePaddings.screen, vertical = MusePaddings.tightGap),
             )
@@ -271,7 +271,7 @@ internal fun StatChip(label: String, value: String) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -400,9 +400,8 @@ internal fun DashboardMetricRow(label: String, value: String, valueColor: Color 
         // LAYOUT-01: 指标值靠右固定（SpaceBetween），只限行、不取宽
         Text(
             text = value,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyMediumStrong,
             color = valueColor,
-            fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -423,8 +422,7 @@ internal fun HealthStepRow(stepKey: String, health: io.zer0.memory.ticker.Memory
             // LAYOUT-01: 步骤名取剩余宽度（状态文案固定靠右），放大字号下不再逐字换行
             Text(
                 text = stepKey,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.bodySmallMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -451,7 +449,7 @@ internal fun HealthStepRow(stepKey: String, health: io.zer0.memory.ticker.Memory
             Text(
                 text = stringResource(R.string.memory_screen_last_success, lastSuccessAt),
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         val lastErrorMsg = health.lastErrorMsg
@@ -472,69 +470,35 @@ internal fun HealthStepRow(stepKey: String, health: io.zer0.memory.ticker.Memory
  */
 @Composable
 internal fun MemorySummaryCard(markdown: String) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    val hasSummary = markdown.isNotBlank()
-
-    CardGroup {
-        item(
-            onClick = { expanded = !expanded },
-            headlineContent = {
+    Ui106MemoryPanel {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(MuseSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+        ) {
+            Ui106MemoryHeading(R.string.memory_screen_ai_understanding)
+            if (markdown.isBlank()) {
                 Text(
-                    text = stringResource(R.string.memory_screen_ai_understanding),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    text = stringResource(R.string.memory_screen_no_summary_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text(
+                    text = stringResource(R.string.ui106_memory_compiled_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                MarkdownText(
+                    text = markdown,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-            },
-            trailingContent = {
-                Icon(
-                    imageVector = if (expanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
-                    contentDescription = if (expanded) {
-                        stringResource(
-                            R.string.memory_screen_collapse,
-                        )
-                    } else {
-                        stringResource(R.string.common_expand)
-                    },
-                    tint = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.size(18.dp),
-                )
-            },
-        )
-        if (expanded || !hasSummary) {
-            item(
-                headlineContent = {
-                    if (!hasSummary) {
-                        Text(
-                            text = stringResource(R.string.memory_screen_no_summary_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.outline,
-                        )
-                    } else {
-                        Column {
-                            Text(
-                                text = stringResource(R.string.memory_screen_click_collapse),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.outline,
-                            )
-                            Spacer(Modifier.size(8.dp))
-                            MarkdownText(
-                                text = markdown,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                },
-            )
+            }
         }
     }
 }
 
-/**
- * v1.98: 经验库卡片。
- */
 @Composable
 internal fun ExperienceLibraryCard(
     items: List<MemoryItem>,
@@ -542,72 +506,63 @@ internal fun ExperienceLibraryCard(
     onEdit: (MemoryItem) -> Unit,
     onDelete: (MemoryItem) -> Unit,
     defaultExpanded: Boolean = false,
+    onOpen: ((MemoryItem) -> Unit)? = null,
 ) {
     var expanded by rememberSaveable(defaultExpanded) { mutableStateOf(defaultExpanded) }
-
-    CardGroup {
-        item(
-            onClick = { expanded = !expanded },
-            headlineContent = {
-                Column {
+    Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(vertical = MuseSpacing.sm)) {
+                Ui106MemoryHeading(R.string.memory_screen_experience_title)
+                if (items.isNotEmpty()) {
                     Text(
-                        text = stringResource(R.string.memory_screen_experience_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.size(2.dp))
-                    Text(
-                        text = stringResource(R.string.memory_screen_experience_desc),
+                        text = stringResource(R.string.memory_screen_experience_count, items.size),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            },
-            trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        shape = MuseShapes.pill,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.memory_screen_experience_count, items.size),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            }
+            MuseTactileButton(
+                icon = MuseIcons.plus,
+                contentDescription = stringResource(R.string.memory_screen_experience_add_dialog_title),
+                onClick = onAdd,
+            )
+        }
+        CardGroup {
+            if (!defaultExpanded) {
+                item(
+                    onClick = { expanded = !expanded },
+                    headlineContent = {
+                        Text(stringResource(R.string.memory_screen_experience_title))
+                    },
+                    trailingContent = {
+                        Icon(
+                            imageVector = if (expanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
+                            contentDescription = stringResource(
+                                if (expanded) R.string.memory_screen_collapse else R.string.common_expand,
+                            ),
                         )
-                    }
-                    Icon(
-                        imageVector = if (expanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
-                        contentDescription = if (expanded) {
-                            stringResource(
-                                R.string.memory_screen_collapse,
-                            )
-                        } else {
-                            stringResource(R.string.common_expand)
-                        },
-                        tint = MaterialTheme.colorScheme.outline,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            },
-        )
-
-        if (expanded) {
-            if (items.isEmpty()) {
+                    },
+                )
+            }
+            if (expanded && items.isEmpty()) {
                 item(
                     headlineContent = {
                         Text(
                             text = stringResource(R.string.memory_screen_experience_empty),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     },
                 )
-            } else {
+            }
+            if (expanded) {
                 items.forEach { item ->
                     item(
                         key = item.id,
+                        onClick = onOpen?.let { open -> { open(item) } },
                         headlineContent = { MemoryRowHeadline(item) },
                         supportingContent = { MemoryRowSupporting(item) },
                         trailingContent = {
@@ -621,22 +576,6 @@ internal fun ExperienceLibraryCard(
                     )
                 }
             }
-            item(
-                headlineContent = {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        MuseCapsuleButton(
-                            text = stringResource(R.string.memory_screen_experience_add_dialog_title),
-                            onClick = onAdd,
-                            variant = IosCapsuleButtonVariant.Secondary,
-                            leadingIcon = MuseIcons.plus,
-                            fillWidth = false,
-                        )
-                    }
-                },
-            )
         }
     }
 }
@@ -652,15 +591,16 @@ internal fun ExperienceEditDialog(
     initialCategory: String,
     initialTags: String,
     onDismiss: () -> Unit,
-    onConfirm: (title: String, content: String, category: String, tags: List<String>) -> Unit,
+    onConfirm: (title: String, content: String, category: String, tags: List<String>, onResult: (Boolean) -> Unit) -> Unit,
 ) {
+    var saving by remember { mutableStateOf(false) }
     var titleText by remember(initialTitle) { mutableStateOf(initialTitle) }
     var contentText by remember(initialContent) { mutableStateOf(initialContent) }
     var categoryText by remember(initialCategory) { mutableStateOf(initialCategory) }
     var tagsText by remember(initialTags) { mutableStateOf(initialTags) }
 
     MuseDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = title,
         content = {
             Column(
@@ -668,6 +608,7 @@ internal fun ExperienceEditDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 MuseTextField(
+                    enabled = !saving,
                     value = titleText,
                     onValueChange = { titleText = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -676,6 +617,7 @@ internal fun ExperienceEditDialog(
                     singleLine = true,
                 )
                 MuseTextField(
+                    enabled = !saving,
                     value = contentText,
                     onValueChange = { contentText = it },
                     modifier = Modifier
@@ -685,6 +627,7 @@ internal fun ExperienceEditDialog(
                     placeholder = { Text(stringResource(R.string.memory_screen_experience_content_hint)) },
                 )
                 MuseTextField(
+                    enabled = !saving,
                     value = categoryText,
                     onValueChange = { categoryText = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -692,6 +635,7 @@ internal fun ExperienceEditDialog(
                     singleLine = true,
                 )
                 MuseTextField(
+                    enabled = !saving,
                     value = tagsText,
                     onValueChange = { tagsText = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -702,96 +646,20 @@ internal fun ExperienceEditDialog(
         },
         confirmText = stringResource(R.string.common_save),
         // MEM-07: 标题或内容为空时禁用保存按钮
-        confirmEnabled = titleText.isNotBlank() && contentText.isNotBlank(),
+        confirmEnabled = !saving && titleText.isNotBlank() && contentText.isNotBlank(),
         onConfirm = {
             val tags = tagsText.split(",", "，", ";", "；")
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
-            onConfirm(titleText, contentText, categoryText, tags)
+            if (!saving) {
+                saving = true
+                onConfirm(titleText, contentText, categoryText, tags) { saved ->
+                    saving = false
+                    if (saved) onDismiss()
+                }
+            }
         },
-        dismissText = stringResource(R.string.common_cancel),
+        dismissText = if (saving) null else stringResource(R.string.common_cancel),
         onDismiss = onDismiss,
     )
-}
-
-// ── Phase 2 2D: Export helpers ──────────────────────────────────────────
-
-/**
- * 记忆「来龙去脉」面板 —— 列出该条事实的修订历史。
- *
- * 每行：改动时间 / 原因 / 旧值(−) / 新值(+) / 「回到此版本」。
- * 回滚后服务端会再记一条修订，因此随时可再回滚。
- */
-@Composable
-fun FactRevisionsSheet(
-    revisions: List<io.zer0.memory.fact.FactRevisionEntity>,
-    factContent: String,
-    onRevert: (Long) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    MuseBottomSheet(onDismissRequest = onDismiss) {
-        Text(
-            text = stringResource(R.string.memory_revision_title),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(Modifier.height(MusePaddings.contentGap))
-        Text(
-            text = factContent,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(MusePaddings.itemGap))
-        if (revisions.isEmpty()) {
-            Text(
-                text = stringResource(R.string.memory_revision_empty),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            revisions.forEach { rev ->
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                ) {
-                    Text(
-                        text = rev.changedAt.take(16).replace('T', ' '),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
-                    )
-                    if (rev.reason.isNotBlank()) {
-                        Text(
-                            text = rev.reason,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Text(
-                        text = "− ${rev.oldContent}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "+ ${rev.newContent}",
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    MuseCapsuleButton(
-                        text = stringResource(R.string.memory_revision_revert),
-                        onClick = { onRevert(rev.id) },
-                        variant = IosCapsuleButtonVariant.Secondary,
-                        fillWidth = false,
-                    )
-                }
-                MuseDivider(startIndent = 0.dp)
-            }
-        }
-    }
 }

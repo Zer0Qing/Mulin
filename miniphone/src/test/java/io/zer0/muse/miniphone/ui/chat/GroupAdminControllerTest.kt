@@ -140,6 +140,15 @@ class GroupAdminControllerTest {
     }
 
     @Test
+    fun disbandReportsRejectedWritesToTheCaller() = runBlocking {
+        val store = FakeStore(accept = false)
+        val (admin, _) = controller(store = store)
+        assertEquals(false, admin.disbandAndWait())
+        store.accept = true
+        assertEquals(true, admin.disbandAndWait())
+    }
+
+    @Test
     fun `空群名不写库也不改界面`() {
         val store = FakeStore()
         val (controller, state) = controller(store = store)

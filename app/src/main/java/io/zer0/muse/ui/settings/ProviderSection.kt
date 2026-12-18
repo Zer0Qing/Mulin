@@ -7,12 +7,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -26,11 +24,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import io.zer0.ai.core.ProviderCategory
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.muse.R
@@ -53,6 +52,7 @@ import io.zer0.muse.ui.theme.MuseListItemSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.bodyLargeStrong
 import io.zer0.muse.ui.theme.statusColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -67,10 +67,18 @@ import org.koin.compose.koinInject
  * - [Success]: 检测通过，携带延迟与可用模型数
  * - [Failed]: 检测失败，携带分类错误原因
  */
+enum class ProviderCheckKind { LIST, CHAT }
+
 sealed class ProviderTestStatus {
     data object Idle : ProviderTestStatus()
     data object Testing : ProviderTestStatus()
-    data class Success(val latencyMs: Long, val modelCount: Int) : ProviderTestStatus()
+    data object Skipped : ProviderTestStatus()
+    data class Success(
+        val latencyMs: Long,
+        val modelCount: Int,
+        val checkedBy: ProviderCheckKind = ProviderCheckKind.LIST,
+        val estimatedInputTokens: Int? = null,
+    ) : ProviderTestStatus()
     data class Failed(val error: String) : ProviderTestStatus()
 }
 
@@ -141,18 +149,19 @@ internal fun LazyListScope.providerListSection(
             items = providers.filter { it.category == ProviderCategory.CUSTOM },
         ),
     ).filter { it.items.isNotEmpty() }
+        .sortedByDescending { section -> section.items.any { it.id == activeProviderId } }
 
-    sections.forEachIndexed { index, section ->
+    sections.forEach { section ->
         item(key = "provider_section_${section.key}") {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.smTight)) {
-                ProviderCategoryHeader(
-                    title = stringResource(section.titleRes),
-                    showTestAll = index == 0,
-                    isTestingAll = isTestingAll,
-                    onTestAll = onTestAll,
+                Text(
+                    stringResource(section.titleRes),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = MuseSpacing.xs).semantics { heading() },
                 )
                 CardGroup {
-                    section.items.forEach { config ->
+                    section.items.sortedByDescending { it.id == activeProviderId }.forEach { config ->
                         item(key = config.id) {
                             ProviderRow(
                                 config = config,
@@ -170,6 +179,18 @@ internal fun LazyListScope.providerListSection(
     }
 
     // 模型能力目录作为低频维护项放在供应商列表下方，避免首屏噪声。
+    item(key = "provider_list_test_all") {
+        MuseCapsuleButton(
+            text = stringResource(R.string.settings_provider_test_all),
+            onClick = onTestAll,
+            enabled = !isTestingAll,
+            loading = isTestingAll,
+            variant = IosCapsuleButtonVariant.Text,
+            size = MuseButtonSize.Compact,
+            fillWidth = false,
+            labelMaxLines = 2,
+        )
+    }
     item(key = "provider_model_catalog") {
         ModelCatalogCard()
     }
@@ -215,48 +236,12 @@ private fun ProviderCollisionWarning(providers: List<ProviderConfig>) {
 }
 
 @Composable
-private fun ProviderCategoryHeader(title: String, showTestAll: Boolean, isTestingAll: Boolean, onTestAll: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = MuseSpacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (showTestAll) {
-            if (isTestingAll) {
-                MuseSpinner(
-                    size = MuseIconSizes.iconTiny,
-                    strokeWidth = 1.5.dp,
-                )
-                Spacer(Modifier.width(MuseSpacing.smTight))
-            }
-            MuseCapsuleButton(
-                text = stringResource(R.string.settings_provider_test_all),
-                onClick = onTestAll,
-                enabled = !isTestingAll,
-                variant = IosCapsuleButtonVariant.Text,
-                size = MuseButtonSize.Compact,
-                fillWidth = false,
-            )
-        }
-    }
-}
-
-@Composable
 private fun ModelCatalogCard() {
     val repository: ModelCatalogRepository = koinInject()
     var status by remember { mutableStateOf(repository.status()) }
     var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
+    val localizedResources = LocalResources.current
 
     CardGroup {
         item(key = "catalog_row") {
@@ -280,7 +265,7 @@ private fun ModelCatalogCard() {
                     Text(
                         text = buildString {
                             append(
-                                context.getString(
+                                localizedResources.getString(
                                     R.string.settings_model_catalog_counts,
                                     status.providerCount,
                                     status.modelCount,
@@ -341,7 +326,7 @@ internal fun ProviderRow(
         ConfirmDeleteDialog(
             title = stringResource(R.string.settings_provider_delete_title),
             itemName = config.displayName.ifBlank { config.id },
-            consequence = stringResource(R.string.settings_provider_delete_consequence),
+            consequence = providerDeletionConsequence(config.id),
             onConfirm = {
                 confirmDelete = false
                 onDelete()
@@ -370,60 +355,42 @@ internal fun ProviderRow(
     }
 
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = MuseListItemSizes.minHeight)
-            .clickable(onClick = onEdit)
-            .padding(MusePaddings.cardInner),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
     ) {
-        ProviderLogo(
-            type = config.type,
-            name = config.displayName,
-            size = 36.dp,
-            cornerRadius = 10.dp,
-        )
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
+        Row(
+            modifier = Modifier.weight(1f)
+                .heightIn(min = MuseListItemSizes.minHeight)
+                .clickable(role = Role.Button, onClick = onEdit)
+                .padding(MusePaddings.cardInner),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
         ) {
-            Text(
-                text = config.displayName.ifBlank { config.id },
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                color = if (!config.enabled) {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-            )
-            Text(
-                text = subtitleText,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (!config.enabled) {
-                    MaterialTheme.colorScheme.outline
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (testStatus !is ProviderTestStatus.Idle) {
-                Box(modifier = Modifier.padding(top = MuseSpacing.xxs)) {
-                    ProviderTestStatusChip(testStatus)
+            ProviderLogo(config)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
+            ) {
+                Text(
+                    text = config.displayName.ifBlank { config.id },
+                    style = MaterialTheme.typography.bodyLargeStrong,
+                    color = if (config.enabled) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = subtitleText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (isActive) {
+                    Text(
+                        stringResource(R.string.ui106_models_active_provider),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                 }
+                ProviderTestStatusChip(testStatus)
             }
-        }
-
-        if (isActive) {
-            Icon(
-                imageVector = MuseIcons.check,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(MuseIconSizes.iconSmall),
-            )
         }
 
         Box {
@@ -432,7 +399,7 @@ internal fun ProviderRow(
                 onClick = { actionsOpen = true },
                 contentDescription = stringResource(R.string.action_more),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                compact = true,
+                compact = false,
             )
             MuseAnchoredMenu(
                 expanded = actionsOpen,
@@ -475,19 +442,21 @@ internal fun ProviderRow(
 @Composable
 private fun ProviderTestStatusChip(status: ProviderTestStatus) {
     val statusColors = MaterialTheme.statusColors
+    val feedback = rememberSettingsFeedback(status)
     when (status) {
-        ProviderTestStatus.Idle -> Unit
+        ProviderTestStatus.Idle, ProviderTestStatus.Skipped -> Unit
         ProviderTestStatus.Testing -> {
             Surface(
                 color = statusColors.neutralContainer,
                 shape = MuseShapes.small,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xxs),
+                    modifier = Modifier.settingsFeedback(feedback, MaterialTheme.colorScheme.onSurfaceVariant)
+                        .padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xxs),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                 ) {
-                    MuseSpinner(size = 10.dp, strokeWidth = 1.5.dp)
+                    MuseSpinner(size = MuseIconSizes.iconTiny)
                     Text(
                         text = stringResource(R.string.settings_provider_test_row_testing),
                         style = MaterialTheme.typography.labelSmall,
@@ -502,7 +471,8 @@ private fun ProviderTestStatusChip(status: ProviderTestStatus) {
                 shape = MuseShapes.small,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xxs),
+                    modifier = Modifier.settingsFeedback(feedback, statusColors.success)
+                        .padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xxs),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                 ) {
@@ -513,7 +483,14 @@ private fun ProviderTestStatusChip(status: ProviderTestStatus) {
                         modifier = Modifier.size(MuseIconSizes.iconTiny),
                     )
                     Text(
-                        text = stringResource(R.string.settings_provider_test_result_ok, status.latencyMs.toInt()),
+                        text = stringResource(
+                            if (status.checkedBy == ProviderCheckKind.CHAT) {
+                                R.string.settings_provider_test_result_ok_chat
+                            } else {
+                                R.string.settings_provider_test_result_ok_list
+                            },
+                            status.latencyMs.toInt(),
+                        ),
                         style = MaterialTheme.typography.labelSmall,
                         color = statusColors.success,
                     )
@@ -526,7 +503,8 @@ private fun ProviderTestStatusChip(status: ProviderTestStatus) {
                 shape = MuseShapes.small,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xxs),
+                    modifier = Modifier.settingsFeedback(feedback, statusColors.error)
+                        .padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xxs),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                 ) {

@@ -1,5 +1,6 @@
 package io.zer0.muse.tools
 
+import io.zer0.common.Hashing
 import io.zer0.muse.data.card.CardTemplate
 import io.zer0.muse.data.card.StructuredCard
 
@@ -93,7 +94,8 @@ object ShowCardTool {
             if (StructuredCard.supportedData(template, args["data"], title) == null) {
                 return "Error: invalid ${template.toolName} data. Supply a title and the fields described in the tool schema."
             }
-            return "Card '$title' prepared for display.$idNote"
+            return "Card '$title' prepared for display.$idNote" +
+                " Card version ${cardVersion(title, templateName + ":" + args["data"].orEmpty())}."
         }
         val code = args["code"]?.trim()
             ?: return "Error: code parameter is required."
@@ -104,6 +106,13 @@ object ShowCardTool {
         val dataNote = if (data.isNullOrBlank()) "" else " Bound data: ${data.length} chars."
         val height = args["height"]?.trim()
         val heightNote = if (height.isNullOrBlank() || height == "auto") "" else " Height: $height."
-        return "Card '$title' rendered. Code length: ${code.length} chars.$dataNote$heightNote$idNote"
+        return "Card '$title' rendered. Code length: ${code.length} chars.$dataNote$heightNote$idNote" +
+            " Card version ${cardVersion(title, code, data)}."
     }
+
+    /**
+     * 这张卡当前版本的稳定摘要（标题 + 正文/模板 + 数据）。回答只能改它点击时看到的那一版。
+     */
+    internal fun cardVersion(title: String, body: String, data: String? = null): String =
+        Hashing.sha256Hex(listOf(title, body, data.orEmpty()).joinToString("\u0000")).take(12)
 }

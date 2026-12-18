@@ -23,6 +23,21 @@ class McpMarketDirectoryTest {
     }
 
     @Test
+    fun distinguishesRegistryVersionFromNpmPackageVersion() {
+        val entries = McpMarketDirectory.parse(
+            """
+            {"servers":[{"server":{"name":"io.github.example/tools","title":"Example","version":"4.0.0",
+              "packages":[${npm()}],"remotes":[{"type":"streamable-http","url":"https://example.org/mcp"}]},
+              "_meta":{"io.modelcontextprotocol.registry/official":{"status":"active"}}}]}
+            """.trimIndent(),
+        ).entries
+        assertEquals(listOf("io.github.example", "io.github.example"), entries.map { it.namespace })
+        assertEquals(listOf("4.0.0", "4.0.0"), entries.map { it.registryVersion })
+        assertEquals(listOf("4.0.0", "1.0.0"), entries.map { it.version })
+        assertTrue(entries.none { it.toConfig().enabled })
+    }
+
+    @Test
     fun compatibleRemoteEntriesAreIndividuallySelectableAndDisabledUntilEnabled() {
         val remotes = """
             {"type":"streamable-http","url":"https://example.org/mcp"},

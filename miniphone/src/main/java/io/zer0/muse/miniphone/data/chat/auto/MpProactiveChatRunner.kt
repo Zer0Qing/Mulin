@@ -1,9 +1,11 @@
 package io.zer0.muse.miniphone.data.chat.auto
 
+import androidx.room.withTransaction
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.miniphone.api.MiniPhoneHost
 import io.zer0.muse.miniphone.api.MpCharacter
+import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.MpActorType
 import io.zer0.muse.miniphone.data.db.MpMessageType
 import io.zer0.muse.miniphone.data.db.dao.MpMessageDao
@@ -11,6 +13,7 @@ import io.zer0.muse.miniphone.data.db.dao.MpThreadDao
 import io.zer0.muse.miniphone.data.db.entity.MpThreadEntity
 import io.zer0.muse.miniphone.data.moment.MpCharacterMaterial
 import io.zer0.muse.miniphone.data.settings.MpMomentAutoStore
+import io.zer0.muse.miniphone.data.settings.MpMomentQuietHours
 import io.zer0.muse.miniphone.ui.chat.ChatMessageWriter
 import io.zer0.muse.miniphone.ui.chat.ChatOutgoingMessage
 import kotlinx.coroutines.flow.first
@@ -51,6 +54,7 @@ sealed interface MpProactiveChatOutcome {
  * @param newId 消息主键生成器,默认 UUID
  */
 class MpProactiveChatRunner(
+    private val db: MiniPhoneDb,
     private val host: MiniPhoneHost,
     private val threadDao: MpThreadDao,
     private val messageDao: MpMessageDao,
@@ -72,25 +76,35 @@ class MpProactiveChatRunner(
         val lastProactiveAt = resultOf { store.lastProactiveChatAt() }
             .onError { msg, t -> fail("settings_unreadable", t, msg) }
             .getOrNull()
+        val quietHours = resultOf { store.quietHours() }
+            .onError { msg, t -> fail("settings_unreadable", t, msg) }
+            .getOrNull()
+            ?: MpMomentQuietHours()
+        val whitelist = resultOf { store.interactiveCharacterIds() }
+            .onError { msg, t -> fail("settings_unreadable", t, msg) }
+            .getOrNull()
         val characters = resultOf { host.observeCharacters().first() }
             .onError { msg, t -> fail("characters_unreadable", t, msg) }
             .getOrNull()
             .orEmpty()
+        val participants = characters.filter { character -> whitelist == null || character.id in whitelist }
         val thread = latestActiveThread()
         val lastUserMessageAt = thread?.let { lastUserMessageAt(it.id) }
         val decision = MpProactiveChatPlan.decide(
             nowMillis = at,
             enabled = enabled,
             lastUserMessageAtMillis = lastUserMessageAt,
-            characterCount = characters.size,
+            characterCount = participants.size,
             hasEligibleSession = thread != null,
             lastProactiveAtMillis = lastProactiveAt,
             random = random,
             zone = zone,
+            quietStartHour = quietHours.startHour,
+            quietEndHour = quietHours.endHour,
         )
         return when (decision) {
             is MpProactiveChatDecision.Skip -> skip(decision.reason)
-            MpProactiveChatDecision.Send -> send(characters, thread, at)
+            MpProactiveChatDecision.Send -> send(participants, thread, at)
         }
     }
 
@@ -132,24 +146,27 @@ class MpProactiveChatRunner(
     /** 落库 + 未读 +1。两步要么都成,要么当成这一轮失败(下一轮会重新生成)。 */
     private suspend fun write(thread: MpThreadEntity, content: String): Boolean {
         val appended = resultOf {
-            ChatMessageWriter(
-                threadId = thread.id,
-                messageDao = messageDao,
-                threadDao = threadDao,
-                now = now,
-                newId = newId,
-                // 后台没有界面挂着:界面自己从 Room 的 Flow 收到这条消息,不需要回调
-                onStored = {},
-            ).append(
-                ChatOutgoingMessage(
+            db.withTransaction {
+                ChatMessageWriter(
+                    db = db,
                     threadId = thread.id,
-                    characterId = thread.characterId,
-                    sender = MpActorType.CHARACTER,
-                    type = MpMessageType.TEXT,
-                    content = content,
-                ),
-            )
-            threadDao.increaseUnread(thread.id)
+                    messageDao = messageDao,
+                    threadDao = threadDao,
+                    now = now,
+                    newId = newId,
+                    // 后台没有界面挂着:界面自己从 Room 的 Flow 收到这条消息,不需要回调
+                    onStored = {},
+                ).append(
+                    ChatOutgoingMessage(
+                        threadId = thread.id,
+                        characterId = thread.characterId,
+                        sender = MpActorType.CHARACTER,
+                        type = MpMessageType.TEXT,
+                        content = content,
+                    ),
+                )
+                threadDao.increaseUnread(thread.id)
+            }
         }.onError { msg, t -> fail("insert_error", t, msg) }
         return appended.isSuccess
     }

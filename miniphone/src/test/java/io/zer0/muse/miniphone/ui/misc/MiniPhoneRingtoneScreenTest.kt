@@ -51,13 +51,18 @@ class MiniPhoneRingtoneScreenTest {
         createdAt = 1,
     )
 
-    private fun render() {
+    private fun render(failFirst: Boolean = false) {
+        var fail = failFirst
         compose.setContent {
             MiniPhoneTheme(darkTheme = false) {
                 MiniPhoneRingtoneScreen(
                     ringtonesFor = { _, _ -> rows },
                     characters = listOf(MpCharacter(id = "c1", name = "阿离")),
                     onAdd = { cid, name, uri, kind ->
+                        if (fail) {
+                            fail = false
+                            throw SecurityException("拒绝授权")
+                        }
                         added += listOf(cid, name, uri, kind)
                         rows.value = rows.value + item("r-${nextId++}", cid, name, kind)
                     },
@@ -69,6 +74,19 @@ class MiniPhoneRingtoneScreenTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun failedGrantKeepsBothFieldsUntilTheRetryCommits() {
+        render(failFirst = true)
+        compose.onNodeWithTag(MiniPhoneMiscTags.Ringtone.NAME_INPUT).performTextInput("铃声")
+        compose.onNodeWithTag(MiniPhoneMiscTags.Ringtone.URI_INPUT).performTextInput("content://audio/1")
+        compose.onNodeWithTag(MiniPhoneMiscTags.Ringtone.ADD).performClick()
+        compose.waitForIdle()
+        assertTrue(added.isEmpty())
+        compose.onNodeWithTag(MiniPhoneMiscTags.Ringtone.ADD).performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("", "铃声", "content://audio/1", MpRingtoneStore.KIND_VOICE), added.single())
     }
 
     @Test

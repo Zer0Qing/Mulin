@@ -5,15 +5,19 @@ import io.zer0.common.AppDispatchers
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.memory.ticker.MemoryTicker
+import io.zer0.memory.summary.ContextCheckpointEntity
 import io.zer0.muse.R
 import io.zer0.muse.session.WarmupHistory
 import io.zer0.muse.transformer.CompressionDiagnostics
+import io.zer0.muse.transformer.ContextCheckpointMerge
 import io.zer0.muse.transformer.ContextCompressTransformer
+import io.zer0.muse.transformer.EXTRA_COMPRESS_PREVIOUS_SUMMARY
 import io.zer0.muse.transformer.TransformContext
 import io.zer0.muse.ui.common.ManualCompressionPhase
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.runManualCompressionStages
 import io.zer0.muse.util.TokenEstimator
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -36,50 +40,74 @@ import kotlinx.coroutines.launch
 internal class ChatCompressionCoordinator(
     private val host: ChatCompressionHostBridge,
 ) {
+    private fun isDeviceReply(message: UIMessage): Boolean = message.role == MessageRole.ASSISTANT &&
+        io.zer0.muse.devicecontext.isDeviceContextReply(host.appContext, message.id.toString())
+
+    private suspend fun compressionTarget(): io.zer0.memory.compile.MemoryCompileTarget {
+        val assistant = host.stateStore.state.value.currentAssistant?.id.orEmpty().ifBlank { "default" }
+        return io.zer0.memory.compile.MemoryCompileTarget(
+            assistant,
+            if (assistant == "default") "main" else assistant,
+            host.settings.currentSpaceIdFlow.first(),
+        )
+    }
+
     fun triggerAutoCompress(sessionId: String) {
         val maxTokens = host.stateStore.state.value.contextMaxTokens
         val currentTokens = host.stateStore.state.value.contextTokenCount
         if (maxTokens <= 0 || currentTokens <= 0 || !host.shouldAutoCompress(currentTokens, maxTokens)) return
         val currentMessages = host.stateStore.messages.value
-        if (currentMessages.size < 2) return
+        if (currentMessages.size < 2 || currentMessages.any(::isDeviceReply)) return
         // v2.x（诊断导出项目 A）: 压缩触发入 trace（纯观察者）
         runCatching { io.zer0.muse.diagnostic.GenerationTrace.noteCompression() }
 
         host.coroutineScope.launch(AppDispatchers.io) {
+            val target = compressionTarget()
+            var compressedEntry: io.zer0.muse.transformer.CompressionSummaryStore.Entry? = null
             val keepRecent = minOf(COMPRESSION_SAFETY_TAIL_MESSAGES, currentMessages.size - 1).coerceAtLeast(1)
             // v2.x: 取上一次检查点的边界 —— 既用于"只统计本次新增并入的消息",也用于滚动改写
+            var checkpointReadFailed = false
             val existingCheckpoint =
                 try {
                     host.checkpointReader.get(sessionId)
                 } catch (ce: kotlinx.coroutines.CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
+                    checkpointReadFailed = true
                     Logger.w("ChatVM", io.zer0.muse.transformer.CompressionDiagnostics.readCheckpointFailed(t.message))
                     null
                 }
             val currentCheckpointBoundaryId = existingCheckpoint?.lastCoveredMessageId
+            val previousCheckpointSummary = existingCheckpoint
+                ?.takeIf { ContextCheckpointMerge.shouldPreserveExistingSummary(it) }
+                ?.summary
+                ?.takeIf { it.isNotBlank() }
+            val compressExtras = buildMap<String, Any?> {
+                put("compress_enabled", true)
+                // X-5: 手动强制触发阈值统一走 CompressionPolicy（语义：手动压缩不设条数门槛）。
+                put(
+                    "compress_threshold",
+                    io.zer0.muse.transformer.CompressionPolicy.FORCE_TRIGGER_THRESHOLD,
+                )
+                put("compress_keep_recent", keepRecent)
+                if (previousCheckpointSummary != null) {
+                    put(EXTRA_COMPRESS_PREVIOUS_SUMMARY, previousCheckpointSummary)
+                }
+            }
             val compressContext =
                 TransformContext(
                     sessionId = sessionId,
                     modelId = host.stateStore.state.value.currentAssistant?.modelId,
-                    extras =
-                    mapOf(
-                        "compress_enabled" to true,
-                        // X-5: 手动强制触发阈值统一走 CompressionPolicy（语义：手动压缩不设条数门槛）。
-                        "compress_threshold" to
-                            io.zer0.muse.transformer.CompressionPolicy.FORCE_TRIGGER_THRESHOLD,
-                        "compress_keep_recent" to keepRecent,
-                    ),
+                    extras = compressExtras,
                 )
             // H-01 修复: transform 是 suspend 函数,改用 resultOf 避免吞没 CancellationException
             val compressed =
                 resultOf {
-                    host.contextCompressTransformer.transform(currentMessages, compressContext)
+                    host.contextCompressTransformer.transformWithCoverage(currentMessages, compressContext) { compressedEntry = it }
                 }.onError { msg, t ->
                     Logger.w("ChatVM", "Auto-compress transform failed: $msg")
                 }.getOrNull() ?: currentMessages
             // 本次实际并入摘要的消息(进程内水位线记录);为空说明没压成,不写检查点
-            val compressedEntry = io.zer0.muse.transformer.CompressionSummaryStore.entry(sessionId)
             val coveredIds: Set<String> = compressedEntry?.coveredIds.orEmpty()
             val maxCoveredId: String? = coveredIds.maxOrNull()
             if (compressed.size < currentMessages.size) {
@@ -90,7 +118,9 @@ internal class ChatCompressionCoordinator(
                     Logger.i("ChatVM", io.zer0.muse.transformer.CompressionDiagnostics.staleAutoCompressResult(sessionId))
                     return@launch
                 }
-                finishCompressionWithCheckpoint(
+                val saved = finishCompressionWithCheckpoint(
+                    target = target,
+                    entry = compressedEntry,
                     sessionId = sessionId,
                     currentMessages = currentMessages,
                     compressed = compressed,
@@ -101,7 +131,9 @@ internal class ChatCompressionCoordinator(
                     keepRecent = keepRecent,
                     tokensBefore = currentTokens,
                     reason = io.zer0.memory.summary.ContextCheckpointEntity.REASON_AUTO,
+                    existingCheckpoint = existingCheckpoint,
                 )
+                if (!saved) return@launch
                 Logger.i(
                     "ChatVM",
                     CompressionDiagnostics.checkpointSaved(
@@ -111,7 +143,12 @@ internal class ChatCompressionCoordinator(
                         after = compressed.size,
                     ),
                 )
-            } else if (host.displayedSessionId() == sessionId) {
+            } else if (host.displayedSessionId() == sessionId &&
+                !checkpointReadFailed &&
+                !io.zer0.muse.transformer.ContextCheckpointMerge.shouldPreserveExistingSummary(existingCheckpoint)
+            ) {
+                // 压缩失败先保全原文：已有有效的模型摘要（已成功摘要）不被本地重建重写，未提交原文仍可见。
+                // 检查点读取失败时无法确认旧摘要，也保守跳过本地重建，避免覆盖已成功摘要。
                 // v2.x 降级阶梯最后一级：摘要没产出（网络差 / 摘要模型报错 / 超时 / 无净收益）。
                 // 此时**不空手而归** —— 用零请求的确定性文本摘录做本地重建，仍然写出一条检查点。
                 persistLocalCheckpointFallback(
@@ -121,6 +158,7 @@ internal class ChatCompressionCoordinator(
                     previousBoundaryId = currentCheckpointBoundaryId,
                     previousTotalCovered = existingCheckpoint?.totalCoveredCount ?: 0,
                     tokensBefore = currentTokens,
+                    existingCheckpoint = existingCheckpoint,
                 )
             }
         }
@@ -140,6 +178,8 @@ internal class ChatCompressionCoordinator(
      * @param maxCoveredId 本次覆盖的边界 id 兜底值（正常应取 [ContextCompressTransformer.lastCoveredBoundaryId]）
      */
     private suspend fun finishCompressionWithCheckpoint(
+        target: io.zer0.memory.compile.MemoryCompileTarget,
+        entry: io.zer0.muse.transformer.CompressionSummaryStore.Entry?,
         sessionId: String,
         currentMessages: List<UIMessage>,
         compressed: List<UIMessage>,
@@ -150,12 +190,17 @@ internal class ChatCompressionCoordinator(
         keepRecent: Int,
         tokensBefore: Int,
         reason: String,
-    ) {
-        if (maxCoveredId == null) {
+        existingCheckpoint: ContextCheckpointEntity? = null,
+    ): Boolean {
+        if (maxCoveredId == null || entry == null || entry.coveredIds != coveredIds) {
             Logger.w("ChatVM", CompressionDiagnostics.NO_COVERAGE_RECORD)
-            return
+            return false
         }
-        persistContextCheckpoint(
+        // 来源集合必须按**有序历史**过滤：集合本身无序，排序 id 会得到错误的来源顺序。
+        val sourceMessages = currentMessages.filter { it.id.toString() in coveredIds }
+        val saved = persistContextCheckpoint(
+            target = target,
+            entry = entry,
             sessionId = sessionId,
             previousBoundaryId = previousBoundaryId,
             previousTotalCovered = previousTotalCovered,
@@ -165,12 +210,15 @@ internal class ChatCompressionCoordinator(
             reason = reason,
             // 边界与条数都取自"有序的压缩集合"，不用消息 id 排序推断：
             // 消息 id 是随机 UUID，集合无序，靠排序会选错边界并丢掉未覆盖的消息。
-            boundaryMessageId = host.contextCompressTransformer.lastCoveredBoundaryId,
+            boundaryMessageId = sourceMessages.lastOrNull()?.id?.toString(),
             newlyCoveredCount = newlyCoveredCount(
                 messages = currentMessages,
                 coveredIds = coveredIds,
                 previousBoundaryId = previousBoundaryId,
             ),
+            sourceMessageIds = sourceMessages.map { it.id.toString() },
+            sourceStartSeq = sourceMessages.firstOrNull()?.seq ?: 0L,
+            existingCheckpoint = existingCheckpoint,
         )
         // 覆盖集合先刷新再算占用率 —— 刷新后 host.checkpointCoveredIds 才是本次压缩的结果。
         // v2.6.0 (AUD-UI-F5): 压缩跑在 IO 协程,完成时用户可能已切到别的会话。
@@ -178,6 +226,7 @@ internal class ChatCompressionCoordinator(
         // A 的水位线 → 上下文占用率按错会话计算(串会话)。
         // 这里只在“压缩目标仍是当前显示会话”时才落全局水位线;否则跳过,
         // 让目标会话下次显示时由 ensureCheckpointCoveredIds 自行装载。
+        if (!saved) return false
         if (host.displayedSessionId() == sessionId) {
             host.checkpointCoveredSessionId = sessionId
             host.refreshCheckpointCoveredIds(sessionId)
@@ -185,6 +234,7 @@ internal class ChatCompressionCoordinator(
         }
         // keepRecent 目前不参与落库，但保留在签名里以免调用方以为"保留策略只由压缩器决定"
         Logger.d("ChatVM", "checkpoint finished (keepRecent=$keepRecent)")
+        return true
     }
 
     /**
@@ -211,6 +261,7 @@ internal class ChatCompressionCoordinator(
         previousBoundaryId: String?,
         previousTotalCovered: Int,
         tokensBefore: Int,
+        existingCheckpoint: ContextCheckpointEntity? = null,
     ) {
         val compressibleEnd = messages.size - keepRecent
         val covered = if (compressibleEnd <= 0) {
@@ -234,8 +285,20 @@ internal class ChatCompressionCoordinator(
                     // 本地摘录的收益是"不再带原文"，按摘录正文长度估算即可（不精确，但方向正确）
                     tokensAfter = TokenEstimator.estimate(covered.last().content) + covered.size * 20,
                     reason = io.zer0.memory.summary.ContextCheckpointEntity.REASON_AUTO,
+                    assistantId = host.stateStore.state.value.currentAssistant?.id.orEmpty(),
+                    spaceId = runCatching { host.settings.currentSpaceIdFlow.first() }.getOrDefault("default"),
+                    sourceStartSeq = covered.firstOrNull()?.seq ?: 0L,
                 ),
             ) ?: return
+            if (!ContextCheckpointMerge.canReplaceExistingSummary(
+                    existing = existingCheckpoint,
+                    incomingSummary = checkpoint.summary,
+                    incomingStrategy = checkpoint.strategy,
+                )
+            ) {
+                Logger.i("ChatVM", "local rebuild kept existing successful summary")
+                return
+            }
             host.checkpointReader.put(
                 checkpoint.copy(totalCoveredCount = previousTotalCovered + covered.size),
             )
@@ -263,6 +326,8 @@ internal class ChatCompressionCoordinator(
      * 失败只记录日志：检查点写不进去最多是下一次还要重新摘要，绝不能影响本轮对话。
      */
     private suspend fun persistContextCheckpoint(
+        target: io.zer0.memory.compile.MemoryCompileTarget,
+        entry: io.zer0.muse.transformer.CompressionSummaryStore.Entry?,
         sessionId: String,
         previousBoundaryId: String?,
         previousTotalCovered: Int,
@@ -274,13 +339,16 @@ internal class ChatCompressionCoordinator(
         boundaryMessageId: String? = null,
         /** 本次新并入摘要的条数（按有序列表求出，不用消息 id 排序推断）。 */
         newlyCoveredCount: Int = 0,
-    ) {
+        /** 被摘要覆盖的完整消息 id 集合（按时间顺序）。 */
+        sourceMessageIds: List<String> = emptyList(),
+        /** 覆盖区间第一条消息的 seq（0 = 未知）。 */
+        sourceStartSeq: Long = 0L,
+        existingCheckpoint: ContextCheckpointEntity? = null,
+    ): Boolean {
         try {
             // 边界消息在消息表里的真实 seq（查不到就传 0：组装侧以消息 id 为准，seq 只作上界）
             val boundaryForSeq = boundaryMessageId ?: generatedBoundaryId
-            val coveredSeq =
-                runCatching { host.sessionRepository.getMessageById(boundaryForSeq)?.seq ?: 0L }
-                    .getOrDefault(0L)
+            val coveredSeq = host.sessionRepository.getMessageById(boundaryForSeq)?.seq ?: 0L
             val checkpoint = host.contextCompressTransformer.buildCheckpoint(
                 io.zer0.muse.transformer.ContextCompressTransformer.CheckpointRequest(
                     sessionId = sessionId,
@@ -293,14 +361,31 @@ internal class ChatCompressionCoordinator(
                     boundaryMessageId = boundaryMessageId,
                     previousTotalCovered = previousTotalCovered,
                     newlyCoveredCount = newlyCoveredCount,
+                    assistantId = target.assistantId.orEmpty(),
+                    spaceId = target.normalizedSpaceId,
+                    sourceMessageIds = sourceMessageIds,
+                    sourceStartSeq = sourceStartSeq,
                 ),
-            ) ?: return
+                entry = entry,
+            ) ?: return false
+            if (host.displayedSessionId() != sessionId || compressionTarget() != target) return false
+            if (!ContextCheckpointMerge.canReplaceExistingSummary(
+                    existing = existingCheckpoint,
+                    incomingSummary = checkpoint.summary,
+                    incomingStrategy = checkpoint.strategy,
+                )
+            ) {
+                Logger.i("ChatVM", "compression result kept existing successful summary")
+                return false
+            }
             host.checkpointReader.put(checkpoint)
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (t: Throwable) {
             Logger.w("ChatVM", io.zer0.muse.transformer.CompressionDiagnostics.writeCheckpointFailed(t.message))
+            return false
         }
+        return true
     }
 
     /**
@@ -357,25 +442,40 @@ internal class ChatCompressionCoordinator(
      * 与自动压缩的区别只在"强制触发 + 强制兜底"：用户主动点了压缩，就不该因为
      * 收益不明显而什么都不做；字符预算仍按当前窗口推导，避免切出超窗的巨块。
      */
-    internal fun manualCompressContext(sessionId: String, keepRecent: Int, systemTokens: Int = 0): TransformContext = TransformContext(
-        sessionId = sessionId,
-        modelId = host.stateStore.state.value.currentAssistant?.modelId,
-        extras =
-        mapOf(
-            "compress_enabled" to true,
+    internal fun manualCompressContext(
+        sessionId: String,
+        keepRecent: Int,
+        systemTokens: Int = 0,
+        previousSummary: String? = null,
+    ): TransformContext {
+        val extras = buildMap<String, Any?> {
+            put("compress_enabled", true)
             // 强制触发：用户主动点了压缩，不该因为收益不明显而什么都不做
-            "compress_threshold" to io.zer0.muse.transformer.CompressionPolicy.FORCE_TRIGGER_THRESHOLD,
-            "compress_keep_recent" to keepRecent,
-            "compress_force_fallback" to true,
-            "compress_char_budget" to
+            put(
+                "compress_threshold",
+                io.zer0.muse.transformer.CompressionPolicy.FORCE_TRIGGER_THRESHOLD,
+            )
+            put("compress_keep_recent", keepRecent)
+            put("compress_force_fallback", true)
+            put(
+                "compress_char_budget",
                 // 手动压缩拿不到模型的输出上限（这里只有助手 id，没有解析后的 Model），
                 // 交给预算公式按最小输出预留处理，仍比旧的比例法更贴近实际。
                 WarmupHistory.compressTokenBudgetFor(
                     contextMaxTokens = host.stateStore.state.value.contextMaxTokens,
                     systemTokens = systemTokens,
                 ),
-        ),
-    )
+            )
+            if (!previousSummary.isNullOrBlank()) {
+                put(EXTRA_COMPRESS_PREVIOUS_SUMMARY, previousSummary)
+            }
+        }
+        return TransformContext(
+            sessionId = sessionId,
+            modelId = host.stateStore.state.value.currentAssistant?.modelId,
+            extras = extras,
+        )
+    }
 
     /**
      * 手动压缩成功后的对外反馈。
@@ -395,18 +495,34 @@ internal class ChatCompressionCoordinator(
     /** 手动压缩的实际执行体（从 [manualCompress] 抽出，便于阅读与测试）。 */
     internal suspend fun runManualCompress(sessionId: String, currentMessages: List<UIMessage>, updateMemoryFirst: Boolean) {
         try {
+            if (currentMessages.any(::isDeviceReply)) {
+                host.reportError(host.appContext.getString(R.string.device_context_compress_unavailable))
+                return
+            }
+            if (host.displayedSessionId() != sessionId) return
+            val target = compressionTarget()
+            var memoryUpdated = false
+            var compressedEntry: io.zer0.muse.transformer.CompressionSummaryStore.Entry? = null
             val effectiveKeepRecent =
                 minOf(COMPRESSION_SAFETY_TAIL_MESSAGES, currentMessages.size - 1).coerceAtLeast(1)
             // v2.x: 手动压缩也走检查点，因此先取一次现有检查点（边界 + 累计条数）
-            val manualExisting =
-                runCatching { host.checkpointReader.get(sessionId) }.getOrNull()
+            val manualExisting = host.checkpointReader.get(sessionId)
             val manualPreviousBoundaryId = manualExisting?.lastCoveredMessageId
             val manualPreviousTotalCovered = manualExisting?.totalCoveredCount ?: 0
+            val manualPreviousSummary = manualExisting
+                ?.takeIf { ContextCheckpointMerge.shouldPreserveExistingSummary(it) }
+                ?.summary
+                ?.takeIf { it.isNotBlank() }
             val manualTokensBefore = host.stateStore.state.value.contextTokenCount
             val systemTokens = TokenEstimator.estimate(
                 currentMessages.takeWhile { it.role == io.zer0.ai.core.MessageRole.SYSTEM },
             )
-            val context = manualCompressContext(sessionId, effectiveKeepRecent, systemTokens = systemTokens)
+            val context = manualCompressContext(
+                sessionId,
+                effectiveKeepRecent,
+                systemTokens = systemTokens,
+                previousSummary = manualPreviousSummary,
+            )
 
             val compressed = runManualCompressionStages(
                 updateMemoryFirst = updateMemoryFirst,
@@ -421,7 +537,8 @@ internal class ChatCompressionCoordinator(
                     // 强制提炼 fact + deep memory + 刷新 today;失败不阻断后续压缩。
                     val model = resultOf { host.settings.getSelectedModel() }.getOrNull()
                     resultOf {
-                        host.memoryTicker.forceCompileNow(model = model)
+                        memoryUpdated = host.memoryTicker.forceCompileNow(model = model, targetOverride = target)
+                        check(memoryUpdated)
                     }.onError { msg, _ ->
                         Logger.w("ChatVM", "forceCompileNow failed: $msg")
                         MuseToast.show(host.appContext.getString(R.string.err_chat_compress_memory_failed))
@@ -429,11 +546,7 @@ internal class ChatCompressionCoordinator(
                 },
                 compress = {
                     // H-01 修复: transform 是 suspend 函数,改用 resultOf 避免吞没 CancellationException
-                    resultOf {
-                        host.contextCompressTransformer.transform(currentMessages, context)
-                    }.onError { msg, _ ->
-                        Logger.w("ChatVM", "manualCompress transform failed: $msg")
-                    }.getOrNull() ?: currentMessages
+                    host.contextCompressTransformer.transformWithCoverage(currentMessages, context) { compressedEntry = it }
                 },
             )
             // 3. 替换内存中的 messages(不持久化,DB 保留完整历史)
@@ -452,8 +565,10 @@ internal class ChatCompressionCoordinator(
                 // 只有发给模型的历史按边界过滤；② 手动与自动路径的行为完全一致，不会因为
                 // 用户主动点"压缩"而回到旧行为。收尾逻辑与自动路径共用同一个 helper。
                 val manualCoveredIds =
-                    io.zer0.muse.transformer.CompressionSummaryStore.entry(sessionId)?.coveredIds.orEmpty()
-                finishCompressionWithCheckpoint(
+                    compressedEntry?.coveredIds.orEmpty()
+                val saved = finishCompressionWithCheckpoint(
+                    target = target,
+                    entry = compressedEntry,
                     sessionId = sessionId,
                     currentMessages = currentMessages,
                     compressed = compressed,
@@ -464,14 +579,21 @@ internal class ChatCompressionCoordinator(
                     keepRecent = effectiveKeepRecent,
                     tokensBefore = manualTokensBefore,
                     reason = io.zer0.memory.summary.ContextCheckpointEntity.REASON_MANUAL,
+                    existingCheckpoint = manualExisting,
                 )
-                announceManualCompressDone(currentMessages.size, compressed.size, effectiveKeepRecent)
-            } else if (updateMemoryFirst) {
+                if (saved) {
+                    announceManualCompressDone(currentMessages.size, compressed.size, effectiveKeepRecent)
+                } else {
+                    host.reportError(host.appContext.getString(R.string.memory_checkpoint_failed))
+                }
+            } else if (memoryUpdated) {
                 // 压缩未生效(可能消息太少或 LLM 返回空摘要),但记忆已更新
                 MuseToast.show(host.appContext.getString(R.string.err_chat_compress_no_need))
             }
             // 4. 刷新 token 计数(重建 system prompt 因为记忆可能已更新)
             host.refreshContextInfo()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Logger.w("ChatVM", "manualCompress failed: ${e.message}")
             host.reportError(host.appContext.getString(R.string.err_chat_compress_failed, e.message ?: ""))

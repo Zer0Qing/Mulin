@@ -2,12 +2,12 @@ package io.zer0.muse.transformer
 
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.ChatRequestMode
-import io.zer0.ai.core.ChatStreamEvent
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
+import io.zer0.ai.core.collectCompletedText
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.data.SettingsRepository
@@ -102,14 +102,12 @@ class ConversationCompressor(
         }
 
         /**
-         * 取出上一版摘要里的「已否定」段。
+         * 取出上一版摘要里指定标题的段落正文（直到下一个同级或更高级标题）。
          *
-         * 这段内容不参与滚动衰减：每次增量压缩都必须把它单独带回去，
-         * 否则被否掉的方案会从摘要里消失，模型下一轮又会重新提出来。
+         * 缺失或标题非法时返回空串。
          */
-        internal fun extractNegatedSection(summary: String): String {
+        private fun extractSectionBody(summary: String, headingRegex: Regex): String {
             val lines = summary.lines()
-            val headingRegex = Regex("^(#{1,6})\\s*(已否定|Negated)\\s*$")
             val start = lines.indexOfFirst { headingRegex.matches(it.trim()) }
             if (start < 0) return ""
             val level = headingRegex.find(lines[start].trim())?.groupValues?.get(1)?.length ?: return ""
@@ -121,6 +119,134 @@ class ConversationCompressor(
                 body.add(line)
             }
             return body.joinToString("\n").trim()
+        }
+
+        /**
+         * 取出上一版摘要里的「已否定」段。
+         *
+         * 这段内容不参与滚动衰减：每次增量压缩都必须把它单独带回去，
+         * 否则被否掉的方案会从摘要里消失，模型下一轮又会重新提出来。
+         */
+        internal fun extractNegatedSection(summary: String): String =
+            extractSectionBody(summary, Regex("^(#{1,6})\\s*(已否定|Negated)\\s*$"))
+
+        /** 取出上一版摘要里的「关键约束」段（目标/禁止项/未解决问题/版本/引用）。 */
+        internal fun extractKeyConstraintsSection(summary: String): String =
+            extractSectionBody(summary, Regex("^(#{1,6})\\s*(关键约束|Key constraints)\\s*$"))
+
+        /**
+         * 取出所有不得在滚动压缩中丢失的段落：已否定与关键约束。
+         *
+         * 以带标题的原文返回，明确让模型原样合并回新摘要的对应小节。
+         */
+        internal fun extractProtectedSections(summary: String): String {
+            val sections = listOf(
+                "### 已否定" to extractNegatedSection(summary),
+                "### 关键约束" to extractKeyConstraintsSection(summary),
+            ).filter { it.second.isNotBlank() }
+            return sections.joinToString("\n") { (heading, body) -> "$heading\n$body" }
+        }
+
+        /** 默认压缩摘要系统提示（按语言生成，保留结构化小节与关键约束保护要求）。 */
+        internal fun buildSummarySystemPrompt(useChinese: Boolean, hasPrevious: Boolean): String = buildString {
+            if (useChinese) {
+                // 默认结构化压缩指令：固定小节保留关键约束，避免压缩后旧目标、禁止项和已否定方案消失。
+                appendLine("你是对话压缩助手。请把用户提供的对话历史压缩成一份可交接的简洁摘要，保留继续工作必需的信息。")
+                appendLine("必须只输出以下四个三级标题，顺序固定；每节用要点形式，每点一行：")
+                appendLine("### 已完成")
+                appendLine("- 已经完成并确认有效的事项、做出的决策及理由")
+                appendLine("### 已否定")
+                appendLine("- 用户明确禁止、否决或不再采纳的方案、结论、限制与建议；没有则写 `- 无`。此节内容后续不得被重新提出")
+                appendLine("### 关键约束")
+                appendLine("- 固定保留用户目标、禁止项、待解决问题（未解决问题）、交付版本（版本号/文件版本）和引用（路径/链接/出处）；没有则写 `- 无`")
+                appendLine("### 待办")
+                appendLine("- 尚未完成的工作、下一步、待解决问题和需要跟进的事项")
+                appendLine("- 不要编造未提及的内容；总长度不超过 800 字")
+            } else {
+                appendLine(
+                    "You are a conversation compression assistant. Compress the conversation history into a concise handoff summary in the conversation's language, retaining only what is needed to continue work.",
+                )
+                appendLine("Output ONLY these four level-3 headings in exact order, using one bullet per line:")
+                appendLine("### Completed")
+                appendLine("- Completed and confirmed work, decisions made, and key reasons")
+                appendLine("### Negated")
+                appendLine(
+                    "- Explicitly prohibited, rejected, or abandoned approaches, conclusions, constraints, or options; write `- None` if none. Items here must not be re-proposed",
+                )
+                appendLine("### Key constraints")
+                appendLine("- Always preserve user goals, prohibitions, unresolved questions, delivery versions (version numbers/file versions), and references (paths/links/sources). Write `- None` if none")
+                appendLine("### Pending")
+                appendLine("- Unfinished work, next steps, open questions, and follow-ups")
+                appendLine("- Never fabricate unmentioned facts; keep the total under 500 words")
+            }
+            if (hasPrevious) {
+                appendLine()
+                if (useChinese) {
+                    appendLine("增量合并要求:")
+                    appendLine("- 在已有摘要基础上更新，而不是另起一份")
+                    appendLine("- 已有摘要里的事实与决策一律保留，除非新对话明确推翻它")
+                    appendLine("- 已有摘要里的用户目标、禁止项、待解决问题（未解决问题）、交付版本和引用必须保留，不得删除或改写")
+                    appendLine("- 新进展覆盖旧状态；两边重复项合并为一条")
+                } else {
+                    appendLine("Incremental merge rules:")
+                    appendLine("- Update the existing summary rather than starting from scratch")
+                    appendLine("- Preserve prior facts and decisions unless explicitly superseded by new turns")
+                    appendLine("- Preserve prior user goals, prohibitions, unresolved/pending questions, delivery versions, and references; never drop or rewrite them")
+                    appendLine("- Replace outdated statuses with latest progress and deduplicate overlapping points")
+                }
+            }
+        }.trim()
+
+        /** 构造单块压缩的用户消息（已有摘要与本轮对话历史）。 */
+        internal fun buildSummaryUserContent(
+            chunk: List<UIMessage>,
+            previousSummary: String?,
+            useChinese: Boolean,
+        ): String = buildString {
+            val trimmedPrevious = previousSummary?.takeIf { it.isNotBlank() }?.trim()
+            if (trimmedPrevious != null) {
+                if (useChinese) {
+                    appendLine("已有摘要:")
+                } else {
+                    appendLine("Existing summary:")
+                }
+                appendLine(trimmedPrevious)
+                val protected = extractProtectedSections(trimmedPrevious)
+                if (protected.isNotBlank()) {
+                    appendLine()
+                    if (useChinese) {
+                        appendLine("关键约束（用户目标、禁止项、未解决问题、交付版本、引用；不得重新提出已否定项，必须原样保留到新摘要对应小节）:")
+                    } else {
+                        appendLine(
+                            "Protected constraints (user goals, prohibitions, unresolved items, delivery versions, references; must not re-propose negated items and must be preserved verbatim in the matching sections):",
+                        )
+                    }
+                    appendLine(protected)
+                }
+                appendLine()
+            }
+            appendLine(if (useChinese) "对话历史:" else "Conversation history:")
+            chunk.forEach { msg ->
+                val role = if (useChinese) {
+                    when (msg.role) {
+                        MessageRole.USER -> "用户"
+                        MessageRole.ASSISTANT -> "助手"
+                        MessageRole.SYSTEM -> "系统"
+                        MessageRole.TOOL -> "工具"
+                    }
+                } else {
+                    when (msg.role) {
+                        MessageRole.USER -> "User"
+                        MessageRole.ASSISTANT -> "Assistant"
+                        MessageRole.SYSTEM -> "System"
+                        MessageRole.TOOL -> "Tool"
+                    }
+                }
+                val raw = msg.content
+                // v2.x: 与 ContextCompressTransformer 口径一致 —— 保头尾，让尾部结论进得了摘要
+                val text = io.zer0.common.TextTruncation.headTailText(raw, MAX_MSG_CHARS)
+                appendLine("[$role] $text")
+            }
         }
 
         /**
@@ -275,97 +401,8 @@ class ConversationCompressor(
         useChinese: Boolean = true,
     ): String? {
         val hasPrevious = !previousSummary.isNullOrBlank()
-        val systemPrompt = buildString {
-            if (!customPrompt.isNullOrBlank()) {
-                appendLine(customPrompt.trim())
-            } else if (useChinese) {
-                // 默认结构化压缩指令：三段固定结构。
-                // 「已否定」单独成段，是为了避免压缩后旧方案被重新提出——
-                // 只写「已完成/待办」时，被否掉的方案会从摘要里消失，模型就会再提一次。
-                appendLine("你是对话压缩助手。请把用户提供的对话历史压缩成一份可交接的简洁摘要，保留继续工作必需的信息。")
-                appendLine("必须只输出以下三个三级标题，顺序固定；每节用要点形式，每点一行：")
-                appendLine("### 已完成")
-                appendLine("- 已经完成并确认有效的事项、做出的决策及理由")
-                appendLine("### 已否定")
-                appendLine("- 已经明确否定、不再采纳的方案、结论或建议；没有则写 `- 无`。此节内容后续不得被重新提出")
-                appendLine("### 待办")
-                appendLine("- 尚未完成的工作、下一步、未解决问题和需要跟进的事项")
-                appendLine("- 不要编造未提及的内容；总长度不超过 800 字")
-            } else {
-                appendLine(
-                    "You are a conversation compression assistant. Compress the conversation history into a concise handoff summary in the conversation's language, retaining only what is needed to continue work.",
-                )
-                appendLine("Output ONLY these three level-3 headings in exact order, using one bullet per line:")
-                appendLine("### Completed")
-                appendLine("- Completed and confirmed work, decisions made, and key reasons")
-                appendLine("### Negated")
-                appendLine(
-                    "- Explicitly rejected approaches, conclusions, or options; write `- None` if none. Items here must not be re-proposed",
-                )
-                appendLine("### Pending")
-                appendLine("- Unfinished work, next steps, open questions, and follow-ups")
-                appendLine("- Never fabricate unmentioned facts; keep the total under 500 words")
-            }
-            if (hasPrevious) {
-                appendLine()
-                if (useChinese) {
-                    appendLine("增量合并要求:")
-                    appendLine("- 在已有摘要基础上更新，而不是另起一份")
-                    appendLine("- 已有摘要里的事实与决策一律保留，除非新对话明确推翻它")
-                    appendLine("- 新进展覆盖旧状态；两边重复项合并为一条")
-                } else {
-                    appendLine("Incremental merge rules:")
-                    appendLine("- Update the existing summary rather than starting from scratch")
-                    appendLine("- Preserve prior facts and decisions unless explicitly superseded by new turns")
-                    appendLine("- Replace outdated statuses with latest progress and deduplicate overlapping points")
-                }
-            }
-        }.trim()
-
-        val userContent = buildString {
-            if (hasPrevious) {
-                val trimmedPrevious = previousSummary?.trim().orEmpty()
-                if (useChinese) {
-                    appendLine("已有摘要:")
-                } else {
-                    appendLine("Existing summary:")
-                }
-                appendLine(trimmedPrevious)
-                val negated = extractNegatedSection(trimmedPrevious)
-                if (negated.isNotBlank()) {
-                    appendLine()
-                    if (useChinese) {
-                        appendLine("已否定结论（不得重新提出，必须原样保留到新的「### 已否定」一节）:")
-                    } else {
-                        appendLine("Negated conclusions (must not be re-proposed; preserve verbatim under `### Negated`):")
-                    }
-                    appendLine(negated)
-                }
-                appendLine()
-            }
-            appendLine(if (useChinese) "对话历史:" else "Conversation history:")
-            chunk.forEach { msg ->
-                val role = if (useChinese) {
-                    when (msg.role) {
-                        MessageRole.USER -> "用户"
-                        MessageRole.ASSISTANT -> "助手"
-                        MessageRole.SYSTEM -> "系统"
-                        MessageRole.TOOL -> "工具"
-                    }
-                } else {
-                    when (msg.role) {
-                        MessageRole.USER -> "User"
-                        MessageRole.ASSISTANT -> "Assistant"
-                        MessageRole.SYSTEM -> "System"
-                        MessageRole.TOOL -> "Tool"
-                    }
-                }
-                val raw = msg.content
-                // v2.x: 与 ContextCompressTransformer 口径一致 —— 保头尾，让尾部结论进得了摘要
-                val text = io.zer0.common.TextTruncation.headTailText(raw, MAX_MSG_CHARS)
-                appendLine("[$role] $text")
-            }
-        }
+        val systemPrompt = if (!customPrompt.isNullOrBlank()) customPrompt.trim() else buildSummarySystemPrompt(useChinese, hasPrevious)
+        val userContent = buildSummaryUserContent(chunk, previousSummary, useChinese)
 
         val messages = listOf(
             UIMessage(role = MessageRole.SYSTEM, content = systemPrompt),
@@ -384,13 +421,13 @@ class ConversationCompressor(
                     maxTokens = COMPRESS_MAX_TOKENS,
                     reasoningLevel = ReasoningLevel.OFF,
                     mode = ChatRequestMode.UTILITY,
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.COMPRESS,
                 )
             }.onError { msg, t ->
                 Logger.w(TAG, "completeText 失败,回退 streamChat: $msg", t)
             }.getOrNull() ?: run {
                 // 兜底:流式收集(仅对非 CancellationException 错误到达此处)
-                val sb = StringBuilder()
-                chatService.streamChat(
+                val result = chatService.streamChat(
                     messages = messages,
                     model = model,
                     providerConfig = providerConfig,
@@ -398,10 +435,10 @@ class ConversationCompressor(
                     maxTokens = COMPRESS_MAX_TOKENS,
                     reasoningLevel = ReasoningLevel.OFF,
                     mode = ChatRequestMode.UTILITY,
-                ).collect { ev ->
-                    if (ev is ChatStreamEvent.ContentDelta) sb.append(ev.delta)
-                }
-                io.zer0.ai.core.ChatCompletion(text = sb.toString())
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.COMPRESS,
+                    utilityTrigger = io.zer0.ai.core.UtilityTrigger.STREAM_FALLBACK,
+                ).collectCompletedText()
+                io.zer0.ai.core.ChatCompletion(text = result.text, finishReason = result.finishReason)
             }
             // v1.0.74 fix: 剥离 <think> 推理标签,防止思考内容混入压缩摘要
             // v2.3.2: 空摘要同样按失败处理(返回 null),不再用"摘要为空"占位冒充摘要

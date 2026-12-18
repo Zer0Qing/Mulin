@@ -5,6 +5,7 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
@@ -49,7 +50,24 @@ interface WorldBookDao {
     suspend fun deleteById(id: String)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertAll(entities: List<WorldBookEntryEntity>)
+    suspend fun insertAll(entities: List<WorldBookEntryEntity>): List<Long>
+
+    @Transaction
+    suspend fun saveIfCurrent(original: WorldBookEntryEntity?, updated: WorldBookEntryEntity): Boolean {
+        val current = getById(updated.id)
+        if (current?.copy(updatedAt = updated.updatedAt) == updated) return true
+        if (current != original) return false
+        upsert(updated)
+        return true
+    }
+
+    @Transaction
+    suspend fun deleteIfCurrent(original: WorldBookEntryEntity): Boolean {
+        val current = getById(original.id) ?: return true
+        if (current != original) return false
+        deleteById(original.id)
+        return true
+    }
 
     @Query("SELECT * FROM worldbook_entries")
     suspend fun getAll(): List<WorldBookEntryEntity>

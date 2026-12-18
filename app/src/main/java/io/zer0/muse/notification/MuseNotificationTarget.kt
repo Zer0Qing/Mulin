@@ -17,6 +17,11 @@ sealed interface MuseNotificationTarget {
         override val requestKey: String = "home"
     }
 
+    data object DailyBriefing : MuseNotificationTarget {
+        override val deepLink: Uri = Uri.parse("muse://daily-briefing")
+        override val requestKey: String = "daily-briefing"
+    }
+
     data object Chat : MuseNotificationTarget {
         override val deepLink: Uri = Uri.parse("muse://chat")
         override val requestKey: String = "chat"
@@ -27,6 +32,23 @@ sealed interface MuseNotificationTarget {
         override val requestKey: String = "session:$sessionId"
     }
 
+    data class ToolApproval(val sessionId: String, val callId: String) : MuseNotificationTarget {
+        override val deepLink: Uri get() = Session(sessionId).deepLink.buildUpon()
+            .appendQueryParameter("approvalCallId", callId).build()
+        override val requestKey: String = "tool-approval:$sessionId:$callId"
+    }
+
+    data class ToolStage(
+        val sessionId: String,
+        val stageId: String,
+        val approvalCallId: String?,
+        val stoppable: Boolean,
+    ) : MuseNotificationTarget {
+        override val deepLink: Uri get() = approvalCallId?.let { ToolApproval(sessionId, it).deepLink }
+            ?: Session(sessionId).deepLink
+        override val requestKey: String = "tool-stage:$stageId"
+    }
+
     data class AgentDecision(val sessionId: String, val taskId: String) : MuseNotificationTarget {
         override val deepLink: Uri =
             Uri.parse("muse://session/${Uri.encode(sessionId)}")
@@ -34,6 +56,14 @@ sealed interface MuseNotificationTarget {
                 .appendQueryParameter("agentDecisionTaskId", taskId)
                 .build()
         override val requestKey: String = "agent-decision:$sessionId:$taskId"
+    }
+
+    data class AgentTaskCompletion(val sessionId: String, val taskId: String, val runId: String) : MuseNotificationTarget {
+        override val deepLink: Uri = Session(sessionId).deepLink.buildUpon()
+            .appendQueryParameter("agentTaskId", taskId)
+            .appendQueryParameter("agentTaskRunId", runId)
+            .build()
+        override val requestKey: String = "agent-task-result:$sessionId:$taskId:$runId"
     }
 
     data class RoutineWorkflowResult(val sessionId: String, val runId: String) : MuseNotificationTarget {
@@ -49,6 +79,23 @@ sealed interface MuseNotificationTarget {
                 .appendQueryParameter("proactiveOutcomeId", outcomeId)
                 .build()
         override val requestKey: String = "proactive:$sessionId:$outcomeId"
+    }
+
+    data class ProactiveInbox(val outcomeId: String) : MuseNotificationTarget {
+        override val deepLink: Uri = Uri.parse("muse://inbox").buildUpon()
+            .appendQueryParameter("proactiveOutcomeId", outcomeId)
+            .build()
+        override val requestKey: String = "proactive-inbox:$outcomeId"
+    }
+
+    data object UserInbox : MuseNotificationTarget {
+        override val deepLink: Uri = Uri.parse("muse://inbox")
+        override val requestKey: String = "user-inbox"
+    }
+
+    data class ReminderOccurrence(val id: String) : MuseNotificationTarget {
+        override val deepLink: Uri = Uri.parse("muse://reminder/${Uri.encode(id)}")
+        override val requestKey: String = "reminder:$id"
     }
 
     data object ScheduledTasks : MuseNotificationTarget {
@@ -71,6 +118,11 @@ sealed interface MuseNotificationTarget {
     data class QuickNote(val noteId: String) : MuseNotificationTarget {
         override val deepLink = Uri.parse("muse://quick-note/${Uri.encode(noteId)}")
         override val requestKey: String = "quick-note:$noteId"
+    }
+
+    data class QuickTask(val receiptId: String) : MuseNotificationTarget {
+        override val deepLink = Uri.parse("muse://quick-task/${Uri.encode(receiptId)}")
+        override val requestKey: String = "quick-task:$receiptId"
     }
 
     data object SettingsData : MuseNotificationTarget {

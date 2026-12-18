@@ -1,5 +1,17 @@
 package io.zer0.muse.data
 
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
+
 /**
  * v0.34: 图片生成默认参数配置。
  *
@@ -85,6 +97,13 @@ data class UserProfile(
     val timezone: String? = null,
 )
 
+@Serializable
+enum class ChatTextColorMode {
+    THEME,
+    AUTO,
+    CUSTOM,
+}
+
 /**
  * v0.31: 聊天行为偏好(给用户更多控制权)。
  *
@@ -136,6 +155,10 @@ data class ChatPreferences(
     val fastReplyMode: Boolean = false,
     /** 是否显示 AI 的思考过程(reasoning)。 */
     val showReasoning: Boolean = true,
+    /** 群聊是否显示助手的心情卡片。 */
+    val groupShowMoodBlock: Boolean = true,
+    /** 群聊是否显示助手的思考过程。 */
+    val groupShowReasoning: Boolean = true,
     /**
      * v2.6.1（用户反馈）: 强制模型返回思考。
      *
@@ -150,9 +173,12 @@ data class ChatPreferences(
     /** v1.64: 是否显示 AI 的反思块(reflection,自我评估准确性/完整性/语气)。 */
     val showReflectionBlock: Boolean = true,
     /** 是否在 AI 消息底部显示 token 估算。 */
-    val showTokenEstimate: Boolean = true,
+    val showTokenEstimate: Boolean = false,
     /** 是否在 AI 消息底部显示模型名。 */
-    val showModelName: Boolean = true,
+    val showModelName: Boolean = false,
+    val showReasoningReceipt: Boolean = false,
+    val hiddenConversationStatusKinds: Set<String> = emptySet(),
+    val showProcess: Boolean = true,
     /** 是否显示每条消息的时间戳。 */
     val showTimestamp: Boolean = false,
     /**
@@ -169,6 +195,8 @@ data class ChatPreferences(
      * 与 [showTimestamp] 独立：关闭时间戳不应连带隐藏名字。
      */
     val showAssistantName: Boolean = true,
+    /** Muse 经典聊天顶栏。默认关闭，保留大范围渐变顶栏作为默认外观。 */
+    val useClassicConversationHeader: Boolean = false,
     /**
      * 2.6.24: 是否在用户消息顶部显示自己的名字。
      *
@@ -178,18 +206,12 @@ data class ChatPreferences(
     // ── v2.x（用户反馈）: 消息下方快捷按钮显隐 ──
     /** 助手/用户消息下方的快捷操作按钮 —— 用户可自行决定显示哪些，避免按钮行拥挤。 */
     val quickActionCopy: Boolean = true,
-    /** 复制思考过程（默认关：与正文复制图标相同，同时开会出现两个复制键）。 */
-    val quickActionReasoning: Boolean = false,
     val quickActionTranslate: Boolean = true,
     val quickActionShare: Boolean = true,
     val quickActionRegenerate: Boolean = true,
     /** 删除消息（默认关：破坏性操作，默认不占快捷排，用户可自行开启）。 */
     val quickActionDelete: Boolean = false,
-    /**
-     * v2.6.0: 快捷按钮有序启用列表（Via 浏览器式定制菜单）。
-     * 元素为动作 id（见 ui/chat/QuickActions.kt 的全量池），顺序即消息下方展示顺序。
-     * 空列表 = 未配置，回退到上方旧六开关（兼容存量用户设置，首次使用后写入此字段）。
-     */
+    /** 保存稳定的动作 ID，列表顺序就是快捷按钮的显示顺序。 */
     val quickActionOrder: List<String> = emptyList(),
 
     /** v2.0: 正文排版 — 消息正文字号缩放(1.0 = 默认)与字间距(em)。 */
@@ -235,7 +257,7 @@ data class ChatPreferences(
      * 默认开启等于把不可靠的东西摆在用户第一眼能看到的位置。
      * 想用的人可以在设置里打开；存量用户的旧值由 ChatSettingsStore 的一次性迁移关掉。
      */
-    val preferCardOutput: Boolean = false,
+    val preferCardOutput: Boolean = true,
     /** 是否暂停本轮及后续回合的真实工具执行(思考与最终回复仍可继续)。 */
     val pauseToolExecution: Boolean = false,
     /** 时间戳是否使用 24 小时制。 */
@@ -246,7 +268,10 @@ data class ChatPreferences(
      * 档位:0=方形,8=圆角,20=大圆角,28=胶囊。
      * 仅作用于用户消息气泡(如左消息顶部),取值可由设置页的"消息圆角"选项写入。
      */
-    val bubbleRadius: Int = 20,
+    val bubbleRadius: Int = 18,
+    val assistantBubbleless: Boolean = false,
+    val userBubbleColorArgb: Int? = null,
+    val assistantBubbleColorArgb: Int? = null,
     // ── 生成行为(全局) ──
     /** 全局温度(0-2),助手未单独设 temperature 时回退到此值。 */
     val globalTemperature: Float = 0.8f,
@@ -286,11 +311,11 @@ data class ChatPreferences(
      * 用户可在「设置 → 用户画像」里关掉,关掉后注入立即回到仅手填字段。
      */
     val profileSnapshotEnabled: Boolean = true,
-    /** Agent 界面是否显示思考过程（默认关闭，保持对话前台简洁，可在 Agent 设置中开启）。 */
+    /** 是否展示 BOT 提供方公开的思考摘要。 */
     val agentShowThinking: Boolean = false,
     val agentShowModelName: Boolean = false,
-    /** Agent 界面是否显示助手心情卡片（默认关闭，可在 Agent 设置中开启）。 */
-    val agentShowMood: Boolean = false,
+    /** Agent 界面是否显示助手心情卡片（与普通聊天对齐默认开启，可在 Agent 设置中关闭）。 */
+    val agentShowMood: Boolean = true,
     /** Agent 界面是否在对话流内展示计划/任务卡（默认关闭，仅在顶栏电脑图标显示角标，可在 Agent 设置中开启）。 */
     val agentShowPlanCards: Boolean = false,
     /**
@@ -298,7 +323,62 @@ data class ChatPreferences(
      * 默认开启；关闭后仅停用画像与分域知识库检索注入，不影响常规对话记忆与 Dream 整理。
      */
     val aboutYouProfileEnabled: Boolean = true,
-)
+    /** Distinguishes an intentionally empty arrangement from older preferences. */
+    val quickActionOrderCustomized: Boolean = false,
+    val showMessageQuickActions: Boolean = true,
+    val translucentMoodBackground: Boolean = true,
+    val showAssistantReplyBubbles: Boolean = false,
+    @Serializable(with = ChatTextColorModeSerializer::class)
+    val userTextColorMode: ChatTextColorMode = ChatTextColorMode.THEME,
+    @Serializable(with = ChatTextColorModeSerializer::class)
+    val assistantTextColorMode: ChatTextColorMode = ChatTextColorMode.THEME,
+    @Serializable(with = ChatTextColorArgbSerializer::class)
+    val userTextColorArgb: Int? = null,
+    @Serializable(with = ChatTextColorArgbSerializer::class)
+    val assistantTextColorArgb: Int? = null,
+    val combineThinkingAndOperations: Boolean = true,
+    val agentThinkingVisibilityChosen: Boolean = false,
+    val botPlanVisible: Boolean = true,
+) {
+    fun withAgentThinkingVisibility(visible: Boolean): ChatPreferences =
+        copy(agentShowThinking = visible, agentThinkingVisibilityChosen = true)
+}
+
+// A future mode can fall back independently of the other chat settings.
+private object ChatTextColorModeSerializer : KSerializer<ChatTextColorMode> {
+    override val descriptor = PrimitiveSerialDescriptor("ChatTextColorModeName", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): ChatTextColorMode {
+        val name = if (decoder is JsonDecoder) {
+            (decoder.decodeJsonElement() as? JsonPrimitive)?.takeIf { it.isString }?.content
+        } else {
+            decoder.decodeString()
+        }
+        return ChatTextColorMode.entries.firstOrNull { it.name == name } ?: ChatTextColorMode.THEME
+    }
+
+    override fun serialize(encoder: Encoder, value: ChatTextColorMode) = encoder.encodeString(value.name)
+}
+
+internal fun Int.isOpaqueChatTextArgb(): Boolean = ushr(24) == 0xFF
+
+// Discard invalid values for this field without losing the rest of the preference record.
+private object ChatTextColorArgbSerializer : KSerializer<Int?> {
+    private val delegate = Int.serializer().nullable
+    override val descriptor = delegate.descriptor
+
+    override fun deserialize(decoder: Decoder): Int? {
+        val argb = if (decoder is JsonDecoder) {
+            (decoder.decodeJsonElement() as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+        } else {
+            decoder.decodeSerializableValue(delegate)
+        }
+        return argb?.takeIf(Int::isOpaqueChatTextArgb)
+    }
+
+    override fun serialize(encoder: Encoder, value: Int?) =
+        encoder.encodeSerializableValue(delegate, value?.takeIf(Int::isOpaqueChatTextArgb))
+}
 
 /**
  * v0.32: 实验性功能开关。
@@ -405,13 +485,19 @@ data class MediaConfig(
     val ttsProviderId: String = "",
     /** 跟随模式下所选模型 id(空串表示未选)。 */
     val ttsModelId: String = "",
+    val savedConnections: Map<String, SpeechConnection> = emptyMap(),
 ) {
+    internal fun withSpeechControls(rate: Float?, pitch: Float?) = copy(ttsSpeechRate = rate ?: ttsSpeechRate, ttsPitch = pitch ?: ttsPitch)
+
+    internal fun selectSpeechProvider(id: String) = if (ttsProviderId == id) this else copy(ttsProviderId = id, ttsModelId = "")
+
     /**
      * P0-2: 返回 ttsApiKey 已加密(走 [SecureKeyStore.encrypt])的副本,供持久化前调用。
      * 空值原样保留(不加密空值);已加密(有 enc_v1: 前缀)原样保留。按 WebSearchConfig.encrypted 模式。
      */
     suspend fun encrypted(): MediaConfig = copy(
         ttsApiKey = SecureKeyStore.encrypt(ttsApiKey),
+        savedConnections = savedConnections.mapValues { (_, value) -> value.copy(key = SecureKeyStore.encrypt(value.key)) },
     )
 
     /**
@@ -420,6 +506,7 @@ data class MediaConfig(
      */
     suspend fun decrypted(): MediaConfig = copy(
         ttsApiKey = SecureKeyStore.decrypt(ttsApiKey),
+        savedConnections = savedConnections.mapValues { (_, value) -> value.copy(key = SecureKeyStore.decrypt(value.key)) },
     )
 }
 

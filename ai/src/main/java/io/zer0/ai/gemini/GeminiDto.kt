@@ -112,6 +112,7 @@ internal data class GeminiFileData(
 internal data class GeminiFunctionCall(
     val name: String,
     val args: JsonElement? = null,
+    val id: String? = null,
 )
 
 /** H-GEM3: 回填给模型的函数执行结果。 */
@@ -119,6 +120,7 @@ internal data class GeminiFunctionCall(
 internal data class GeminiFunctionResponse(
     val name: String,
     val response: JsonElement? = null,
+    val id: String? = null,
 )
 
 /** H-GEM2: 工具定义(Gemini 用单个 tool 包裹 functionDeclarations 数组)。 */
@@ -184,6 +186,7 @@ internal data class GeminiResponse(
     val promptFeedback: GeminiPromptFeedback? = null,
     /** v1.0.53 Phase 3: token 用量(Gemini usageMetadata)。 */
     val usageMetadata: GeminiUsageMetadata? = null,
+    val error: GeminiErrorDetail? = null,
 )
 
 /** v1.0.53 Phase 3: Gemini token 用量(对齐 Google API usageMetadata)。 */

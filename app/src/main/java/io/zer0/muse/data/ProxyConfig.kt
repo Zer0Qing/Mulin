@@ -61,5 +61,6 @@ data class ProxyConfig(
         port = port,
         username = username,
         password = password,
+        bypassHosts = bypassHosts,
     )
 }

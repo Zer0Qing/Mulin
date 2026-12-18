@@ -165,4 +165,46 @@ class TokenEstimatorTest {
         val minPure = minOf(pureEn, pureCn)
         assertTrue("混合文本 token($mixed)应不少于纯中/纯英最小值($minPure)", mixed >= minPure)
     }
+
+    // ── 回退估算:合并后向上取整,非空短文本不为零 ─────────────────
+
+    @Test
+    fun `回退估算空白文本为零`() {
+        assertEquals(0, TokenEstimator.fallbackEstimate(""))
+        assertEquals(0, TokenEstimator.fallbackEstimate("   \n\t"))
+    }
+
+    @Test
+    fun `回退估算单字与短混排不为零`() {
+        listOf("你", "a", "a你", "。", "hi", "你好").forEach { sample ->
+            val tokens = TokenEstimator.fallbackEstimate(sample)
+            assertTrue("回退估算 '$sample' 应 > 0,实际 $tokens", tokens > 0)
+        }
+    }
+
+    @Test
+    fun `回退估算保留原系数并合并取整`() {
+        // 中文 1/1.5 = 8/12,其余非空白 1/4 = 3/12,合并后向上取整
+        assertEquals(1, TokenEstimator.fallbackEstimate("你"))
+        assertEquals(3, TokenEstimator.fallbackEstimate("你好世界"))
+        assertEquals(2, TokenEstimator.fallbackEstimate("hello"))
+        assertEquals(1, TokenEstimator.fallbackEstimate("a你"))
+        // 空白不计入,与无空白写法同值
+        assertEquals(TokenEstimator.fallbackEstimate("你好世界"), TokenEstimator.fallbackEstimate("你好 世界"))
+        // 英文 4 字符/token:8 字符应恰为 2
+        assertEquals(2, TokenEstimator.fallbackEstimate("abcdefgh"))
+    }
+
+    @Test
+    fun `回退估算随文本变长不减少`() {
+        val samples = listOf("你", "你好", "你好世界", "你好世界你好世界", "a", "ab", "abc", "abcd", "abcd你")
+        samples.zipWithNext().forEach { (short, long) ->
+            if (long.startsWith(short)) {
+                assertTrue(
+                    "回退估算不应随文本变长而减少: '$short' -> '$long'",
+                    TokenEstimator.fallbackEstimate(long) >= TokenEstimator.fallbackEstimate(short),
+                )
+            }
+        }
+    }
 }

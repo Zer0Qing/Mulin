@@ -6,6 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -88,6 +89,20 @@ class AgentWatcherEngineTest {
             AgentWatcherEngine.fingerprintOf("first snapshot"),
             dao.getById(WATCHER_ID)?.lastFingerprint,
         )
+    }
+
+    @Test
+    fun `workbench reads actual checks only for their current watcher and session`() = runTest {
+        val dao = FakeWatcherDao()
+        val initial = watcher(lastFingerprint = "", nextCheckAt = 0L).copy(originSessionId = "observed-session")
+        val engine = engine(dao, FakeCollector(output = "sample"), RecordingAnnouncer(), RecordingNotifier())
+        dao.upsert(initial)
+        assertTrue(engine.checkWatcher(initial, at = 3000L) is WatcherCheckOutcome.Baseline)
+        assertTrue(engine.checkWatcher(initial, at = 3000L) is WatcherCheckOutcome.Skipped)
+        assertEquals(listOf(WatcherObservation(3000L, WatcherObservation.Status.BASELINE, "sample")), engine.observeHistory(initial).first())
+        assertTrue(engine.observeHistory(initial.copy(originSessionId = "other-session")).first().isEmpty())
+        dao.deleteById(initial.watcherId)
+        assertTrue(engine.observeHistory(initial).first().isEmpty())
     }
 
     @Test
@@ -226,6 +241,31 @@ class AgentWatcherEngineTest {
     }
 
     @Test
+    fun cascadeStopSurvivesOfflineNodeAndEngineRestart() = runTest {
+        val dao = FakeWatcherDao()
+        val cloud = FakeCloudHost(RemoteComputeNodeEntity(nodeId = "node", status = "ONLINE"))
+        fun restart() = AgentWatcherEngine(
+            dao = dao,
+            collector = FakeCollector(),
+            announcer = RecordingAnnouncer(),
+            notifier = RecordingNotifier(),
+            cloudHost = cloud,
+            clock = { 2_000L },
+        )
+        val row = watcher(remoteWatcherId = RemoteWatcherBinding("node", "remote").encode())
+        dao.upsert(row)
+        dao.endRemoteBySession(row.originSessionId)
+        dao.deleteBySession(row.originSessionId)
+        cloud.removeResult = false
+        restart().checkDue()
+        assertEquals(row.remoteWatcherId, dao.listPendingRemoteRevocation().single().remoteWatcherId)
+        cloud.removeResult = true
+        restart().checkDue()
+        assertEquals("node", cloud.lastRemovedNodeId)
+        assertNull(dao.getById(WATCHER_ID))
+    }
+
+    @Test
     fun `pause revokes on original cloud node and retains pending revocation on failure`() = runTest {
         val dao = FakeWatcherDao()
         val cloud = FakeCloudHost(RemoteComputeNodeEntity(nodeId = "node-original", status = "ONLINE"))
@@ -240,7 +280,7 @@ class AgentWatcherEngineTest {
         dao.upsert(watcher(remoteWatcherId = RemoteWatcherBinding("node-original", "remote-1").encode()))
 
         cloud.removeResult = false
-        assertTrue(!engine.pause(WATCHER_ID))
+        assertEquals(WatcherChangeOutcome.REMOTE_PENDING, engine.pause(WATCHER_ID))
         assertEquals(AgentWatcherStatus.PAUSED, dao.getById(WATCHER_ID)?.status)
         assertEquals(RemoteWatcherBinding("node-original", "remote-1").encode(), dao.getById(WATCHER_ID)?.remoteWatcherId)
 
@@ -304,7 +344,7 @@ class AgentWatcherEngineTest {
         finish.complete(Unit)
 
         check.await()
-        assertTrue(pause.await())
+        assertEquals(WatcherChangeOutcome.SAVED, pause.await())
         assertEquals(AgentWatcherStatus.PAUSED, dao.getById(WATCHER_ID)?.status)
     }
 
@@ -315,10 +355,11 @@ class AgentWatcherEngineTest {
         val announcer = RecordingAnnouncer(reply = "价格下降")
         var notificationCalls = 0
         val notifier = object : WatcherNotificationSink {
-            override fun notify(watcher: AgentWatcherEntity, message: String) {
+            override fun notify(watcher: AgentWatcherEntity, message: String): Boolean {
                 notificationCalls += 1
                 if (notificationCalls == 1) error("notification service unavailable")
                 assertEquals("价格下降", message)
+                return true
             }
         }
         val engine = AgentWatcherEngine(
@@ -348,13 +389,98 @@ class AgentWatcherEngineTest {
             collector = FakeCollector(output = "must not recollect"),
             announcer = RecordingAnnouncer(reply = "must not resummarize"),
             notifier = notifier,
-            clock = { 10_001L },
+            clock = { 40_000L },
         )
-        restartedEngine.checkDue(at = 10_001L)
+        restartedEngine.checkDue(at = 40_000L)
 
         assertEquals(2, notificationCalls)
         assertEquals(1, collector.calls)
         assertEquals(1, announcer.calls)
+        assertEquals("", dao.getById(WATCHER_ID)?.lastError)
+    }
+
+    @Test
+    fun `notification backoff survives restart and waits for its persisted next attempt`() = runTest {
+        val dao = FakeWatcherDao()
+        var notificationCalls = 0
+        val notifier = object : WatcherNotificationSink {
+            override fun notify(watcher: AgentWatcherEntity, message: String): Boolean {
+                notificationCalls += 1
+                throw java.io.IOException("notification service unavailable")
+            }
+        }
+        var now = 10_000L
+        val engine = AgentWatcherEngine(
+            dao = dao,
+            collector = FakeCollector(output = "v2"),
+            announcer = RecordingAnnouncer(reply = "价格下降"),
+            notifier = notifier,
+            clock = { now },
+        )
+        dao.upsert(
+            watcher(
+                lastFingerprint = AgentWatcherEngine.fingerprintOf("v1"),
+                lastResult = "v1",
+                nextCheckAt = 0L,
+            ),
+        )
+
+        assertTrue(engine.checkWatcher(dao.getById(WATCHER_ID)!!, at = 10_000L) is WatcherCheckOutcome.Changed)
+        val firstMarker = requireNotNull(dao.getById(WATCHER_ID)).lastError
+        assertTrue("first failure must persist one attempt and the 30s retry time", firstMarker.contains("|1|40000|"))
+        assertEquals(1, notificationCalls)
+
+        val restarted = AgentWatcherEngine(
+            dao = dao,
+            collector = FakeCollector(output = "must not recollect"),
+            announcer = RecordingAnnouncer(reply = "must not resummarize"),
+            notifier = notifier,
+            clock = { 20_000L },
+        )
+        restarted.checkDue(at = 20_000L)
+        assertEquals("restart must not reset the persisted backoff", 1, notificationCalls)
+        assertEquals(firstMarker, dao.getById(WATCHER_ID)?.lastError)
+
+        now = 40_000L
+        val dueAgain = AgentWatcherEngine(
+            dao = dao,
+            collector = FakeCollector(output = "must not recollect"),
+            announcer = RecordingAnnouncer(reply = "must not resummarize"),
+            notifier = notifier,
+            clock = { now },
+        )
+        dueAgain.checkDue(at = now)
+        assertEquals(2, notificationCalls)
+        assertTrue(requireNotNull(dao.getById(WATCHER_ID)).lastError.contains("|2|160000|"))
+    }
+
+    @Test
+    fun `notification sink returning false keeps the pending marker until a later success`() = runTest {
+        val dao = FakeWatcherDao()
+        val notifier = RecordingNotifier(mutableListOf(false, true))
+        var now = 1_000L
+        val engine = AgentWatcherEngine(
+            dao = dao,
+            collector = FakeCollector(output = "v2"),
+            announcer = RecordingAnnouncer(reply = "有更新"),
+            notifier = notifier,
+            clock = { now },
+        )
+        dao.upsert(
+            watcher(
+                lastFingerprint = AgentWatcherEngine.fingerprintOf("v1"),
+                lastResult = "v1",
+                nextCheckAt = 0L,
+            ),
+        )
+
+        engine.checkWatcher(dao.getById(WATCHER_ID)!!, at = 1_000L)
+        assertTrue(requireNotNull(dao.getById(WATCHER_ID)).lastError.contains("|1|31000|"))
+        assertEquals(1, notifier.messages.size)
+
+        now = 31_000L
+        engine.checkDue(at = 31_000L)
+        assertEquals(2, notifier.messages.size)
         assertEquals("", dao.getById(WATCHER_ID)?.lastError)
     }
 
@@ -365,6 +491,7 @@ class AgentWatcherEngineTest {
         val observer = RecordingAnnouncer()
         val notifier = RecordingNotifier()
         val keys = mutableListOf<String>()
+        var now = 1_000L
         val engine = AgentWatcherEngine(
             dao = dao,
             collector = object : WatcherOutputCollector {
@@ -372,7 +499,7 @@ class AgentWatcherEngineTest {
             },
             announcer = observer,
             notifier = notifier,
-            clock = { 1_000L },
+            clock = { now },
             publishGitHubChange = { watcher, key, text ->
                 assertEquals("bot-1", watcher.botId)
                 assertEquals("session-1", watcher.originSessionId)
@@ -382,15 +509,17 @@ class AgentWatcherEngineTest {
                 GitHubChangePublication.COMMITTED
             },
         )
-        val created = requireNotNull(engine.createWatcher(
-            botId = "bot-1",
-            originSessionId = "session-1",
-            title = "GitHub PR",
-            instruction = "Read metadata",
-            script = "https://github.com/Org/Repo/pull/17/",
-            scriptKind = GitHubPullRequestWatcher.KIND,
-            intervalMinutes = 1,
-        ))
+        val created = requireNotNull(
+            engine.createWatcher(
+                botId = "bot-1",
+                originSessionId = "session-1",
+                title = "GitHub PR",
+                instruction = "Read metadata",
+                script = "https://github.com/Org/Repo/pull/17/",
+                scriptKind = GitHubPullRequestWatcher.KIND,
+                intervalMinutes = 1,
+            ),
+        )
         assertEquals(15, created.intervalMinutes)
         assertEquals("https://github.com/org/repo/pull/17", created.script)
         val duplicate = engine.createWatcher(
@@ -412,11 +541,13 @@ class AgentWatcherEngineTest {
         assertTrue(keys.isEmpty())
 
         snapshot = "merged|${"b".repeat(40)}|2|2|5|4"
-        assertTrue(engine.checkDue(at = 1_000L + 2 * step, githubOnly = true).single() is WatcherCheckOutcome.Changed)
+        now = 1_000L + 2 * step
+        assertTrue(engine.checkDue(at = now, githubOnly = true).single() is WatcherCheckOutcome.Changed)
         assertTrue(notifier.messages.isEmpty())
         assertTrue(dao.getById(created.watcherId)?.lastError.orEmpty().startsWith(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX))
 
-        assertTrue(engine.checkDue(at = 1_000L + 2 * step + 1, githubOnly = true).isEmpty())
+        now = 1_000L + 2 * step + 30_000L
+        assertTrue(engine.checkDue(at = now, githubOnly = true).isEmpty())
         assertEquals(2, keys.size)
         assertEquals(keys[0], keys[1])
         assertEquals(1, notifier.messages.size)
@@ -432,17 +563,20 @@ class AgentWatcherEngineTest {
         val publicationAttempts = mutableListOf<String>()
         var notificationAttempts = 0
         val notifier = object : WatcherNotificationSink {
-            override fun notify(watcher: AgentWatcherEntity, message: String) {
+            override fun notify(watcher: AgentWatcherEntity, message: String): Boolean {
                 notificationAttempts++
                 if (notificationAttempts == 1) throw java.io.IOException("notification unavailable")
                 assertEquals(publishedMessages.values.single(), message)
+                return true
             }
         }
+        var now = 1_000L
         val engine = AgentWatcherEngine(
             dao = dao,
             collector = collector,
             announcer = RecordingAnnouncer(),
             notifier = notifier,
+            clock = { now },
             publishGitHubChange = { _, key, message ->
                 publicationAttempts += key
                 publishedMessages.putIfAbsent(key, message)
@@ -454,8 +588,10 @@ class AgentWatcherEngineTest {
 
         assertTrue(engine.checkDue(at = 1_000L).single() is WatcherCheckOutcome.Changed)
         assertTrue(dao.getById(watch.watcherId)?.lastError.orEmpty().startsWith(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX))
-        engine.checkDue(at = 1_001L)
-        engine.checkDue(at = 1_002L)
+        now = 30_999L
+        engine.checkDue(at = 30_999L)
+        now = 31_000L
+        engine.checkDue(at = 31_000L)
 
         assertEquals(2, notificationAttempts)
         assertEquals(2, publicationAttempts.size)
@@ -492,6 +628,10 @@ class AgentWatcherEngineTest {
         assertTrue(marker.startsWith(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX))
         assertTrue(engine.checkDue(at = 1_001L).isEmpty())
         assertTrue(engine.checkDue(at = 1_002L, githubOnly = true).isEmpty())
+        assertEquals(
+            WatcherCheckOutcome.NotificationRetry(watch.watcherId, WatcherReminderDelivery.PENDING),
+            engine.checkNow(watch.watcherId),
+        )
         assertEquals(1, publicationAttempts)
         assertTrue(notifier.messages.isEmpty())
         assertEquals(marker, dao.getById(watch.watcherId)?.lastError)
@@ -503,6 +643,82 @@ class AgentWatcherEngineTest {
         assertEquals(1, notifier.messages.size)
         assertEquals(1, collector.calls)
         assertEquals("", dao.getById(watch.watcherId)?.lastError)
+    }
+
+    @Test
+    fun `pausing a follow-up holds its queued reminder until resuming`() = runTest {
+        val dao = FakeWatcherDao()
+        val collector = FakeCollector(output = "new")
+        var attempts = 0
+        var now = 1_000L
+        val engine = AgentWatcherEngine(
+            dao = dao,
+            collector = collector,
+            announcer = RecordingAnnouncer(),
+            notifier = object : WatcherNotificationSink {
+                override fun notify(watcher: AgentWatcherEntity, message: String): Boolean = ++attempts > 1
+            },
+            clock = { now },
+        )
+        dao.upsert(watcher(lastFingerprint = AgentWatcherEngine.fingerprintOf("old"), lastResult = "old"))
+        assertTrue(engine.checkNow(WATCHER_ID) is WatcherCheckOutcome.Changed)
+        val before = requireNotNull(dao.getById(WATCHER_ID)).lastError
+        assertTrue(before.startsWith(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX))
+
+        assertEquals(WatcherChangeOutcome.SAVED, engine.pause(WATCHER_ID))
+        now += 120_000L
+        engine.checkDue(at = now)
+        assertEquals(WatcherCheckOutcome.Skipped(WATCHER_ID, AgentWatcherStatus.PAUSED), engine.checkNow(WATCHER_ID))
+        assertEquals(1, attempts)
+        assertEquals(before, dao.getById(WATCHER_ID)?.lastError)
+
+        assertEquals(WatcherChangeOutcome.SAVED, engine.resume(WATCHER_ID))
+        assertEquals(
+            WatcherCheckOutcome.NotificationRetry(WATCHER_ID, WatcherReminderDelivery.SENT),
+            engine.checkNow(WATCHER_ID),
+        )
+        assertEquals(2, attempts)
+        assertEquals(1, collector.calls)
+    }
+
+    @Test
+    fun `failed cloud stop keeps the ended row until the original node acknowledges it`() = runTest {
+        val dao = FakeWatcherDao()
+        val cloud = FakeCloudHost(RemoteComputeNodeEntity(nodeId = "node-original", status = "ONLINE"))
+        val engine = AgentWatcherEngine(
+            dao = dao,
+            collector = FakeCollector(),
+            announcer = RecordingAnnouncer(),
+            notifier = RecordingNotifier(),
+            cloudHost = cloud,
+        )
+        dao.upsert(watcher(remoteWatcherId = RemoteWatcherBinding("node-original", "remote-1").encode()))
+
+        cloud.removeResult = false
+        assertEquals(WatcherChangeOutcome.REMOTE_PENDING, engine.delete(WATCHER_ID))
+        assertEquals(AgentWatcherStatus.ENDED, dao.getById(WATCHER_ID)?.status)
+        assertEquals(WatcherChangeOutcome.UNAVAILABLE, engine.resume(WATCHER_ID))
+
+        cloud.removeResult = true
+        assertEquals(WatcherChangeOutcome.SAVED, engine.retryRemoteStop(WATCHER_ID))
+        assertNull(dao.getById(WATCHER_ID))
+        assertEquals("node-original", cloud.lastRemovedNodeId)
+    }
+
+    @Test
+    fun `control from an old conversation cannot mutate a replacement watcher`() = runTest {
+        val dao = FakeWatcherDao()
+        val engine = engine(dao, FakeCollector(), RecordingAnnouncer(), RecordingNotifier())
+        val original = watcher()
+        val scope =
+            WatcherActionScope(original.botId, original.originSessionId, io.zer0.common.ProcessWriteGate.generation, original.createdAt)
+        val replacement = original.copy(originSessionId = "other-session")
+        dao.upsert(replacement)
+
+        assertEquals(WatcherChangeOutcome.UNAVAILABLE, engine.pause(WATCHER_ID, scope))
+        assertEquals(WatcherChangeOutcome.UNAVAILABLE, engine.delete(WATCHER_ID, scope))
+        assertEquals(WatcherCheckOutcome.Skipped(WATCHER_ID, "SCOPE_CHANGED"), engine.checkNow(WATCHER_ID, scope))
+        assertEquals(replacement, dao.getById(WATCHER_ID))
     }
 
     private fun githubWatcherWithBaseline(): AgentWatcherEntity {
@@ -586,6 +802,26 @@ class AgentWatcherEngineTest {
 private class FakeWatcherDao : AgentWatcherDao {
 
     private val rows = linkedMapOf<String, AgentWatcherEntity>()
+    private val observations = linkedMapOf<String, BotEventEntity>()
+
+    override suspend fun insertObservation(event: BotEventEntity): Long =
+        if (observations.putIfAbsent(event.eventId, event) == null) 1L else -1L
+
+    override suspend fun nextObservationSequence(botId: String): Long =
+        (observations.values.filter { it.botId == botId }.maxOfOrNull { it.sequence } ?: 0L) + 1L
+
+    override fun observeHistory(watcherId: String, createdAt: Long, botId: String, sessionId: String): Flow<List<BotEventEntity>> =
+        flowOf(
+            if (rows[watcherId]?.let { it.createdAt == createdAt && it.status != AgentWatcherStatus.ENDED } == true) {
+                observations.values.filter {
+                    it.taskId == watcherId && it.runId == createdAt.toString() && it.botId == botId && it.originSessionId == sessionId
+                }.sortedByDescending { it.sequence }
+            } else {
+                emptyList()
+            },
+        )
+
+    override suspend fun hasOrigin(id: String): Boolean = true
 
     override suspend fun upsert(watcher: AgentWatcherEntity) {
         rows[watcher.watcherId] = watcher
@@ -650,12 +886,26 @@ private class FakeWatcherDao : AgentWatcherDao {
         return 1
     }
 
+    override suspend fun updatePendingNotification(watcherId: String, expectedMarker: String, nextMarker: String, updatedAt: Long): Int {
+        val current = rows[watcherId] ?: return 0
+        if (current.lastError != expectedMarker) return 0
+        rows[watcherId] = current.copy(lastError = nextMarker, updatedAt = updatedAt)
+        return 1
+    }
+
     override suspend fun deleteById(watcherId: String) {
         rows.remove(watcherId)
     }
 
+    override suspend fun endRemoteBySession(sessionId: String) {
+        rows.values.filter { it.originSessionId == sessionId && it.remoteWatcherId.isNotEmpty() }
+            .forEach { upsert(it.copy(status = AgentWatcherStatus.ENDED)) }
+    }
+
+    override suspend fun endRemoteByAssistant(assistantId: String) = error("No assistant bindings in fake DAO")
+
     override suspend fun deleteBySession(sessionId: String) {
-        rows.values.removeAll { it.originSessionId == sessionId }
+        rows.values.removeAll { it.originSessionId == sessionId && it.remoteWatcherId.isEmpty() }
     }
 
     override suspend fun deleteByAssistant(assistantId: String) {
@@ -697,12 +947,15 @@ private class RecordingAnnouncer(
     }
 }
 
-private class RecordingNotifier : WatcherNotificationSink {
+private class RecordingNotifier(
+    private val results: MutableList<Boolean> = mutableListOf(),
+) : WatcherNotificationSink {
 
     val messages = mutableListOf<String>()
 
-    override fun notify(watcher: AgentWatcherEntity, message: String) {
+    override fun notify(watcher: AgentWatcherEntity, message: String): Boolean {
         messages += message
+        return results.removeFirstOrNull() ?: true
     }
 }
 

@@ -140,4 +140,42 @@ class CardBridgeErrorReportTest {
         }
         return file.readText()
     }
+
+    @Test
+    fun readOnlyHostReadsButCannotEmitOrSave() {
+        val bridge = MuseCardBridge(cardId = "msg", readCardData = { "{}" })
+        assertEquals("{}", bridge.getData("msg"))
+        val caps = org.json.JSONObject(bridge.capabilities())
+        assertEquals("available", caps.getString("data"))
+        for (key in listOf("emit", "state", "ask", "saveState")) {
+            assertEquals("requires_host", caps.getString(key))
+        }
+        assertEquals(false, bridge.saveState("{}"))
+    }
+
+    @Test
+    fun oversizedStateIsNotSentAndSynchronousWriteFailureReachesCaller() {
+        val sent = mutableListOf<CardAction>()
+        val writes = mutableListOf<String>()
+        val failures = mutableListOf<Boolean>()
+        val bridge = MuseCardBridge(
+            cardId = "msg",
+            onAction = { sent.add(it) },
+            onSaveState = { _, json ->
+                writes.add(json)
+                false
+            },
+            onStateFailure = { failures.add(it) },
+        )
+        val exact = "\"" + "x".repeat(15_998) + "\""
+        val large = "\"" + "x".repeat(15_999) + "\""
+        assertEquals(false, bridge.saveState(exact))
+        assertEquals(false, bridge.saveState(large))
+        bridge.sendWithData("ok", exact)
+        bridge.sendWithData("too long", large)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(listOf(exact), writes)
+        assertEquals(listOf(CardAction.Send("ok", "msg", exact)), sent)
+        assertEquals(listOf(false, true, true), failures)
+    }
 }

@@ -1018,7 +1018,7 @@ internal object MigrationsA {
      *  - 朋友圈 / 日记四张表（`ai_moments` / `ai_moment_comments` / `ai_moment_likes` / `ai_diaries`）
      *  - `sessions.isMiniPhone = 1` 的私信会话，以及挂在它们下面的消息
      *
-     * 该功能从未对真实用户开放，库里不存在需要保留的业务数据，因此是删除而非归档。
+     * 私信会话不再可用，明确收藏的消息单独保留在已有的收藏容器中。
      *
      * 列不删：SQLite 3.35 才支持 `DROP COLUMN`，minSdk 26 的旧设备没有这个能力。
      * `sessions.isMiniPhone` 保留为历史兼容列（NOT NULL DEFAULT 0，已无写入方），
@@ -1031,6 +1031,7 @@ internal object MigrationsA {
      */
     val MIGRATION_121_122 = object : Migration(121, 122) {
         override fun migrate(db: SupportSQLiteDatabase) {
+            preserveMiniPhoneFavorites(db)
             db.execSQL("DROP TABLE IF EXISTS `ai_moment_likes`")
             db.execSQL("DROP TABLE IF EXISTS `ai_moment_comments`")
             db.execSQL("DROP TABLE IF EXISTS `ai_moments`")
@@ -1040,6 +1041,52 @@ internal object MigrationsA {
                     "(SELECT `id` FROM `sessions` WHERE `isMiniPhone` = 1)",
             )
             db.execSQL("DELETE FROM `sessions` WHERE `isMiniPhone` = 1")
+        }
+    }
+
+    private fun preserveMiniPhoneFavorites(db: SupportSQLiteDatabase) {
+        // 部分早期库没有收藏字段，不应在这些库上执行依赖该列的语句。
+        val supportsFavorites = db.query("PRAGMA table_info(messages)").use { cursor ->
+            val name = cursor.getColumnIndexOrThrow("name")
+            while (cursor.moveToNext()) {
+                if (cursor.getString(name) == "favorite") return@use true
+            }
+            false
+        }
+        if (!supportsFavorites) return
+        LegacyMiniFavoriteMigration.preserve(db)
+    }
+
+    val MIGRATION_161_162 = object : Migration(161, 162) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            val columns = db.query("PRAGMA table_info(messages)").use { cursor ->
+                val name = cursor.getColumnIndexOrThrow("name")
+                buildSet { while (cursor.moveToNext()) add(cursor.getString(name)) }
+            }
+            if ("superseded" !in columns) db.execSQL("ALTER TABLE messages ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0")
+            if ("contextOnly" !in columns) db.execSQL("ALTER TABLE messages ADD COLUMN contextOnly INTEGER NOT NULL DEFAULT 0")
+            db.execSQL(
+                "UPDATE messages SET superseded = 1 WHERE sessionId IN (SELECT id FROM sessions " +
+                    "WHERE folderId = ? AND id GLOB ? AND assistantId = 'default' AND archived = 1 AND deletedAt IS NULL AND isMiniPhone = 0 " +
+                    "AND isAgentSession = 0 AND external_a2a_session = 0 AND ignoreMemory = 1 " +
+                    "AND title = '' AND lastMessagePreview = '' AND input_draft = '')",
+                arrayOf(CARD_FAVORITE_SESSION_MARKER, "$LEGACY_MINI_FAVORITE_PREFIX?*"),
+            )
+            val ddl = db.query("SELECT sql FROM sqlite_master WHERE name = 'messages_fts' AND type = 'table'").use {
+                if (it.moveToFirst()) it.getString(0) else ""
+            }
+            if (ddl.contains("fts5", ignoreCase = true)) {
+                db.execSQL("DROP TRIGGER IF EXISTS messages_fts_ai")
+                db.execSQL("DROP TRIGGER IF EXISTS messages_fts_ad")
+                db.execSQL("DROP TRIGGER IF EXISTS messages_fts_au")
+                MessageFtsDdl.fts5TriggerSqls.forEach { db.execSQL(it) }
+                if (db.query("SELECT 1 FROM messages WHERE superseded = 1 LIMIT 1").use { it.moveToFirst() }) {
+                    db.execSQL(MessageFtsDdl.CLEAR_ACTIVE_INDEX)
+                    db.execSQL(MessageFtsDdl.BUILD_ACTIVE_INDEX)
+                }
+            } else if (ddl.contains("fts4", ignoreCase = true)) {
+                db.execSQL("DELETE FROM messages_fts WHERE message_id NOT IN (SELECT id FROM messages WHERE superseded = 0)")
+            }
         }
     }
 

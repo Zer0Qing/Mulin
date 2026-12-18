@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="MuseOverlayWindowExit">
+        <item name="android:windowExitAnimation">@anim/muse_overlay_exit</item>
+    </style>
+</resources>

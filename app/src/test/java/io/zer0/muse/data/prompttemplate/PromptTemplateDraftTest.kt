@@ -1,6 +1,7 @@
 package io.zer0.muse.data.prompttemplate
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class PromptTemplateDraftTest {
@@ -26,5 +27,17 @@ class PromptTemplateDraftTest {
         assertEquals(listOf("Code"), draft.fields)
         assertEquals("\u0060\u0060\u0060\nval x = 1\n\u0060\u0060\u0060", draft.render(mapOf("Code" to "val x = 1")))
         assertEquals("\u0060\u0060\u0060\n{Code}\n\u0060\u0060\u0060", draft.render(mapOf("Code" to " ")))
+    }
+
+    @Test
+    fun copyingALegacyTemplateKeepsItsFieldsFillable() {
+        val original = PromptTemplate("bi_code_review", "Code review", "Code", "Review {Code} and {{literal}}")
+        val copy = original.copyForEditing("custom_copy", "Code review (copy)")
+
+        assertFalse(copy.builtIn)
+        assertEquals("Review {?Code} and {{literal}}", copy.content)
+        assertEquals(listOf("Code"), PromptTemplateDraft(copy).fields)
+        assertEquals("Review sample and {{literal}}", PromptTemplateDraft(copy).render(mapOf("Code" to "sample")))
+        assertEquals("Review {Code} and {{literal}}", original.content)
     }
 }

@@ -1,6 +1,7 @@
 package io.zer0.muse.backup
 
 import android.content.Context
+import android.net.Uri
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -13,6 +14,8 @@ import io.zer0.memory.fact.FactStore
 import io.zer0.memory.summary.MemoryDb
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.artifact.ArtifactEntity
+import io.zer0.muse.data.schedule.ScheduledTaskCreationEntity
+import io.zer0.muse.data.schedule.ScheduledTaskEntity
 import io.zer0.muse.data.session.ConversationEventEntity
 import io.zer0.muse.data.session.ConversationTurnEntity
 import io.zer0.muse.data.session.MessageEntity
@@ -40,8 +43,8 @@ import org.robolectric.annotation.Config
 import java.io.BufferedWriter
 import java.io.File
 import java.io.StringWriter
-import java.lang.reflect.InvocationTargetException
 import java.nio.file.Files
+import java.lang.reflect.InvocationTargetException
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 import kotlin.coroutines.resume
@@ -223,6 +226,7 @@ class BackupNdJsonForeignKeyBatchFlushTest {
                 buildJsonObject {
                     put("type", "meta")
                     put("version", 5)
+                    portableRequiredCounts(5).forEach { put(it, 0) }
                     put("sessions", sessions.size)
                     put("messages", messages.size)
                     put("conversationEvents", events.size)
@@ -306,6 +310,7 @@ class BackupNdJsonForeignKeyBatchFlushTest {
             buildJsonObject {
                 put("type", "meta")
                 put("version", 5)
+                portableRequiredCounts(5).forEach { put(it, 0) }
                 put("sessions", 2)
                 put("messages", 2)
                 put("artifacts", 1)
@@ -346,7 +351,7 @@ class BackupNdJsonForeignKeyBatchFlushTest {
             messageParts = listOf(miniPart),
             toolRounds = listOf(miniToolRound),
         )
-        invokeApplyBackupInternal(service, backup)
+        invokeLegacyImport(service, backup)
         assertEquals(listOf("s-keep"), targetDb.sessionDao().observeAll().first().map { it.id })
         assertEquals(0, targetDb.artifactDao().getAll().size)
         assertEquals(0, targetDb.conversationEventDao().getAll().size)
@@ -366,10 +371,54 @@ class BackupNdJsonForeignKeyBatchFlushTest {
         )
         .build()
 
-    private fun newService(db: MuseDb): BackupService {
+    @Test
+    fun exportWithoutOpeningTrashPurgesOnlyExpiredConversations() = runBlocking {
+        val oldFts = io.zer0.muse.data.session.MessageFtsRuntime.useFts5
+        io.zer0.muse.data.session.MessageFtsRuntime.useFts5 = true
+        try {
+            val now = System.currentTimeMillis()
+            val expired = SessionEntity("expired", "expired-title", 1L, 1L, deletedAt = now - 8L * 86_400_000)
+            val recent = SessionEntity("recent", "recent-title", 1L, 1L, deletedAt = now)
+            listOf(expired, recent).forEach {
+                sourceDb.sessionDao().insert(it)
+                sourceDb.messageDao().upsert(
+                    MessageEntity(id = "m-" + it.id, sessionId = it.id, role = "USER", content = it.id + "-body", createdAt = 1L),
+                )
+            }
+            val repo = SessionRepository(sourceDb.sessionDao(), sourceDb.messageDao(), sourceDb, context, imageStore)
+            val exported = exportNdJsonText(newService(sourceDb, repo))
+            assertEquals(false, exported.contains("expired-title"))
+            assertEquals(false, exported.contains("expired-body"))
+            assertEquals(true, exported.contains("recent-body"))
+            assertNull(sourceDb.sessionDao().getById("expired"))
+            assertEquals(now, sourceDb.sessionDao().getById("recent")?.deletedAt)
+        } finally {
+            io.zer0.muse.data.session.MessageFtsRuntime.useFts5 = oldFts
+        }
+    }
+
+    @Test
+    fun portableBackupPreservesDeletedScheduleReceiptWithoutRestoringTheTask() = runBlocking {
+        val task = ScheduledTaskEntity(id = "deleted-schedule", name = "Deleted fixture")
+        val receipt = ScheduledTaskCreationEntity(task.id, "original-call")
+        val source = sourceDb.scheduledTaskDao()
+        assertEquals(true, source.createFromTool(task, receipt))
+        source.delete(task.id)
+        assertNull(source.getById(task.id))
+
+        val exported = exportNdJsonText(newService(sourceDb))
+        invokeNdJsonRecovery(newService(targetDb), exported.lineSequence().filter(String::isNotBlank))
+
+        val restored = targetDb.scheduledTaskDao()
+        assertEquals(listOf(receipt), restored.getAllCreations())
+        assertNull(restored.getById(task.id))
+        assertEquals(false, restored.createFromTool(task, receipt))
+        assertNull(restored.getById(task.id))
+    }
+
+    private fun newService(db: MuseDb, sessionRepository: SessionRepository = mockk(relaxed = true)): BackupService {
         val settings = mockk<SettingsRepository>(relaxed = true)
         every { settings.cloudBackupConfigFlow } returns flowOf(CloudBackupConfig())
-        val sessionRepository = mockk<SessionRepository>(relaxed = true)
         return BackupService(
             db = db,
             memoryDb = memoryDb,
@@ -419,46 +468,12 @@ class BackupNdJsonForeignKeyBatchFlushTest {
     }
 
     private suspend fun invokeNdJsonRecovery(service: BackupService, lines: Sequence<String>): Pair<Int, Int> =
-        suspendCoroutine { continuation ->
-            val method = BackupService::class.java.getDeclaredMethod(
-                "applyNdJsonStreamingWithRecovery",
-                Sequence::class.java,
-                Continuation::class.java,
-            ).apply { isAccessible = true }
-            try {
-                val result = method.invoke(service, lines, continuation)
-                if (result !== COROUTINE_SUSPENDED) {
-                    val pair = result as? Pair<*, *> ?: error("unexpected restore result: $result")
-                    val sessions = pair.first as? Int ?: error("unexpected session count: ${pair.first}")
-                    val messages = pair.second as? Int ?: error("unexpected message count: ${pair.second}")
-                    continuation.resume(sessions to messages)
-                }
-            } catch (error: InvocationTargetException) {
-                continuation.resumeWithException(error.targetException)
-            } catch (error: Throwable) {
-                continuation.resumeWithException(error)
-            }
-        }
+        withBackupImportWriteGate { service.importPortableRecords(lines, BackupImportMode.OVERWRITE) }
 
-    private suspend fun invokeApplyBackupInternal(service: BackupService, backup: BackupService.Backup): Pair<Int, Int> =
-        suspendCoroutine { continuation ->
-            val method = BackupService::class.java.getDeclaredMethod(
-                "applyBackupInternal",
-                BackupService.Backup::class.java,
-                Continuation::class.java,
-            ).apply { isAccessible = true }
-            try {
-                val result = method.invoke(service, backup, continuation)
-                if (result !== COROUTINE_SUSPENDED) {
-                    val pair = result as? Pair<*, *> ?: error("unexpected restore result: $result")
-                    val sessions = pair.first as? Int ?: error("unexpected session count: ${pair.first}")
-                    val messages = pair.second as? Int ?: error("unexpected message count: ${pair.second}")
-                    continuation.resume(sessions to messages)
-                }
-            } catch (error: InvocationTargetException) {
-                continuation.resumeWithException(error.targetException)
-            } catch (error: Throwable) {
-                continuation.resumeWithException(error)
-            }
+    private suspend fun invokeLegacyImport(service: BackupService, backup: BackupService.Backup): Pair<Int, Int> {
+        val archive = File(tempDir, "legacy-backup.json").apply {
+            writeText(backupJson.encodeToString(BackupService.Backup.serializer(), backup))
         }
+        return service.import(context, Uri.fromFile(archive), mode = BackupImportMode.OVERWRITE)
+    }
 }

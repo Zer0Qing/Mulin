@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
  */
 class NotificationMemoryScheduler(
     private val settings: SettingsRepository,
+    private val assistants: io.zer0.muse.data.assistant.AssistantRepository? = null,
     private val digest: NotificationMemoryDigest,
     private val memoryTicker: MemoryTicker,
     private val scope: CoroutineScope,
@@ -64,19 +65,33 @@ class NotificationMemoryScheduler(
 
     /** 单次梳理（供测试/手动触发）。 */
     suspend fun tickOnce(): NotificationMemoryDigest.DigestResult? {
-        val fresh = collectFresh() ?: return null
-        return runDigest(fresh)
+        val assistantId = settings.getDefaultAssistantId().ifBlank { DEFAULT_ASSISTANT_ID }
+        val ticket = io.zer0.memory.runtime.ConversationMemoryAuthorization.capture(assistantId) ?: return null
+        val notificationTicket = io.zer0.memory.runtime.ConversationMemoryAuthorization
+            .capture(SettingsRepository.NOTIFICATION_MEMORY_AUTHORIZATION) ?: return null
+        val authorization = { ticket.isCurrent() && notificationTicket.isCurrent() }
+        val assistant = assistants?.getById(assistantId)
+        if (assistants != null && assistant?.memoryEnabled != true) return null
+        val since = maxOf(
+            settings.memoryPolicyChangedAtFlow.first(),
+            settings.notificationMemoryPolicyChangedAtFlow.first(),
+            assistant?.memoryPolicyChangedAt ?: 0L,
+        )
+        val spaceId = settings.currentSpaceIdFlow.first().ifBlank { "default" }
+        val fresh = collectFresh(since) ?: return null
+        if (!authorization()) return null
+        return runDigest(fresh, assistantId, spaceId, authorization)
     }
 
     /** 收集游标之后的新鲜通知；无新通知或前置条件不满足时返回 null。 */
-    private suspend fun collectFresh(): List<NotificationRecord>? {
+    private suspend fun collectFresh(authorizedSince: Long): List<NotificationRecord>? {
         if (!shouldRun()) return null
         if (writeGate?.isBlocked(GATE_SCOPE) == true) {
             Logger.d(TAG, "备份恢复进行中,跳过本次通知梳理")
             return null
         }
         val windowStart = System.currentTimeMillis() - WINDOW_MS
-        val since = maxOf(windowStart, lastProcessedAt)
+        val since = maxOf(windowStart, lastProcessedAt, authorizedSince)
         return MuseNotificationListenerService.recentNotifications.value
             .map(MuseNotificationListenerService::visibleRecord)
             .filter { it.timestamp > since }
@@ -86,18 +101,20 @@ class NotificationMemoryScheduler(
 
     /** 前置条件:通知记忆开关 + 记忆功能 + 通知授权三者均就绪。 */
     private suspend fun shouldRun(): Boolean = settings.notificationMemoryEnabledFlow.first() &&
-        settings.isMemoryEnabled() &&
+        settings.memoryEnabledFlow.first() &&
         MuseNotificationListenerService.isConnected()
 
     /** 把一批新鲜通知交给大工具模型梳理并落库。 */
-    private suspend fun runDigest(fresh: List<NotificationRecord>): NotificationMemoryDigest.DigestResult {
-        // 默认助手是 "default"(拥有者),其事实主作用域是 "main" —— 两者不能混用:
-        // 旧实现把 assistantId 的空值兜底成 "main",于是去查了一个叫 "main" 的助手库。
-        val assistantId = settings.getDefaultAssistantId().ifBlank { DEFAULT_ASSISTANT_ID }
+    private suspend fun runDigest(
+        fresh: List<NotificationRecord>,
+        assistantId: String,
+        spaceId: String,
+        isAuthorized: () -> Boolean,
+    ): NotificationMemoryDigest.DigestResult {
         val scopeId = if (assistantId == DEFAULT_ASSISTANT_ID) "main" else assistantId
-        val spaceId = settings.currentSpaceIdFlow.first().ifBlank { "default" }
         val result = digest.digest(
             notifications = fresh.map { it.toInput() },
+            isAuthorized = { isAuthorized() && MuseNotificationListenerService.isConnected() },
             assistantId = assistantId,
             scope = scopeId,
             spaceId = spaceId,
@@ -106,11 +123,11 @@ class NotificationMemoryScheduler(
             locale = settings.getLanguageSync().let { if (it == "system" || it.isBlank()) "zh-CN" else it },
         )
         // 被闸拦下的批次不能推进游标:那等于把这些通知永久标成已处理。
-        if (result.gated || writeGate?.isBlocked(GATE_SCOPE) == true) {
-            Logger.d(TAG, "通知梳理被备份恢复阻断,不推进游标: ${result.reason}")
+        if (result.gated || result.retryable || writeGate?.isBlocked(GATE_SCOPE) == true) {
+            Logger.d(TAG, "通知梳理未完成,保留游标: ${result.reason}")
             return result
         }
-        // 无论是否落库，都推进游标，避免同一批通知反复送 LLM。
+        // 有效空结果和重复批次也已处理，无需重新提交。
         lastProcessedAt = fresh.maxOf { it.timestamp }
         if (result.extracted > 0) {
             // 触发一次记忆编译，让新事实进入 memory.md（与 backfill 迁移后的做法一致）。

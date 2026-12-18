@@ -57,7 +57,7 @@ class TermuxChannel private constructor(private val context: Context) {
         data object Ready : Availability()
         data object NotInstalled : Availability()
 
-        /** 已安装但版本过旧：结果回传需 0.118+，Play 商店版停更在 0.101，永远拿不到结果。 */
+        /** 低于应用的命令回传兼容版本。 */
         data class OutdatedVersion(val versionName: String?) : Availability()
         data object PermissionMissing : Availability()
         data class NotConfigured(val detail: String?) : Availability()
@@ -73,6 +73,7 @@ class TermuxChannel private constructor(private val context: Context) {
         val truncated: Boolean = false,
         /** 结果实际由哪条冗余路径送回：broadcast / receiver / loopback / none。 */
         val deliveryPath: String = PATH_NONE,
+        val resultUnconfirmed: Boolean = false,
     )
 
     /** 执行结果中间态。 */
@@ -249,7 +250,7 @@ class TermuxChannel private constructor(private val context: Context) {
                     listener?.close()
                 }
             }
-            if (workspaceScope?.revoked?.isCompleted == true) return workspaceRefusal()
+            if (workspaceScope?.revoked?.isCompleted == true) return workspaceRefusal().copy(resultUnconfirmed = true)
             if (result != null) deliveredResults.incrementAndGet()
             val outcome = result?.let {
                 val r = it.result
@@ -337,7 +338,7 @@ class TermuxChannel private constructor(private val context: Context) {
                     "(写入后需执行 termux-reload-settings),并允许 Termux 被外部启动/关联启动"
             else -> "Termux 未执行或结果广播被系统拦截(本进程未收到任何结果回传)"
         }
-        return ExecResult(-1, "", "", "等待结果超时(${timeoutMs / 1000}s):$hint")
+        return ExecResult(-1, "", "", "等待结果超时(${timeoutMs / 1000}s):$hint", resultUnconfirmed = true)
     }
 
     /** 真实执行证据优先于探测缓存：跑通一次就该显示就绪，失败一次就该带着原因显示待配置。 */
@@ -549,8 +550,7 @@ class TermuxChannel private constructor(private val context: Context) {
         }
 
         /**
-         * Termux 版本是否支持结果回传（需 ≥0.118；0.109 起支持、0.118 稳定）。
-         * Play 商店版停更在 0.101，无 PendingIntent 回传机制，调用永远超时。
+         * 旧版本的命令回传行为不稳定，应用要求 0.118 或以上。
          * 解析不了版本号时不误报（按支持处理），避免把自定义构建判死。
          */
         internal fun isVersionSupported(versionName: String?): Boolean {
@@ -596,8 +596,7 @@ class TermuxChannel private constructor(private val context: Context) {
             is Availability.NotInstalled ->
                 "Termux 通道不可用:未安装 Termux。请先安装 Termux(F-Droid / GitHub),装好后回到 设置→工具 检测。"
             is Availability.OutdatedVersion ->
-                "Termux 版本过旧(${availability.versionName ?: "未知"}):命令结果回传需 0.118+。" +
-                    "Play 商店版已停更(0.101),拿不到执行结果;请从 F-Droid 或 GitHub 安装新版 Termux 后重试。"
+                "当前 Termux 版本为 ${availability.versionName ?: "未知"}。沐聆的命令回传要求 0.118 或以上。"
             is Availability.PermissionMissing ->
                 "Termux 通道待授权:请到 系统设置→应用→Termux→附加权限,勾选「运行 Termux 命令」" +
                     "(Run commands in Termux environment),然后重试。"

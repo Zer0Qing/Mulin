@@ -86,15 +86,14 @@ internal class ContactTools(private val context: Context) {
         }
     }
 
-    private suspend fun read(@StringRes failedMessage: Int, action: () -> ToolOutcome): ToolOutcome =
-        withContext(Dispatchers.IO) {
-            if (!canRead()) return@withContext missingPermission()
-            val result = resultOf(action).onError { _, cause ->
-                Logger.w("ContactTools", "Contacts provider query failed: ${cause?.javaClass?.simpleName}")
-            }.getOrNull()
-            if (!canRead()) return@withContext missingPermission()
-            result ?: failure(failedMessage)
-        }
+    private suspend fun read(@StringRes failedMessage: Int, action: () -> ToolOutcome): ToolOutcome = withContext(Dispatchers.IO) {
+        if (!canRead()) return@withContext missingPermission()
+        val result = resultOf(action).onError { _, cause ->
+            Logger.w("ContactTools", "Contacts provider query failed: ${cause?.javaClass?.simpleName}")
+        }.getOrNull()
+        if (!canRead()) return@withContext missingPermission()
+        result ?: failure(failedMessage)
+    }
 
     private fun canRead() = context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
 

@@ -19,19 +19,17 @@ class TranscriptRestoreWiringTest {
         File("src/main/java/io/zer0/muse/ui/agentbot/AgentBotViewModel.kt").readText()
     }
 
-    private fun reloadBody(): String {
-        val at = vm.indexOf("fun reloadTranscript(")
-        require(at > 0) { "找不到 reloadTranscript" }
-        return vm.substring(at, minOf(at + 1200, vm.length))
+    private fun bodyOf(name: String): String {
+        val at = vm.indexOf("fun $name(")
+        require(at > 0) { "找不到 $name" }
+        val end = Regex("\\R    \\}\\R").find(vm, at)?.range?.first
+            ?: error("找不到 $name 函数结尾")
+        return vm.substring(at, end)
     }
 
     @Test
     fun `binding a conversation rebuilds the transcript`() {
-        val bindAt = vm.indexOf("fun bind(")
-        assertTrue("bind 必须存在", bindAt > 0)
-        val bindEnd = Regex("\\R    \\}\\R").find(vm, bindAt)?.range?.first
-            ?: error("找不到 bind 函数结尾")
-        val body = vm.substring(bindAt, bindEnd)
+        val body = bodyOf("bind")
         assertTrue(
             "绑定会话时必须重建对话流，否则重启后是空白",
             body.contains("reloadTranscript()"),
@@ -40,18 +38,18 @@ class TranscriptRestoreWiringTest {
 
     @Test
     fun `reload delegates reading and merging to the restorer`() {
-        val body = reloadBody()
+        val body = bodyOf("reloadTranscript")
         assertTrue("读库交给 restorer", body.contains("restorer.read("))
-        assertTrue("合并交给 restorer", body.contains("restorer.merge("))
+        assertTrue("合并后走统一的历史更新入口", body.contains("replaceVisibleTranscript(restorer.merge("))
         assertTrue(
             "重建要替换而不是追加，否则会重复",
-            body.contains("replacePublished("),
+            bodyOf("replaceVisibleTranscript").contains("ui.replacePublished("),
         )
     }
 
     @Test
     fun `reload is skipped when there is no session`() {
-        val body = reloadBody()
+        val body = bodyOf("reloadTranscript")
         assertTrue(
             "没有会话时不该查库",
             body.contains("if (currentSessionId.isBlank()) return"),
@@ -60,7 +58,7 @@ class TranscriptRestoreWiringTest {
 
     @Test
     fun `reload drops results when the session changed mid read`() {
-        val body = reloadBody()
+        val body = bodyOf("reloadTranscript")
         val guards = Regex("currentSessionId != sessionAtStart").findAll(body).count()
         assertTrue("首屏与补齐两段都要检查，实际 " + guards + " 处", guards >= 2)
     }

@@ -42,6 +42,23 @@ class PluginMarketSettingsTest {
     }
 
     @Test
+    fun settingsAreCommittedTogetherOnlyAfterValidation() = runBlocking {
+        reset()
+        val before = settings.catalogRootKeys()
+        val newUrl = "https://example.test/catalog"
+        val key = generatedPublicKey()
+        assertTrue(settings.saveSettings(newUrl, "new", "invalid").isFailure)
+        assertTrue(settings.saveSettings(newUrl, before.keys.first(), key).isFailure)
+        assertTrue(settings.saveSettings("https://", "new", key).isFailure)
+        assertEquals("", settings.catalogUrlOverride())
+        assertEquals(before, settings.catalogRootKeys())
+        assertTrue(settings.saveSettings(newUrl, "new", key).isSuccess)
+        assertEquals(newUrl, settings.catalogUrlOverride())
+        assertEquals(key, settings.catalogRootKeys()["new"])
+        reset()
+    }
+
+    @Test
     fun marketWorksOutOfTheBoxWithBuiltInOfficialCatalog() = runBlocking {
         reset()
 

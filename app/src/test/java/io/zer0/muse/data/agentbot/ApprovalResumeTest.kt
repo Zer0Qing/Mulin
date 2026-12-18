@@ -46,7 +46,7 @@ class ApprovalResumeTest {
         )
         service = ApprovalService(
             repository = repo,
-            onSettled = { taskId, approvalId, status ->
+            onSettled = { taskId, approvalId, status, _ ->
                 resumed += Triple(taskId, approvalId, status)
             },
         )
@@ -130,7 +130,7 @@ class ApprovalResumeTest {
         val (_, approval) = setup()
         val failing = ApprovalService(
             repository = repo,
-            onSettled = { _, _, _ -> error("复位失败") },
+            onSettled = { _, _, _, _ -> error("复位失败") },
         )
 
         val outcome = failing.approve(approval.approvalId, "h", "v1")

@@ -11,8 +11,8 @@ import io.zer0.muse.data.artifact.ArtifactEntity
 import io.zer0.muse.data.artifact.ArtifactRepository
 import io.zer0.muse.data.artifact.WORKSPACE_FILE_ARTIFACT_TYPE
 import io.zer0.muse.data.artifact.WorkspaceArtifactMove
-import io.zer0.muse.data.artifact.WorkspaceFileArtifact
 import io.zer0.muse.data.artifact.WorkspaceArtifactReferenceRow
+import io.zer0.muse.data.artifact.WorkspaceFileArtifact
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.workspace.WorkspaceManager
@@ -92,7 +92,12 @@ class WorkspaceDocumentToolTest {
             db.sessionDao().insert(SessionEntity(id = "session", title = "Report", createdAt = 1, updatedAt = 1))
             val repository = ArtifactRepository(db.artifactDao())
             val workspace = WorkspaceManager(context, repository)
-            val paths = mapOf("nested" to "main:/reports/inner/a.pdf", "samePrefix" to "reports-archive/a.pdf", "otherMount" to "external:/reports/a.pdf")
+            val paths =
+                mapOf(
+                    "nested" to "main:/reports/inner/a.pdf",
+                    "samePrefix" to "reports-archive/a.pdf",
+                    "otherMount" to "external:/reports/a.pdf",
+                )
             paths.forEach { (id, path) ->
                 val file = WorkspaceFileArtifact(path, "a.pdf", "application/pdf", 1)
                 repository.upsert(ArtifactEntity(id, "session", "reply", id, WORKSPACE_FILE_ARTIFACT_TYPE, file.encode()))
@@ -167,10 +172,13 @@ class WorkspaceDocumentToolTest {
             restarted.recoverFileReferences()
 
             val recovered = repository.getByMessage("reply").associate { it.id to WorkspaceFileArtifact.decode(it.content) }
-            assertEquals(records + mapOf(
-                "moved" to records.getValue("moved").copy(path = "published/report.pdf", pendingMove = null),
-                "stayed" to records.getValue("stayed").copy(pendingMove = null),
-            ), recovered)
+            assertEquals(
+                records + mapOf(
+                    "moved" to records.getValue("moved").copy(path = "published/report.pdf", pendingMove = null),
+                    "stayed" to records.getValue("stayed").copy(pendingMove = null),
+                ),
+                recovered,
+            )
         } finally {
             db.close()
         }
@@ -186,7 +194,8 @@ class WorkspaceDocumentToolTest {
             val repository = ArtifactRepository(db.artifactDao())
             val workspace = WorkspaceManager(context, repository)
             val disk = WorkspaceManager(context)
-            val original = WorkspaceFileArtifact("report.pdf", "report.pdf", "application/pdf", 4, contentSha256 = Hashing.sha256Hex("body"))
+            val original =
+                WorkspaceFileArtifact("report.pdf", "report.pdf", "application/pdf", 4, contentSha256 = Hashing.sha256Hex("body"))
             val card = ArtifactEntity("card", session, "reply", "Original report", WORKSPACE_FILE_ARTIFACT_TYPE, original.encode())
             repository.upsert(card)
             assertEquals(WorkspaceManager.OpResult.Success, disk.writeFile(original.path, "body"))
@@ -196,14 +205,23 @@ class WorkspaceDocumentToolTest {
             assertEquals(WorkspaceManager.OpResult.Success, disk.writeFile(original.path, "fake"))
             assertFalse(workspace.isArtifactFileAvailable(original, session))
 
-            assertEquals(WorkspaceManager.RelinkArtifactResult.DIFFERENT_FILE, workspace.relinkArtifactFile(card.id, card.content, original.path))
+            assertEquals(
+                WorkspaceManager.RelinkArtifactResult.DIFFERENT_FILE,
+                workspace.relinkArtifactFile(card.id, card.content, original.path),
+            )
             assertTrue(workspace.replaceSessionMountScope(session, emptySet()))
-            assertEquals(WorkspaceManager.RelinkArtifactResult.FILE_UNAVAILABLE, workspace.relinkArtifactFile(card.id, card.content, "renamed.pdf"))
+            assertEquals(
+                WorkspaceManager.RelinkArtifactResult.FILE_UNAVAILABLE,
+                workspace.relinkArtifactFile(card.id, card.content, "renamed.pdf"),
+            )
             assertEquals(card, repository.getById(card.id))
 
             assertTrue(workspace.replaceSessionMountScope(session, setOf(WorkspaceMount.MAIN_ID)))
             assertEquals(WorkspaceManager.RelinkArtifactResult.SAVED, workspace.relinkArtifactFile(card.id, card.content, "renamed.pdf"))
-            assertEquals(WorkspaceManager.RelinkArtifactResult.RECORD_CHANGED, workspace.relinkArtifactFile(card.id, card.content, original.path))
+            assertEquals(
+                WorkspaceManager.RelinkArtifactResult.RECORD_CHANGED,
+                workspace.relinkArtifactFile(card.id, card.content, original.path),
+            )
             val saved = repository.getByMessage(card.messageId).single()
             val reference = requireNotNull(WorkspaceFileArtifact.decode(saved.content))
             assertEquals(card.id, saved.id)
@@ -230,8 +248,14 @@ class WorkspaceDocumentToolTest {
             repository.upsert(card)
             assertEquals(WorkspaceManager.OpResult.Success, workspace.writeFile("final.txt", "body"))
             assertEquals(WorkspaceManager.OpResult.Success, workspace.writeFile("final.pdf", "incorrect size"))
-            assertEquals(WorkspaceManager.RelinkArtifactResult.DIFFERENT_FILE, workspace.relinkArtifactFile(card.id, card.content, "final.txt"))
-            assertEquals(WorkspaceManager.RelinkArtifactResult.DIFFERENT_FILE, workspace.relinkArtifactFile(card.id, card.content, "final.pdf"))
+            assertEquals(
+                WorkspaceManager.RelinkArtifactResult.DIFFERENT_FILE,
+                workspace.relinkArtifactFile(card.id, card.content, "final.txt"),
+            )
+            assertEquals(
+                WorkspaceManager.RelinkArtifactResult.DIFFERENT_FILE,
+                workspace.relinkArtifactFile(card.id, card.content, "final.pdf"),
+            )
 
             assertEquals(WorkspaceManager.OpResult.Success, workspace.writeFile("final.pdf", "body"))
             assertEquals(WorkspaceManager.RelinkArtifactResult.SAVED, workspace.relinkArtifactFile(card.id, card.content, "final.pdf"))
@@ -252,7 +276,11 @@ class WorkspaceDocumentToolTest {
         val path = "task-documents/review.xlsx"
         var captured: ByteArray? = null
         val execution = ToolExecutionContext(
-            "main", "", sessionId = "review", resourceScope = path, stepId = "tool-step",
+            "main",
+            "",
+            sessionId = "review",
+            resourceScope = path,
+            stepId = "tool-step",
             stageWorkspaceGeneratedFile = { step, target, _, bytes ->
                 assertEquals("tool-step", step)
                 assertEquals(path, target)

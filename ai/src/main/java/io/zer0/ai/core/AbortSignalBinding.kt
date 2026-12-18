@@ -1,8 +1,11 @@
 package io.zer0.ai.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.supervisorScope
 
 /**
  * 把"下游不再要事件了"翻译成 [AbortSignal.aborted]。
@@ -23,4 +26,15 @@ import kotlinx.coroutines.flow.onCompletion
 // `onCompletion` 的 cause 恰好给出我们要的区分：正常收完是 null，取消是 CancellationException。
 internal fun <T> Flow<T>.abortedOnCancel(signal: AbortSignal): Flow<T> = onCompletion { cause ->
     if (cause is CancellationException) signal.abort()
+}
+
+/** 等待方先响应取消，再用信号解除模型线程上的阻塞读取。 */
+internal suspend fun <T> AbortSignal.awaitCompletion(call: suspend () -> T): T = supervisorScope {
+    val completion = async(Dispatchers.IO) { call() }
+    try {
+        completion.await()
+    } catch (cancelled: CancellationException) {
+        abort()
+        throw cancelled
+    }
 }

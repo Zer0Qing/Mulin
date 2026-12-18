@@ -40,9 +40,17 @@ class A2aWorkflowResultResolverTest {
         }
         val resolver = A2aWorkflowResultResolver(repository, workspace)
         val result = requireNotNull(resolver.preview(request)).result
-        assertEquals(SharedWorkflowResult(name, file = SharedWorkflowFile(
-            "image/png", bytes.size, Base64.getEncoder().encodeToString(bytes),
-        )), result)
+        assertEquals(
+            SharedWorkflowResult(
+                name,
+                file = SharedWorkflowFile(
+                    "image/png",
+                    bytes.size,
+                    Base64.getEncoder().encodeToString(bytes),
+                ),
+            ),
+            result,
+        )
         assertNull(resolver.preview(request.copy(acceptedOutputModes = setOf("text/plain"))))
 
         workspaceBytes = bytes.copyOf().apply { this[lastIndex] = 2 }

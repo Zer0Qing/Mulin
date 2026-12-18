@@ -86,8 +86,8 @@ class A2aHandler(
     /** Agent Card：声明本 agent 的身份、能力与技能。 */
     fun agentCard(baseUrl: String): AgentCard = AgentCard(
         protocolVersion = A2A_PROTOCOL_VERSION,
-        name = "Muse",
-        description = "Muse — Android 端 AI 助手，提供隔离的文本对话补全（A2A 不执行本地工具或设备操作）。",
+        name = "Mulin",
+        description = "Android 端 AI 助手，提供隔离的文本对话补全（A2A 不执行本地工具或设备操作）。",
         url = "$baseUrl/a2a",
         version = appVersion,
         capabilities = AgentCapabilities(streaming = false, pushNotifications = false),
@@ -146,11 +146,7 @@ class A2aHandler(
     }
 
     @Suppress("ReturnCount", "TooGenericExceptionCaught")
-    private suspend fun dispatchMessage(
-        params: MessageSendParams,
-        owner: String,
-        onAccepted: ((A2aTask) -> Unit)?,
-    ): A2aTask {
+    private suspend fun dispatchMessage(params: MessageSendParams, owner: String, onAccepted: ((A2aTask) -> Unit)?): A2aTask {
         val text = params.message.parts.mapNotNull { it.text }.joinToString("\n").trim()
         val taskId = params.taskId?.takeIf { it.isNotBlank() }
             ?: params.message.messageId?.takeIf { it.isNotBlank() }
@@ -407,8 +403,7 @@ class A2aHandler(
 
     private fun failure(taskId: String, error: String) = A2aTask(id = taskId, state = A2aTaskState.FAILED, error = error)
 
-    private fun A2aTask.failed(error: String): A2aTask =
-        copy(state = A2aTaskState.FAILED, error = error, artifacts = emptyList())
+    private fun A2aTask.failed(error: String): A2aTask = copy(state = A2aTaskState.FAILED, error = error, artifacts = emptyList())
 
     companion object {
         const val MAX_MESSAGE_CHARS = 16_000

@@ -88,11 +88,11 @@ object RuntimeInstallCardStore {
      */
     internal fun errorKindOf(error: String?): String? = when {
         error.isNullOrBlank() -> null
-        error.contains("存储空间不够") || error.contains("storage") -> "no_space"
-        error.contains("解压失败") || error.contains("tar") -> "extract_failed"
-        error.contains("校验") || error.contains("sha256") -> "checksum_failed"
-        error.contains("node -v") || error.contains("自检") -> "self_check_failed"
-        error.contains("下载") || error.contains("download") -> "download_failed"
+        error.contains("存储空间不够") || error.contains("空间") || error.contains("storage", ignoreCase = true) -> "no_space"
+        error.contains("解压失败") || error.contains("tar", ignoreCase = true) -> "extract_failed"
+        error.contains("校验") || error.contains("sha256", ignoreCase = true) || error.contains("SHA-256", ignoreCase = true) -> "checksum_failed"
+        error.contains("node -v") || error.contains("自检") || error.contains("完整性检查") -> "self_check_failed"
+        error.contains("下载") || error.contains("download", ignoreCase = true) || error.contains("HTTP", ignoreCase = true) -> "download_failed"
         else -> "unknown"
     }
 

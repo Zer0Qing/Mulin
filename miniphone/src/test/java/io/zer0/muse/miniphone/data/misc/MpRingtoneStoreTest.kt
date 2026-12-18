@@ -42,6 +42,14 @@ class MpRingtoneStoreTest {
     }
 
     @Test
+    fun newerGenericRingtoneDoesNotOverrideDedicatedAudio() = runBlocking {
+        val ordered = MpRingtoneStore(db, now = { (++seq).toLong() })
+        val personal = ordered.add("c1", "专属", "content://audio/1", MpRingtoneStore.KIND_VOICE)
+        ordered.add("", "通用", "content://audio/2", MpRingtoneStore.KIND_VOICE)
+        assertEquals(personal, ordered.observeFor("c1", MpRingtoneStore.KIND_VOICE).first().first().id)
+    }
+
+    @Test
     fun `添加角色铃声落库`() = runBlocking {
         val id = store.add("c1", "专属铃声", "uri", MpRingtoneStore.KIND_VOICE)
         assertNotNull(id)

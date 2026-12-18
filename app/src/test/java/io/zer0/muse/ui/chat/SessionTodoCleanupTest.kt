@@ -33,12 +33,16 @@ class SessionTodoCleanupTest {
     @Test
     fun `单条删除走共用清理器`() {
         val src = source("ui/chat/ChatSessionController.kt")
-        val start = src.indexOf("fun deleteSession(")
-        assertTrue("未找到 deleteSession", start >= 0)
-        val body = src.substring(start, (start + 2200).coerceAtMost(src.length))
+        val deleteEntry = "fun deleteSession("
+        val sharedHelper = "private suspend fun softDeleteSessionAndClearArtifacts("
+        assertTrue("未找到 deleteSession", src.contains(deleteEntry))
+        assertTrue("未找到共用删除路径", src.contains(sharedHelper))
+        val entryBody = src.substringAfter(deleteEntry).substringBefore("fun editTaskSessions(")
+        val helperBody = src.substringAfter(sharedHelper).substringBefore("private suspend fun moveFocusAfterRemoving(")
+        assertTrue("单条删除必须进入共用删除路径", entryBody.contains("softDeleteSessionAndClearArtifacts(sessionId)"))
         assertTrue(
             "删除会话必须调用 SessionArtifactCleanup.purge（清单不许在调用方各自维护）",
-            body.contains("SessionArtifactCleanup.purge("),
+            helperBody.contains("SessionArtifactCleanup.purge("),
         )
     }
 
@@ -51,7 +55,7 @@ class SessionTodoCleanupTest {
         )
         assertTrue(
             "批量删除必须拿到被删会话 id，否则残留无从清起",
-            src.contains("hardDeleteAllSessions()"),
+            src.contains("sessionRepository.clearConversations { deletedIds ->") && src.contains("sessionIds = deletedIds"),
         )
     }
 
@@ -75,7 +79,7 @@ class SessionTodoCleanupTest {
         val src = source("data/session/SessionRepository.kt")
         assertTrue(
             "hardDeleteAllSessions 必须返回被删 id 列表：残留清理在 UI 层，只有这里知道删了谁",
-            src.contains("suspend fun hardDeleteAllSessions(): List<String>"),
+            src.contains("step { failures += purgeArtifacts(ids) }") && src.contains("DeletionReport(ids, failures)"),
         )
     }
 }

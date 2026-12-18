@@ -21,6 +21,43 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MpVoiceInputControllerTest {
+    @Test
+    fun micPermissionCanBeRequestedAgainUntilPermanentlyDenied() {
+        assertEquals(false, needsMicSettings(false, false))
+        assertEquals(false, needsMicSettings(true, true))
+        assertEquals(true, needsMicSettings(true, false))
+    }
+
+    @Test
+    fun failedTranscriptionReleasesInput() = runTest {
+        val rig = Rig()
+        rig.onTranscribe = { error("offline") }
+        val controller = rig.controller(backgroundScope)
+        controller.start()
+        controller.stop()
+        runCurrent()
+        assertEquals(MpVoiceInputState.Idle, controller.state.value)
+        assertEquals(1, rig.emptyCount)
+        controller.start()
+        controller.cancel()
+        assertEquals(2, rig.capture.startCount)
+        assertEquals(1, rig.transcribeCount)
+    }
+
+    @Test
+    fun throwingTranscriberDoesNotLockRecording() = runTest {
+        val rig = Rig()
+        rig.onTranscribe = { error("转写中断") }
+        val controller = rig.controller(backgroundScope)
+        controller.start()
+        controller.stop()
+        runCurrent()
+        assertEquals(MpVoiceInputState.Idle, controller.state.value)
+        assertEquals(1, rig.emptyCount)
+        controller.start()
+        assertEquals(MpVoiceInputState.Recording(0), controller.state.value)
+        controller.cancel()
+    }
 
     @Test
     fun `空闲时点麦克风进入录音并从零秒开始计数`() = runTest {

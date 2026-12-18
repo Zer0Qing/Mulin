@@ -34,19 +34,20 @@ class IncrementalMarkdownParser {
      * 解析当前文本。流式场景应每次传入完整文本(与上次仅追加关系),内部只重扫尾部。
      */
     fun parse(text: String): List<MarkdownBlock> {
+        val clean = sanitizeMarkdownText(text)
         // 纯追加且内容有变化时才走增量;否则(空文本/替换/历史/首帧/未变)全量或复用缓存
-        val isAppendable = text.isNotEmpty() &&
-            text.length >= lastFullText.length &&
-            text.startsWith(lastFullText) &&
-            text != lastFullText
+        val isAppendable = clean.isNotEmpty() &&
+            clean.length >= lastFullText.length &&
+            clean.startsWith(lastFullText) &&
+            clean != lastFullText
         if (isAppendable) {
-            val lines = text.split(MARKDOWN_LINE_SPLIT)
-            val reparseStart = resolveReparseStart(text, lines)
+            val lines = clean.split(MARKDOWN_LINE_SPLIT)
+            val reparseStart = resolveReparseStart(clean, lines)
             if (reparseStart >= 0) {
-                return reparseFrom(reparseStart, lines, text)
+                return reparseFrom(reparseStart, lines, clean)
             }
         }
-        return if (text == lastFullText) stableBlocks.toList() else fullParse(text)
+        return if (clean == lastFullText) stableBlocks.toList() else fullParse(clean)
     }
 
     /**

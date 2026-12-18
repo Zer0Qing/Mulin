@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.SharedFlow
  *
  * 由音频焦点变化推出来 —— 朗读最怕的不是"声音小"，是**来电时还在念**。
  */
-enum class ReadAloudAction { CONTINUE, PAUSE, STOP }
+enum class ReadAloudAction { CONTINUE, PAUSE, RESUME, STOP }
 
 /**
  * 音频焦点 → 处置。
@@ -31,7 +31,7 @@ enum class ReadAloudAction { CONTINUE, PAUSE, STOP }
  */
 object ReadAloudFocusPolicy {
     fun onFocusChange(focusChange: Int): ReadAloudAction = when (focusChange) {
-        AudioManager.AUDIOFOCUS_GAIN -> ReadAloudAction.CONTINUE
+        AudioManager.AUDIOFOCUS_GAIN -> ReadAloudAction.RESUME
         AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
         AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
         -> ReadAloudAction.PAUSE
@@ -72,7 +72,6 @@ class ReadAloudPlaybackService : Service(), AudioManager.OnAudioFocusChangeListe
     override fun onCreate() {
         super.onCreate()
         audioManager = getSystemService(AudioManager::class.java)
-        ensureChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -81,21 +80,27 @@ class ReadAloudPlaybackService : Service(), AudioManager.OnAudioFocusChangeListe
             stopSelf()
             return START_NOT_STICKY
         }
-        startForeground(NOTIFICATION_ID, buildNotification())
-        requestFocus()
+        val request = intent?.getLongExtra(EXTRA_REQUEST, -1L)
+        val ready = try {
+            ensureChannel()
+            startForeground(NOTIFICATION_ID, buildNotification())
+            request == sequence && pending != null && requestFocus()
+        } catch (error: RuntimeException) {
+            Logger.w(TAG, "Playback service unavailable (${error.javaClass.simpleName})")
+            false
+        }
+        if (request == sequence) pending?.complete(ready)
+        if (!ready) stopSelf(startId)
         return START_NOT_STICKY
     }
 
-    private fun requestFocus() {
-        val manager = audioManager ?: return
+    private fun requestFocus(): Boolean {
+        val manager = audioManager ?: return false
         val result = runCatching {
             manager.requestAudioFocus(this, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
         }.onFailure { Logger.w(TAG, "申请音频焦点失败: ${it.message}") }
             .getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
-        if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            // 拿不到焦点就别硬念：让播放器停下，用户能看出"没声音"是因为被别的东西占着
-            ReadAloudControl.emit(ReadAloudAction.STOP)
-        }
+        return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
     }
 
     override fun onAudioFocusChange(focusChange: Int) {
@@ -140,13 +145,28 @@ class ReadAloudPlaybackService : Service(), AudioManager.OnAudioFocusChangeListe
         private const val NOTIFICATION_ID = 4201
         const val ACTION_STOP = "io.zer0.muse.action.READ_ALOUD_STOP"
 
-        /** 朗读开始时调用（幂等：重复调用只是再发一次 startForeground）。 */
-        fun start(context: Context) {
-            runCatching { ContextCompat.startForegroundService(context, Intent(context, ReadAloudPlaybackService::class.java)) }
-                .onFailure { Logger.w(TAG, "启动朗读服务失败: ${it.message}") }
+        private const val EXTRA_REQUEST = "playbackRequest"
+        private var sequence = 0L
+        private var pending: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
+
+        /** 仅在前台通知和音频焦点都就绪后才放行合成。 */
+        internal fun start(context: Context): kotlinx.coroutines.Deferred<Boolean> {
+            pending?.complete(false)
+            val result = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            pending = result
+            val intent = Intent(context, ReadAloudPlaybackService::class.java).putExtra(EXTRA_REQUEST, ++sequence)
+            try {
+                if (ContextCompat.startForegroundService(context, intent) == null) result.complete(false)
+            } catch (error: RuntimeException) {
+                Logger.w(TAG, "Playback service could not start (${error.javaClass.simpleName})")
+                result.complete(false)
+            }
+            return result
         }
 
         fun stop(context: Context) {
+            pending?.complete(false)
+            pending = null
             runCatching { context.stopService(Intent(context, ReadAloudPlaybackService::class.java)) }
                 .onFailure { Logger.w(TAG, "停止朗读服务失败: ${it.message}") }
         }

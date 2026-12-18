@@ -78,14 +78,10 @@ class AuditLogger(private val dao: AuditLogDao) {
      * @param limit 每页条数(默认 100)
      * @param offset 偏移量
      */
-    suspend fun query(limit: Int = 100, offset: Int = 0): List<AuditLogEntity> {
-        return try {
-            dao.query(limit, offset)
-        } catch (t: Throwable) {
-            Logger.w("AuditLogger", "查询审计日志失败", t)
-            emptyList()
-        }
-    }
+    suspend fun query(limit: Int = 100, offset: Int = 0): List<AuditLogEntity> = dao.query(limit, offset)
+
+    // 环形表有固定上限。一次读取能保证筛选、计数和导出使用同一份数据。
+    suspend fun snapshot(): List<AuditLogEntity> = query(limit = Int.MAX_VALUE)
 
     /**
      * 清理 [RETENTION_DAYS] 天前的日志。应用启动时调用一次。
@@ -102,13 +98,7 @@ class AuditLogger(private val dao: AuditLogDao) {
     /**
      * 清空全部审计日志(用户在审计日志页点击"清空"时调用)。
      */
-    suspend fun clearAll() {
-        try {
-            dao.deleteAll()
-        } catch (t: Throwable) {
-            Logger.w("AuditLogger", "清空审计日志失败", t)
-        }
-    }
+    suspend fun clearAll() = dao.deleteAll()
 
     /**
      * 把 detail Map 序列化为 JSON 字符串。

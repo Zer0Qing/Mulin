@@ -2,6 +2,9 @@ package io.zer0.muse.tools
 
 import io.zer0.common.Logger
 import io.zer0.muse.data.skill.SkillRepository
+import io.zer0.muse.data.skill.SkillPackageImporter
+import io.zer0.muse.data.skill.pluginOwned
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -24,16 +27,11 @@ import kotlinx.serialization.json.put
  */
 class SkillManageTools(
     private val skillRepository: SkillRepository,
+    private val context: android.content.Context,
 ) {
     companion object {
         private const val TAG = "SkillManageTools"
-
-        /** 内置技能 id 集合（不可删除，只可启停）。 */
-        private val BUILT_IN_SKILL_IDS = setOf(
-            "knowledge_search", "web_search", "web_fetch", "http_get", "http_post",
-            "arxiv_search", "read_file", "write_file", "install_skill", "author_plugin",
-            "delegate_agent", "task_plan", "update_plan_step", "sticker_list", "sticker_send",
-        )
+        private val BUILT_IN_SKILL_IDS get() = SkillImporter.RESERVED_IDS
     }
 
     fun register(registry: ToolRegistry) {
@@ -57,7 +55,7 @@ class SkillManageTools(
         ) { args ->
             runBlocking {
                 val query = args["query"]?.trim().orEmpty()
-                val all = skillRepository.listEnabled()
+                val all = skillRepository.listShared()
                 val filtered = if (query.isBlank()) {
                     all
                 } else {
@@ -72,7 +70,7 @@ class SkillManageTools(
                     filtered.joinToString("\n") { s ->
                         "${s.id} | ${s.name} | ${s.category} | " +
                             "${if (s.enabled) "启用" else "停用"} | " +
-                            "${if (s.id in BUILT_IN_SKILL_IDS) "内置" else "自定义"}"
+                            "${if (s.pluginOwned) "插件" else if (s.id in BUILT_IN_SKILL_IDS) "内置" else "自定义"}"
                     }
                 }
             }
@@ -101,8 +99,12 @@ class SkillManageTools(
                     val skill = skillRepository.getById(id)
                     if (skill == null) {
                         errorJson("未找到技能 $id")
+                    } else if (skill.pluginOwned) {
+                        errorJson(context.getString(io.zer0.muse.R.string.skill_plugin_managed))
                     } else {
-                        skillRepository.setEnabled(id, enabled)
+                        if (!skillRepository.setManagedEnabled(skill, enabled)) {
+                            return@runBlocking errorJson(context.getString(io.zer0.muse.R.string.skill_changed))
+                        }
                         Logger.i(TAG, "工具${if (enabled) "启用" else "停用"}技能: $id")
                         okJson("已${if (enabled) "启用" else "停用"}技能「${skill.name}」（$id）。")
                     }
@@ -132,8 +134,17 @@ class SkillManageTools(
                     val skill = skillRepository.getById(id)
                     if (skill == null) {
                         errorJson("未找到技能 $id")
+                    } else if (skill.pluginOwned) {
+                        errorJson(context.getString(io.zer0.muse.R.string.skill_plugin_managed))
                     } else {
-                        skillRepository.delete(id)
+                        try {
+                            SkillPackageImporter(context, skillRepository).uninstall(skill)
+                        } catch (error: kotlinx.coroutines.CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            Logger.w(TAG, "技能删除失败", error)
+                            return@runBlocking errorJson(context.getString(io.zer0.muse.R.string.skill_remove_failed))
+                        }
                         Logger.i(TAG, "工具删除技能: $id (${skill.name})")
                         okJson("已删除技能「${skill.name}」（$id）。")
                     }

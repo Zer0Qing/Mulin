@@ -190,4 +190,21 @@
     <string name="mp_checkup_in">They check me</string>
     <string name="mp_checkup_no_summary">No conclusion yet</string>
     <string name="mp_checkup_seconds">%1$d s</string>
+    <string name="mp_me_quiet_hours">Quiet hours</string>
+    <string name="mp_me_quiet_hours_desc">%1$d:00–%2$d:00; no proactive moments or messages during this window</string>
+    <string name="mp_me_quiet_start">Start</string>
+    <string name="mp_me_quiet_end">End</string>
+    <string name="mp_me_hour_value">%1$02d:00</string>
+    <string name="mp_me_interactive_characters">Interactive characters</string>
+    <string name="mp_me_interactive_characters_desc">%1$d of %2$d characters can initiate moments or messages</string>
+    <string name="mp_me_interactive_characters_dialog_hint">Choose which characters may start moments or messages; select all to follow contacts</string>
+    <string name="mp_me_interactive_no_characters">No characters in contacts yet</string>
+    <string name="mp_me_quiet_hours_dialog_hint">No proactive moments or messages during quiet hours; set the same start and end to disable</string>
+    <string name="mp_me_settings_done">Done</string>
+    <string name="mp_moment_audience_title">Who can see</string>
+    <string name="mp_moment_audience_public">Public</string>
+    <string name="mp_moment_audience_selected">Selected characters</string>
+    <string name="mp_moment_audience_no_character">Add characters to contacts first</string>
+    <string name="mp_moment_audience_unnamed_character">Unnamed character</string>
+    <string name="mp_moment_visible_selected">Visible to selected characters</string>
 </resources>

@@ -197,6 +197,27 @@ def scan_ui(root: Path) -> list[FileScan]:
     return results
 
 
+# Ignore example calls in comments and Kotlin string literals, including raw strings.
+KOTLIN_NON_CODE = re.compile(r'//[^\n]*|/\*.*?\*/|""".*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.DOTALL)
+DIRECT_MENU = re.compile(r"\bandroidx\.compose\.material3\.DropdownMenu(?:Item)?\b")
+MENU_CALL = re.compile(r"\bDropdownMenu(?:Item)?\s*\(")
+
+
+def direct_dropdown_files(root: Path) -> list[str]:
+    """Require the shared dropdown even in files with an existing Material component allowance."""
+    violations = []
+    for module in ("app", "miniphone"):
+        for kt in sorted((root / module / "src/main").rglob("*.kt")):
+            source = kt.read_text(encoding="utf-8")
+            if "DropdownMenu" not in source:
+                continue
+            code = KOTLIN_NON_CODE.sub(" ", source)
+            wildcard = re.search(r"(?m)^\s*import\s+androidx\.compose\.material3\.\*", code)
+            if DIRECT_MENU.search(code) or (wildcard and MENU_CALL.search(code)):
+                violations.append(kt.relative_to(root).as_posix())
+    return violations
+
+
 def load_baseline(path: Path) -> dict:
     """读取基线 JSON;不存在返回空 dict(等价于「只报告不拦截」)。"""
     if not path.exists():
@@ -326,6 +347,13 @@ def main() -> int:
     if args.verbose:
         for s in current:
             print(f"  {s.occurrences:3d}  {s.file}  {dict(s.symbols)}")
+
+    direct = direct_dropdown_files(args.root)
+    if direct:
+        print("[component-convergence] 请使用 MuseDropdown 或 MuseDropdownMenu 和 MuseDropdownOption")
+        for name in direct:
+            print(f"  {name}")
+        return 1
 
     if args.update_baseline:
         return update_baseline(baseline_path, current, args.allow_increase)

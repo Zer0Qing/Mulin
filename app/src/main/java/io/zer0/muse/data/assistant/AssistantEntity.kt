@@ -73,6 +73,7 @@ data class AssistantEntity(
     @ColumnInfo(defaultValue = "1") val memoryEnabled: Boolean = true,
     // Keep the SQL default aligned with the existing Room schema; Room inserts use this safer Kotlin default.
     @ColumnInfo(defaultValue = "1") val useGlobalMemory: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val memoryPolicyChangedAt: Long = 0L,
     /**
      * 是否将置顶记忆注入 system prompt。
      *
@@ -149,6 +150,7 @@ data class AssistantEntity(
     // 注: tags 分组已由上面的 tagsJson 字段承载(JSON 数组),此处不重复定义。
     /** 一句话简介(用于群聊花名册、助手卡片副标题展示)。 */
     @ColumnInfo(defaultValue = "") val summary: String = "",
+    @ColumnInfo(defaultValue = "") val roleVoiceSettingsJson: String = "",
     /** 聊天界面用助手名替换模型名,false 时显示模型名。 */
     @ColumnInfo(defaultValue = "0") val useAssistantName: Boolean = false,
     /** 是否允许加入群聊(默认 true,关闭后该助手不出现在群聊成员选择列表)。 */
@@ -160,3 +162,12 @@ data class AssistantEntity(
     /** 便捷判断:是否配置了背景图(对应保留列 backgroundUrl)。 */
     fun hasBackground(): Boolean = backgroundUrl.isNotBlank()
 }
+
+/** An emptied binding retains a marker so it cannot turn into all libraries. */
+internal const val MISSING_KNOWLEDGE_SELECTION = "[\"\"]"
+
+val AssistantEntity.hasKnowledgeSelection: Boolean
+    get() = listOf(knowledgeBaseIdsJson, knowledgeFolderScopesJson).any {
+        val normalized = it.filterNot(Char::isWhitespace)
+        normalized.isNotEmpty() && normalized != "[]"
+    }

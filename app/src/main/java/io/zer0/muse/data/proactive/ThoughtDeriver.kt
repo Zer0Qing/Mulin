@@ -18,6 +18,9 @@ import java.time.temporal.ChronoUnit
  */
 object ThoughtDeriver {
 
+    internal fun fromUserMessage(text: String, saidAt: Long, zone: java.time.ZoneId): List<FollowUpPlan> =
+        ConversationFollowUp.derive(text, saidAt, zone)
+
     private const val HOUR_MS = 3_600_000L
     private const val DAY_MS = 86_400_000L
 
@@ -54,8 +57,9 @@ object ThoughtDeriver {
         assistantId: String,
         now: Long,
         alreadyTracked: Set<String> = emptySet(),
+        referenceFor: (FactStore.Fact) -> String = ::factRef,
     ): List<PendingThoughtEntity> = facts.mapNotNull { fact ->
-        deriveOne(fact, assistantId, now, factRef(fact), alreadyTracked)
+        deriveOne(fact, assistantId, now, referenceFor(fact), alreadyTracked)
     }
 
     /** 单条记忆 → 至多一条牵挂。三道规则按优先级依次尝试。 */
@@ -69,7 +73,8 @@ object ThoughtDeriver {
         val text = fact.fact.trim()
         // 太老的记忆不惦记：一个上周提过的小毛病，这周再问反而奇怪
         val age = parseMillis(fact.createdAt)?.let { now - it } ?: 0L
-        val eligible = text.isNotBlank() && ref !in alreadyTracked && age <= FACT_FRESHNESS_DAYS * DAY_MS
+        val eligible = text.isNotBlank() && ref !in alreadyTracked && age <= FACT_FRESHNESS_DAYS * DAY_MS &&
+            !ConversationFollowUp.isManagedTopic(text)
         val base = Base(assistantId, ref, text, now, ThoughtSource.MEMORY)
         return if (eligible) {
             asEvent(base, fact) ?: asCare(base) ?: asIntent(base)

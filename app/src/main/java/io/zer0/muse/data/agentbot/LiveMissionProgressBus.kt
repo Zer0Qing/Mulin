@@ -130,19 +130,15 @@ class LiveMissionProgressBus {
         _sandboxLogs.value = emptyList()
     }
 
-    internal fun enqueueSteer(
-        target: TaskSteeringTarget,
-        generation: Long,
-        instruction: String,
-        runId: String? = null,
-    ): Boolean = synchronized(steeringLock) {
-        val cleaned = instruction.trim()
-        if (target.taskId.isBlank() || cleaned.isBlank() || !isCurrentSteeringGeneration(generation)) return@synchronized false
-        val previous = currentSteering(target, generation)?.instructions.orEmpty()
-        val updated = previous + PendingTaskInstruction(++steeringSequence, cleaned, runId = runId)
-        setSteering(target, generation, updated)
-        true
-    }
+    internal fun enqueueSteer(target: TaskSteeringTarget, generation: Long, instruction: String, runId: String? = null): Boolean =
+        synchronized(steeringLock) {
+            val cleaned = instruction.trim()
+            if (target.taskId.isBlank() || cleaned.isBlank() || !isCurrentSteeringGeneration(generation)) return@synchronized false
+            val previous = currentSteering(target, generation)?.instructions.orEmpty()
+            val updated = previous + PendingTaskInstruction(++steeringSequence, cleaned, runId = runId)
+            setSteering(target, generation, updated)
+            true
+        }
 
     internal fun currentSteering(target: TaskSteeringTarget, generation: Long): PendingTaskSteering? =
         _pendingSteering.value[target.taskId]?.takeIf {
@@ -161,19 +157,23 @@ class LiveMissionProgressBus {
         val index = pending.indexOf(expected)
         if (index < 0) return@synchronized false
         val updated = pending.toMutableList()
-        if (cleaned == null) updated.removeAt(index)
-        else updated[index] = expected.copy(text = cleaned, editVersion = expected.editVersion + 1)
+        if (cleaned == null) {
+            updated.removeAt(index)
+        } else {
+            updated[index] = expected.copy(text = cleaned, editVersion = expected.editVersion + 1)
+        }
         setSteering(target, generation, updated)
         true
     }
 
     /** 领取与编辑使用同一把锁，执行器只接收领取时的版本。 */
-    internal fun drainSteer(target: TaskSteeringTarget, generation: Long, runId: String? = null): List<String> = synchronized(steeringLock) {
-        val pending = currentSteering(target, generation) ?: return@synchronized emptyList()
-        val (claimed, retained) = pending.instructions.partition { it.runId == null || it.runId == runId }
-        setSteering(target, generation, retained)
-        claimed.map { it.text }
-    }
+    internal fun drainSteer(target: TaskSteeringTarget, generation: Long, runId: String? = null): List<String> =
+        synchronized(steeringLock) {
+            val pending = currentSteering(target, generation) ?: return@synchronized emptyList()
+            val (claimed, retained) = pending.instructions.partition { it.runId == null || it.runId == runId }
+            setSteering(target, generation, retained)
+            claimed.map { it.text }
+        }
 
     internal fun discardRunSteering(target: TaskSteeringTarget, generation: Long, runId: String) {
         synchronized(steeringLock) {
@@ -193,8 +193,11 @@ class LiveMissionProgressBus {
 
     private fun setSteering(target: TaskSteeringTarget, generation: Long, instructions: List<PendingTaskInstruction>) {
         val current = _pendingSteering.value.filterValues { it.restoreGeneration == generation }
-        _pendingSteering.value = if (instructions.isEmpty()) current - target.taskId
-        else current + (target.taskId to PendingTaskSteering(target, generation, instructions))
+        _pendingSteering.value = if (instructions.isEmpty()) {
+            current - target.taskId
+        } else {
+            current + (target.taskId to PendingTaskSteering(target, generation, instructions))
+        }
     }
 
     fun reportVirtualDisplay(

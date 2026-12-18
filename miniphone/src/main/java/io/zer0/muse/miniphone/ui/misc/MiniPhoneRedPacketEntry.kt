@@ -19,7 +19,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,10 +40,13 @@ import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
 @Composable
 internal fun MiniPhoneRedPacketEntry(threads: List<MiniPhoneThreadUi>, onBack: () -> Unit) {
     val groups = threads.filter { it.isGroup }
-    var picked by remember { mutableStateOf<String?>(null) }
-    val chosen = picked
+    var picked by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val chosen = picked?.takeIf { id -> groups.any { it.id == id } }
     if (chosen != null) {
-        MiniPhoneRedPacketFeature(threadId = chosen, onBack = { picked = null })
+        androidx.activity.compose.BackHandler { picked = null }
+        androidx.compose.runtime.key(chosen) {
+            MiniPhoneRedPacketFeature(threadId = chosen, onBack = { picked = null })
+        }
         return
     }
     val colors = MiniPhoneTheme.colors

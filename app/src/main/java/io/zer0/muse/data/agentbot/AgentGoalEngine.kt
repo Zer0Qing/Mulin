@@ -64,6 +64,7 @@ class AgentGoalEngine(
         dueAt: Long? = null,
     ): AgentGoalEntity? {
         val safeGoalId = goalId.trim()
+        if (safeGoalId.startsWith(BOT_PLAN_GOAL_PREFIX)) return null
         val existing = if (safeGoalId.isBlank()) null else dao.getById(safeGoalId)
         if (safeGoalId.isNotBlank() && existing == null) {
             Logger.w(TAG, "upsert goal ignored: goal not found: " + safeGoalId)
@@ -137,11 +138,7 @@ class AgentGoalEngine(
         )
     }
 
-    private suspend fun persistGoal(
-        entity: AgentGoalEntity,
-        existing: AgentGoalEntity?,
-        safeGoalId: String,
-    ): AgentGoalEntity? {
+    private suspend fun persistGoal(entity: AgentGoalEntity, existing: AgentGoalEntity?, safeGoalId: String): AgentGoalEntity? {
         if (existing == null) {
             dao.upsert(entity)
         } else {
@@ -182,6 +179,7 @@ class AgentGoalEngine(
         expectedSessionId: String = "",
     ): AgentGoalEntity? {
         val safeGoalId = goalId.trim()
+        if (safeGoalId.startsWith(BOT_PLAN_GOAL_PREFIX)) return null
         val goal = safeGoalId.takeIf { it.isNotBlank() }?.let { dao.getById(it) }
         val scopeMatches = goal?.let { current ->
             (expectedBotId.isBlank() || current.botId == expectedBotId) &&
@@ -250,6 +248,7 @@ class AgentGoalEngine(
     /** 显式设置状态；非法值或目标不存在时返回 false。 */
     suspend fun setStatus(goalId: String, status: String): Boolean {
         val safeGoalId = goalId.trim()
+        if (safeGoalId.startsWith(BOT_PLAN_GOAL_PREFIX)) return false
         val safeStatus = status.trim().uppercase()
         if (safeGoalId.isBlank() || !AgentGoalStatus.isValid(safeStatus)) {
             Logger.w(TAG, "set goal status rejected: goal=" + safeGoalId + " status=" + status)
@@ -269,7 +268,7 @@ class AgentGoalEngine(
 
     suspend fun delete(goalId: String) {
         val safeGoalId = goalId.trim()
-        if (safeGoalId.isNotBlank()) dao.deleteById(safeGoalId)
+        if (safeGoalId.isNotBlank() && !safeGoalId.startsWith(BOT_PLAN_GOAL_PREFIX)) dao.deleteById(safeGoalId)
     }
 
     /** 读取目标当前快照，供「聊着改」注入模型上下文；目标不存在返回 null。 */

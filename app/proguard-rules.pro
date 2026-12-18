@@ -2,6 +2,11 @@
 # release 已启用 isMinifyEnabled=true + isShrinkResources=true(R8 全量压缩混淆)。
 # Phase 11.4: 完善规则集,覆盖全部依赖。补充:Compose / io.zer0.ai / KSP 生成类。
 
+# JNI resolves the export check by its class and method names.
+-keep class io.zer0.muse.workspace.NativeExportAppend {
+    private native boolean append(int, boolean);
+}
+
 # ============================================================================
 # 通用:保留注解、内部类、泛型签名(反射 / 序列化依赖)
 # ============================================================================
@@ -285,3 +290,32 @@
 -keepclassmembers class ai.onnxruntime.** { *; }
 -keep interface ai.onnxruntime.** { *; }
 -dontwarn ai.onnxruntime.**
+
+# Keep the names used by the feedback location whitelist so release reports can identify these sites.
+-keepattributes SourceFile,LineNumberTable
+-keepnames class io.zer0.muse.runtime.RuntimeDownloader
+-keepclassmembernames class io.zer0.muse.runtime.RuntimeDownloader {
+    *** checkArchive(...);
+    *** fetchBlocking(...);
+    *** validateContentRange(...);
+    *** readPartMetadata(...);
+}
+-keepnames class io.zer0.muse.runtime.RuntimeInstaller
+-keepclassmembernames class io.zer0.muse.runtime.RuntimeInstaller {
+    *** install(...);
+    *** installVerifiedArchive(...);
+    *** storageFailure(...);
+}
+-keepnames class io.zer0.muse.runtime.TarGzExtractor
+-keepclassmembernames class io.zer0.muse.runtime.TarGzExtractor {
+    *** extract(...);
+    *** validateChecksum(...);
+    *** processRegularMember(...);
+    *** resolveInside(...);
+}
+-keepnames class io.zer0.muse.ui.chat.ChatStreamCoordinator
+-keepclassmembernames class io.zer0.muse.ui.chat.ChatStreamCoordinator {
+    *** persistCurrentAssistant(...);
+    *** persistInterruptedAssistant(...);
+    *** applyTransformers(...);
+}

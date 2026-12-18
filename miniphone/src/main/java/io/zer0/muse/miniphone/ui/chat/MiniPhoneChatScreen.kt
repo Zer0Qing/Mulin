@@ -1,30 +1,36 @@
 package io.zer0.muse.miniphone.ui.chat
 
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import io.zer0.common.preferGallery
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -42,17 +48,27 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import io.zer0.muse.miniphone.R
 import io.zer0.muse.miniphone.data.call.MpCallKind
 import io.zer0.muse.miniphone.ui.icons.MiniPhoneIcons
 import io.zer0.muse.miniphone.ui.launchGuarded
+import io.zer0.muse.miniphone.ui.shell.Ui106MiniChevron
+import io.zer0.muse.miniphone.ui.shell.Ui106MiniEmpty
+import io.zer0.muse.miniphone.ui.shell.Ui106MiniIconButton
 import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
+import io.zer0.muse.miniphone.ui.theme.miniPhoneFeedbackProgress
+import io.zer0.muse.miniphone.ui.theme.miniPhoneMotionEnabled
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
@@ -60,7 +76,7 @@ import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
 
 /**
- * 聊天页入口:取会话自己的 ViewModel,把返回值挂到系统返回键上,并负责拉起系统图片选择器。
+ * 聊天页入口:取会话自己的 ViewModel，并负责拉起系统图片选择器。
  *
  * 会话 id 是本页唯一的构造参数,VM 以它为键存在 ViewModelStore 里 —— 退出再进同一个会话
  * 会复用同一份状态,不会重新从库里拉一遍。
@@ -77,28 +93,54 @@ internal fun MiniPhoneChatRoute(
     val viewModel: MiniPhoneChatViewModel = koinViewModel(key = threadId) { parametersOf(threadId) }
     val state by viewModel.uiState.collectAsState()
     // 系统图片选择器:只认图片,一次最多 MAX_PICKED_IMAGES 张;选中的交给 VM 逐张落库
+    val context = LocalContext.current
+    var imageOptions by remember(threadId) { mutableStateOf(false) }
+    var lookupOwner by remember(threadId) { mutableStateOf<String?>(null) }
+    val gallery = remember {
+        object : ActivityResultContracts.PickMultipleVisualMedia(MAX_PICKED_IMAGES) {
+            override fun createIntent(context: Context, input: PickVisualMediaRequest): Intent =
+                super.createIntent(context, input).preferGallery(context, includeVideos = false, multiple = true)
+        }
+    }
     val pickImages = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(MAX_PICKED_IMAGES),
-    ) { uris -> viewModel.sendImages(uris) }
+        contract = gallery,
+    ) { uris ->
+        val owner = lookupOwner
+        lookupOwner = null
+        val allowed = owner != null && owner == state.characterId && state.characters.any { it.id == owner }
+        viewModel.sendImages(uris, allowed)
+    }
+    val pick: (Boolean) -> Unit = { lookup ->
+        imageOptions = false
+        lookupOwner = state.characterId.takeIf { lookup }
+        runCatching {
+            pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }.onFailure {
+            lookupOwner = null
+            Toast.makeText(context, R.string.mp_access_pick_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+    if (imageOptions && !state.isGroup && state.characters.any { it.id == state.characterId }) {
+        ChatImageOptions(viewModel, state.characterId, pick, onClose = { imageOptions = false })
+    }
     // 页面可见期间持续清未读:进页清一次,之后每来一条新消息再清一次。
     // 只在可见时挂着 —— 在别处也清的话,后台来的消息会永远看不到未读提示
     DisposableEffect(viewModel) {
         viewModel.setVisible(true)
         onDispose { viewModel.setVisible(false) }
     }
-    BackHandler(onBack = onBack)
     MiniPhoneChatScreen(
         state = state,
         onBack = onBack,
         onStartCall = onStartCall,
         onLoadOlder = viewModel::loadOlder,
         input = ChatInputActions(
-            onSend = viewModel::send,
+            sendWithReceipt = viewModel::send,
             onPickImages = {
-                runCatching {
-                    pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }.onFailure { error ->
-                    io.zer0.common.Logger.w("MiniPhoneChatScreen", "打开图片选择器失败: ${error.message}", error)
+                if (state.isGroup || state.characters.none { it.id == state.characterId }) {
+                    pick(false)
+                } else {
+                    imageOptions = true
                 }
             },
             onTranscribeVoice = viewModel::transcribeVoice,
@@ -115,7 +157,7 @@ internal fun MiniPhoneChatRoute(
             onRename = viewModel.groupAdmin::renameGroup,
             onAddMembers = viewModel.groupAdmin::addMembers,
             onRemoveMember = viewModel.groupAdmin::removeMember,
-            onDisband = viewModel.groupAdmin::disbandGroup,
+            disbandAndWait = viewModel.groupAdmin::disbandAndWait,
         ),
     )
 }
@@ -153,13 +195,6 @@ internal fun MiniPhoneChatScreen(
     var membersOpen by rememberSaveable { mutableStateOf(false) }
     // 列表状态提到本页:新消息提示要读它推导「人在不在底部」
     val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    var newMessageCount by remember { mutableIntStateOf(0) }
-    NewMessagesEffect(
-        listState = listState,
-        messageTotal = state.messages.size,
-        onCountChanged = { count -> newMessageCount = count },
-    )
     // 看图层盖在聊天页上时,返回键先关它
     BackHandler(enabled = viewingUri != null) { viewingUri = null }
     BackHandler(enabled = membersOpen) { membersOpen = false }
@@ -173,7 +208,9 @@ internal fun MiniPhoneChatScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(colors.background),
+                .background(colors.background)
+                .navigationBarsPadding()
+                .imePadding(),
         ) {
             ChatTopBar(
                 name = titleText,
@@ -204,22 +241,11 @@ internal fun MiniPhoneChatScreen(
                     messageActions = messageActions,
                     modifier = Modifier.fillMaxSize(),
                 )
-                if (newMessageCount > 0) {
-                    ChatNewMessagesPill(
-                        count = newMessageCount,
-                        onClick = {
-                            // 先收起胶囊再滚:滚动过程中人已经在回底部的路上,不必等动画结束
-                            newMessageCount = 0
-                            scope.launchGuarded(TAG_CHAT_UI, "回到最新消息") { listState.animateScrollToItem(0) }
-                        },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = PillBottomGap),
-                    )
-                }
+                ChatListFeedback(state, listState)
             }
             ChatInputBar(
                 onSend = input.onSend,
+                sendWithReceipt = input.sendWithReceipt,
                 onPickImages = input.onPickImages,
                 onTranscribeVoice = input.onTranscribeVoice,
                 voiceInputEnabled = state.voiceInputAvailable,
@@ -232,6 +258,7 @@ internal fun MiniPhoneChatScreen(
             MiniPhoneImageViewer(uri = viewing, onDismiss = { viewingUri = null })
         }
         if (membersOpen && state.isGroup) {
+            val disband = io.zer0.muse.miniphone.ui.rememberMiniWrite()
             GroupMembersPage(
                 members = state.members,
                 title = titleText,
@@ -242,10 +269,14 @@ internal fun MiniPhoneChatScreen(
                     onAddMembers = groupActions.onAddMembers,
                     onRemoveMember = groupActions.onRemoveMember,
                     onDisband = {
-                        // 解散之后这个会话已经不在了:关掉成员页,再退回消息列表
-                        groupActions.onDisband()
-                        membersOpen = false
-                        onBack()
+                        disband {
+                            val wait = groupActions.disbandAndWait
+                            if (wait != null) check(wait()) else groupActions.onDisband()
+                            if (membersOpen) {
+                                membersOpen = false
+                                onBack()
+                            }
+                        }
                     },
                 ),
             )
@@ -253,23 +284,52 @@ internal fun MiniPhoneChatScreen(
     }
 }
 
-/**
- * 顶栏:返回、头像、名字;群聊多一个人数,点一下进成员页。
- *
- * 右侧留一块与返回键等宽的空白,名字不会被挤偏。人数紧跟名字而不是靠右——
- * 「阿远、小满、我（3）」是一个整体,分开写会读成两个不相干的信息。
- */
 @Composable
-private fun ChatTopCallButton(icon: ImageVector, descriptionRes: Int, tag: String, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier.size(TopBarButtonSize).clip(CircleShape).clickable(onClick = onClick).testTag(tag),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = stringResource(descriptionRes),
-            tint = MiniPhoneTheme.colors.textPrimary,
-            modifier = Modifier.size(TopBarIconSize),
+private fun BoxScope.ChatListFeedback(state: ChatUiState, listState: LazyListState) {
+    val dimens = MiniPhoneTheme.dimens
+    val scope = rememberCoroutineScope()
+    val motionEnabled = miniPhoneMotionEnabled()
+    var newMessageCount by remember { mutableIntStateOf(0) }
+    val newMessageAppearance = miniPhoneFeedbackProgress(newMessageCount > 0)
+    NewMessagesEffect(
+        listState = listState,
+        messages = state.messages,
+        onCountChanged = { count -> newMessageCount = count },
+    )
+    if (state.isLoadingMore) {
+        LinearProgressIndicator(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .testTag("ui106-mini-chat-loading-history"),
+        )
+    }
+    val isQuiet = state.activity == null && !state.isGenerating && !state.isLoadingMore
+    val hasPeer = state.peerName.isNotBlank() || state.isGroup
+    if (isQuiet && hasPeer && state.messages.isEmpty()) {
+        Ui106MiniEmpty(
+            title = stringResource(R.string.mp_msgs_empty_preview),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(horizontal = dimens.pageMargin)
+                .testTag("ui106-mini-empty-chat")
+                .semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
+    if (newMessageCount > 0) {
+        ChatNewMessagesPill(
+            count = newMessageCount,
+            onClick = {
+                // 先收起胶囊再滚:滚动过程中人已经在回底部的路上,不必等动画结束
+                newMessageCount = 0
+                scope.launchGuarded(TAG_CHAT_UI, "回到最新消息") {
+                    if (motionEnabled) listState.animateScrollToItem(0) else listState.scrollToItem(0)
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = dimens.settingsRowInset)
+                .graphicsLayer { alpha = 0.82f + 0.18f * newMessageAppearance.value.coerceIn(0f, 1f) },
         )
     }
 }
@@ -286,89 +346,74 @@ private fun ChatTopBar(
 ) {
     val colors = MiniPhoneTheme.colors
     val dimens = MiniPhoneTheme.dimens
-    val typography = MiniPhoneTheme.typography
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.surface),
-    ) {
+    Column(Modifier.fillMaxWidth().background(colors.surface)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(dimens.pageHeaderHeight)
-                .padding(horizontal = 8.dp)
-                .testTag(MiniPhoneChatTags.GROUP_TOP_BAR)
-                .then(if (onOpenMembers != null) Modifier.clickable(onClick = onOpenMembers) else Modifier),
+                .heightIn(min = dimens.pageHeaderHeight)
+                .padding(horizontal = dimens.pageMargin / 2),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(TopBarButtonSize)
-                    .clip(CircleShape)
-                    .clickable(onClick = onBack)
-                    .testTag(MiniPhoneChatTags.BACK_BUTTON),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = MiniPhoneIcons.Back,
-                    contentDescription = stringResource(BACK_DESCRIPTION_RES),
-                    tint = colors.textPrimary,
-                    modifier = Modifier.size(TopBarIconSize),
-                )
-            }
-            MiniPhoneChatAvatar(
-                name = name,
-                avatarUri = avatarUri,
-                size = TopBarAvatarSize,
-                modifier = Modifier.testTag(MiniPhoneChatTags.TOP_AVATAR),
+            Ui106MiniIconButton(
+                imageVector = MiniPhoneIcons.Back,
+                description = stringResource(R.string.mp_back_cd),
+                tag = MiniPhoneChatTags.BACK_BUTTON,
+                onClick = onBack,
             )
-            Spacer(Modifier.width(8.dp))
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag(MiniPhoneChatTags.GROUP_TOP_BAR)
+                    .clip(RoundedCornerShape(dimens.cardRadius))
+                    .then(
+                        if (onOpenMembers != null) Modifier.clickable(role = Role.Button, onClick = onOpenMembers) else Modifier,
+                    )
+                    .heightIn(min = dimens.pageHeaderHeight)
+                    .padding(vertical = dimens.pageMargin / 4),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = name,
-                    style = typography.title.copy(color = colors.textPrimary),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .testTag(MiniPhoneChatTags.PEER_NAME),
+                MiniPhoneChatAvatar(
+                    name = name,
+                    avatarUri = avatarUri,
+                    size = dimens.avatarBubble,
+                    modifier = Modifier.testTag(MiniPhoneChatTags.TOP_AVATAR),
                 )
-                if (memberCount != null) {
+                Column(Modifier.weight(1f).padding(horizontal = dimens.pageMargin / 2)) {
                     Text(
-                        text = memberCountLabelOf(memberCount),
-                        style = typography.timestamp.copy(color = colors.textSecondary),
-                        maxLines = 1,
-                        modifier = Modifier
-                            .padding(start = 4.dp)
-                            .testTag(MiniPhoneChatTags.GROUP_MEMBER_COUNT),
+                        text = name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag(MiniPhoneChatTags.PEER_NAME).semantics { heading() },
                     )
+                    if (memberCount != null) {
+                        Text(
+                            text = memberCountLabelOf(memberCount),
+                            style = MiniPhoneTheme.typography.timestamp,
+                            color = colors.textSecondary,
+                            modifier = Modifier.testTag(MiniPhoneChatTags.GROUP_MEMBER_COUNT),
+                        )
+                    }
                 }
+                if (onOpenMembers != null) Ui106MiniChevron()
             }
-            // 群聊里放一个拨不通的按钮比不放更糟，所以群里保持原来的配平留白。
             if (!isGroup) {
-                ChatTopCallButton(
-                    icon = MiniPhoneIcons.Call,
-                    descriptionRes = R.string.mp_chat_call_voice,
+                Ui106MiniIconButton(
+                    imageVector = MiniPhoneIcons.Call,
+                    description = stringResource(R.string.mp_chat_call_voice),
                     tag = MiniPhoneChatTags.CHAT_CALL_VOICE,
-                ) { onStartCall(MpCallKind.VOICE) }
-                ChatTopCallButton(
-                    icon = MiniPhoneIcons.VideoCall,
-                    descriptionRes = R.string.mp_chat_call_video,
+                    onClick = { onStartCall(MpCallKind.VOICE) },
+                )
+                Ui106MiniIconButton(
+                    imageVector = MiniPhoneIcons.VideoCall,
+                    description = stringResource(R.string.mp_simulated_video),
                     tag = MiniPhoneChatTags.CHAT_CALL_VIDEO,
-                ) { onStartCall(MpCallKind.VIDEO) }
-            } else {
-                Spacer(Modifier.width(TopBarButtonSize))
+                    onClick = { onStartCall(MpCallKind.VIDEO) },
+                )
             }
         }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(dimens.hairline)
-                .background(colors.divider),
-        )
+        HorizontalDivider(thickness = dimens.settingsHairline, color = colors.divider)
     }
 }
 
@@ -391,17 +436,19 @@ private fun ChatMessageList(
     messageActions: ChatMessageActions,
     modifier: Modifier = Modifier,
 ) {
+    val dimens = MiniPhoneTheme.dimens
     val displayed = remember(state.items) { state.items.asReversed() }
     // 两侧的身份只随状态变,不必每行都重新算一次
     val self = remember(state.selfName, state.selfAvatarUri) { ChatPersona(state.selfName, state.selfAvatarUri) }
     val peer = remember(state.peerName, state.peerAvatarUri) { ChatPersona(state.peerName, state.peerAvatarUri) }
     val activity = state.activity
+    val typingAppearance = miniPhoneFeedbackProgress(state.isGenerating)
     // 名字为空 = 对手已经不在名单里；那句话属于界面，在这里按当前语言补。
     val removedContactText = stringResource(R.string.mp_shell_unknown_character)
     LazyColumn(
         state = listState,
         reverseLayout = true,
-        contentPadding = PaddingValues(vertical = 8.dp),
+        contentPadding = PaddingValues(vertical = dimens.pageMargin / 2),
         modifier = modifier.testTag(MiniPhoneChatTags.MESSAGE_LIST),
     ) {
         if (activity != null) {
@@ -414,6 +461,7 @@ private fun ChatMessageList(
                 ChatTypingRow(
                     peerName = (state.typingName ?: state.peerName).ifBlank { removedContactText },
                     peerAvatarUri = if (state.typingName != null) state.typingAvatarUri else state.peerAvatarUri,
+                    appearance = typingAppearance,
                     // 群里两个角色轮流说话:那一行要写清现在是谁在打
                     showName = state.isGroup,
                 )
@@ -475,11 +523,3 @@ private const val LOAD_OLDER_THRESHOLD: Int = 2
 
 private const val TYPING_ITEM_KEY: String = "mp-chat-typing-item"
 private const val ACTIVITY_ITEM_KEY: String = "mp-chat-activity-item"
-private val BACK_DESCRIPTION_RES: Int = R.string.mp_back_cd
-
-private val TopBarButtonSize = 40.dp
-private val TopBarIconSize = 20.dp
-private val TopBarAvatarSize = 28.dp
-
-/** 胶囊离输入栏的间距:贴着消息区下沿浮一点,不压住最后一条气泡。 */
-private val PillBottomGap = 12.dp

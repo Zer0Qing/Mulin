@@ -51,3 +51,6 @@ data class SkillEntity(
     @ColumnInfo(name = "source_session_id", defaultValue = "''") val sourceSessionId: String = "",
     @ColumnInfo(name = "source_message_id", defaultValue = "''") val sourceMessageId: String = "",
 )
+
+internal val SkillEntity.pluginOwned: Boolean
+    get() = category == "plugin" || implementationKotlin.startsWith("plugin:")

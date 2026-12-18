@@ -49,4 +49,11 @@
     <string name="mp_ringtone_name_hint">着信音の名前</string>
     <string name="mp_ringtone_uri_hint">音声または動画のURL</string>
     <string name="mp_ringtone_add">追加</string>
+    <string name="mp_holiday_name_label">名前</string>
+    <string name="mp_holiday_date_label">日付</string>
+    <string name="mp_holiday_select_date">日付を選択</string>
+    <string name="mp_holiday_picker_year">年</string>
+    <string name="mp_holiday_picker_month">月</string>
+    <string name="mp_holiday_picker_confirm">確定</string>
+    <string name="mp_holiday_picker_other_years">ほかの年</string>
 </resources>

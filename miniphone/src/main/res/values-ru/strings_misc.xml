@@ -49,4 +49,11 @@
     <string name="mp_ringtone_name_hint">Название мелодии</string>
     <string name="mp_ringtone_uri_hint">URL аудио или видео</string>
     <string name="mp_ringtone_add">Добавить</string>
+    <string name="mp_holiday_name_label">Название</string>
+    <string name="mp_holiday_date_label">Дата</string>
+    <string name="mp_holiday_select_date">Выбрать дату</string>
+    <string name="mp_holiday_picker_year">Год</string>
+    <string name="mp_holiday_picker_month">Месяц</string>
+    <string name="mp_holiday_picker_confirm">ОК</string>
+    <string name="mp_holiday_picker_other_years">Другие годы</string>
 </resources>

@@ -1,0 +1,9 @@
+<resources>
+    <string name="mp_hide_chat_entry">隐藏聊天入口</string>
+    <string name="mp_show_chat_entry">显示与%1$s的聊天入口</string>
+    <string name="mp_local_picture_hint">图片保留在本机聊天记录中，不发送给模型。允许查找后，可在这个聊天的图片列表里查看。</string>
+    <string name="mp_use_once">本次使用</string>
+    <string name="mp_allow_lookup">可供后续查找</string>
+    <string name="mp_lookup_images">查找本聊天的图片</string>
+    <string name="mp_lookup_empty">还没有允许查找的图片</string>
+</resources>

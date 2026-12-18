@@ -294,38 +294,43 @@ class ChatMessageRenderRowsTest {
     }
 
     @Test
-    fun `footer decision rejects a shell with no renderable footer content`() {
+    fun `footer stays only when the shell has renderable controls`() {
         val message =
             UIMessage(
                 role = MessageRole.ASSISTANT,
                 content = "plain response ".repeat(2_000),
             )
 
-        val hasFooter =
-            ChatMessageRenderRows.hasRenderableFooter(
-                ChatMessageRenderRows.FooterFacts(
-                    message = message,
-                    isStreaming = false,
-                    isTranslating = false,
-                    isLastAssistant = false,
-                    chatPreferences =
-                    ChatPreferences(
-                        quickActionOrder = emptyList(),
-                        quickActionCopy = false,
-                        quickActionReasoning = false,
-                        quickActionTranslate = false,
-                        quickActionShare = false,
-                        quickActionRegenerate = false,
-                        quickActionDelete = false,
-                    ),
-                    showsModelName = false,
-                    showsTokenStats = false,
-                    branchCount = 1,
-                    canContinue = false,
+        val facts =
+            ChatMessageRenderRows.FooterFacts(
+                message = message,
+                isStreaming = false,
+                isTranslating = false,
+                isLastAssistant = false,
+                chatPreferences = ChatPreferences(
+                    quickActionOrder = emptyList(),
+                    quickActionCopy = false,
+                    quickActionTranslate = false,
+                    quickActionShare = false,
+                    quickActionRegenerate = false,
+                    quickActionDelete = false,
                 ),
+                showsModelName = false,
+                showsTokenStats = false,
+                branchCount = 1,
+                canContinue = false,
             )
 
-        assertFalse(hasFooter)
+        assertFalse(ChatMessageRenderRows.hasRenderableFooter(facts))
+
+        // A long legacy first version can have no group metadata on its own row.
+        val rows = ChatMessageRenderRows.project(
+            message = message,
+            isStreaming = false,
+            hasRichContent = false,
+            hasRenderableFooter = ChatMessageRenderRows.hasRenderableFooter(facts.copy(branchCount = 5, isTranslating = true)),
+        )
+        assertEquals(listOf(ChatMessageRenderRowKind.Footer), rows.filter { it.ownsInteraction }.map { it.kind })
     }
 
     @Test

@@ -45,11 +45,13 @@ class KnowledgeArchiveRollbackTest {
         var upserted: MutableList<KnowledgeBaseEntity> = mutableListOf()
 
         override fun observeAll(): Flow<List<KnowledgeBaseEntity>> = flowOf(emptyList())
+        override fun observeName(id: String): Flow<String?> = flowOf(null)
         override suspend fun getAll(): List<KnowledgeBaseEntity> = emptyList()
         override suspend fun getById(id: String): KnowledgeBaseEntity? = null
         override suspend fun upsert(kb: KnowledgeBaseEntity) {
             upserted += kb
         }
+        override suspend fun updateDetails(id: String, name: String, description: String, updatedAt: Long): Int = 0
         override suspend fun count(): Int = 0
         var deleteAllCalled = false
         override suspend fun deleteAll() {

@@ -115,7 +115,7 @@ object CrashReporterFactory {
             // 服务端不通 → 邮件兜底。收件人写死，用户只需要在邮件应用里点发送。
             val opened = runCatching {
                 EmailCrashReporter(context, REPORT_EMAIL).report(summaries.joinToString("\n\n---\n\n"), metadata)
-            }.onFailure { Logger.w(TAG, "邮件兜底失败: ${it.message}") }.isSuccess
+            }.onFailure { Logger.w(TAG, "邮件兜底失败: ${it.javaClass.simpleName}") }.getOrDefault(false)
             if (opened) SubmitOutcome.MailFallback(crashLogs.size) else SubmitOutcome.Failed
         }
     }
@@ -168,33 +168,30 @@ class EmailCrashReporter(
     private val context: Context,
     private val recipient: String,
 ) {
-    fun report(crashLog: String, metadata: Map<String, String>) {
+    fun report(crashLog: String, metadata: Map<String, String>): Boolean {
         if (recipient.isBlank()) {
             Logger.w(TAG, "邮件收件人为空,跳过上报")
-            return
+            return false
         }
         val body = buildString {
-            appendLine("===== Muse 崩溃报告 =====")
+            appendLine("===== 沐聆崩溃报告 =====")
             metadata.forEach { (k, v) -> appendLine("$k: $v") }
             appendLine()
-            appendLine("----- 崩溃堆栈 -----")
+            appendLine("----- 崩溃摘要 -----")
             appendLine(crashLog)
         }
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "message/rfc822"
+        val intent = Intent(Intent.ACTION_SENDTO, android.net.Uri.parse("mailto:")).apply {
             putExtra(Intent.EXTRA_EMAIL, arrayOf(recipient))
-            putExtra(Intent.EXTRA_SUBJECT, "Muse 崩溃报告 ${metadata["timestamp"] ?: ""}")
+            putExtra(Intent.EXTRA_SUBJECT, "沐聆崩溃报告 ${metadata["timestamp"] ?: ""}")
             putExtra(Intent.EXTRA_TEXT, body)
             // 从 Application Context 启动 Activity 必须加 NEW_TASK
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        // createChooser 返回新 Intent，原始 intent 上的 NEW_TASK 不会自动传递，
-        // 统一走 ShareIntentHelper 在非 Activity context 下补 flag。
-        resultOf {
-            io.zer0.muse.util.ShareIntentHelper.startChooserSafely(context, intent, "选择邮件应用发送崩溃报告")
-        }.onError { msg, t ->
-            Logger.w(TAG, "调起邮件应用失败: ${t?.message ?: msg}")
-        }
+        return io.zer0.muse.util.ShareIntentHelper.tryStartChooser(
+            context,
+            intent,
+            context.getString(io.zer0.muse.R.string.settings_fix_crash_email),
+        )
     }
 
     private companion object {

@@ -1,8 +1,10 @@
 package io.zer0.muse.ui.chat
 
-import androidx.compose.foundation.background
+import io.zer0.muse.knowledge.retrieval.KnowledgeDocumentSelection
+import io.zer0.muse.ui.theme.bodyLargeStrong
+import io.zer0.muse.ui.theme.bodyMediumStrong
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,27 +17,30 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -43,59 +48,79 @@ import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.tools.DelegationContract.DelegationRequest
+import io.zer0.muse.tools.ExplicitDelegationTarget
+import io.zer0.muse.ui.taskcard.DelegationGoalDialog
+import io.zer0.muse.ui.agentbot.AgentChatHistoryDialog
 import io.zer0.muse.data.knowledge.KnowledgeDocEntity
+import io.zer0.muse.data.ShareTemplateConfig
+import io.zer0.muse.data.export.ExportFormat as ShareFormat
 import io.zer0.muse.data.prompttemplate.PromptTemplate
-import io.zer0.muse.ui.assistant.ModelSwitchSheet
+import io.zer0.muse.ui.artifact.ArtifactPresentationDialog
+import io.zer0.muse.ui.artifact.ReplyChecklistDraftDialog
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MusePropertyOptions
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.formatToolDuration
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.media.AssistantAvatar
 import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.taskcard.AgentPlan
-import io.zer0.muse.ui.taskcard.AgentPlanStepStatus
+import io.zer0.muse.ui.taskcard.PlanCard
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
-import kotlinx.coroutines.Dispatchers
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.util.ShareIntentHelper
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-
-private val TEMPLATE_VARIABLE = Regex("\\{\\{[^}]{1,40}\\}\\}")
-private val WHITESPACE = Regex("\\s+")
 
 /** v1.25: 委托给助手 Sheet 的两种触发模式。 */
 internal sealed class DelegateSheetMode {
-    /** 把提示前置到当前输入框,然后自动发送。 */
     data object Input : DelegateSheetMode()
 
-    /** 引用某条消息,新建一条委托消息并自动发送。 */
     data class Message(val msg: UIMessage) : DelegateSheetMode()
 }
 
 /** B2-03: ChatScreen 的 sheet/弹窗状态集中管理。 */
 internal class ChatSheetState {
     var showModelSheet by androidx.compose.runtime.mutableStateOf(false)
+    var firstModelSetupProviderId by mutableStateOf<String?>(null)
     var showKnowledgeSheet by androidx.compose.runtime.mutableStateOf(false)
     var showPromptTemplateSheet by androidx.compose.runtime.mutableStateOf(false)
     var selectedTemplate by mutableStateOf<ChatTemplateSelection?>(null)
     var showSessionSheet by androidx.compose.runtime.mutableStateOf(false)
-    var showAssistantSwitchSheet by androidx.compose.runtime.mutableStateOf(false)
+    var assistantSwitchOrigin by mutableStateOf<AssistantSwitchOrigin?>(null)
     var showDelegateSheet by androidx.compose.runtime.mutableStateOf<DelegateSheetMode?>(null)
+    var delegationGoal by mutableStateOf<DelegationGoalSelection?>(null)
+    var messageHandoffSource by androidx.compose.runtime.mutableStateOf<ChatMessageHandoffSource?>(null)
     var showToolCallSheet by androidx.compose.runtime.mutableStateOf(false)
-    var editingMessage by androidx.compose.runtime.mutableStateOf<io.zer0.ai.core.UIMessage?>(null)
-    var editingUserMessage by androidx.compose.runtime.mutableStateOf<io.zer0.ai.core.UIMessage?>(null)
-    var showExportSheet by androidx.compose.runtime.mutableStateOf(false)
+    internal var editingAssistantMessage by mutableStateOf<AssistantMessageEditRequest?>(null)
+    internal var editingUserMessage by androidx.compose.runtime.mutableStateOf<UserMessageEditRequest?>(null)
+    var sessionExport by mutableStateOf<ChatSessionExportRequest?>(null)
     var asrTipDialogShown by androidx.compose.runtime.mutableStateOf(false)
+
+    fun finishDelegationGoal(selection: DelegationGoalSelection, onConfirmed: () -> Unit = {}) {
+        if (delegationGoal !== selection) return
+        delegationGoal = null
+        onConfirmed()
+    }
 }
+
+internal data class DelegationGoalSelection(
+    val target: ExplicitDelegationTarget,
+    val recipient: String,
+    val initialGoal: String,
+    val quotedMessageId: String?,
+    val quotedText: String?,
+)
 
 internal data class ChatTemplateSelection(
     val template: PromptTemplate,
@@ -115,23 +140,22 @@ internal fun ChatSheetHost(
     onLaunchSystemSpeech: () -> Unit,
     ioScope: kotlinx.coroutines.CoroutineScope,
     onOpenPromptTemplateManager: () -> Unit,
+    onConfirmMessageHandoff: suspend (ChatMessageHandoffSource, AssistantEntity) -> Boolean = { _, _ -> false },
 ) {
     val uiState by viewModel.state.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
+    val localizedResources = LocalResources.current
 
-    // 阶段 5: 模型切换底部面板
     if (sheetState.showModelSheet) {
-        ModelSwitchSheet(
-            providers = uiState.providers,
-            activeProviderId = uiState.activeProviderId,
-            selectedModelId = uiState.selectedModelId,
-            onPickProvider = viewModel::setActiveProvider,
-            onPickModel = viewModel::setSelectedModel,
-            onRefreshModels = viewModel::refreshModels,
-            isFetchingModels = uiState.isFetchingModels,
-            fetchModelsError = uiState.fetchModelsError,
-            onDismiss = { sheetState.showModelSheet = false },
+        ConversationModelPicker(
+            viewModel = viewModel,
+            state = uiState,
+            setupProviderId = sheetState.firstModelSetupProviderId,
+            onDismiss = {
+                sheetState.firstModelSetupProviderId = null
+                sheetState.showModelSheet = false
+            },
         )
     }
     // v1.58: Prompt 模板库选择
@@ -147,7 +171,6 @@ internal fun ChatSheetHost(
                 Text(
                     text = stringResource(R.string.chat_prompt_templates_title),
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(MusePaddings.bubbleInner),
                 )
                 val templates = uiState.promptTemplates
@@ -160,7 +183,7 @@ internal fun ChatSheetHost(
                             Text(
                                 text = category,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.outline,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = MusePaddings.screen, vertical = 6.dp),
                             )
                         }
@@ -185,8 +208,7 @@ internal fun ChatSheetHost(
                                 ) {
                                     Text(
                                         text = template.name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
+                                        style = MaterialTheme.typography.bodyMediumStrong,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     Text(
@@ -221,7 +243,7 @@ internal fun ChatSheetHost(
                 onApply = { content, replaceInput ->
                     sheetState.selectedTemplate = null
                     if (!viewModel.applyChatDraft(content, selection.sessionId, selection.isAgentMode, replaceInput)) {
-                        MuseToast.show(context.getString(R.string.prompt_template_draft_changed))
+                        MuseToast.show(localizedResources.getString(R.string.prompt_template_draft_changed))
                     }
                 },
                 onDismiss = { sheetState.selectedTemplate = null },
@@ -231,10 +253,13 @@ internal fun ChatSheetHost(
         }
     }
     // v1.94: 工具调用历史 sheet(InputBar 动态胶囊点击展开)
-    // v1.97: 合并展示任务待办 + 工具调用历史,可滑动查看
     if (sheetState.showToolCallSheet) {
-        val latestPlan = uiState.agentPlans.values.maxByOrNull { it.createdAt }
         val effectiveSessionId = if (uiState.isAgentMode) uiState.agentSessionId else uiState.currentSessionId
+        val plans = remember(uiState.agentPlans, effectiveSessionId) {
+            uiState.agentPlans.values
+                .filter { it.sessionId == effectiveSessionId && it.steps.isNotEmpty() }
+                .sortedByDescending { it.createdAt }
+        }
         MuseBottomSheet(
             onDismissRequest = { sheetState.showToolCallSheet = false },
         ) {
@@ -244,7 +269,7 @@ internal fun ChatSheetHost(
                     messages = messages,
                     sessionId = effectiveSessionId.orEmpty(),
                 ),
-                agentPlan = latestPlan,
+                plans = plans,
             )
         }
     }
@@ -268,505 +293,424 @@ internal fun ChatSheetHost(
             onDismiss = { sheetState.asrTipDialogShown = false },
         )
     }
-    // v0.29 P1-6: 知识库文档选择(MuseDialog 替代原 ModalBottomSheet,避免真机 scrim 卡死)
     if (sheetState.showKnowledgeSheet) {
-        MuseDialog(
-            onDismissRequest = { sheetState.showKnowledgeSheet = false },
-            title = stringResource(R.string.chat_knowledge_dialog_title),
-            content = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    // 仅展示用户可见文档(isInternal=true 的内部开发文档供 LLM 通过
-                    // knowledge_search 查询,不在「引用知识库」选择器中暴露给用户)
-                    val visibleDocs = knowledgeDocs.filterNot { it.isInternal }
-                    if (visibleDocs.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.chat_knowledge_empty),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = MusePaddings.largeGap),
-                        )
+        val assistantId = uiState.currentAssistant?.id
+        val sessionId = uiState.currentSessionId
+        val agentSessionId = uiState.agentSessionId
+        androidx.compose.runtime.key(sessionId, agentSessionId, assistantId, uiState.isAgentMode) {
+            io.zer0.muse.ui.knowledge.KnowledgeDocumentPicker(
+                assistant = uiState.currentAssistant,
+                knowledgeDocs = knowledgeDocs,
+                initialIds = KnowledgeDocumentSelection.ids(uiState.input),
+                onApply = { documents, removed ->
+                    val current = viewModel.state.value
+                    if (current.currentSessionId != sessionId || current.agentSessionId != agentSessionId ||
+                        current.currentAssistant?.id != assistantId || current.isAgentMode != uiState.isAgentMode
+                    ) {
+                        false
                     } else {
-                        visibleDocs.forEach { doc ->
-                            MuseListItem(
-                                headlineContent = { Text(doc.title, style = MaterialTheme.typography.bodyLarge) },
-                                supportingContent = {
-                                    Text(
-                                        stringResource(R.string.chat_knowledge_doc_meta, doc.fileType, doc.content.length),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.outline,
-                                    )
-                                },
-                                modifier = Modifier.clickable {
-                                    // v0.29 P1-6: 选中后在输入框插入 @文档名 标记
-                                    val mention = "@${doc.title} "
-                                    val current = viewModel.state.value.input
-                                    viewModel.updateInput(if (current.isBlank()) mention else "$current\n$mention")
-                                    sheetState.showKnowledgeSheet = false
-                                },
-                            )
-                        }
+                        val updated = KnowledgeDocumentSelection.applyToDraft(current.input, documents, removed)
+                        if (updated != current.input) viewModel.updateInput(updated)
+                        viewModel.state.value.input == updated
                     }
-                }
-            },
-            onConfirm = null,
-            dismissText = stringResource(R.string.common_close),
-            onDismiss = { sheetState.showKnowledgeSheet = false },
-        )
+                },
+                onDismiss = { sheetState.showKnowledgeSheet = false },
+            )
+        }
     }
-    // v0.29 P3-17: 会话快速切换(MuseDialog 替代原 ModalBottomSheet,避免真机 scrim 卡死)
     if (sheetState.showSessionSheet) {
-        MuseDialog(
-            onDismissRequest = { sheetState.showSessionSheet = false },
-            title = stringResource(R.string.chat_switch_session_title),
-            content = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    if (uiState.sessions.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.chat_no_sessions),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = MusePaddings.largeGap),
-                        )
-                    } else {
-                        uiState.sessions.take(20).forEach { session ->
-                            val isCurrent = session.id == uiState.currentSessionId
-                            MuseListItem(
-                                headlineContent = {
-                                    Text(
-                                        text = io.zer0.muse.data.session.displaySessionTitle(
-                                            session.title,
-                                            stringResource(R.string.chat_new_session),
-                                        ),
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = if (isCurrent) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
-                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                    )
-                                },
-                                supportingContent = session.lastMessagePreview.takeIf { it.isNotBlank() }?.let {
-                                    {
-                                        Text(
-                                            text = it,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.outline,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.clickable {
-                                    viewModel.switchSession(session.id)
-                                    sheetState.showSessionSheet = false
-                                },
-                            )
-                        }
+        val close = { sheetState.showSessionSheet = false }
+        if (uiState.isAgentMode) {
+            AgentChatHistoryDialog(uiState.currentAssistant?.id ?: "default", uiState.agentSessionId, close)
+        } else {
+            ChatSessionPicker(
+                sessions = uiState.sessions,
+                folders = uiState.folders,
+                currentId = uiState.currentSessionId,
+                loading = uiState.isSessionsLoading,
+                error = uiState.sessionsError,
+                onRetry = viewModel::retryLoadSessions,
+                onDismiss = close,
+                onOpen = viewModel::openTaskConversation,
+            )
+        }
+    }
+    sheetState.assistantSwitchOrigin?.let { origin ->
+        ChatAssistantPicker(
+            assistants = uiState.assistants,
+            currentId = uiState.currentAssistant?.id,
+            originChanged = effectiveChatSessionId(uiState) != origin.sessionId || uiState.isAgentMode != origin.isAgentMode ||
+                io.zer0.common.ProcessWriteGate.generation != origin.generation,
+            onDismiss = { sheetState.assistantSwitchOrigin = null },
+            onPick = { assistant ->
+                viewModel.applyConversationAssistant(origin, assistant.id).also { applied ->
+                    if (applied) {
+                        val name = assistant.name.ifBlank { localizedResources.getString(R.string.chat_delegate_unnamed_assistant) }
+                        MuseToast.show(localizedResources.getString(R.string.chat_switch_assistant_applied_hint, name))
                     }
                 }
             },
-            onConfirm = null,
-            dismissText = stringResource(R.string.common_close),
-            onDismiss = { sheetState.showSessionSheet = false },
         )
     }
-    // v1.136 T1: 对话内更换助手(标题长按触发)
-    if (sheetState.showAssistantSwitchSheet) {
-        val currentAssistantId = uiState.currentAssistant?.id
-        MuseDialog(
-            onDismissRequest = { sheetState.showAssistantSwitchSheet = false },
-            title = stringResource(R.string.chat_switch_assistant_title),
-            content = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    // P2-6: 停用的助手不出现在切换候选列表
-                    val switchCandidates = uiState.assistants.filter { it.enabled }
-                    if (switchCandidates.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.chat_switch_assistant_empty),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = MusePaddings.largeGap),
-                        )
-                    } else {
-                        switchCandidates.forEach { assistant ->
-                            val isCurrent = assistant.id == currentAssistantId
-                            val unnamedAssistant = stringResource(R.string.chat_delegate_unnamed_assistant)
-                            MuseListItem(
-                                leadingContent = {
-                                    AssistantAvatar(
-                                        assistant = assistant,
-                                        avatarSize = 36.dp,
-                                    )
-                                },
-                                headlineContent = {
-                                    Text(
-                                        text = assistant.name.takeIf { it.isNotBlank() } ?: unnamedAssistant,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = if (isCurrent) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
-                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                    )
-                                },
-                                supportingContent = {
-                                    // 同上：简介为空就说"没有简介"，不把提示词当介绍
-                                    val desc = assistant.summary.ifBlank {
-                                        stringResource(R.string.assistant_summary_empty)
-                                    }
-                                    if (desc.isNotBlank()) {
-                                        Text(
-                                            text = desc,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.outline,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                },
-                                trailingContent = if (isCurrent) {
-                                    {
-                                        Icon(
-                                            imageVector = MuseIcons.check,
-                                            contentDescription = stringResource(R.string.chat_switch_assistant_current),
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                } else {
-                                    null
-                                },
-                                modifier = Modifier.clickable {
-                                    if (!isCurrent) {
-                                        // v1.0.54: 切换助手分派 — Agent Tab 切对话房间(该助手历史恢复/新建),
-                                        //   任务 Tab 只换人(消息/历史绝不动)
-                                        if (uiState.isAgentMode) {
-                                            viewModel.switchAgentAssistant(assistant.id)
-                                        } else {
-                                            viewModel.setSessionAssistant(assistant.id)
-                                        }
-                                        val name = assistant.name.takeIf { it.isNotBlank() } ?: unnamedAssistant
-                                        MuseToast.show(
-                                            // v1.xxx U-12: 提示切换后将使用该助手的模型与记忆,管理预期
-                                            context.getString(R.string.chat_switch_assistant_applied_hint, name),
-                                        )
-                                    }
-                                    sheetState.showAssistantSwitchSheet = false
-                                },
-                            )
-                        }
-                    }
-                }
-            },
-            onConfirm = null,
-            dismissText = stringResource(R.string.common_close),
-            onDismiss = { sheetState.showAssistantSwitchSheet = false },
-        )
-    }
-    // v1.25: 委托给助手/团队选择(MuseDialog 替代原 ModalBottomSheet,避免真机 scrim 卡死)
     val delegateMode = sheetState.showDelegateSheet
     if (delegateMode != null) {
-        // P2-6: 停用的助手不出现在委托候选列表
-        val assistants = uiState.assistants.filter { it.enabled }
-        val teams = uiState.multiAgentConfig.teams
+        val config = uiState.multiAgentConfig
+        val assistants = if (config.enabled) uiState.assistants.filter { it.enabled } else emptyList()
+        val teams = if (config.enabled) config.teams else emptyList()
+        fun choose(target: ExplicitDelegationTarget) {
+            val recipient = viewModel.delegationRecipient() ?: return
+            val message = (delegateMode as? DelegateSheetMode.Message)?.msg?.let { source ->
+                viewModel.delegationMessage(source.id.toString()) ?: run {
+                    MuseToast.show(localizedResources.getString(R.string.delegation_source_unavailable))
+                    return
+                }
+            }
+            val quotedText = message?.let { io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(it.content).take(200) }
+            if (quotedText != null && quotedText.isBlank()) {
+                MuseToast.show(localizedResources.getString(R.string.chat_delegate_no_text))
+                return
+            }
+            sheetState.delegationGoal = DelegationGoalSelection(
+                target = target,
+                recipient = recipient,
+                initialGoal = if (message == null) viewModel.state.value.input else "",
+                quotedMessageId = message?.id?.toString(),
+                quotedText = quotedText,
+            )
+            sheetState.showDelegateSheet = null
+        }
         MuseDialog(
             onDismissRequest = { sheetState.showDelegateSheet = null },
             title = stringResource(R.string.chat_delegate_title),
             content = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    if (assistants.isEmpty() && teams.isEmpty()) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (!config.enabled || (assistants.isEmpty() && teams.isEmpty())) {
                         Text(
-                            text = stringResource(R.string.chat_delegate_empty),
+                            text = stringResource(
+                                if (config.enabled) R.string.chat_delegate_empty else R.string.delegation_target_unavailable,
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = MusePaddings.largeGap),
                         )
-                    } else {
-                        if (assistants.isNotEmpty()) {
-                            Text(
-                                text = stringResource(R.string.chat_delegate_assistants),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.outline,
-                                modifier = Modifier.padding(bottom = MusePaddings.contentGap),
+                    }
+                    if (assistants.isNotEmpty()) {
+                        Text(
+                            text = stringResource(R.string.chat_delegate_assistants),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val unnamed = stringResource(R.string.chat_delegate_unnamed_assistant)
+                        val identities = remember(assistants, unnamed) { assistantChoiceIdentities(assistants, unnamed) }
+                        assistants.forEach { assistant ->
+                            val name = assistant.name.ifBlank { unnamed }
+                            val identity = identities[assistant.id]
+                            MuseListItem(
+                                headlineContent = {
+                                    Text(
+                                        name,
+                                        maxLines = if (identity != null) 2 else Int.MAX_VALUE,
+                                        overflow = if (identity != null) TextOverflow.Ellipsis else TextOverflow.Clip,
+                                    )
+                                },
+                                supportingContent = identity?.let {
+                                    { Text(it.label(), maxLines = 1, softWrap = false) }
+                                },
+                                modifier = Modifier.clickable {
+                                    choose(ExplicitDelegationTarget(DelegationRequest.TargetType.ASSISTANT, assistant.id, name))
+                                },
                             )
-                            assistants.forEach { assistant ->
-                                val unnamedAssistant = stringResource(R.string.chat_delegate_unnamed_assistant)
-                                MuseListItem(
-                                    headlineContent = {
-                                        Text(
-                                            assistant.name.takeIf { it.isNotBlank() } ?: unnamedAssistant,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                        )
-                                    },
-                                    supportingContent = {
-                                        // 2026-11-20(P2-9):这里显示的是助手 systemPrompt 的前 60 字,
-                                        // 未替换的 {{char}} / {{user_name}} 会原样漏到界面上。
-                                        // 委托列表只是让人认人,没必要渲染变量 —— 直接剥掉占位符。
-                                        val desc = assistant.systemPrompt
-                                            .replace(TEMPLATE_VARIABLE, " ")
-                                            .replace(WHITESPACE, " ")
-                                            .trim()
-                                            .take(60)
-                                        if (desc.isNotBlank()) {
-                                            Text(
-                                                text = desc,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.outline,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier.clickable {
-                                        val name = assistant.name.takeIf { it.isNotBlank() } ?: unnamedAssistant
-                                        when (delegateMode) {
-                                            is DelegateSheetMode.Input -> {
-                                                val current = viewModel.state.value.input
-                                                val prompt = context.getString(
-                                                    R.string.chat_delegate_assistant_prompt_input,
-                                                    name,
-                                                    current,
-                                                )
-                                                // 委托不再"点击即发送":拼装好的 prompt 先落进输入框停留,
-                                                // 用户看得见将要发什么,可改可删再由自己按下发送。
-                                                if (prompt.isNotBlank()) {
-                                                    viewModel.updateInput(prompt)
-                                                    sheetState.showDelegateSheet = null
-                                                }
-                                            }
-                                            is DelegateSheetMode.Message -> {
-                                                // M-S9: 委托空内容校验（v2.6.8: 按展示口径判断，卡片状态尾巴不算正文）
-                                                val delegateBody =
-                                                    io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(
-                                                        delegateMode.msg.content,
-                                                    )
-                                                if (delegateBody.isBlank()) {
-                                                    MuseToast.show(context.getString(R.string.chat_delegate_no_text))
-                                                    return@clickable
-                                                }
-                                                val summary = delegateBody.take(200)
-                                                val prompt = context.getString(R.string.chat_delegate_assistant_prompt_message, name)
-                                                val content = buildQuotedContent(summary, prompt)
-                                                if (content.isNotBlank()) {
-                                                    viewModel.updateInput(content)
-                                                    sheetState.showDelegateSheet = null
-                                                }
-                                            }
-                                        }
-                                    },
-                                )
-                            }
                         }
-                        if (teams.isNotEmpty()) {
-                            Text(
-                                text = stringResource(R.string.chat_delegate_teams),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.outline,
-                                modifier = Modifier.padding(top = MusePaddings.itemGap, bottom = MusePaddings.contentGap),
+                    }
+                    if (teams.isNotEmpty()) {
+                        Text(
+                            text = stringResource(R.string.chat_delegate_teams),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = MusePaddings.itemGap),
+                        )
+                        teams.forEach { team ->
+                            val name = team.name.ifBlank { stringResource(R.string.chat_delegate_unnamed_team) }
+                            MuseListItem(
+                                headlineContent = { Text(name) },
+                                supportingContent = team.description.takeIf(String::isNotBlank)?.let { description ->
+                                    { Text(description, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                },
+                                modifier = Modifier.clickable {
+                                    choose(ExplicitDelegationTarget.team(team, config, name))
+                                },
                             )
-                            teams.forEach { team ->
-                                val unnamedTeam = stringResource(R.string.chat_delegate_unnamed_team)
-                                MuseListItem(
-                                    headlineContent = {
-                                        Text(
-                                            team.name.takeIf { it.isNotBlank() } ?: unnamedTeam,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                        )
-                                    },
-                                    supportingContent = {
-                                        val desc = team.description.takeIf { it.isNotBlank() }
-                                        if (desc != null && desc.isNotBlank()) {
-                                            Text(
-                                                text = desc,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.outline,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier.clickable {
-                                        val name = team.name.takeIf { it.isNotBlank() } ?: unnamedTeam
-                                        when (delegateMode) {
-                                            is DelegateSheetMode.Input -> {
-                                                val current = viewModel.state.value.input
-                                                val prompt = context.getString(R.string.chat_delegate_team_prompt_input, name, current)
-                                                // 委托不再"点击即发送":拼装好的 prompt 先落进输入框停留,
-                                                // 用户看得见将要发什么,可改可删再由自己按下发送。
-                                                if (prompt.isNotBlank()) {
-                                                    viewModel.updateInput(prompt)
-                                                    sheetState.showDelegateSheet = null
-                                                }
-                                            }
-                                            is DelegateSheetMode.Message -> {
-                                                // M-S9: 委托空内容校验（v2.6.8: 按展示口径判断，卡片状态尾巴不算正文）
-                                                val delegateBody =
-                                                    io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(
-                                                        delegateMode.msg.content,
-                                                    )
-                                                if (delegateBody.isBlank()) {
-                                                    MuseToast.show(context.getString(R.string.chat_delegate_no_text))
-                                                    return@clickable
-                                                }
-                                                val summary = delegateBody.take(200)
-                                                val prompt = context.getString(R.string.chat_delegate_team_prompt_message, name)
-                                                val content = buildQuotedContent(summary, prompt)
-                                                if (content.isNotBlank()) {
-                                                    viewModel.updateInput(content)
-                                                    sheetState.showDelegateSheet = null
-                                                }
-                                            }
-                                        }
-                                    },
-                                )
-                            }
                         }
                     }
                 }
             },
-            onConfirm = null,
             dismissText = stringResource(R.string.common_close),
-            onDismiss = { sheetState.showDelegateSheet = null },
         )
     }
-    // 功能4: 导出格式选择(Markdown / HTML / PDF 三选一,分段选择器)
-    if (sheetState.showExportSheet) {
-        io.zer0.muse.ui.chat.ExportFormatPickerDialog(
-            onDismiss = { sheetState.showExportSheet = false },
-            onFormatSelected = { format ->
-                sheetState.showExportSheet = false
-                ioScope.launch {
-                    when (format) {
-                        io.zer0.muse.data.export.ExportFormat.MARKDOWN -> {
-                            // Markdown:沿用原有逻辑,通过 ACTION_SEND 分享纯文本
-                            val (mime, content) = viewModel.exportSession(
-                                io.zer0.muse.ui.chat.ExportFormat.MARKDOWN,
-                            )
-                            shareText(context, mime, content)
-                        }
-                        io.zer0.muse.data.export.ExportFormat.HTML -> {
-                            // HTML:导出为单文件,写入 cacheDir 后通过 FileProvider 分享
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                val html = viewModel.exportSessionAsHtml()
-                                val file = writeExportFile(context, "muse-export", "html", html.toByteArray())
-                                shareFile(context, file, "text/html")
-                            }
-                        }
-                        io.zer0.muse.data.export.ExportFormat.PDF -> {
-                            // PDF:用 PdfDocument 渲染分页文档,通过 FileProvider 分享
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                val file = viewModel.exportSessionAsPdf(context)
-                                shareFile(context, file, "application/pdf")
-                            }
+    sheetState.delegationGoal?.let { selection ->
+        var submitting by remember(selection) { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        DelegationGoalDialog(
+            submitting = submitting,
+            targetName = selection.target.label,
+            initialGoal = selection.initialGoal,
+            quotedText = selection.quotedText,
+            onSubmit = { goal ->
+                if (!submitting && sheetState.delegationGoal === selection) {
+                    submitting = true
+                    scope.launch {
+                        try {
+                            val accepted = resultOf {
+                                viewModel.sendExplicitDelegation(
+                                    selection.recipient,
+                                    selection.target,
+                                    goal,
+                                    selection.quotedMessageId,
+                                    selection.quotedText,
+                                )
+                            }.onError { _, error ->
+                                Logger.w("ChatSheets", "无法提交委托", error)
+                                MuseToast.show(localizedResources.getString(R.string.common_save_failed))
+                            }.getOrNull()
+                            if (accepted == true) sheetState.finishDelegationGoal(selection)
+                        } finally {
+                            submitting = false
                         }
                     }
                 }
             },
+            onDismiss = { sheetState.finishDelegationGoal(selection) },
         )
+    }
+    sheetState.messageHandoffSource?.let { source ->
+        key(source) {
+            ChatAssistantPicker(
+                assistants = uiState.assistants,
+                currentId = null,
+                originChanged = false,
+                onDismiss = {
+                    if (sheetState.messageHandoffSource === source) sheetState.messageHandoffSource = null
+                },
+                onPick = { assistant ->
+                    if (sheetState.messageHandoffSource !== source) {
+                        false
+                    } else {
+                        val accepted = onConfirmMessageHandoff(source, assistant)
+                        if (accepted && sheetState.messageHandoffSource === source) {
+                            sheetState.messageHandoffSource = null
+                        }
+                        accepted
+                    }
+                },
+                title = stringResource(R.string.hana_handoff_picker_title),
+                emptyText = stringResource(R.string.hana_handoff_no_assistants),
+                showFailure = false,
+            )
+        }
+    }
+    sheetState.sessionExport?.let { request ->
+        val selection by viewModel.conversationTree.collectAsStateWithLifecycle()
+        val dismiss = { if (sheetState.sessionExport === request) sheetState.sessionExport = null }
+        if (viewModel.isSessionExportCurrent(request, selection)) {
+            val chooserTitle = stringResource(R.string.chat_share_whole_conversation)
+            val unavailable = stringResource(R.string.chat_share_session_unavailable)
+            val failed = stringResource(R.string.chat_share_session_failed)
+            val chooserFailed = stringResource(R.string.tool_share_failed)
+            val template by viewModel.sessionShareTemplate.collectAsStateWithLifecycle(initialValue = null)
+            val activeTemplate = template
+            val latestTemplate by rememberUpdatedState(activeTemplate)
+            if (activeTemplate == null) {
+                SessionSharePreviewDialog(null, null, failed = false, preparing = false, onDismiss = dismiss)
+            } else {
+                key(request) {
+                    val shareScope = rememberCoroutineScope()
+                    var format by remember { mutableStateOf(preferredShareFormat(activeTemplate.format)) }
+                    val selectedFormat = format
+                    val model = uiState.providers.firstOrNull { it.id == uiState.activeProviderId }
+                        ?.models?.firstOrNull { it.id == uiState.selectedModelId }
+                    val showReasoning = uiState.chatPreferences.showReasoning
+                    var preview by remember(selectedFormat, activeTemplate, model, showReasoning) {
+                        mutableStateOf<ChatSessionSharePreview?>(null)
+                    }
+                    var loadFailed by remember(selectedFormat, activeTemplate, model, showReasoning) { mutableStateOf(false) }
+                    var submitting by remember { mutableStateOf(false) }
+                    LaunchedEffect(selectedFormat, activeTemplate, model, showReasoning) {
+                        resultOf { viewModel.previewSessionShare(request, selectedFormat, activeTemplate) }
+                            .onSuccess {
+                                preview = it
+                                loadFailed = it == null
+                            }.onError { _, cause ->
+                                Logger.w("ChatShare", "Could not preview chat: " + cause?.javaClass?.simpleName)
+                                loadFailed = true
+                            }
+                    }
+                    val displayedPreview = preview
+                    val latestPreview by rememberUpdatedState(displayedPreview)
+                    SessionSharePreviewDialog(
+                        format = selectedFormat,
+                        preview = displayedPreview,
+                        failed = loadFailed,
+                        preparing = submitting,
+                        onDismiss = dismiss,
+                        onFormatSelected = { format = it },
+                        onConfirm = confirm@{
+                            val approved = displayedPreview ?: return@confirm
+                            if (submitting || sheetState.sessionExport !== request || latestPreview !== approved || format != approved.format ||
+                                latestTemplate != approved.template || !viewModel.isSessionSharePreviewCurrent(approved)
+                            ) {
+                                return@confirm
+                            }
+                            submitting = true
+                            shareScope.launch {
+                                try {
+                                    var chooserAttempted = false
+                                    resultOf {
+                                        viewModel.prepareSessionShare(context, approved) { intent ->
+                                            if (sheetState.sessionExport !== request || latestPreview !== approved ||
+                                                format != approved.format || latestTemplate != approved.template
+                                            ) {
+                                                false
+                                            } else {
+                                                chooserAttempted = true
+                                                ShareIntentHelper.tryStartChooser(context, intent, chooserTitle)
+                                            }
+                                        }
+                                    }.onSuccess { handedOff ->
+                                        if (sheetState.sessionExport === request) {
+                                            when {
+                                                handedOff -> dismiss()
+                                                chooserAttempted -> MuseToast.show(chooserFailed)
+                                                else -> {
+                                                    MuseToast.show(unavailable)
+                                                    if (latestPreview === approved) dismiss()
+                                                }
+                                            }
+                                        }
+                                    }.onError { _, cause ->
+                                        if (sheetState.sessionExport === request) {
+                                            Logger.w("ChatShare", "Could not export chat: " + cause?.javaClass?.simpleName)
+                                            MuseToast.show(failed)
+                                        }
+                                    }
+                                } finally {
+                                    submitting = false
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        } else {
+            LaunchedEffect(request) { dismiss() }
+        }
     }
     // 编辑用户消息：独立弹窗编辑，不占用主输入栏
-    sheetState.editingUserMessage?.let { msg ->
-        // 前端修复 (持久化-8): 编辑草稿改 rememberSaveable,key 保持 msg.id
-        // v2.6.8: 草稿用展示口径 —— 卡片状态尾巴是机器字段，不能进编辑框（否则用户
-        // 一保存就把不可见的 JSON 变成可见文本，或把整段尾巴再拼回去）。
-        var draft by rememberSaveable(msg.id) {
-            mutableStateOf(io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(msg.content))
-        }
-        MuseDialog(
-            onDismissRequest = { sheetState.editingUserMessage = null },
-            title = stringResource(R.string.edit_message_title),
-            content = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    MuseTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 120.dp, max = 320.dp),
-                        label = { Text(stringResource(R.string.edit_message_content_label)) },
-                        maxLines = 10,
-                    )
-                }
-            },
-            confirmText = stringResource(R.string.common_save),
-            onConfirm = {
-                viewModel.applyUserEdit(msg.id.toString(), draft.trim())
-                sheetState.editingUserMessage = null
-            },
-            dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { sheetState.editingUserMessage = null },
-        )
-    }
-    // 编辑助手消息(MuseDialog 替代原 ModalBottomSheet,避免真机 scrim 卡死)
-    sheetState.editingMessage?.let { msg ->
-        // 前端修复 (持久化-8): 编辑草稿改 rememberSaveable,key 保持 msg.id
-        // v2.6.8: 同上，草稿一律走展示出口。
-        var draft by rememberSaveable(msg.id) {
-            mutableStateOf(io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(msg.content))
-        }
-        MuseDialog(
-            onDismissRequest = { sheetState.editingMessage = null },
-            title = stringResource(R.string.edit_message_title),
-            content = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    MuseTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 120.dp, max = 320.dp),
-                        label = { Text(stringResource(R.string.edit_message_content_label)) },
-                        maxLines = 10,
-                    )
-                }
-            },
-            confirmText = stringResource(R.string.common_save),
-            onConfirm = {
-                viewModel.editAssistantMessage(msg.id, draft.trim())
-                sheetState.editingMessage = null
-            },
-            dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { sheetState.editingMessage = null },
-        )
-    }
-
-    // v1.201: 委派暂停确认弹窗(绑定到 uiState.activePauseRequest)
-    io.zer0.muse.ui.taskcard.DelegationConfirmDialog(
-        pauseRequest = uiState.activePauseRequest,
-        onSubmit = { response ->
-            uiState.activePauseRequest?.let { req ->
-                viewModel.submitPauseDecision(req.requestId, response)
+    sheetState.editingUserMessage?.let { request ->
+        val dismiss = { if (sheetState.editingUserMessage === request) sheetState.editingUserMessage = null }
+        if (viewModel.isUserMessageEditCurrent(request)) {
+            key(request.source.id, request.switchToken, request.storageGeneration) {
+                ChatMessageEditDialog(
+                    initialText = request.initialText,
+                    quote = request.quote,
+                    confirmText = stringResource(R.string.action_send),
+                    canSave = { request.editedContent(it) != null },
+                    onSave = { viewModel.applyUserEdit(request, it) },
+                    onDismiss = dismiss,
+                )
             }
-        },
-    )
+        } else {
+            LaunchedEffect(request) { dismiss() }
+        }
+    }
+    sheetState.editingAssistantMessage?.let { request ->
+        val dismiss = { if (sheetState.editingAssistantMessage === request) sheetState.editingAssistantMessage = null }
+        if (viewModel.isAssistantMessageEditCurrent(request)) {
+            key(request.source.id, request.switchToken, request.storageGeneration) {
+                ChatMessageEditDialog(
+                    initialText = request.initialText,
+                    confirmText = stringResource(R.string.common_save),
+                    canSave = { request.editedContent(it) != null },
+                    onSave = { viewModel.applyAssistantEdit(request, it) },
+                    onDismiss = dismiss,
+                )
+            }
+        } else {
+            LaunchedEffect(request) { dismiss() }
+        }
+    }
 
     // v1.49: Vosk 模型下载弹窗已移除(离线识别能力随之移除)
+
+    val checklistDraft by viewModel.replyChecklistDraft.collectAsStateWithLifecycle()
+    checklistDraft?.let { draft ->
+        if (viewModel.isReplyChecklistContextCurrent(draft)) {
+            key(draft.source.id, draft.switchToken, draft.generation) {
+                ReplyChecklistDraftDialog(
+                    initialItems = draft.items,
+                    onDismiss = { viewModel.dismissReplyChecklist(draft) },
+                    onSave = { title, items -> viewModel.confirmReplyChecklist(draft, title, items) },
+                )
+            }
+        } else {
+            LaunchedEffect(draft) { viewModel.dismissReplyChecklist(draft) }
+        }
+    }
+
+    val presentationDraft by viewModel.replyPresentationDraft.collectAsStateWithLifecycle()
+    presentationDraft?.let { draft ->
+        if (viewModel.isReplyPresentationContextCurrent(draft)) {
+            key(draft.preview.id, draft.switchToken, draft.generation) {
+                ArtifactPresentationDialog(
+                    artifact = draft.preview,
+                    onDismiss = { viewModel.dismissReplyPresentation(draft) },
+                    onOpenSource = {
+                        if (viewModel.isReplyPresentationContextCurrent(draft)) {
+                            viewModel.dismissReplyPresentation(draft)
+                            viewModel.locateChatMessage(draft.source.id)
+                        }
+                    },
+                    onCreate = { deck -> viewModel.confirmReplyPresentation(draft, deck) },
+                )
+            }
+        } else {
+            LaunchedEffect(draft) { viewModel.dismissReplyPresentation(draft) }
+        }
+    }
+
+    val replySourcePreview by viewModel.replySourcePreview.collectAsStateWithLifecycle()
+    replySourcePreview?.let { preview ->
+        if (viewModel.isReplySourcePreviewCurrent(preview)) {
+            MuseDialog(
+                title = stringResource(R.string.quote_source_title),
+                onDismissRequest = { viewModel.dismissReplySourcePreview(preview) },
+                dismissText = stringResource(R.string.common_close),
+                confirmText = stringResource(R.string.chat_message_context_open),
+                onConfirm = { viewModel.openReplySourceContext(preview) },
+                content = { Text(preview.body.ifBlank { stringResource(R.string.quote_no_text) }) },
+            )
+        } else {
+            LaunchedEffect(preview) { viewModel.dismissReplySourcePreview(preview) }
+        }
+    }
 
     // v1.43: 产物卡片查看弹窗
     // v2.0.1: 分流逻辑抽到 ArtifactOpenHost（聊天页与产物中心共用）
     io.zer0.muse.ui.artifact.ArtifactOpenHost(
         artifact = uiState.selectedArtifact,
         onDismiss = { viewModel.dismissArtifactViewer() },
-        onOpenChecklistSource = { sessionId, messageId ->
-            if (effectiveChatSessionId(viewModel.snapshot) == sessionId) {
+        onOpenArtifactSource = { sessionId, messageId ->
+            if (effectiveChatSessionId(viewModel.snapshot) == sessionId &&
+                viewModel.snapshot.selectedArtifact?.id == uiState.selectedArtifact?.id
+            ) {
                 viewModel.dismissArtifactViewer()
-                viewModel.setTargetMessage(messageId, query = null)
+                viewModel.locateChatMessage(messageId)
             }
         },
         onUseChecklistDraft = { markdown ->
             val artifact = uiState.selectedArtifact
-            if (artifact != null && viewModel.applyChatDraft(markdown, artifact.sessionId, uiState.isAgentMode, replaceInput = null)) {
-                viewModel.dismissArtifactViewer()
-            }
+            artifact != null && viewModel.snapshot.selectedArtifact?.id == artifact.id &&
+                viewModel.applyChatDraft(markdown, artifact.sessionId, uiState.isAgentMode, replaceInput = null)
         },
+        checklistDraftLabel = if (uiState.input.isBlank()) R.string.artifact_checklist_use_draft else R.string.prompt_template_draft_append,
     )
 }
 
@@ -780,12 +724,165 @@ private const val MAX_VISIBLE_TOOL_TRACE_RECORDS = 50
  * 组合最近的有限记录，避免复杂任务把整个 UI 一次性撑成巨型 Column。
  */
 @Composable
-private fun ToolCallHistorySheet(records: List<ToolCallRecord>, agentPlan: AgentPlan? = null, modifier: Modifier = Modifier) {
-    val plan = agentPlan
+private fun SessionSharePreviewDialog(
+    format: ShareFormat?,
+    preview: ChatSessionSharePreview?,
+    failed: Boolean,
+    preparing: Boolean,
+    onDismiss: () -> Unit,
+    onFormatSelected: (ShareFormat) -> Unit = {},
+    onConfirm: () -> Unit = {},
+) {
+    val formats = listOf(ShareFormat.MARKDOWN, ShareFormat.HTML, ShareFormat.PDF, ShareFormat.PLAIN_TEXT)
+    val labels = listOf("Markdown", "HTML", "PDF", stringResource(R.string.settings_security_format_plain_text))
+    MuseDialog(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.chat_share_whole_conversation),
+        content = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                if (format != null) {
+                    MusePropertyOptions(
+                        title = stringResource(R.string.ux89_share_format),
+                        options = labels,
+                        selectedIndex = formats.indexOf(format),
+                        onSelect = { onFormatSelected(formats[it]) },
+                    )
+                }
+                if (preview != null) {
+                    Text(stringResource(R.string.ux89_share_session, preview.sessionTitle), style = MaterialTheme.typography.bodyMedium)
+                    if (preview.exportTitle != preview.sessionTitle) {
+                        Text(
+                            stringResource(R.string.ux89_share_export_title, preview.exportTitle),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    val included = stringResource(R.string.ux89_share_included)
+                    val omitted = stringResource(R.string.ux89_share_omitted)
+                    SharePreviewItem(
+                        stringResource(R.string.ux89_share_model),
+                        preview.modelName ?: omitted,
+                    )
+                    SharePreviewItem(stringResource(R.string.chat_mood_label), if (preview.includesMood) included else omitted)
+                    SharePreviewItem(
+                        stringResource(R.string.ux89_share_reasoning),
+                        if (preview.includesReasoning) included else omitted,
+                    )
+                    SharePreviewItem(
+                        stringResource(R.string.ux89_share_timestamp),
+                        if (preview.includesTimestamp) included else omitted,
+                    )
+                    SharePreviewItem(
+                        stringResource(R.string.ux89_share_token_estimate),
+                        if (preview.includesTokenCount) included else omitted,
+                    )
+                    Text(
+                        stringResource(R.string.ux89_share_attachments, preview.attachmentCount),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (preview.inlineImageCount > 0 || preview.imageLinkCount > 0) {
+                        Text(
+                            stringResource(R.string.ux89_share_images, preview.inlineImageCount, preview.imageLinkCount),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    Text(stringResource(R.string.ux89_share_target), style = MaterialTheme.typography.bodyMedium)
+                }
+                if (failed || preview == null || preparing) {
+                    Text(
+                        stringResource(
+                            when {
+                                failed -> R.string.ux89_share_preview_failed
+                                preparing -> R.string.ux89_share_preparing
+                                else -> R.string.ux89_share_loading
+                            },
+                        ),
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+        },
+        confirmText = stringResource(R.string.ux89_share_continue),
+        confirmEnabled = preview != null && !preparing,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun SharePreviewItem(label: String, content: String) {
+    Text(stringResource(R.string.ux89_share_item, label, content), style = MaterialTheme.typography.bodyMedium)
+}
+
+@Composable
+private fun ChatMessageEditDialog(
+    initialText: String,
+    confirmText: String,
+    canSave: (String) -> Boolean,
+    onSave: suspend (String) -> Boolean,
+    onDismiss: () -> Unit,
+    quote: String? = null,
+) {
+    var draft by rememberSaveable { mutableStateOf(initialText) }
+    var saving by remember { mutableStateOf(false) }
+    var saveFailed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    MuseDialog(
+        title = stringResource(R.string.edit_message_title),
+        onDismissRequest = { if (!saving) onDismiss() },
+        content = {
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                if (quote != null) {
+                    Text(
+                        text = quote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                MuseTextField(
+                    value = draft,
+                    onValueChange = {
+                        draft = it
+                        saveFailed = false
+                    },
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.edit_message_content_label)) },
+                    supportingText = if (saveFailed) {
+                        { Text(stringResource(R.string.common_save_failed)) }
+                    } else {
+                        null
+                    },
+                    isError = saveFailed,
+                    minLines = 4,
+                    maxLines = 10,
+                )
+            }
+        },
+        confirmText = confirmText,
+        confirmEnabled = !saving && canSave(draft),
+        onConfirm = {
+            if (!saving) {
+                saving = true
+                saveFailed = false
+                scope.launch {
+                    val applied = onSave(draft)
+                    saving = false
+                    if (applied) onDismiss() else saveFailed = true
+                }
+            }
+        },
+        dismissText = stringResource(R.string.common_cancel).takeUnless { saving },
+    )
+}
+
+@Composable
+private fun ToolCallHistorySheet(records: List<ToolCallRecord>, plans: List<AgentPlan>, modifier: Modifier = Modifier) {
     val summaries = summarizeToolTrace(records)
     // v2.0.1: 任务谱系 — 按轮次（turnId）聚合的步骤链（composable 上下文里预计算）
     val runs = remember(records) { groupToolRecordsIntoRuns(records) }
-    val hasPlan = plan != null && plan.steps.isNotEmpty()
 
     LazyColumn(
         modifier = modifier
@@ -795,83 +892,12 @@ private fun ToolCallHistorySheet(records: List<ToolCallRecord>, agentPlan: Agent
             bottom = MusePaddings.contentGap,
         ),
     ) {
-        if (hasPlan) {
-            item(key = "tool_plan_title") {
-                Text(
-                    text = stringResource(R.string.chat_task_todo_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.height(MusePaddings.contentGap))
-            }
-            items(
-                items = plan.steps,
-                key = { step -> "tool_plan_${step.id}" },
-                contentType = { "tool_plan_step" },
-            ) { step ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = MusePaddings.labelVerticalGap),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val statusColor = when (step.status) {
-                        AgentPlanStepStatus.DONE -> MaterialTheme.colorScheme.primary
-                        AgentPlanStepStatus.FAILED -> MaterialTheme.colorScheme.error
-                        AgentPlanStepStatus.IN_PROGRESS -> MaterialTheme.colorScheme.primary
-                        AgentPlanStepStatus.SKIPPED -> MaterialTheme.colorScheme.outline
-                        AgentPlanStepStatus.PENDING -> MaterialTheme.colorScheme.outline
-                        // Phase 3: 新增终态 — 超时按失败色显示,取消用弱化色
-                        AgentPlanStepStatus.TIMED_OUT -> MaterialTheme.colorScheme.error
-                        AgentPlanStepStatus.CANCELLED -> MaterialTheme.colorScheme.outline
-                    }
-                    when (step.status) {
-                        AgentPlanStepStatus.DONE -> Icon(
-                            MuseIcons.circleCheck,
-                            null,
-                            tint = statusColor,
-                            modifier = Modifier.size(MusePaddings.screen),
-                        )
-                        AgentPlanStepStatus.FAILED -> Icon(
-                            MuseIcons.alertCircle,
-                            null,
-                            tint = statusColor,
-                            modifier = Modifier.size(MusePaddings.screen),
-                        )
-                        else -> Box(
-                            modifier = Modifier
-                                .size(MusePaddings.contentGap)
-                                .clip(CircleShape)
-                                .background(statusColor),
-                        )
-                    }
-                    Spacer(Modifier.width(MusePaddings.contentGap))
-                    Text(
-                        text = step.title,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (step.status == AgentPlanStepStatus.PENDING ||
-                            step.status == AgentPlanStepStatus.SKIPPED
-                        ) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = stringResource(step.status.labelRes),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = statusColor,
-                    )
-                }
-            }
-            item(key = "tool_plan_divider") {
-                Spacer(Modifier.height(MusePaddings.screen))
-                MuseDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                    thickness = 0.5.dp,
-                )
-            }
+        items(
+            items = plans,
+            key = { plan -> "tool_plan_${plan.id}_${plan.createdAt}_${plan.messageId.orEmpty()}" },
+            contentType = { "tool_plan" },
+        ) { plan ->
+            PlanCard(plan, modifier = Modifier.padding(bottom = MusePaddings.contentGap))
         }
 
         // v2.0.1: 任务谱系 — 先于按工具的聚合视图
@@ -880,7 +906,6 @@ private fun ToolCallHistorySheet(records: List<ToolCallRecord>, agentPlan: Agent
                 Text(
                     text = stringResource(R.string.chat_tool_runs_title),
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(MusePaddings.contentGap))
             }
@@ -899,7 +924,6 @@ private fun ToolCallHistorySheet(records: List<ToolCallRecord>, agentPlan: Agent
                 Text(
                     text = stringResource(R.string.chat_tool_calls_title),
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(MusePaddings.contentGap))
             }
@@ -918,7 +942,7 @@ private fun ToolCallHistorySheet(records: List<ToolCallRecord>, agentPlan: Agent
             }
         }
 
-        if (!hasPlan && records.isEmpty()) {
+        if (plans.isEmpty() && records.isEmpty()) {
             item(key = "tool_history_empty") {
                 // Phase 2: 空态统一走 MuseEmptyState(图标 + 文案),替代原裸 Text
                 MuseEmptyState(
@@ -991,8 +1015,7 @@ private fun ToolRunTraceItem(index: Int, records: List<ToolCallRecord>) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = stringResource(R.string.chat_tool_run_item_title, index),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
+                        style = MaterialTheme.typography.bodyLargeStrong,
                     )
                     Text(
                         text = buildString {
@@ -1083,9 +1106,8 @@ private fun ToolTraceSummaryItem(summary: ToolTraceSummary) {
             Spacer(Modifier.width(MusePaddings.contentGap))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = io.zer0.muse.ui.chat.ToolCallVisuals.labelFor(summary.toolName, LocalContext.current.resources),
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
+                    text = io.zer0.muse.ui.chat.ToolCallVisuals.labelFor(summary.toolName, LocalResources.current),
+                    style = MaterialTheme.typography.bodyLargeStrong,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1115,7 +1137,7 @@ private fun ToolTraceSummaryItem(summary: ToolTraceSummary) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val latestSummaryText = toolTraceRecordSummary(summary.latestRecord, LocalContext.current.resources)
+                val latestSummaryText = toolTraceRecordSummary(summary.latestRecord, LocalResources.current)
                 Text(
                     text = if (latestSummaryText.isEmpty()) {
                         stringResource(R.string.chat_tool_latest_empty)
@@ -1183,8 +1205,7 @@ private fun ToolCallRecordItem(index: Int, record: ToolCallRecord) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = "#$index ${record.toolName}",
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
+                style = MaterialTheme.typography.bodyLargeStrong,
             )
             Spacer(Modifier.width(MusePaddings.contentGap))
             Icon(
@@ -1201,7 +1222,7 @@ private fun ToolCallRecordItem(index: Int, record: ToolCallRecord) {
                     Text(
                         text = formatToolDuration(finished - started),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -1228,83 +1249,5 @@ private fun ToolCallRecordItem(index: Int, record: ToolCallRecord) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-    }
-}
-
-/**
- * 通过 ACTION_SEND 分享纯文本(Markdown / JSON / 纯文本导出复用)。
- *
- * @param context Android Context
- * @param mime MIME 类型(如 "text/markdown")
- * @param content 要分享的文本内容
- */
-private fun shareText(context: android.content.Context, mime: String, content: String) {
-    val fileExt = when {
-        mime.contains("json", ignoreCase = true) -> "json"
-        mime.contains("markdown", ignoreCase = true) -> "md"
-        else -> "txt"
-    }
-    io.zer0.muse.util.ShareIntentHelper.shareTextOrFileSafely(
-        context = context,
-        mime = mime,
-        content = content,
-        subject = context.getString(R.string.chat_share_subject),
-        chooserTitle = context.getString(R.string.chat_share_chooser_title),
-        filePrefix = "muse-chat",
-        fileExtension = fileExt,
-    )
-}
-
-/**
- * 把导出内容写入 cacheDir/export/ 下的文件(用于 HTML 导出)。
- *
- * cacheDir 已在 file_paths.xml 中通过 cache-path 暴露给 FileProvider,可直接分享。
- *
- * @param context Android Context
- * @param prefix 文件名前缀(如 "muse-export")
- * @param extension 文件扩展名(如 "html")
- * @param bytes 文件内容字节数组
- * @return 已写入的文件
- */
-private fun writeExportFile(context: android.content.Context, prefix: String, extension: String, bytes: ByteArray): java.io.File {
-    val exportDir = java.io.File(context.cacheDir, "export").apply { mkdirs() }
-    val timestamp = java.text.SimpleDateFormat(
-        io.zer0.muse.ui.theme.MuseDateFormats.FILE_TIMESTAMP,
-        java.util.Locale.US,
-    ).format(java.util.Date())
-    val file = java.io.File(exportDir, "$prefix-$timestamp.$extension")
-    file.outputStream().use { it.write(bytes) }
-    return file
-}
-
-/**
- * 通过 ACTION_SEND + FileProvider 分享文件(用于 HTML / PDF 导出)。
- *
- * 文件须位于 file_paths.xml 已声明的路径下(cacheDir / filesDir / external-files 等)。
- *
- * @param context Android Context
- * @param file 要分享的文件
- * @param mime MIME 类型(如 "application/pdf")
- */
-private fun shareFile(context: android.content.Context, file: java.io.File, mime: String) {
-    runCatching {
-        val uri = androidx.core.content.FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            file,
-        )
-        val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-            type = mime
-            putExtra(android.content.Intent.EXTRA_STREAM, uri)
-            putExtra(android.content.Intent.EXTRA_SUBJECT, context.getString(R.string.chat_share_subject))
-            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        io.zer0.muse.util.ShareIntentHelper.startChooserSafely(
-            context = context,
-            shareIntent = shareIntent,
-            chooserTitle = context.getString(R.string.chat_share_chooser_title),
-        )
-    }.onFailure {
-        MuseToast.show(context.getString(R.string.chat_share_failed_no_uri))
     }
 }

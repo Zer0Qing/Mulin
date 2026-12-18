@@ -173,11 +173,14 @@ class MemoryDreamPublishTest {
         }
         val service = DefaultMemoryDreamService(db = db, planner = cancelledPlanner)
 
-        try {
+        val cancellation = try {
             service.start(scope, DreamTrigger.MANUAL, mapOf("facts" to "旧事实"))
-        } catch (_: CancellationException) {
+            null
+        } catch (e: CancellationException) {
             // 取消必须原样抛出；这里关心的是持久化状态有没有收尾。
+            e
         }
+        assertNotNull("取消必须原样抛出", cancellation)
 
         val state = db.memoryDreamDao().state("default", "main", "default")
         assertFalse(state?.running ?: true)

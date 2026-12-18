@@ -27,6 +27,9 @@ class UsageRecorderCacheWriteTest {
             inserted += records
         }
 
+        override suspend fun recentBackground(limit: Int): List<UsageRecordEntity> = 
+            inserted.filterNot { it.source.substringBefore('|') == UsageSource.CHAT }.sortedByDescending { it.createdAt }.take(limit)
+
         override suspend fun totalsSince(sinceMs: Long): UsageTotals? = null
 
         override suspend fun bySourceSince(sinceMs: Long): List<UsageBySource> = emptyList()
@@ -62,6 +65,38 @@ class UsageRecorderCacheWriteTest {
         // 既有口径不动
         assertEquals(1_000, row.promptTokens)
         assertEquals(200, row.completionTokens)
+    }
+
+    @Test
+    fun `replayed callback for the same attempt is recorded once and failed write can retry`() = kotlinx.coroutines.runBlocking {
+        val dao = CapturingDao()
+        val recorder = UsageRecorder(dao)
+
+        recorder.record(source = UsageSource.MEMORY, promptTokens = 10, completionTokens = 5, attemptIndex = 1, requestId = "req-1")
+        recorder.record(source = UsageSource.MEMORY, promptTokens = 10, completionTokens = 5, attemptIndex = 1, requestId = "req-1")
+        assertEquals("同一次尝试重放不得双计", 1, dao.inserted.size)
+
+        recorder.record(source = UsageSource.MEMORY, promptTokens = 12, completionTokens = 6, attemptIndex = 2, requestId = "req-1")
+        assertEquals("重试是新的尝试，单独记账", 2, dao.inserted.size)
+        assertEquals(UsageSource.MEMORY + "|retry=2", dao.inserted.last().source)
+
+        // 无 requestId 的旧调用不去重，保持旧行为
+        recorder.record(source = UsageSource.CHAT, promptTokens = 1, completionTokens = 1)
+        recorder.record(source = UsageSource.CHAT, promptTokens = 1, completionTokens = 1)
+        assertEquals(4, dao.inserted.size)
+
+        // 写入失败释放占位，后续回调可补记
+        var failOnce = true
+        val flaky = object : UsageRecordDao by dao {
+            override suspend fun insert(record: UsageRecordEntity) {
+                if (failOnce) { failOnce = false; error("disk busy") }
+                dao.insert(record)
+            }
+        }
+        val flakyRecorder = UsageRecorder(flaky)
+        flakyRecorder.record(source = UsageSource.OTHER, promptTokens = 3, completionTokens = 1, requestId = "req-2")
+        flakyRecorder.record(source = UsageSource.OTHER, promptTokens = 3, completionTokens = 1, requestId = "req-2")
+        assertEquals(5, dao.inserted.size)
     }
 
     @Test

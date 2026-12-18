@@ -1,25 +1,18 @@
 package io.zer0.muse.workspace
 
-/**
- * 文件读取的**结果合同**（对比清单 P2-01）。
- *
- * 原来的问题：`workspace_read` 返回的正文看不出"这是哪一版、读的是哪一段"。
- * 分页本身在 [io.zer0.muse.tools.ToolTextFilePager] 里已有续读提示（"还有后续内容…"），
- * 缺的是**版本**：同一份文件改过之后再读，模型无从判断拿到的是不是旧内容。
- *
- * 所以这里只加一行头信息，不重复 pager 已有的续读提示：
- *
- * ```
- * --- notes.md | revision=1200:1699999999 | chars 0..4000 of 12000 ---
- * ```
- *
- * `revision` 由"字节数 + 修改时间"构成：不为此多读一遍文件（大文件读一遍的代价比这高得多），
- * 而同大小同修改时间的内容变化在实践中可以忽略。
- */
+/** Keeps the offset, approximate revision, and continuation cursor outside the original text. */
 object WorkspaceReadContract {
+    private const val HEADER_RESERVE_CHARS = 192
 
     /** 总字符数未知时的哨兵值（分页读取时我们不去整读文件）。 */
     const val TOTAL_UNKNOWN = -1
+
+    internal fun inlinePageLength(path: String, requestedLength: Int?, inlineLimit: Int): Int? {
+        // A spilled page is only a preview and cannot safely advertise the original continuation.
+        val available = inlineLimit - HEADER_RESERVE_CHARS - path.length
+        if (available < 2) return null
+        return (requestedLength?.takeIf { it > 0 } ?: available).coerceAtMost(available)
+    }
 
     data class Meta(
         val displayPath: String,
@@ -27,6 +20,7 @@ object WorkspaceReadContract {
         val offsetChars: Int,
         val returnedChars: Int,
         val totalChars: Int = TOTAL_UNKNOWN,
+        val nextOffsetChars: Int? = null,
     ) {
         val endExclusive: Int get() = offsetChars + returnedChars
 
@@ -41,9 +35,23 @@ object WorkspaceReadContract {
             "chars ${meta.offsetChars}..${meta.endExclusive}"
         }
         val revision = meta.revision.takeIf { it.isNotBlank() }?.let { " | revision=$it" }.orEmpty()
-        return "--- ${meta.displayPath}$revision | $scope ---"
+        val continuation = meta.nextOffsetChars?.let { " | next_offset_chars=$it" }.orEmpty()
+        return "--- ${meta.displayPath}$revision | $scope$continuation ---"
     }
 
-    /** 组合成最终返回给模型的文本。续读提示由 pager 追加在正文之后。 */
     fun render(meta: Meta, content: String): String = header(meta) + "\n" + content
+
+    private val ABSOLUTE_DOCUMENT_PATH =
+        Regex("^([A-Za-z]:[\\\\/]|\\\\|/(Users|home|storage|sdcard|mnt|Volumes|private|var|tmp|data|etc|opt|root|media)(/|$))", RegexOption.IGNORE_CASE)
+
+    /**
+     * 文档里引用的绝对路径（`/Users/x/...`、`C:\...`、`\\host\share`）。
+     *
+     * 这类路径只在写它的那台设备上有意义，不能当作工作区路径自动打开或跨设备读取；
+     * 调用方应提示改用工作区相对路径或挂载前缀。工作区自己的 `/notes.md` 不算。
+     */
+    fun isAbsoluteDocumentReference(path: String): Boolean {
+        val trimmed = path.trim()
+        return trimmed.length > 1 && ABSOLUTE_DOCUMENT_PATH.containsMatchIn(trimmed)
+    }
 }

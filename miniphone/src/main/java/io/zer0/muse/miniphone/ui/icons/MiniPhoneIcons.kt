@@ -392,6 +392,14 @@ private fun videoCallIcon(): ImageVector = lineIcon("VideoCall") {
     }
 }
 
+private fun moreIcon(): ImageVector = lineIcon("mp-more") {
+    fillPath {
+        circle(6f, 12f, 1.35f)
+        circle(12f, 12f, 1.35f)
+        circle(18f, 12f, 1.35f)
+    }
+}
+
 object MiniPhoneIcons {
     val Signal: ImageVector = signalIcon()
     val Wifi: ImageVector = wifiIcon()
@@ -413,6 +421,7 @@ object MiniPhoneIcons {
     val Pen: ImageVector = penIcon()
     val Mic: ImageVector = micIcon()
     val Plus: ImageVector = plusIcon()
+    val More: ImageVector = moreIcon()
     val Check: ImageVector = checkIcon()
     val Call: ImageVector = callIcon()
     val VideoCall: ImageVector = videoCallIcon()

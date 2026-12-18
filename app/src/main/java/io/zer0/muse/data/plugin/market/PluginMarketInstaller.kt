@@ -27,14 +27,18 @@ internal class PluginMarketInstaller(
         if (!plan.stagedFile.isFile) {
             return Result.failure(IllegalStateException("插件包不存在，请重新下载"))
         }
-        val actual = sha256Hex(plan.stagedFile)
+        val actual = runCatching { sha256Hex(plan.stagedFile) }.getOrElse { return Result.failure(it) }
         if (!actual.equals(plan.artifactSha256, ignoreCase = true)) {
             return Result.failure(IllegalStateException("插件包在确认后发生变化，请重新下载"))
         }
+        val baseline = plan.installedBaseline
+            ?: return Result.failure(IllegalStateException("安装确认需要更新，请重新预览"))
+        if (!plan.claimCommit()) return Result.failure(IllegalStateException("本次安装已确认，请勿重复提交"))
         return pluginManager.installConfirmedFromFile(
             file = plan.stagedFile,
             expectedPreview = plan.preview,
             trustPublisher = trustPublisher,
+            installedBaseline = baseline,
         )
     }
 

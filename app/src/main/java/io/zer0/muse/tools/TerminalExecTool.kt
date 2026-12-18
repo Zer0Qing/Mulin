@@ -108,12 +108,7 @@ object TerminalExecTool {
         }
     }
 
-    private suspend fun collectOutput(
-        process: Process,
-        revoked: Deferred<Unit>,
-        capture: ToolOutputCapture,
-        timeoutMs: Int,
-    ): ToolOutcome {
+    private suspend fun collectOutput(process: Process, revoked: Deferred<Unit>, capture: ToolOutputCapture, timeoutMs: Int): ToolOutcome {
         val readerFailure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
         val readerJob = scope.launch {
             try {

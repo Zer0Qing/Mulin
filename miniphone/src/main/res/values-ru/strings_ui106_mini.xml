@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui106_mini_title">Мини-телефон</string>
+    <string name="ui106_mini_recent">Недавние</string>
+    <string name="ui106_mini_search_messages">Поиск чатов</string>
+    <string name="ui106_mini_search_contacts">Поиск контактов</string>
+    <string name="ui106_mini_clear_search">Очистить поиск</string>
+    <string name="ui106_mini_no_message_matches">Чаты не найдены</string>
+    <string name="ui106_mini_no_contact_matches">Контакты не найдены</string>
+    <string name="ui106_mini_other_features">Другие возможности</string>
+    <string name="ui106_mini_moments_hint">Читайте записи, ставьте отметки и оставляйте комментарии</string>
+    <string name="ui106_mini_messages_and_moments">Сообщения и записи</string>
+    <string name="ui106_mini_management">Управление</string>
+    <string name="ui106_mini_proactive_hint">Персонажи могут писать вам вне тихих часов</string>
+    <string name="ui106_mini_decrease_hour">На час раньше: %1$s</string>
+    <string name="ui106_mini_increase_hour">На час позже: %1$s</string>
+    <string name="ui106_mini_pinned">Закреплённые</string>
+</resources>

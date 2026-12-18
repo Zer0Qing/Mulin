@@ -26,6 +26,19 @@ class PluginCatalogRepositoryTest {
     }
 
     @Test
+    fun cacheInvalidationPreservesRollbackProtection() = runBlocking {
+        val dir = tempDir()
+        val newer = fixtures.sign(fixtures.payload(sequence = 5L), pair, keyId)
+        val older = fixtures.sign(fixtures.payload(sequence = 4L), pair, keyId)
+        val repository = repository(dir, sequenced(newer, older))
+        assertTrue(repository.refresh("https://example.test/catalog") is CatalogRefreshResult.Updated)
+        repository.clearCache()
+        assertNull(repository.currentCatalog())
+        assertTrue(repository.refresh("https://example.test/catalog") is CatalogRefreshResult.Rejected)
+        assertEquals(5L, repository.lastAcceptedSequence(CATALOG_ID))
+    }
+
+    @Test
     fun refreshPersistsCatalogAndSurvivesRecreation() = runBlocking {
         val dir = tempDir()
         val signed = fixtures.sign(fixtures.payload(sequence = 5L), pair, keyId)

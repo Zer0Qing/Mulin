@@ -2,8 +2,12 @@ package io.zer0.muse.data.agentbot
 
 import androidx.room.withTransaction
 import io.zer0.ai.core.MessageRole
+import io.zer0.common.Hashing
 import io.zer0.common.Logger
 import io.zer0.common.ProcessWriteGate
+import io.zer0.muse.data.agentdm.recordLocalUserDelivery
+import io.zer0.muse.data.artifact.ArtifactEntity
+import io.zer0.muse.data.chat.delegationReceiptGroupId
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionRepository
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +45,7 @@ class PublicationService(
         val kind: String,
         /** 文本内容或资源引用。资源类由调用方先落地再传引用。 */
         val payload: String,
+        val imageUrls: List<String> = emptyList(),
     )
 
     /** 发布结果。 */
@@ -129,45 +134,190 @@ class PublicationService(
         reasoningDurationMsByItem: List<Long?> = emptyList(),
         moodByItem: List<String?> = emptyList(),
         citationsByItem: List<List<String>> = emptyList(),
+        knowledgeCitationsByItem: List<List<io.zer0.muse.knowledge.integration.SelectedCitation>> = emptyList(),
         modelId: String? = null,
+        completedCheckpointId: String? = null,
+        reasoningReceiptJson: String? = null,
+        relayEvent: BotEventEntity? = null,
+        replyRecoveryCardId: String? = null,
+        agentRestoreGeneration: Long? = null,
+        foregroundCurrent: () -> Boolean = { true },
+        requireSourceAnchor: Boolean = false,
+        retry: AgentReplyRetry? = null,
     ): Result = withContext(Dispatchers.IO) {
         if (items.isEmpty()) return@withContext Result(0, 0, 0, emptyList())
         if (originSessionId.isBlank()) {
             Logger.e("PublicationService", "拒绝发布：缺少 originSessionId")
             return@withContext Result(0, 0, items.size, emptyList())
         }
-        db.withTransaction {
+        var replacementId: String? = null
+        var previousSeq = 0L
+        suspend fun commit(): Result = db.withTransaction {
+            if (agentRestoreGeneration != null && (
+                    ProcessWriteGate.restoring || ProcessWriteGate.generation != agentRestoreGeneration ||
+                        !foregroundCurrent()
+                    )
+            ) {
+                return@withTransaction Result(0, items.size, 0, emptyList())
+            }
             val persistedRevision = if (requestRevision > 0L) {
                 db.botEventDao().latestUserInputSequence(botId, originSessionId) ?: 0L
             } else {
-                requestRevision
+                db.botEventDao().latestContextRestart(botId, originSessionId)?.sequence ?: requestRevision
             }
             val latestRevision = maxOf(currentRequestRevision, persistedRevision)
             // 新输入已到达：整批放弃。已经发出的条目不受影响（这里还没发任何一条）。
             if (latestRevision != requestRevision) {
                 Logger.i("PublicationService", "新输入已到达，放弃本批: rev=$requestRevision -> $latestRevision")
+                completedCheckpointId?.let { db.generationCheckpointDao().deleteByAssistantMessageId(it) }
                 return@withTransaction Result(0, items.size, 0, emptyList())
             }
+            if (isHandoffRequest(causeEventIds)) {
+                val ledger = repository.handoffs ?: return@withTransaction Result(0, items.size, 0, emptyList())
+                val stored = ledger.request(causeEventIds) ?: return@withTransaction Result(0, items.size, 0, emptyList())
+                val scope = BotGoalScope(botId, originSessionId, stored.origin.spaceId, ProcessWriteGate.generation)
+                if (ledger.verified(scope, causeEventIds) == null || db.botEventDao().findByDedupeKey(stored.origin.taskKey) != null) {
+                    return@withTransaction Result(0, items.size, 0, emptyList())
+                }
+            }
+            val anchor = conversationAnchor(originSessionId, causeEventIds)
+            if (requireSourceAnchor && anchor == null || agentRestoreGeneration != null && !foregroundCurrent()) {
+                return@withTransaction Result(0, items.size, 0, emptyList())
+            }
+            if (replyRecoveryCardId != null) {
+                val card = db.botMessageCardDao().getById(replyRecoveryCardId)
+                if (card == null || card.agentReplyFailure()?.canRetry != true || card.status != BotCardStatus.ACTIVE ||
+                    card.botId != botId || card.originSessionId != originSessionId || card.anchorMessageId != causeEventIds ||
+                    anchor == null
+                ) {
+                    return@withTransaction Result(0, items.size, 0, emptyList())
+                }
+            }
 
+            val relay = relayEvent?.let { event ->
+                if (items.size != 1) return@withTransaction Result(0, 0, items.size, emptyList())
+                val verified = verifiedRelay(event, botId, originSessionId)
+                    ?: return@withTransaction Result(0, 0, 1, emptyList())
+                if (db.publicationOutboxDao().listByPublication(verified.publicationId).isNotEmpty()) {
+                    // 已提交或待恢复的同一批次交回审核发布器，不重复执行转述的后续动作。
+                    completedCheckpointId?.let { db.generationCheckpointDao().deleteByAssistantMessageId(it) }
+                    return@withTransaction Result(0, 1, 0, emptyList())
+                }
+                verified
+            }
+            if (retry != null) {
+                if (items.size != 1 || items.single().kind != PublicationKind.TEXT ||
+                    (items.single().payload.isBlank() && items.single().imageUrls.isEmpty()) ||
+                    relayEvent != null || replyRecoveryCardId != null || agentRestoreGeneration != retry.generation ||
+                    anchor != causeEventIds || requestRevision <= 0 || persistedRevision != requestRevision
+                ) {
+                    return@withTransaction Result(0, items.size, 0, emptyList())
+                }
+                previousSeq = sessionRepository.retireAgentReply(
+                    originSessionId,
+                    botId,
+                    retry.previousId,
+                    causeEventIds,
+                    retry.previousSequence,
+                ) ?: return@withTransaction Result(0, items.size, 0, emptyList())
+            }
             val publicationId = repository.enqueuePublication(
                 botId = botId,
                 originSessionId = originSessionId,
                 causeEventIds = causeEventIds,
                 requestRevision = requestRevision,
-                taskRevision = taskRevision,
+                taskRevision = relay?.task?.revision ?: taskRevision,
                 items = items.map { it.kind to it.payload },
+                publicationId = relay?.publicationId ?: java.util.UUID.randomUUID().toString(),
             )
-            commitPending(
+            val result = commitPending(
                 publicationId = publicationId,
                 sessionId = originSessionId,
                 reasoningByItem = reasoningByItem,
                 reasoningDurationMsByItem = reasoningDurationMsByItem,
                 moodByItem = moodByItem,
                 citationsByItem = citationsByItem,
+                knowledgeCitationsByItem = knowledgeCitationsByItem,
                 modelId = modelId,
+                reasoningReceiptJson = reasoningReceiptJson,
+                anchorMessageId = relay?.task?.requestMessageId ?: anchor,
+                imageUrlsByItem = items.map(Item::imageUrls),
+                allocating = { id -> if (retry != null) replacementId = id },
             )
+            if (agentRestoreGeneration != null || items.any { it.imageUrls.isNotEmpty() }) {
+                // A recoverable response or live-only image must commit with its whole message.
+                check(result.committed == items.size && result.allCommitted)
+            }
+            if (agentRestoreGeneration != null) check(foregroundCurrent())
+            if (replyRecoveryCardId != null) {
+                check(
+                    db.botMessageCardDao().dismissActiveForScope(
+                        replyRecoveryCardId, botId, originSessionId, System.currentTimeMillis(),
+                    ) == 1,
+                )
+            }
+            if (relay != null) {
+                check(result.allCommitted && result.messageIds.size == 1)
+                recordDelivery(PublicationScope(botId, originSessionId, relay.task.taskId), result.messageIds)
+            }
+            if (result.allCommitted) {
+                completedCheckpointId?.let { db.generationCheckpointDao().deleteByAssistantMessageId(it) }
+            }
+            if (retry != null) {
+                check(result.messageIds.single() == replacementId)
+                retry.replacementId = result.messageIds.single()
+                sessionRepository.completeAgentReplacement(originSessionId, retry.previousId, retry.savedAtStart)
+                check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == retry.generation && foregroundCurrent())
+            }
+            result
+        }
+        try {
+            commit()
+        } finally {
+            val allocated = replacementId
+            if (retry != null && allocated != null) {
+                sessionRepository.finishAgentRetry(originSessionId, retry.previousId, allocated, previousSeq, retry.generation)
+            }
         }
     }
+
+    internal suspend fun recordAgentReplyFailure(
+        identity: AgentTurnIdentity,
+        failure: AgentReplyFailure,
+        route: AgentReplyRecoveryRoute?,
+        completedCheckpointId: String?,
+        restoreGeneration: Long,
+        foregroundCurrent: () -> Boolean,
+    ): Boolean = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != restoreGeneration ||
+                (db.botEventDao().latestUserInputSequence(identity.assistantId, identity.sessionId) ?: 0L) > identity.requestRevision ||
+                conversationAnchor(identity.sessionId, identity.requestId) == null
+            ) {
+                return@withTransaction false
+            }
+            if (!foregroundCurrent()) return@withTransaction false
+            val now = System.currentTimeMillis()
+            db.botMessageCardDao().upsert(
+                BotMessageCardEntity(
+                    cardId = identity.replyFailureCardId(),
+                    botId = identity.assistantId,
+                    originSessionId = identity.sessionId,
+                    anchorMessageId = identity.requestId,
+                    cardKind = BotCardKind.REPLY_FAILURE,
+                    title = failure.name,
+                    payloadJson = route?.let { io.zer0.common.AppJson.encodeToString(AgentReplyRecoveryRoute.serializer(), it) } ?: "{}",
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+            completedCheckpointId?.let { db.generationCheckpointDao().deleteByAssistantMessageId(it) }
+            true
+        }
+    }
+
+    internal suspend fun hasAgentReplySource(identity: AgentTurnIdentity): Boolean =
+        conversationAnchor(identity.sessionId, identity.requestId) != null
 
     /**
      * 按稳定 publicationKey 发布一条审核通过的内容。
@@ -188,6 +338,183 @@ class PublicationService(
     suspend fun publishIdempotent(publicationKey: String, scope: PublicationScope, content: PublishedContent): PublicationResult {
         // 与 [publish] 一样切到 IO：写入的是 Room，不该占调用方的线程。
         return withContext(Dispatchers.IO) { publishLocked(publicationKey, scope, content) }
+    }
+
+    internal suspend fun publishTaskFailure(event: BotEventEntity, text: String, unknownText: String = text): PublicationResult =
+        withContext(Dispatchers.IO) {
+            db.withTransaction {
+                val key = failurePublicationKeyFor(event.eventId)
+                val task = repository.getTask(event.taskId)
+                val latest = task?.let { repository.listRuns(it.taskId).maxByOrNull(TaskRunEntity::attempt) }
+                val failedAttempt = latest?.status == TaskRunStatus.FAILED || latest?.status == TaskRunStatus.TIMED_OUT ||
+                    (latest?.status == TaskRunStatus.UNKNOWN && task.status == BotTaskStatus.UNKNOWN)
+                val settledFailure = task?.status == BotTaskStatus.FAILED || task?.status == BotTaskStatus.UNKNOWN
+                if (task == null || latest == null || event.runId.isBlank() || event.taskId.isBlank() ||
+                    !settledFailure || !failedAttempt ||
+                    task.botId != event.botId || task.originSessionId.isBlank() || task.originSessionId != event.originSessionId ||
+                    latest.runId != event.runId || latest.taskRevision != task.revision
+                ) {
+                    return@withTransaction PublicationResult(
+                        key,
+                        emptyList(),
+                        created = false,
+                        refusedReason = "Failure notice is outside the current task attempt",
+                    )
+                }
+                val scope = PublicationScope(task.botId, task.originSessionId, task.taskId, latest.runId, task.revision)
+                val identity = scope.receiptIdentity()
+                val unknown = task.status == BotTaskStatus.UNKNOWN || latest.status == TaskRunStatus.TIMED_OUT
+                val outcome = if (unknown) BotTaskReceiptOutcome.NEEDS_VERIFICATION else BotTaskReceiptOutcome.FAILED
+                val stableKey = identity.failureKey(task.revision)
+                priorOrRefused(task, identity, outcome, stableKey)?.let { return@withTransaction it }
+                val content = PublishedContent(if (unknown) unknownText else text)
+                if (task.isRoutineWorkflowStep) publishLocked(stableKey, scope, content) else publishToLocalUser(stableKey, scope, content)
+            }
+        }
+
+    private fun PublicationScope.receiptIdentity() = BotTaskReceiptIdentity(botId, originSessionId, taskId, runId)
+
+    private suspend fun priorOrRefused(
+        task: BotTaskEntity,
+        identity: BotTaskReceiptIdentity,
+        outcome: BotTaskReceiptOutcome,
+        key: String,
+    ): PublicationResult? {
+        val sessionId = identity.originSessionId
+        val session = db.sessionDao().getById(sessionId)
+        val source = db.messageDao().getById(sessionId, task.requestMessageId)
+        val refused = PublicationResult(key, emptyList(), created = false, refusedReason = "Task origin unavailable")
+        if (ProcessWriteGate.restoring || session == null || session.deletedAt != null || session.archived ||
+            session.externalA2aSession || session.isMiniPhone || source?.deletedAt != null || source?.superseded == true
+        ) return refused
+        // 仅已登记的例行任务允许没有对话锚点。消息键的格式不能证明来源类型。
+        val routine = parseRoutineTaskLink(task.requestMessageId)?.first?.let { repository.getRoutine(it) }
+        val scheduled = routine != null && routine.botId == task.botId
+        if (!task.isRoutineWorkflowStep && !scheduled) {
+            if (source?.role != MessageRole.USER.name || !repository.ownsBoardTask(task, session.assistantId, sessionId)) return refused
+            if (task.isGoalPlanTask && repository.loadAcceptedGoalPlan(task) == null) return refused
+        }
+        val existing = db.previousOriginReceipt(identity, task.revision, outcome) ?: return null
+        val message = db.messageDao().getById(sessionId, existing)
+        if (message == null || message.deletedAt != null || message.superseded || message.role != MessageRole.ASSISTANT.name) return refused
+        if (source != null && message.parentMessageId != source.id && message.replyToMessageId != source.id) return refused
+        return PublicationResult(key, listOf(existing), created = false)
+    }
+
+    internal suspend fun deliverNoticeToLocalUser(
+        publicationKey: String,
+        scope: PublicationScope,
+        content: PublishedContent,
+    ): PublicationResult = withContext(Dispatchers.IO) {
+        db.withTransaction { publishToLocalUser(publicationKey, scope, content) }
+    }
+
+    internal suspend fun publishFailureToUser(publicationKey: String, scope: PublicationScope, text: String): PublicationResult =
+        withContext(Dispatchers.IO) {
+            db.withTransaction {
+                val task = repository.getTask(scope.taskId)
+                if (task == null || task.botId != scope.botId || task.originSessionId != scope.originSessionId) {
+                    return@withTransaction PublicationResult(
+                        publicationKey,
+                        emptyList(),
+                        created = false,
+                        refusedReason = "Missing task origin",
+                    )
+                }
+                val content = PublishedContent(text)
+                if (task.isRoutineWorkflowStep) {
+                    publishLocked(publicationKey, scope, content)
+                } else {
+                    publishToLocalUser(publicationKey, scope, content)
+                }
+            }
+        }
+
+    private suspend fun publishToLocalUser(publicationKey: String, scope: PublicationScope, content: PublishedContent): PublicationResult {
+        val result = publishLocked(publicationKey, scope, content)
+        recordDelivery(scope, result.messageIds)
+        return result
+    }
+
+    private suspend fun recordDelivery(scope: PublicationScope, messageIds: List<String>) {
+        val owner = db.sessionDao().getById(scope.originSessionId)?.assistantId ?: return
+        if (owner != scope.botId) {
+            val task = repository.getTask(scope.taskId) ?: return
+            if (task.botId != scope.botId || !repository.ownsBoardTask(task, owner, scope.originSessionId)) return
+        }
+        for (id in messageIds) {
+            val message = db.messageDao().getById(scope.originSessionId, id) ?: continue
+            if (message.superseded || message.deletedAt != null) continue
+            db.recordLocalUserDelivery(
+                assistantId = owner,
+                originSessionId = scope.originSessionId,
+                messageId = id,
+                content = message.content,
+                createdAt = message.createdAt,
+                taskId = scope.taskId,
+            )
+        }
+    }
+
+    private data class Relay(val publicationId: String, val task: BotTaskEntity)
+
+    private suspend fun verifiedRelay(event: BotEventEntity, assistantId: String, sessionId: String): Relay? {
+        if (event.kind != BotEventKind.TASK_PUBLICATION_READY || event.originSessionId != sessionId) return null
+        val decision = ReviewDecision.decode(event.payloadRef) ?: return null
+        val scope = PublicationScope(event.botId, sessionId, event.taskId, event.runId, decision.taskRevision)
+        if (reviewRefusal(decision, scope) != null) return null
+        val session = db.sessionDao().getById(sessionId) ?: return null
+        if (session.assistantId != assistantId || !session.isAgentSession || session.deletedAt != null || session.externalA2aSession) return null
+        val task = repository.getTask(event.taskId) ?: return null
+        if (!repository.ownsBoardTask(task, assistantId, sessionId)) return null
+        val anchor = db.messageDao().getById(sessionId, task.requestMessageId) ?: return null
+        if (anchor.deletedAt != null || anchor.superseded || anchor.role != MessageRole.USER.name) return null
+        if (db.previousOriginReceipt(scope.receiptIdentity(), task.revision, BotTaskReceiptOutcome.DONE) != null) return null
+        return Relay(publicationIdFor(decision.publicationKey), task)
+    }
+
+    internal suspend fun canRelay(event: BotEventEntity, assistantId: String, sessionId: String): Boolean = db.withTransaction {
+        val relay = verifiedRelay(event, assistantId, sessionId) ?: return@withTransaction false
+        db.publicationOutboxDao().listByPublication(relay.publicationId).isEmpty()
+    }
+
+    internal data class ExternalArtifact(val key: String, val title: String, val content: String, val json: Boolean)
+
+    internal suspend fun publishExternalResult(
+        publicationKey: String,
+        scope: PublicationScope,
+        content: PublishedContent,
+        artifacts: List<ExternalArtifact>,
+        generation: Long,
+    ): String = withContext(Dispatchers.IO) {
+        check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+        db.withTransaction {
+            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+            val origin = db.sessionDao().getById(scope.originSessionId)
+            check(origin != null && origin.isAgentSession && origin.deletedAt == null)
+            val published = publishLocked(publicationKey, scope, content)
+            check(published.allCommitted)
+            val messageId = published.messageIds.single()
+            check(db.messageDao().getById(scope.originSessionId, messageId) != null)
+            for (artifact in artifacts) {
+                val id = "external:" + Hashing.sha256Hex("$publicationKey\u0000${artifact.key}")
+                val row = ArtifactEntity(
+                    id = id,
+                    sessionId = scope.originSessionId,
+                    messageId = messageId,
+                    title = artifact.title,
+                    type = if (artifact.json) "json" else "text",
+                    content = artifact.content,
+                )
+                val dao = db.artifactDao()
+                if (dao.insertIfMissing(row) == -1L) {
+                    val committed = dao.getById(id)
+                    check(committed?.messageId == messageId && committed.sessionId == scope.originSessionId)
+                }
+            }
+            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+            messageId
+        }
     }
 
     /**
@@ -217,7 +544,10 @@ class PublicationService(
                     refusedReason = refusal,
                 )
             }
-            publishLocked(
+            val task = checkNotNull(repository.getTask(scope.taskId))
+            priorOrRefused(task, scope.receiptIdentity(), BotTaskReceiptOutcome.DONE, decision.publicationKey)
+                ?.let { return@withTransaction it }
+            publishToLocalUser(
                 publicationKey = decision.publicationKey,
                 scope = scope,
                 content = PublishedContent(text = decision.userVisibleSummary),
@@ -245,11 +575,14 @@ class PublicationService(
             ) {
                 runs.settleSummary(runId, nextNoticeAt = 0L)
             } else {
-                val result = publishLocked(
-                    publicationKey = "routine-workflow:$runId",
-                    scope = PublicationScope(run.botId, run.originSessionId),
-                    content = PublishedContent(text(run, plan)),
-                )
+                val key = "routine-workflow:$runId"
+                val scope = PublicationScope(run.botId, run.originSessionId, taskId = run.currentTaskId)
+                val content = PublishedContent(text(run, plan))
+                val result = if (run.remoteAccess == null) {
+                    publishToLocalUser(key, scope, content)
+                } else {
+                    publishLocked(key, scope, content)
+                }
                 if (result.allCommitted) check(runs.settleSummary(runId, nextNoticeAt = noticeAt) == 1)
             }
             check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation) {
@@ -262,52 +595,68 @@ class PublicationService(
      * Publish a decision request, not a completed result. Verify the current scope and review
      * inside the same transaction that commits the durable conversation message.
      */
-    suspend fun publishDecisionRequest(event: BotEventEntity, decision: ReviewDecision): PublicationResult =
-        withContext(Dispatchers.IO) {
-            db.withTransaction {
-                val key = "decision:" + publicationKeyFor(event.taskId, event.runId, decision.taskRevision)
-                val task = repository.getTask(event.taskId)
-                val run = task?.let { repository.listRuns(it.taskId).maxByOrNull { run -> run.attempt } }
-                val latest = repository.latestTaskEvent(event.taskId, event.runId, BotEventKind.REVIEW_READY)
-                if (event.kind != BotEventKind.REVIEW_READY ||
-                    decision.disposition != ReviewDisposition.NEEDS_USER ||
-                    decision.publicationAllowed ||
-                    decision.finalState != BotTaskStatus.NEEDS_USER ||
-                    decision.userVisibleSummary.isBlank() ||
-                    event.botId.isBlank() || event.originSessionId.isBlank() ||
-                    event.taskId.isBlank() || event.runId.isBlank() ||
-                    task == null || task.status != BotTaskStatus.NEEDS_USER ||
-                    task.botId != event.botId || task.originSessionId != event.originSessionId ||
-                    task.revision != decision.taskRevision ||
-                    run == null || run.runId != event.runId || run.taskRevision != decision.taskRevision ||
-                    run.status != TaskRunStatus.COMPLETED ||
-                    decision.publicationKey != publicationKeyFor(event.taskId, event.runId, decision.taskRevision) ||
-                    latest == null || latest.eventId != event.eventId || latest.payloadRef != event.payloadRef ||
-                    ReviewDecision.decode(event.payloadRef) != decision
-                ) {
-                    return@withTransaction PublicationResult(
-                        key,
-                        emptyList(),
-                        created = false,
-                        refusedReason = "Decision request is stale or outside its task scope",
-                    )
-                }
-                val session = sessionRepository.getSessionById(event.originSessionId)
-                if (session == null || session.deletedAt != null) {
-                    return@withTransaction PublicationResult(
-                        key,
-                        emptyList(),
-                        created = false,
-                        refusedReason = "Decision request has no active origin session",
-                    )
-                }
-                publishLocked(
-                    publicationKey = key,
-                    scope = PublicationScope(event.botId, event.originSessionId, event.taskId, event.runId, decision.taskRevision),
-                    content = PublishedContent(text = decision.userVisibleSummary),
+    suspend fun publishDecisionRequest(event: BotEventEntity, decision: ReviewDecision): PublicationResult = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            val rejection = decision.disposition == ReviewDisposition.REJECT
+            val state = if (rejection) BotTaskStatus.FAILED else BotTaskStatus.NEEDS_USER
+            val prefix = if (rejection) "goal-review-rejection:" else "decision:"
+            val key = prefix + publicationKeyFor(event.taskId, event.runId, decision.taskRevision)
+            val task = repository.getTask(event.taskId)
+            val run = task?.let { repository.listRuns(it.taskId).maxByOrNull { run -> run.attempt } }
+            val latest = repository.latestTaskEvent(event.taskId, event.runId, BotEventKind.REVIEW_READY)
+            if (event.kind != BotEventKind.REVIEW_READY ||
+                !rejection && decision.disposition != ReviewDisposition.NEEDS_USER ||
+                decision.publicationAllowed ||
+                decision.finalState != state ||
+                decision.userVisibleSummary.isBlank() ||
+                event.botId.isBlank() || event.originSessionId.isBlank() ||
+                event.taskId.isBlank() || event.runId.isBlank() ||
+                task == null || task.status != state ||
+                rejection && !task.isGoalPlanTask ||
+                task.botId != event.botId || task.originSessionId != event.originSessionId ||
+                task.revision != decision.taskRevision ||
+                run == null || run.runId != event.runId || run.taskRevision != decision.taskRevision ||
+                run.status != TaskRunStatus.COMPLETED ||
+                decision.publicationKey != publicationKeyFor(event.taskId, event.runId, decision.taskRevision) ||
+                latest == null || latest.eventId != event.eventId || latest.payloadRef != event.payloadRef ||
+                ReviewDecision.decode(event.payloadRef) != decision
+            ) {
+                return@withTransaction PublicationResult(
+                    key,
+                    emptyList(),
+                    created = false,
+                    refusedReason = "Decision request is stale or outside its task scope",
                 )
             }
+            val session = sessionRepository.getSessionById(event.originSessionId)
+            if (session == null || session.deletedAt != null || rejection && !currentGoalRejection(task, run, decision)) {
+                return@withTransaction PublicationResult(
+                    key,
+                    emptyList(),
+                    created = false,
+                    refusedReason = "Decision request has no active origin session or approved goal review",
+                )
+            }
+            val scope = PublicationScope(event.botId, event.originSessionId, event.taskId, event.runId, decision.taskRevision)
+            val content = PublishedContent(text = decision.userVisibleSummary)
+            if (task.isRoutineWorkflowStep) {
+                publishLocked(key, scope, content)
+            } else {
+                publishToLocalUser(key, scope, content)
+            }
         }
+    }
+
+    private suspend fun currentGoalRejection(task: BotTaskEntity, run: TaskRunEntity, decision: ReviewDecision): Boolean {
+        val accepted = repository.loadAcceptedGoalPlan(task) ?: return false
+        val reviewer = accepted.reviewerId ?: return false
+        val record = repository.loadGoalPlanReceipt(task, run, BotGoalRunCoordinator.FINAL_RECEIPT) ?: return false
+        return io.zer0.common.resultOf {
+            io.zer0.common.AppJson.decodeFromString(BotGoalTeamSettlement.serializer(), record)
+        }.onError { _, cause ->
+            Logger.w("PublicationService", "Invalid goal rejection settlement", cause)
+        }.getOrNull()?.let { it.reviewerId == reviewer && it.reviewDigest.isNotBlank() && it.decision == decision } == true
+    }
 
     /**
      * 发布前复核。返回 null 表示可以发，否则返回拒绝原因。
@@ -328,6 +677,8 @@ class PublicationService(
         if (decision.publicationKey != expectedKey) return "发布键与任务、轮次或版本不一致"
 
         val task = repository.getTask(scope.taskId) ?: return "任务不存在"
+        if (task.botId != scope.botId) return "发布身份与任务不符"
+        if (task.isGoalPlanTask && repository.loadAcceptedGoalPlan(task) == null) return "计划来源已失效"
         if (task.originSessionId != scope.originSessionId) {
             return "作用域不符：任务属于 ${task.originSessionId}，本次面向 ${scope.originSessionId}"
         }
@@ -340,7 +691,7 @@ class PublicationService(
             return "任务当前状态是 ${task.status}，不能对外声称已完成"
         }
 
-        val run = repository.listRuns(scope.taskId).firstOrNull { it.runId == scope.runId }
+        val run = repository.listRuns(scope.taskId).maxByOrNull { it.attempt }?.takeIf { it.runId == scope.runId }
             ?: return "轮次不属于该任务"
         if (run.taskRevision != decision.taskRevision) {
             return "轮次版本已变（run=${run.taskRevision}, 事实=${decision.taskRevision}）"
@@ -369,9 +720,14 @@ class PublicationService(
             return PublicationResult(publicationKey, emptyList(), created = false, failed = 1)
         }
         val publicationId = publicationIdFor(publicationKey)
+        val task = scope.taskId.takeIf { it.isNotBlank() }?.let { repository.getTask(it) }
+        val source = task?.let { db.messageDao().getById(scope.originSessionId, it.requestMessageId) }
+        if (source?.superseded == true || source?.deletedAt != null) {
+            return PublicationResult(publicationKey, emptyList(), created = false, refusedReason = "Task origin unavailable")
+        }
 
         // 先看有没有已结算的事实：有就原样返回，不再写任何东西。
-        settledResult(publicationId, publicationKey)?.let { return it }
+        settledResult(publicationId, publicationKey, scope)?.let { return it }
 
         // 只在批次为空时创建。用 upsert 重建会把已 COMMITTED 的行打回 PENDING，
         // 下次"恢复"就会再发一遍 —— 那正是幂等要防的。
@@ -399,11 +755,18 @@ class PublicationService(
             }
         }
 
-        val attempt = commitPending(publicationId, scope.originSessionId)
+        val anchor = task?.requestMessageId?.takeIf { id ->
+            task.botId == scope.botId && task.originSessionId == scope.originSessionId &&
+                db.messageDao().getById(scope.originSessionId, id)?.let { !it.superseded && it.deletedAt == null } == true
+        }
+        val attempt = commitPending(publicationId, scope.originSessionId, anchorMessageId = anchor)
         val rows = db.publicationOutboxDao().listByPublication(publicationId)
         val committedIds = rows
             .filter { it.status == PublicationStatus.COMMITTED && it.messageId.isNotBlank() }
             .map { it.messageId }
+        if (!availableReceipt(scope, committedIds)) {
+            return PublicationResult(publicationKey, emptyList(), created = false, refusedReason = "Publication unavailable")
+        }
         if (committedIds.isEmpty()) {
             Logger.w(
                 "PublicationService",
@@ -428,13 +791,25 @@ class PublicationService(
         )
     }
 
-    /** 已结算的发布事实：有 COMMITTED 返回其 messageId，被放弃则返回 superseded。 */
-    private suspend fun settledResult(publicationId: String, publicationKey: String): PublicationResult? {
+    // 历史行仍占用发布键，不能再投递，也不能作为活跃结果返回。
+    private suspend fun availableReceipt(scope: PublicationScope, ids: List<String>): Boolean =
+        ids.all { id ->
+            db.messageDao().getById(scope.originSessionId, id)?.let {
+                !it.superseded && it.deletedAt == null && it.role == MessageRole.ASSISTANT.name
+            } == true
+        }
+
+    private suspend fun settledResult(publicationId: String, publicationKey: String, scope: PublicationScope): PublicationResult? {
         val rows = db.publicationOutboxDao().listByPublication(publicationId)
         if (rows.isEmpty()) return null
         val committed = rows
             .filter { it.status == PublicationStatus.COMMITTED && it.messageId.isNotBlank() }
             .map { it.messageId }
+        if (rows.any { it.botId != scope.botId || it.originSessionId != scope.originSessionId } ||
+            !availableReceipt(scope, committed)
+        ) {
+            return PublicationResult(publicationKey, emptyList(), created = false, refusedReason = "Publication unavailable")
+        }
         if (committed.isNotEmpty()) {
             return PublicationResult(publicationKey, committed, created = false)
         }
@@ -453,10 +828,35 @@ class PublicationService(
      * 另外两种状态不会被选中。不需要额外的排除逻辑，但**依赖 filter 是唯一入口**。
      */
     suspend fun resumePublication(publicationId: String): Result = withContext(Dispatchers.IO) {
-        val pending = db.publicationOutboxDao().listByPublication(publicationId)
-            .filter { it.status == PublicationStatus.PENDING }
-        if (pending.isEmpty()) return@withContext Result(0, 0, 0, emptyList())
-        commitPending(publicationId, pending.first().originSessionId)
+        db.withTransaction {
+            val pending = db.publicationOutboxDao().listByPublication(publicationId)
+                .filter { it.status == PublicationStatus.PENDING }
+            val first = pending.firstOrNull() ?: return@withTransaction Result(0, 0, 0, emptyList())
+            val sessionId = first.originSessionId
+            var anchor: String? = null
+            if (!publicationId.startsWith("pk:")) {
+                val restart = db.botEventDao().latestContextRestart(first.botId, sessionId)
+                if (restart != null && first.requestRevision <= restart.sequence) {
+                    return@withTransaction Result(0, supersede(publicationId), 0, emptyList())
+                }
+                anchor = conversationAnchor(sessionId, first.causeEventIds)
+            }
+            commitPending(publicationId, sessionId, anchorMessageId = anchor)
+        }
+    }
+
+    private suspend fun conversationAnchor(sessionId: String, causeId: String): String? {
+        val candidate = if (causeId.startsWith("relay:")) {
+            val event = db.botEventDao().getById(causeId.removePrefix("relay:")) ?: return null
+            val task = db.botTaskDao().getById(event.taskId) ?: return null
+            task.requestMessageId.takeIf { task.originSessionId == sessionId && event.originSessionId == sessionId }
+        } else {
+            causeId
+        }
+        return candidate?.takeIf {
+            val request = db.messageDao().getById(sessionId, it)
+            request != null && request.deletedAt == null && !request.superseded && request.role == MessageRole.USER.name
+        }
     }
 
     /**
@@ -472,9 +872,15 @@ class PublicationService(
         reasoningDurationMsByItem: List<Long?> = emptyList(),
         moodByItem: List<String?> = emptyList(),
         citationsByItem: List<List<String>> = emptyList(),
+        knowledgeCitationsByItem: List<List<io.zer0.muse.knowledge.integration.SelectedCitation>> = emptyList(),
         modelId: String? = null,
+        reasoningReceiptJson: String? = null,
+        anchorMessageId: String? = null,
+        imageUrlsByItem: List<List<String>> = emptyList(),
+        allocating: (String) -> Unit = {},
     ): Result {
-        if (sessionRepository.getSessionById(sessionId) == null) {
+        val session = sessionRepository.getSessionById(sessionId)
+        if (session == null || session.deletedAt != null) {
             Logger.w("PublicationService", "发布目标会话不存在，保留待发布条目: $sessionId")
             return Result(0, 0, 0, emptyList())
         }
@@ -492,9 +898,15 @@ class PublicationService(
             // —— 那样重建出来的 messageId 与库里的对不上，去重失效、消息可能重复。
             // 用同一个生成器就从源头消除了这个风险。
             val messageId = kotlin.uuid.Uuid.random().toString()
+            allocating(messageId)
             val ok = runCatching {
                 db.withTransaction {
                     // 事务内先核对该 item 仍是 PENDING：并发恢复时另一个 worker 可能已提交。
+                    if (anchorMessageId != null &&
+                        db.messageDao().getById(sessionId, anchorMessageId)?.let { !it.superseded && it.deletedAt == null } != true
+                    ) {
+                        return@withTransaction false
+                    }
                     val still = db.publicationOutboxDao().markCommitted(
                         id = item.id,
                         status = PublicationStatus.COMMITTED,
@@ -529,7 +941,9 @@ class PublicationService(
                             createdAt = System.currentTimeMillis(),
                             seq = nextSeq,
                             commitSeq = nextSeq,
-                            imageUrlsJson = "[]",
+                            imageUrlsJson = imageUrlsByItem.getOrNull(index)?.takeIf { it.isNotEmpty() }?.let { urls ->
+                                io.zer0.common.AppJson.encodeToString(sessionRepository.toPersistableImageUrls(messageId, urls))
+                            } ?: "[]",
                             voiceUri = null,
                             voiceDurationMs = 0L,
                             favorite = false,
@@ -537,10 +951,24 @@ class PublicationService(
                             citationUrlsJson = citationsByItem.getOrNull(index)?.takeIf { it.isNotEmpty() }?.let {
                                 io.zer0.common.AppJson.encodeToString(it)
                             } ?: "[]",
-                            ragCitationsJson = "[]",
+                            ragCitationsJson = io.zer0.common.AppJson.encodeToString(
+                                io.zer0.muse.knowledge.integration.bindKnowledgeCitations(
+                                    knowledgeCitationsByItem.getOrNull(index).orEmpty(),
+                                    sessionId,
+                                    messageId,
+                                    item.payloadRef,
+                                ),
+                            ),
                             imageBase64Json = "[]",
                             mood = moodByItem.getOrNull(index)?.takeIf { it.isNotBlank() },
                             reasoningDurationMs = reasoningDurationMsByItem.getOrNull(index),
+                            reasoningReceiptJson = reasoningReceiptJson,
+                            parentMessageId = anchorMessageId,
+                            variantGroupId = anchorMessageId?.takeIf { !session.isAgentSession }?.let {
+                                delegationReceiptGroupId(
+                                    messageId,
+                                )
+                            },
                         ),
                     )
                     true

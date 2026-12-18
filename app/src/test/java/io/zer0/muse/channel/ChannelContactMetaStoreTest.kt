@@ -3,6 +3,7 @@ package io.zer0.muse.channel
 import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
+import io.zer0.common.ProcessWriteGate
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,6 +25,40 @@ class ChannelContactMetaStoreTest {
         every { ctx.filesDir } returns dir
         ChannelContactMetaStore.attach(ctx)
         return ctx
+    }
+
+    @Test
+    fun corruptedFileBlocksAutomaticRepliesAndWritesUntilAValidReload() {
+        val context = attachTempContext()
+        val file = context.filesDir.resolve("channel_contact_meta.json")
+        assertTrue(ChannelContactMetaStore.setAlias("scope", "first", "kept"))
+        val saved = file.readText()
+        ChannelContactMetaStore.resetForTest()
+        file.writeText("{")
+        ChannelContactMetaStore.attach(context)
+        assertTrue(ChannelContactMetaStore.isAiPaused("scope", "peer"))
+        assertFalse(ChannelContactMetaStore.setAlias("scope", "peer", "new"))
+        assertEquals("{", file.readText())
+        file.writeText(saved)
+        ChannelContactMetaStore.attach(context)
+        assertEquals("kept", ChannelContactMetaStore.get("scope", "first")?.alias)
+        assertFalse(ChannelContactMetaStore.isAiPaused("scope", "peer"))
+    }
+
+    @Test
+    fun failedWriteKeepsThePriorPauseAndAlias() {
+        attachTempContext()
+        assertTrue(ChannelContactMetaStore.setAlias("scope", "peer", "old"))
+        assertTrue(ChannelContactMetaStore.setAiPaused("scope", "peer", true))
+        assertTrue(ProcessWriteGate.begin())
+        try {
+            assertFalse(ChannelContactMetaStore.setAiPaused("scope", "peer", false))
+            assertFalse(ChannelContactMetaStore.setAlias("scope", "peer", "replacement"))
+            assertTrue(ChannelContactMetaStore.isAiPaused("scope", "peer"))
+            assertEquals("old", ChannelContactMetaStore.get("scope", "peer")?.alias)
+        } finally {
+            ProcessWriteGate.end()
+        }
     }
 
     @Test

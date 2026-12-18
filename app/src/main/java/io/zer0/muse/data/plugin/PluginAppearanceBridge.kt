@@ -1,5 +1,7 @@
 package io.zer0.muse.data.plugin
 
+import io.zer0.muse.data.InterfaceFontSizePreset.Companion.MAX_NUMERIC_FACTOR
+import io.zer0.muse.data.InterfaceFontSizePreset.Companion.MIN_NUMERIC_FACTOR
 import io.zer0.muse.data.SettingsRepository
 
 /**
@@ -73,8 +75,8 @@ class PluginAppearanceBridge(
                 val scale = value.toFloatOrNull()
                 when {
                     scale == null -> Applied.Rejected("font_size_scale 需要数字，例如 1.15")
-                    scale !in MIN_FONT_SCALE..MAX_FONT_SCALE -> Applied.Rejected(
-                        "font_size_scale 超出范围（$MIN_FONT_SCALE–$MAX_FONT_SCALE）：$scale",
+                    scale !in MIN_NUMERIC_FACTOR..MAX_NUMERIC_FACTOR -> Applied.Rejected(
+                        "font_size_scale 超出范围（$MIN_NUMERIC_FACTOR–$MAX_NUMERIC_FACTOR）：$scale",
                     )
                     else -> write("font_size_scale") { settings.saveFontSizeScale(scale.toString()) }
                 }
@@ -127,8 +129,6 @@ class PluginAppearanceBridge(
 }
 
 /** 字号范围：与设置页滑块一致。 */
-private const val MIN_FONT_SCALE = 0.8f
-private const val MAX_FONT_SCALE = 1.6f
 
 /** 首页取值：0=任务，1=Agent，2=聊天（与设置页一致）。 */
 private const val MIN_HOME_PAGE = 0

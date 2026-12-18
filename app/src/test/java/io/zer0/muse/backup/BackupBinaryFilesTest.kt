@@ -13,6 +13,7 @@ import io.zer0.memory.fact.FactDbProvider
 import io.zer0.memory.fact.FactStore
 import io.zer0.memory.summary.MemoryDb
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.session.MessageEntity
 import io.zer0.muse.data.session.MessageImageStore
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
@@ -23,6 +24,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
@@ -111,6 +114,41 @@ class BackupBinaryFilesTest {
     // ── 模块行为(纯文件系统) ──────────────────────────────────────────────
 
     private fun tempRoot(): File = Files.createTempDirectory("muse-binary-backup").toFile()
+
+    @Test
+    fun exportedSnapshotRestoresEmptyPinsAndSpaceIdsButOmitsExpiredTrash() = runBlocking {
+        val recent = io.zer0.muse.data.session.SessionEntity(
+            id = "retained",
+            title = "retained",
+            createdAt = 1,
+            updatedAt = 1,
+            deletedAt = System.currentTimeMillis(),
+        )
+        museDb.sessionDao().insert(recent)
+        museDb.sessionDao().insert(recent.copy(id = "expired-session", deletedAt = 1))
+        museDb.messageDao().upsert(
+            io.zer0.muse.data.session.MessageEntity(
+                id = "expired-message",
+                sessionId = "expired-session",
+                role = "USER",
+                content = "hidden-marker",
+                createdAt = 1,
+            ),
+        )
+        val space = io.zer0.memory.space.MemorySpaceEntity("custom", "Work", createdAt = "2026-01-01T00:00:00")
+        factDb.memorySpaceDao().upsert(space)
+        val pin = File(context.filesDir, "pinned_memory/pinned.md")
+        pin.delete()
+        val exported = exportNdJsonLines()
+        assertTrue(exported.none { "expired-session" in it || "hidden-marker" in it })
+        assertTrue(exported.any { "retained" in it })
+        factDb.memorySpaceDao().deleteById(space.id)
+        pin.parentFile?.mkdirs()
+        pin.writeText("target only")
+        invokeNdJsonRecovery(service, exported.asSequence())
+        assertFalse(pin.exists())
+        assertEquals(space, factDb.memorySpaceDao().getById(space.id))
+    }
 
     @Test
     fun `note attachment and avatar bytes round trip unchanged`() = runBlocking {
@@ -384,27 +422,29 @@ class BackupBinaryFilesTest {
     }
 
     @Test
-    fun `ndjson restore drops traversal keys without failing the restore`() = runBlocking {
+    fun `ndjson restore rejects traversal keys before changing the database`() = runBlocking {
         val session = SessionEntity(id = "s2", title = "t", createdAt = 1L, updatedAt = 1L)
         val outside = File(context.filesDir.parentFile, "binary-escaped-${System.nanoTime()}.txt")
         val payload = "evil".toByteArray()
 
-        invokeNdJsonRecovery(
-            service,
-            sequenceOf(
-                // meta 声明 2 条:分发侧两条都要计数,才能通过 B-34 对账。
-                metaLine(sessions = 1, messages = 0, binaryFiles = 2),
-                dataLine("session", SessionEntity.serializer(), session),
-                binaryFileLine("../evil.txt", payload),
-                binaryFileLine("note_attachments/../../evil.txt", payload),
-            ),
-        )
+        val result = runCatching {
+            invokeNdJsonRecovery(
+                service,
+                sequenceOf(
+                    // meta 声明 2 条:分发侧两条都要计数,才能通过 B-34 对账。
+                    metaLine(sessions = 1, messages = 0, binaryFiles = 2),
+                    dataLine("session", SessionEntity.serializer(), session),
+                    binaryFileLine("../evil.txt", payload),
+                    binaryFileLine("note_attachments/../../evil.txt", payload),
+                ),
+            )
+        }
+        assertTrue(result.isFailure)
 
         assertFalse("路径穿越必须被拒绝,不得写到 filesDir 之外", outside.exists())
         assertFalse(File(context.filesDir, "evil.txt").exists())
         assertFalse(File(context.filesDir.parentFile, "evil.txt").exists())
-        // 恢复本身要成功:会话确实落库。
-        assertEquals(1, museDb.sessionDao().observeAll().first().size)
+        assertEquals(0, museDb.sessionDao().observeAll().first().size)
     }
 
     @Test
@@ -474,7 +514,8 @@ class BackupBinaryFilesTest {
         File(context.filesDir, "note_attachments/a.txt").writeBytes(attachment)
         File(context.filesDir, "avatar/b.bin").writeBytes(avatar)
         File(context.filesDir, "avatars/assistant_fixture.jpg").writeBytes(assistantAvatar)
-        File(context.filesDir, "muse_images/fixture.bin").writeBytes(chatImage)
+        val referencedChatImage = File(context.filesDir, "muse_images/fixture.bin").apply { writeBytes(chatImage) }
+        File(context.filesDir, "muse_images/unreferenced_orphan.bin").writeBytes(chatImage)
         File(context.filesDir, "chat_background.jpg").writeBytes(background)
         File(context.filesDir, "covers/large_fixture.png").writeBytes(largeAttachment)
         File(context.filesDir, "covers/another_large_fixture.png").writeBytes(largeAttachment)
@@ -484,11 +525,29 @@ class BackupBinaryFilesTest {
             file.writeBytes(attachment)
         }
         File(context.filesDir, "card_data.json").writeText("""{"c1":"{}"}""")
+        val assistant = io.zer0.muse.data.assistant.AssistantEntity(id = "backup-persona-assistant", name = "Fixture")
+        museDb.assistantDao().upsert(assistant)
+        museDb.sessionDao().insert(SessionEntity(id = "fixture-chat-session", title = "Fixture", createdAt = 1L, updatedAt = 1L))
+        museDb.messageDao().upsert(
+            MessageEntity(
+                id = "fixture-chat-msg",
+                sessionId = "fixture-chat-session",
+                role = "USER",
+                content = "",
+                createdAt = 1L,
+                imageBase64Json = JsonArray(listOf(JsonPrimitive("file://${referencedChatImage.absolutePath}"))).toString(),
+            ),
+        )
+        val personas = io.zer0.muse.data.assistant.DataStoreUserPersonaStore(context)
+        val persona = io.zer0.muse.data.assistant.UserPersona("portable", "Portable persona", "Saved profile")
+        personas.upsert(persona)
+        personas.select(assistant.id, persona.id)
 
         val exported = exportNdJsonLines()
         assertTrue(exported.any { it.contains("\"binaryFileStart\"") })
         assertTrue(exported.any { it.contains("\"binaryFileChunk\"") })
         assertTrue("导出必须带 card_data.json 的 fileStore 行", exported.any { it.contains("card_data.json") })
+        assertFalse("未引用的 muse_images 文件不得随导出泄漏", exported.any { it.contains("unreferenced_orphan.bin") })
 
         // 清掉源文件,模拟换机后的空目录。
         File(context.filesDir, "note_attachments").deleteRecursively()
@@ -499,6 +558,8 @@ class BackupBinaryFilesTest {
         File(context.filesDir, "chat_background.jpg").delete()
         File(context.filesDir, "card_data.json").delete()
         additionalFiles.forEach { File(context.filesDir, it).delete() }
+        personas.delete(persona.id)
+        museDb.clearAllTables()
 
         invokeNdJsonRecovery(service, exported.asSequence())
 
@@ -506,18 +567,25 @@ class BackupBinaryFilesTest {
         assertArrayEquals(avatar, File(context.filesDir, "avatar/b.bin").readBytes())
         assertArrayEquals(assistantAvatar, File(context.filesDir, "avatars/assistant_fixture.jpg").readBytes())
         assertArrayEquals(chatImage, File(context.filesDir, "muse_images/fixture.bin").readBytes())
+        assertFalse(File(context.filesDir, "muse_images/unreferenced_orphan.bin").exists())
         assertArrayEquals(background, File(context.filesDir, "chat_background.jpg").readBytes())
         assertArrayEquals(largeAttachment, File(context.filesDir, "covers/large_fixture.png").readBytes())
         assertArrayEquals(largeAttachment, File(context.filesDir, "covers/another_large_fixture.png").readBytes())
         additionalFiles.forEach { assertArrayEquals(attachment, File(context.filesDir, it).readBytes()) }
         assertEquals("""{"c1":"{}"}""", File(context.filesDir, "card_data.json").readText())
+        assertEquals(persona, personas.selectedFor(assistant.id))
     }
 
     @Test
     fun `full export and clean restore retain restricted session scopes`() = runBlocking {
-        museDb.sessionDao().insert(io.zer0.muse.data.session.SessionEntity(
-            id = "restricted", title = "Fixture", createdAt = 1L, updatedAt = 1L,
-        ))
+        museDb.sessionDao().insert(
+            io.zer0.muse.data.session.SessionEntity(
+                id = "restricted",
+                title = "Fixture",
+                createdAt = 1L,
+                updatedAt = 1L,
+            ),
+        )
         val rules = io.zer0.muse.workspace.WorkspaceSessionBindingStore(context)
         rules.replaceScope("restricted", emptySet())
         val exported = exportNdJsonLines()
@@ -536,6 +604,7 @@ class BackupBinaryFilesTest {
         coEvery { settings.exportSettingsSnapshot(any()) } returns emptyMap()
         every { settings.cloudBackupConfigFlow } returns flowOf(CloudBackupConfig())
         val sessionRepository = mockk<SessionRepository>(relaxed = true)
+        every { sessionRepository.trashRetentionCutoff() } answers { System.currentTimeMillis() - 7L * 86_400_000 }
         coEvery { sessionRepository.rebuildFtsIndex() } just Runs
         return BackupService(
             db = museDb,
@@ -557,6 +626,7 @@ class BackupBinaryFilesTest {
     private fun metaLine(sessions: Int, messages: Int, binaryFiles: Int): String = buildJsonObject {
         put("type", "meta")
         put("version", 4)
+        portableRequiredCounts(4).forEach { put(it, 0) }
         put("sessions", sessions)
         put("messages", messages)
         put("binaryFiles", binaryFiles)
@@ -576,24 +646,7 @@ class BackupBinaryFilesTest {
     }.toString()
 
     private suspend fun invokeNdJsonRecovery(service: BackupService, lines: Sequence<String>): Pair<Int, Int> =
-        suspendCancellableCoroutine { continuation ->
-            val method = BackupService::class.java.getDeclaredMethod(
-                "applyNdJsonStreamingWithRecovery",
-                Sequence::class.java,
-                Continuation::class.java,
-            ).apply { isAccessible = true }
-            try {
-                val result = method.invoke(service, lines, continuation)
-                if (result !== kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED) {
-                    @Suppress("UNCHECKED_CAST")
-                    continuation.resume(result as Pair<Int, Int>)
-                }
-            } catch (error: InvocationTargetException) {
-                continuation.resumeWithException(error.targetException)
-            } catch (error: Throwable) {
-                continuation.resumeWithException(error)
-            }
-        }
+        withBackupImportWriteGate { service.importPortableRecords(lines, BackupImportMode.OVERWRITE) }
 
     private suspend fun callSuspend(service: BackupService, name: String, argTypes: Array<Class<*>>, args: Array<Any>): Any? =
         suspendCancellableCoroutine { continuation ->

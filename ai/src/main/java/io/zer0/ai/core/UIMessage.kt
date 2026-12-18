@@ -2,6 +2,7 @@ package io.zer0.ai.core
 
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlin.uuid.Uuid
 
 /**
@@ -52,6 +53,22 @@ data class ToolCallInfo(
      * 让用户能判断“慢在模型还是慢在工具”。
      */
     val durationMs: Long? = null,
+    val delegationReceipt: DelegationCallReceipt? = null,
+    val delegationMembers: List<DelegationCallReceipt> = emptyList(),
+    val budgetBlocked: Boolean = false,
+    val processEvidence: ToolProcessEvidence? = null,
+)
+
+@Immutable
+@Serializable
+data class ToolProcessEvidence(
+    val callId: String,
+    val generationId: String,
+    val status: String,
+    val startedAt: Long?,
+    val finishedAt: Long?,
+    val reasoning: String? = null,
+    val reasoningDurationMs: Long? = null,
 )
 
 /**
@@ -226,6 +243,7 @@ data class UIMessage(
     val parentMessageId: String? = null,
     /** v1.0.47: 消息附件列表(结构化持久化原始文件元数据,Provider 发送请求时忽略,用 content)。 */
     val attachments: List<AttachmentRef> = emptyList(),
+    val reasoningOrigin: ReasoningReplayIdentity? = null,
     /**
      * A5: 消息生成元数据(信息展示用,Provider 发送请求时忽略)。
      *
@@ -244,6 +262,7 @@ data class UIMessage(
     val durationMs: Long? = null,
     /** 思考阶段耗时（毫秒，首个 ReasoningDelta 到首个正文/工具调用/结束）；null 表示未记录或无思考阶段。 */
     val reasoningDurationMs: Long? = null,
+    val reasoningReceiptJson: String? = null,
     val promptTokens: Int? = null,
     val completionTokens: Int? = null,
     val reasoningTokens: Int? = null,
@@ -255,6 +274,8 @@ data class UIMessage(
      * 仅对话内即时对照用,provider 发送请求时忽略。
      */
     val translationSourceId: String? = null,
+    /** 本地引用回复的来源。正文保持已有引用格式。 */
+    val replyToMessageId: String? = null,
     /**
      * v2.4.6: 该消息的译文映射(语言名 → 译文),挂在消息本身、不再另开一条助手消息。
      *
@@ -262,6 +283,11 @@ data class UIMessage(
      * provider 发送请求时忽略此字段。
      */
     val translations: Map<String, String> = emptyMap(),
+    val callReceipt: CallReceipt? = null,
+    /** Ordered display slices of a single user turn. The provider uses the full message above. */
+    val userBubbles: List<UserBubblePart> = emptyList(),
+    /** The display ID can be different from the stored key for older messages. */
+    @Transient val storedKey: StoredMessageKey? = null,
 ) {
     /** 拼出用于显示的纯文本(不含推理过程)。 */
     fun toText(): String = content
@@ -275,6 +301,16 @@ data class UIMessage(
         reasoning?.takeIf { it.isNotBlank() }?.let { append("\n[reasoning]").append(it) }
     }
 }
+
+data class StoredMessageKey(val id: String, val sessionId: String)
+
+@Serializable
+data class UserBubblePart(
+    val content: String,
+    val imageCount: Int,
+    val attachmentCount: Int,
+    val replyToMessageId: String? = null,
+)
 
 /**
  * 工具依赖感知的上下文切分 — 返回 (窗口外, 窗口内) 两段。

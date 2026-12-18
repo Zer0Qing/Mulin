@@ -20,6 +20,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import java.io.File
 
@@ -338,6 +339,24 @@ object SkillBridge {
                 )
             }.toString(),
         )
+    }
+
+    internal fun toolPkgStorage(store: File, op: String, params: JsonObject): HandleResult = when (op) {
+        "get" -> execStorageGet(store, params)
+        "set" -> execStorageSet(store, params)
+        "remove" -> execStorageDelete(store, params)
+        "keys" -> execStorageList(store)
+        "length" -> HandleResult.Output(buildJsonObject { put("length", readKv(store).size) }.toString())
+        "key" -> {
+            val index = requireNotNull((params["index"] as? JsonPrimitive)?.intOrNull)
+            val key = readKv(store).keys.elementAtOrNull(index)
+            HandleResult.Output(buildJsonObject { put("key", if (key == null) JsonNull else JsonPrimitive(key)) }.toString())
+        }
+        "clear" -> {
+            if (store.exists()) AtomicFileStore.writeText(store, "{}")
+            HandleResult.Output("{\"ok\":true}")
+        }
+        else -> HandleResult.Failure("Unknown package storage action")
     }
 
     private fun kvRootMissing(): HandleResult = HandleResult.Failure("storage_* 需要插件沙盒目录，当前宿主未提供")

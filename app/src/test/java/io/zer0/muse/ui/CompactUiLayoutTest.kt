@@ -1,5 +1,6 @@
 package io.zer0.muse.ui
 
+import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,17 +22,24 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import io.zer0.muse.data.preset.PresetProviders
 import io.zer0.muse.ui.chat.GeneratedImageCard
 import io.zer0.muse.ui.common.feedback.MUSE_DIALOG_CARD_TAG
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.theme.MusePaddings
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koin.core.context.startKoin
+import org.koin.core.context.stopKoin
+import org.koin.dsl.module
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -42,6 +50,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CompactUiLayoutTest {
     @get:Rule val compose = createComposeRule()
+
+    @After
+    fun stopPresetProviders() = stopKoin()
 
     @Test
     fun shortDialogActionsShareARowAndCardIsBounded() {
@@ -89,6 +100,10 @@ class CompactUiLayoutTest {
 
     @Test
     fun providerDetectionStatusDoesNotCollapseTitle() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        startKoin {
+            modules(module { single { PresetProviders(context) } })
+        }
         compose.setContent {
             MaterialTheme {
                 Box(Modifier.width(300.dp)) {
@@ -111,16 +126,24 @@ class CompactUiLayoutTest {
     fun groupTitleAlignsWithNoIconHeadline() {
         compose.setContent {
             MaterialTheme {
-                Box(Modifier.width(320.dp)) {
+                Box(Modifier.width(320.dp).testTag("group-frame")) {
                     CardGroup(title = { Text("Section") }) {
-                        item(headlineContent = { Text("Assistant name") })
+                        item(
+                            headlineContent = { Text("Assistant name") },
+                            supportingContent = { Text("Assistant detail") },
+                        )
                     }
                 }
             }
         }
         val title = compose.onNodeWithText("Section").fetchSemanticsNode().boundsInRoot
         val headline = compose.onNodeWithText("Assistant name").fetchSemanticsNode().boundsInRoot
+        val supporting = compose.onNodeWithText("Assistant detail").fetchSemanticsNode().boundsInRoot
+        val frame = compose.onNodeWithTag("group-frame").fetchSemanticsNode().boundsInRoot
+        val inset = with(compose.density) { MusePaddings.screen.toPx() }
+        assertEquals(frame.left + inset, title.left, 1f)
         assertEquals(title.left, headline.left, 1f)
+        assertEquals(title.left, supporting.left, 1f)
     }
 
     @Test

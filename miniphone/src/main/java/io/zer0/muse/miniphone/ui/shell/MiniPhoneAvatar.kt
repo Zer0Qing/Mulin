@@ -15,6 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.zer0.common.avatarInitial
 import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
 
 /**
@@ -47,8 +48,7 @@ internal fun MiniPhoneAvatar(name: String, size: Dp, modifier: Modifier = Modifi
 
 /** 取首字:拉丁字母转大写,汉字原样,空名字给一个占位符。 */
 internal fun initialOf(name: String): String {
-    val first = name.trim().firstOrNull() ?: return MISSING_INITIAL
-    return first.uppercaseChar().toString()
+    return name.avatarInitial(uppercase = true).ifBlank { MISSING_INITIAL }
 }
 
 /** 头像内文字相对直径的比例:小头像里也不会糊成一团。 */

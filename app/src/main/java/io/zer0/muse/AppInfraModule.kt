@@ -3,6 +3,13 @@ package io.zer0.muse
 import io.zer0.memory.ticker.MemoryTicker
 import io.zer0.muse.backup.BackupService
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.feedback.AndroidFeedbackAttachmentStore
+import io.zer0.muse.feedback.FeedbackAttachmentRepository
+import io.zer0.muse.feedback.FeedbackControllers
+import io.zer0.muse.feedback.FeedbackDraftPersistence
+import io.zer0.muse.feedback.FeedbackHttpSender
+import io.zer0.muse.feedback.FeedbackSender
+import io.zer0.muse.feedback.SharedPreferencesFeedbackDraftPersistence
 import io.zer0.muse.web.CompositeWebSearchService
 import io.zer0.muse.web.WebSearchConfig
 import io.zer0.muse.web.WebSearchService
@@ -40,6 +47,12 @@ val appInfraModule = module {
         BackupService(
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
             ragIndexInvalidator = { get<io.zer0.muse.rag.RagService>().invalidateAfterRestore() },
+            prepareGroupAttachments = { get<io.zer0.muse.data.groupchat.GroupChatRepository>().migrateAttachmentsForBackup() },
+            reconcileRestoredAssistants = {
+                get<io.zer0.muse.data.assistant.AssistantRepository>().reconcileAfterRestore(
+                    get<SettingsRepository>().getDefaultAssistantId(),
+                )
+            },
             afterRestore = {
                 val container = org.koin.core.context.GlobalContext.getOrNull()
                 if (container != null) {
@@ -77,12 +90,36 @@ val appInfraModule = module {
 
     // 用量流水：每次模型请求一行，统计页直接聚合本表。
     single { io.zer0.muse.data.stats.UsageRecorder(get<io.zer0.muse.data.session.MuseDb>().usageRecordDao()) }
+    // 记忆暂停闸：按设置里与开关同事务保存的暂停区间判定，供次日整理链路（MemoryTicker/DeepMemoryProcessor）复用。
+    single<io.zer0.memory.runtime.MemoryRecordingGate> {
+        val settings = get<SettingsRepository>()
+        io.zer0.memory.runtime.MemoryRecordingGate { timestampMs, assistantId, spaceId ->
+            val ledger = settings.memoryPauseLedger()
+            val scopes = buildSet {
+                add(io.zer0.muse.data.memory.MemoryPauseScope.Global)
+                if (assistantId.isNotBlank()) add(io.zer0.muse.data.memory.MemoryPauseScope.Assistant(assistantId))
+                if (spaceId.isNotBlank()) add(io.zer0.muse.data.memory.MemoryPauseScope.Space(spaceId))
+            }
+            ledger.evaluateRecording(timestampMs, scopes, legacyHistoryKnown = true).allowed
+        }
+    }
 
     // Phase 8.10: 通知管理器(3 渠道:chat_completed/live_update/web_server)
     single { io.zer0.muse.notification.MuseNotificationManager(androidContext()) }
 
     // v1.133: GitHub Release 更新检查 — 复用 named("chat") OkHttpClient(已应用用户代理配置)
     single { io.zer0.muse.update.UpdateChecker(get(named("chat"))) }
+    single<FeedbackDraftPersistence> { SharedPreferencesFeedbackDraftPersistence(androidContext()) }
+    single { AndroidFeedbackAttachmentStore(androidContext()) }
+    single<FeedbackAttachmentRepository> { get<AndroidFeedbackAttachmentStore>() }
+    single { FeedbackControllers(get(), get(), get(), get()) }
+    single<FeedbackSender> {
+        FeedbackHttpSender(
+            client = get(named("chat")),
+            baseUrl = BuildConfig.FEEDBACK_API_BASE_URL,
+            attachments = get(),
+        )
+    }
     // v1.133: 更新通知器(协调 UpdateChecker + SettingsRepository + MuseNotificationManager)
     single { io.zer0.muse.update.UpdateNotifier(get(), get()) }
 
@@ -164,6 +201,17 @@ val appInfraModule = module {
             },
             // 入口 + 写前都要看闸:恢复窗口内不发起模型调用,写 checkpoint 前再判一次。
             writeGate = get<io.zer0.memory.runtime.MemoryWriteGate>(),
+            recordingGate = getOrNull(),
+            authorizeSession = { summary ->
+                val owner = summary.assistantId.ifBlank { "default" }
+                val ticket = io.zer0.memory.runtime.ConversationMemoryAuthorization.capture(owner, summary.sessionId)
+                val session = get<io.zer0.muse.data.session.SessionRepository>().getSessionById(summary.sessionId)
+                ticket?.takeIf {
+                    settings.memoryEnabledFlow.first() && session?.deletedAt == null &&
+                        session?.ignoreMemory == false && session.assistantId == owner &&
+                        assistants.getById(owner)?.memoryEnabled == true && it.isCurrent()
+                }?.let { it::isCurrent }
+            },
         )
     }
     // v1.0.92: LLM 记忆整合器(手动"整理记忆"与每日自动整合共用同一实现)
@@ -204,6 +252,7 @@ val appInfraModule = module {
             sessionRepository = get(),
             memoryTicker = get(),
             settings = get(),
+            assistants = get(),
         )
     }
 
@@ -211,6 +260,7 @@ val appInfraModule = module {
     single {
         io.zer0.muse.data.NotificationMemoryScheduler(
             settings = get(),
+            assistants = get(),
             digest = get(),
             memoryTicker = get(),
             scope = get(),
@@ -242,6 +292,10 @@ val appInfraModule = module {
                 get<io.zer0.muse.rag.EmbeddingService>().getProvider(cfg).embed(texts)
             },
             // v2.6.2: LLM 深化开关 —— 读用户配置（默认关）
+            edgeBuildAllowed = { trigger ->
+                val frequency = get<SettingsRepository>().memoryGraphConfigFlow.first().edgeBuildFrequency
+                shouldBuildSessionEdges(frequency, trigger)
+            },
             edgeEnhanceEnabled = {
                 get<io.zer0.muse.data.SettingsRepository>().memoryGraphConfigCache.aiEnhanceEnabled
             },
@@ -250,7 +304,7 @@ val appInfraModule = module {
             // 模型返回后的落库要过闸:恢复窗口内写的是旧库产物。
             writeGate = get<io.zer0.memory.runtime.MemoryWriteGate>(),
             // 退出总结/记忆编译时同步把模型判断的主动牵挂记入账本
-            onProactiveThoughtsExtracted = { assistantId, sessionId, thoughts ->
+            onProactiveThoughtsExtracted = { assistantId, sessionId, spaceId, thoughts, authorized ->
                 val thoughtRepo = getOrNull<io.zer0.muse.data.proactive.ProactiveThoughtRepository>()
                     ?: return@MemoryAutoSaveScheduler
                 val scheduler = getOrNull<io.zer0.muse.proactive.ProactiveScheduler>()
@@ -260,8 +314,19 @@ val appInfraModule = module {
                     assistantId = assistantId,
                     sessionId = sessionId,
                     thoughts = thoughts,
+                    spaceId = spaceId,
+                    isAuthorized = authorized,
                 )
             },
         )
     }
 }
+
+internal fun shouldBuildSessionEdges(
+    frequency: io.zer0.muse.data.EdgeBuildFrequency,
+    trigger: io.zer0.memory.ai.MemoryEdgeBuilder.Trigger,
+): Boolean = frequency == io.zer0.muse.data.EdgeBuildFrequency.SESSION_END &&
+    (
+        trigger == io.zer0.memory.ai.MemoryEdgeBuilder.Trigger.CHAT_SESSION_END ||
+            trigger == io.zer0.memory.ai.MemoryEdgeBuilder.Trigger.BOT_SESSION_END
+        )

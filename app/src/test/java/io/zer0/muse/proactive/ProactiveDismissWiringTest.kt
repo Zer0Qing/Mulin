@@ -104,8 +104,27 @@ class ProactiveDismissWiringTest {
     @Test
     fun `主动消息通知深链携带精确结果账 id`() {
         val runner = source("io/zer0/muse/proactive/ProactiveCycleRunner.kt")
+        val recovery = source("io/zer0/muse/proactive/ProactiveNotificationRecovery.kt")
+        val plan = source("io/zer0/muse/proactive/ProactiveDeliveryPlan.kt")
+        val target = source("io/zer0/muse/notification/MuseNotificationTarget.kt")
+        val notify = "runtime.notifier.notifyProactiveMessage("
         assertTrue(
-            runner.contains("ProactiveOutcome(ready.sessionId, outcomeId)"),
+            "首次通知应传入本次发送的会话和结果账 id",
+            callSite(runner, notify).contains("target = proactiveDeliveryTarget(ready.sessionId, outcomeId, messageId)"),
+        )
+        assertTrue(
+            "补发应从同一条已持久化的结果账还原来源",
+            callSite(recovery, notify).contains("target = proactiveDeliveryTarget(outcome.sessionId, outcome.id, outcome.messageId)"),
+        )
+        assertTrue(
+            "会话通知的目标必须同时保留会话和结果账 id",
+            callSite(plan, "internal fun proactiveDeliveryTarget(")
+                .contains("MuseNotificationTarget.ProactiveOutcome(sessionId, outcomeId)"),
+        )
+        assertTrue(
+            "深链必须编码精确的结果账 id",
+            callSite(target, "data class ProactiveOutcome(")
+                .contains(""".appendQueryParameter("proactiveOutcomeId", outcomeId)"""),
         )
     }
 

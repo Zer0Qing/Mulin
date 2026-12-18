@@ -12,7 +12,7 @@ import io.zer0.memory.summary.SessionSummaryEntity
 import io.zer0.memory.summary.SessionSummaryManager
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -97,13 +97,14 @@ class MemoryRuntimeTest {
             pinnedMemoryStore = PinnedMemoryStore(File(tmp, "pinned")),
         )
         val invalid = MemoryReadRequest(scope = MemoryScopeKey("", "main", "default"), tokenBudget = 100)
+        var rejection: IllegalStateException? = null
         try {
             runtime.read(invalid)
-            assertTrue("invalid scope should be rejected", false)
-        } catch (_: IllegalStateException) {
-            // expected
+        } catch (e: IllegalStateException) {
+            rejection = e
         } finally {
             memoryDb.close()
         }
+        assertNotNull("invalid scope should be rejected", rejection)
     }
 }

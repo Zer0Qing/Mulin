@@ -29,12 +29,15 @@ interface MessageFtsDao {
         JOIN messages m ON messages_fts.message_id = m.id
         JOIN sessions s ON m.sessionId = s.id
         WHERE content_ngram MATCH :matchQuery
-          AND s.external_a2a_session = 0
+          AND $SEARCHABLE_CONVERSATION
+          AND m.deletedAt IS NULL AND m.superseded = 0
+          AND (:recallAssistant IS NULL OR (s.assistantId = :recallAssistant AND s.ignoreMemory = 0
+               AND m.role IN ('USER', 'ASSISTANT')))
         ORDER BY m.createdAt DESC
-        LIMIT 50
+        LIMIT :limit
     """,
     )
-    suspend fun searchFts(matchQuery: String): List<MessageSearchJoin>
+    suspend fun searchFts(matchQuery: String, limit: Int = 50, recallAssistant: String? = null): List<MessageSearchJoin>
 
     /** FTS4 ngram search restricted to one session and user-visible conversation roles. */
     @SkipQueryVerification
@@ -52,6 +55,9 @@ interface MessageFtsDao {
         JOIN sessions s ON m.sessionId = s.id
         WHERE content_ngram MATCH :matchQuery
           AND m.sessionId = :sessionId
+          AND s.deletedAt IS NULL
+          AND s.ignoreMemory = 0
+          AND m.deletedAt IS NULL AND m.superseded = 0
           AND m.role IN ('USER', 'ASSISTANT')
         ORDER BY m.createdAt DESC
         LIMIT :limit
@@ -74,12 +80,15 @@ interface MessageFtsDao {
         JOIN messages m ON messages_fts.rowid = m.rowid
         JOIN sessions s ON m.sessionId = s.id
         WHERE messages_fts MATCH :matchQuery
-          AND s.external_a2a_session = 0
+          AND $SEARCHABLE_CONVERSATION
+          AND m.deletedAt IS NULL AND m.superseded = 0
+          AND (:recallAssistant IS NULL OR (s.assistantId = :recallAssistant AND s.ignoreMemory = 0
+               AND m.role IN ('USER', 'ASSISTANT')))
         ORDER BY m.createdAt DESC
-        LIMIT 50
+        LIMIT :limit
     """,
     )
-    suspend fun searchFts5(matchQuery: String): List<MessageSearchJoin>
+    suspend fun searchFts5(matchQuery: String, limit: Int = 50, recallAssistant: String? = null): List<MessageSearchJoin>
 
     /** FTS5 search restricted to one session and user-visible conversation roles. */
     @SkipQueryVerification
@@ -97,6 +106,9 @@ interface MessageFtsDao {
         JOIN sessions s ON m.sessionId = s.id
         WHERE messages_fts MATCH :matchQuery
           AND m.sessionId = :sessionId
+          AND s.deletedAt IS NULL
+          AND s.ignoreMemory = 0
+          AND m.deletedAt IS NULL AND m.superseded = 0
           AND m.role IN ('USER', 'ASSISTANT')
         ORDER BY m.createdAt DESC
         LIMIT :limit
@@ -143,6 +155,10 @@ interface MessageFtsDao {
 
     /** FTS5 external content 全量重建索引。 */
     @SkipQueryVerification
-    @Query("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
+    @Query(MessageFtsDdl.CLEAR_ACTIVE_INDEX)
+    suspend fun clearFts5Index()
+
+    @SkipQueryVerification
+    @Query(MessageFtsDdl.BUILD_ACTIVE_INDEX)
     suspend fun rebuildFts5()
 }

@@ -1,4 +1,4 @@
-# Muse 发布台账
+# Mulin 发布台账
 
 > 本文件只做**索引**，不再手写摘要：每版完整说明在该版目录下的正文文件，下表字段取自同目录 `manifest.json`（发布产物）。
 >
@@ -16,6 +16,7 @@
 
 | 版本 | versionCode | DB | 发布日 | APK | 正文 | 校验记录 |
 |---|---|---|---|---|---|---|
+| v2.9.1 | 326 | 162 | 2026-12-19 | 4 | [release_body.md](releases/v2.9.1/release_body.md) | 待发布 |
 | v2.6.24 | 288 | 125 | 2026-11-08 | 4 | [release_body.md](releases/v2.6.24/release_body.md) | 有 |
 | v2.6.22 | 285 | 124 | 2026-11-05 | 3 | [release_body.md](releases/v2.6.22/release_body.md) | 有 |
 | v2.6.21 | 284 | 124 | 2026-11-03 | 3 | [release_body.md](releases/v2.6.21/release_body.md) | 有 |

@@ -11,6 +11,8 @@
 //  - 输入注入不走本接口(用 `input -d <displayId>` shell 命令,复用既有执行器)
 package io.zer0.muse.vdproto;
 
+import io.zer0.muse.vdproto.ScreenshotFrame;
+
 interface IVirtualDisplayService {
 
     // 确保兼容虚拟屏存在(同尺寸复用;尺寸变化时只重建此兼容屏)。返回 displayId;失败返回 -1。
@@ -28,8 +30,15 @@ interface IVirtualDisplayService {
     void destroyDisplay(int displayId);
 
     // 抓取指定虚拟屏的一帧 PNG(超时/失败返回 null)。同时用于保活。
+    // 保留旧方法兼容旧服务端；新调用方应优先用 requestScreenshotFrame 读取帧年龄与缓存标记。
     byte[] requestScreenshot(int displayId);
 
     // 服务端存活探测(同时刷新保活时间戳)。
     boolean isAlive();
+
+    // 抓取一帧并返回时间元数据。屏不存在抛 "display not found"；超过新鲜窗口仍无新帧且
+    // 没有可用缓存时抛 "no fresh frame"。缓存帧在 maxCacheAgeMs 内会带 fromCache=true 返回。
+    ScreenshotFrame requestScreenshotFrame(int displayId);
+
+    boolean keepForHandoff(int displayId, long ttlMs);
 }

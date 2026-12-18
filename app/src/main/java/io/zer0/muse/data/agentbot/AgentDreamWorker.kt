@@ -30,8 +30,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import org.koin.core.context.GlobalContext
 import java.io.File
@@ -288,11 +288,7 @@ class AgentDreamEngine(
         0
     }
 
-    private suspend fun loadAgenda(
-        now: Instant,
-        zone: ZoneId,
-        warnings: MutableList<String>,
-    ): AgentDreamAgenda = try {
+    private suspend fun loadAgenda(now: Instant, zone: ZoneId, warnings: MutableList<String>): AgentDreamAgenda = try {
         agendaSource.loadTomorrow(now, zone)
     } catch (e: CancellationException) {
         throw e
@@ -696,7 +692,8 @@ class AgentDreamArchiveStore(private val directory: File) {
     }
 
     /** 重置全部记忆时删掉所有归档文件，返回删除的文件数。 */
-    fun clear(): Int = synchronized(LOCK) {
+    fun clear(strict: Boolean = false): Int = synchronized(LOCK) {
+        if (strict && directory.exists()) check(directory.listFiles() != null)
         var removed = 0
         for (file in archiveFiles()) {
             if (runCatching { file.delete() }.getOrDefault(false)) {
@@ -705,6 +702,7 @@ class AgentDreamArchiveStore(private val directory: File) {
                 Logger.w(TAG, "删除归档文件失败: " + file.name)
             }
         }
+        if (strict) check(archiveFiles().isEmpty())
         removed
     }
 
@@ -1066,11 +1064,7 @@ class AgentDreamWorker(
         return Result.success()
     }
 
-    private suspend fun prepareNightWork(
-        context: Context,
-        store: AgentDreamStore,
-        manual: Boolean,
-    ): NightWork? {
+    private suspend fun prepareNightWork(context: Context, store: AgentDreamStore, manual: Boolean): NightWork? {
         if (!manual && !store.isEnabled()) {
             Logger.i(TAG, "夜间整理开关已关闭，跳过本次执行")
             return null

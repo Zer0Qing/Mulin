@@ -72,7 +72,10 @@ class VideoGenerationServiceTest {
         var restoredKey = ""
         val provider = FakeVideoProvider(
             providerId = "async",
-            submitImpl = { submissions++; VideoSubmitResult(taskId = "t1") },
+            submitImpl = {
+                submissions++
+                VideoSubmitResult(taskId = "t1")
+            },
             pollImpl = { VideoPollResult(PollStatus.SUCCESS, videoUrl = "https://example.com/a.mp4") },
             restoreImpl = { _, request -> restoredKey = request.apiKey },
         )

@@ -15,7 +15,7 @@ import java.nio.file.Path
  * 靠注释传达的契约一定会走偏，所以把它钉成断言：
  *
  *  - 入口（首页、设置）由 `MINI_PHONE_ENTRY` / `browseVisible` 管；
- *  - 路由由 `MINI_PHONE` 管，**不能**改用 `MINI_PHONE_ENTRY` ——
+ *  - 路由由 `MINI_PHONE` 或 `MINI_PHONE_PROFILE_ENTRY` 管，**不能**改用 `MINI_PHONE_ENTRY` ——
  *    那样搜索命中与恢复的导航栈会指向一个不存在的页面，比"能进但没入口"更难解释；
  *  - `MOMENTS` 恒等于 `MINI_PHONE`（朋友圈是小手机的内嵌能力，不该单独成为第二个可漂移的开关）。
  */
@@ -27,10 +27,15 @@ class MiniPhoneVisibilityContractTest {
     }
 
     @Test
-    fun homeEntryIsGovernedByTheEntryFlag() {
-        val source = readSource("ui/screen/HomeScreen.kt")
+    fun drawerEntryIsGovernedByTheEntryFlag() {
+        val home = readSource("ui/screen/HomeScreen.kt")
+        val drawer = readSource("ui/screen/DrawerHomeScreen.kt")
+        val tools = readSource("ui/screen/DrawerTools.kt")
 
-        assertTrue("首页入口要过 MINI_PHONE_ENTRY", source.contains("FeatureFlags.MINI_PHONE_ENTRY"))
+        assertFalse("普通首页不直接打开小手机", home.contains("onOpenMiniPhone()"))
+        assertTrue(drawer.contains("val showMiniPhone = FeatureFlags.MINI_PHONE_ENTRY"))
+        assertTrue(drawer.contains("if (showMiniPhone)"))
+        assertTrue(tools.contains("if (FeatureFlags.MINI_PHONE && FeatureFlags.MINI_PHONE_ENTRY)"))
     }
 
     @Test
@@ -44,10 +49,13 @@ class MiniPhoneVisibilityContractTest {
     }
 
     @Test
-    fun routesStayBehindTheModuleFlagNotTheEntryFlag() {
+    fun routesStayAvailableForTheModuleOrProfileWithoutTheBrowseEntry() {
         val source = readSource("ui/navigation/ChatNavGraph.kt")
-
-        assertTrue("路由注册要过 MINI_PHONE", source.contains("FeatureFlags.MINI_PHONE)"))
+        val routeGuard = Regex("FeatureFlags\\.MINI_PHONE\\s*\\|\\|\\s*(?:[\\w.]+\\.)?FeatureFlags\\.MINI_PHONE_PROFILE_ENTRY")
+        val guard = checkNotNull(routeGuard.find(source)) { "模块或资料页入口打开时应注册小手机路由" }
+        val guardedRoutes = source.substring(guard.range.last + 1, source.indexOf("composable<ArchivedChatsRoute>"))
+        assertTrue(guardedRoutes.contains("composable<MiniPhoneRoute>"))
+        assertTrue(guardedRoutes.contains("composable<MiniPhoneChatRoute>"))
         assertFalse(
             "路由不能过 MINI_PHONE_ENTRY：入口藏了但模块在包里时，搜索与 deep link 必须仍能落到真实页面",
             source.contains("FeatureFlags.MINI_PHONE_ENTRY"),

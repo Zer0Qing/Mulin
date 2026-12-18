@@ -1,16 +1,19 @@
 package io.zer0.muse.backup
 
-import androidx.room.withTransaction
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.data.session.ConversationTurnEntity
+import io.zer0.muse.data.session.LEGACY_MINI_FAVORITE_PREFIX
 import io.zer0.muse.data.session.MessageEntity
 import io.zer0.muse.data.session.MessagePartEntity
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
+import io.zer0.muse.data.session.isFavoriteSnapshotContainer
+import io.zer0.muse.ui.chat.ChatInputDraft
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import java.util.UUID
+import kotlin.uuid.Uuid
 
 /**
  * 叠加导入（[BackupImportMode.MERGE]）的被并侧。
@@ -33,113 +36,137 @@ internal class BackupMergeImporter(
     private val db: MuseDb,
 ) {
     private val json = AppJson
+    private val importedSessions = mutableMapOf<String, String>()
+    private val isolated = LegacyMiniFavoriteRestore()
 
     /** 本次导入的唯一盐：决定"同名再导一次"是新增副本而不是覆盖。 */
     private val salt: String = UUID.randomUUID().toString().take(8)
 
-    private val sessionIdMap = HashMap<String, String>()
-    private val messageIdMap = HashMap<String, String>()
-    private val turnIdMap = HashMap<String, String>()
-
-    /** 已落库或待落库的会话（数量远小于消息，可以整体驻留内存）。 */
-    private val sessions = ArrayList<SessionEntity>()
-
-    /** 等待其会话先落库的消息。 */
-    private val pendingMessages = ArrayList<MessageEntity>()
-    private val turns = ArrayList<ConversationTurnEntity>()
-    private val parts = ArrayList<MessagePartEntity>()
-
-    var mergedSessions: Int = 0
+    var skippedMiniPhoneSessions: Int = 0
         private set
-    var mergedMessages: Int = 0
+    var skippedMiniPhoneMessages: Int = 0
         private set
+    var transactionSession: String? = null
+        private set
+
     var skippedRecords: Int = 0
         private set
 
-    /** 本次导入已分配的目标会话 id（含跨行顺序不定的情况），用于消息归属校验。 */
-    private val assignedSessionIds = HashSet<String>()
+    suspend fun importedSessionId(original: String): String? =
+        importedSessions[original]?.takeIf { db.sessionDao().getById(it) != null }
 
-    /** 消费一行 NDJSON。非对话类型直接忽略，不报错。 */
-    fun ingest(type: String, obj: JsonObject) {
-        when (type) {
-            "session" -> obj["data"]?.let { data ->
-                val source = json.decodeFromJsonElement(SessionEntity.serializer(), data)
-                if (source.isMiniPhone) {
-                    skippedRecords += 1
-                    return@let
-                }
-                val rekeyed = rekey(source)
-                sessions += rekeyed
-                assignedSessionIds += rekeyed.id
-            }
-            "message" -> obj["data"]?.let { data ->
-                pendingMessages += remapMessage(json.decodeFromJsonElement(MessageEntity.serializer(), data))
-            }
-            "conversationTurn" -> obj["data"]?.let { data ->
-                turns += remapTurn(json.decodeFromJsonElement(ConversationTurnEntity.serializer(), data))
-            }
-            "messagePart" -> obj["data"]?.let { data ->
-                val source = json.decodeFromJsonElement(MessagePartEntity.serializer(), data)
-                parts += source.copy(messageId = newMessageId(source.messageId))
-            }
-            // 其余类型（助手 / 技能 / 知识库 / 自动化 / 设置 / 记忆…）不属于叠加范围。
-            else -> Unit
+    suspend fun importedConversationId(original: String): String? =
+        importedSessionId(original)?.takeUnless { it.startsWith(LEGACY_MINI_FAVORITE_PREFIX) }
+
+    fun isPrivateConversation(id: String): Boolean = isolated.isPrivateConversation(id)
+
+    suspend fun commit(
+        readRecords: suspend (String, suspend (JsonObject) -> Unit) -> Unit,
+        attachments: BackupMergeAttachments,
+    ): Pair<Int, Int> {
+        readRecords("session") { isolated.register(json.decodeFromJsonElement(SessionEntity.serializer(), it.getValue("data"))) }
+        if (isolated.hasIsolatedSources) {
+            readRecords("message") { isolated.registerMessage(json.decodeFromJsonElement(MessageEntity.serializer(), it.getValue("data"))) }
         }
-    }
-
-    /**
-     * 落库。会话先写（消息有外键指向它），再写消息、轮次与消息分段。
-     * 全部包在同一个事务里：任一批失败整体回滚，不留下半份合并结果。
-     */
-    suspend fun commit(): Pair<Int, Int> {
-        db.withTransaction {
-            sessions.forEach { db.sessionDao().insert(it) }
-            mergedSessions = sessions.size
-            sessions.clear()
-
-            pendingMessages.forEach { message ->
-                if (message.sessionId in assignedSessionIds) {
-                    db.messageDao().upsert(message)
-                    mergedMessages += 1
-                } else {
-                    // 引用了本次备份里不存在的会话（备份残缺或被手工裁剪）：不写孤儿消息。
-                    skippedRecords += 1
+        var sessions = 0
+        var messages = 0
+        suspend fun insertSession(sourceId: String, target: SessionEntity) {
+            check(db.sessionDao().getById(target.id) == null) { "叠加导入会话主键冲突" }
+            db.sessionDao().insert(target)
+            importedSessions[sourceId] = target.id
+            if (transactionSession == null) transactionSession = target.id
+            sessions++
+        }
+        suspend fun insertIsolatedSession(sourceId: String) {
+            val target = isolated.container(sourceId, keepExistingName = false) { db.sessionDao().getById(it) != null }
+            if (target != null) insertSession(sourceId, target)
+        }
+        readRecords("session") { record ->
+            val source = json.decodeFromJsonElement(SessionEntity.serializer(), record.getValue("data"))
+            when {
+                source.isMiniPhone -> {
+                    skippedMiniPhoneSessions++
+                    skippedRecords++
                 }
-            }
-            pendingMessages.clear()
-
-            turns.forEach { turn ->
-                if (turn.sessionId in assignedSessionIds) {
-                    db.conversationTurnDao().upsert(turn)
-                } else {
-                    skippedRecords += 1
-                }
-            }
-            turns.clear()
-
-            if (parts.isNotEmpty()) {
-                db.messagePartDao().upsertAll(parts)
-                parts.clear()
+                isolated.isIsolatedSession(source.id) -> insertIsolatedSession(source.id)
+                else -> insertSession(source.id, rekey(source.copy(inputDraft = attachments.draft(source.inputDraft))))
             }
         }
-        if (skippedRecords > 0) {
-            Logger.w(TAG, "叠加导入跳过 $skippedRecords 条记录（旧小手机 / 孤儿引用）")
+        readRecords("message") { record ->
+            val source = json.decodeFromJsonElement(MessageEntity.serializer(), record.getValue("data"))
+            isolated.validateContextOnly(source)
+            val isolatedFavorite = isolated.isIsolatedSession(source.sessionId)
+            val imported = if (isolatedFavorite) {
+                if (!isolated.shouldKeep(source)) {
+                    skippedRecords++
+                    skippedMiniPhoneMessages++
+                    return@readRecords
+                }
+                insertIsolatedSession(source.sessionId)
+                isolated.snapshot(source, newMessageId(source.id))
+            } else {
+                if (importedSessionId(source.sessionId) == null) {
+                    skippedRecords++
+                    return@readRecords
+                }
+                remapMessage(isolated.cleanOrdinaryMessage(source))
+            }
+            check(imported.id.isNotBlank() && db.messageDao().getByMessageId(imported.id) == null) {
+                "叠加导入消息主键冲突"
+            }
+            db.messageDao().upsert(attachments.message(imported, isolatedFavorite))
+            messages++
         }
-        return mergedSessions to mergedMessages
+        readRecords("conversationTurn") { record ->
+            val source = json.decodeFromJsonElement(ConversationTurnEntity.serializer(), record.getValue("data"))
+            if (isolated.isIsolatedSession(source.sessionId) || importedSessionId(source.sessionId) == null ||
+                isolated.isIsolatedMessage(source.inputUserMessageId) || isolated.isIsolatedMessage(source.assistantMessageId)
+            ) {
+                skippedRecords++
+            } else {
+                db.conversationTurnDao().upsert(remapTurn(source))
+            }
+        }
+        val parts = ArrayList<MessagePartEntity>(64)
+        readRecords("messagePart") { record ->
+            val source = json.decodeFromJsonElement(MessagePartEntity.serializer(), record.getValue("data"))
+            val messageId = newMessageId(source.messageId)
+            if (isolated.isIsolatedMessage(source.messageId) || db.messageDao().getByIds(listOf(messageId)).isEmpty()) {
+                skippedRecords++
+            } else {
+                parts.add(attachments.part(source.copy(messageId = messageId)))
+                if (parts.size >= 64) {
+                    db.messagePartDao().upsertAll(parts)
+                    parts.clear()
+                }
+            }
+        }
+        if (parts.isNotEmpty()) db.messagePartDao().upsertAll(parts)
+        if (skippedRecords > 0) Logger.w(TAG, "叠加导入跳过 $skippedRecords 条旧小手机记录或孤儿记录")
+        return sessions to messages
     }
 
     private fun rekey(source: SessionEntity): SessionEntity {
         val newId = newSessionId(source.id)
+        val draft = ChatInputDraft.decode(source.inputDraft)
+        val reply = draft.reply
+        val inputDraft = if (reply == null) {
+            source.inputDraft
+        } else {
+            draft.copy(reply = reply.copy(sourceId = Uuid.parse(newMessageId(reply.sourceId.toString())))).encode()
+        }
+        val keepsCardSnapshot = source.isFavoriteSnapshotContainer()
         return source.copy(
             id = newId,
-            // 合并进来的历史不该抢置顶位，也不该继续挂在原文件夹下（那是本机的分类）。
+            inputDraft = inputDraft,
             pinned = false,
-            folderId = null,
+            // 收藏快照的哨兵用于来源判定和删除保护，普通文件夹属于原设备。
+            folderId = source.folderId.takeIf { keepsCardSnapshot },
             // 未读状态属于原设备的阅读进度，合并后统一视为已读。
             lastReadMessageId = null,
             lastReadCount = 0,
             // 合并的会话要在首轮重建上下文，否则历史进不去模型视野。
-            warmupPending = true,
+            warmupPending = !keepsCardSnapshot,
             // 原会话若还是"未完成生成"状态，合并进来会立刻被后台当成活任务，这里落定。
             updatedAt = maxOf(source.updatedAt, source.createdAt),
         )
@@ -153,6 +180,7 @@ internal class BackupMergeImporter(
             parentMessageId = source.parentMessageId?.let { newMessageId(it) },
             parentGroupId = source.parentGroupId?.let { newMessageId(it) },
             translationSourceId = source.translationSourceId?.let { newMessageId(it) },
+            replyToMessageId = source.replyToMessageId?.let(::newMessageId),
         )
     }
 
@@ -163,39 +191,17 @@ internal class BackupMergeImporter(
         assistantMessageId = newMessageId(source.assistantMessageId),
     )
 
-    private fun newSessionId(original: String): String = if (original.isBlank()) {
-        "merged-$salt-${UUID.randomUUID()}"
-    } else {
-        sessionIdMap.getOrPut(original) {
-            "merged-$salt-${stableToken(original)}"
-        }
-    }
+    private fun newSessionId(original: String): String =
+        if (original.isBlank()) "merged-$salt-${UUID.randomUUID()}" else "merged-$salt-${stableToken(original)}"
 
-    private fun newMessageId(original: String): String = if (original.isBlank()) {
-        ""
-    } else {
-        messageIdMap.getOrPut(original) {
-            "mergedm-$salt-${stableToken(original)}"
-        }
-    }
+    private fun newMessageId(original: String): String =
+        if (original.isBlank()) "" else UUID.nameUUIDFromBytes("muse-merge/$salt/$original".encodeToByteArray()).toString()
 
-    private fun newTurnId(original: String): String = if (original.isBlank()) {
-        ""
-    } else {
-        turnIdMap.getOrPut(original) {
-            "mergedt-$salt-${stableToken(original)}"
-        }
-    }
+    private fun newTurnId(original: String): String = if (original.isBlank()) "" else "mergedt-$salt-${stableToken(original)}"
 
-    /**
-     * 消息可能先于会话到达，这里不能依赖 [sessionIdMap] 是否已建立：
-     * 直接用同一套确定性规则算会话新 id，顺序无关。
-     */
     private fun newMessageSessionRef(original: String): String = if (original.isBlank()) "" else newSessionId(original)
 
-    /** 原始 id 较短且稳定，取哈希前 12 位足够避免同盐下的碰撞。 */
-    private fun stableToken(original: String): String =
-        original.hashCode().toUInt().toString(16).padStart(8, '0') + "-" + original.takeLast(6)
+    private fun stableToken(original: String): String = UUID.nameUUIDFromBytes("muse-merge/$salt/$original".encodeToByteArray()).toString()
 
     private companion object {
         const val TAG = "BackupMergeImporter"

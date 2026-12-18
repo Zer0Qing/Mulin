@@ -172,6 +172,54 @@ class ContextCheckpointMergeTest {
         assertTrue(ContextCheckpointMerge.coveredMessageIds(history, checkpoint("nope")).isEmpty())
     }
 
+    @Test
+    fun `valid model summary is never replaced by local digest or blank incoming`() {
+        val modelSummary = checkpoint("x", summary = "旧模型摘要")
+        assertTrue(ContextCheckpointMerge.shouldPreserveExistingSummary(modelSummary))
+        assertFalse(
+            "本地重建不能覆盖已成功的模型摘要",
+            ContextCheckpointMerge.canReplaceExistingSummary(
+                existing = modelSummary,
+                incomingSummary = "本地摘录",
+                incomingStrategy = ContextCheckpointEntity.STRATEGY_LOCAL,
+            ),
+        )
+        assertFalse(
+            "空白摘要不能覆盖旧摘要",
+            ContextCheckpointMerge.canReplaceExistingSummary(
+                existing = modelSummary,
+                incomingSummary = "   ",
+                incomingStrategy = ContextCheckpointEntity.STRATEGY_SUMMARY,
+            ),
+        )
+        assertTrue(
+            "新的模型摘要（已增量合并旧摘要）可以滚动更新",
+            ContextCheckpointMerge.canReplaceExistingSummary(
+                existing = modelSummary,
+                incomingSummary = "合并后的新摘要",
+                incomingStrategy = ContextCheckpointEntity.STRATEGY_SUMMARY,
+            ),
+        )
+
+        val invalidated = modelSummary.copy(invalidatedAt = 1L, invalidReason = "source_missing")
+        assertFalse(ContextCheckpointMerge.shouldPreserveExistingSummary(invalidated))
+        assertTrue(
+            ContextCheckpointMerge.canReplaceExistingSummary(
+                existing = invalidated,
+                incomingSummary = "重新生成的摘要",
+                incomingStrategy = ContextCheckpointEntity.STRATEGY_LOCAL,
+            ),
+        )
+        val localExisting = modelSummary.copy(strategy = ContextCheckpointEntity.STRATEGY_LOCAL)
+        assertTrue(
+            ContextCheckpointMerge.canReplaceExistingSummary(
+                existing = localExisting,
+                incomingSummary = "模型摘要",
+                incomingStrategy = ContextCheckpointEntity.STRATEGY_SUMMARY,
+            ),
+        )
+    }
+
     private fun retainedContents(result: ContextCheckpointMerge.Result): Set<String> =
         result.messages.filterNot { it.content.startsWith(ContextCheckpointMerge.MARKER) }
             .mapTo(mutableSetOf()) { it.content }

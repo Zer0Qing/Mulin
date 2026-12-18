@@ -1,20 +1,23 @@
 package io.zer0.muse.tools
 
-import io.zer0.muse.workspace.WorkspaceScriptScope
 import android.content.Context
 import io.zer0.common.Logger
 import io.zer0.muse.computenode.ComputeTarget
 import io.zer0.muse.computenode.ComputeTargetRouter
 import io.zer0.muse.computenode.ExecKind
 import io.zer0.muse.computenode.ExecRequest
+import io.zer0.muse.computenode.ExecutionRunBindingStore
+import io.zer0.muse.computenode.ExecutionRunOutcome
 import io.zer0.muse.computenode.MuseNodeException
 import io.zer0.muse.computenode.RemoteComputeRuntime
 import io.zer0.muse.computenode.TaskCategory
+import io.zer0.muse.computenode.executionRunIdentity
+import io.zer0.muse.computenode.localExecutionEnvironmentVersion
 import io.zer0.muse.runtime.PythonRuntime
-import io.zer0.muse.runtime.RuntimeBridge
 import io.zer0.muse.runtime.RuntimeMissing
 import io.zer0.muse.tools.script.PythonSkillEngine
 import io.zer0.muse.tools.script.SkillEngineResult
+import io.zer0.muse.workspace.WorkspaceScriptScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
@@ -22,6 +25,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.File
 
 /**
  * Python 脚本执行工具（execute_python_script）。
@@ -48,17 +52,18 @@ object PythonScriptTool {
         name = TOOL_NAME,
         description = "在已安装的 Ubuntu 运行环境中执行 Python 3 脚本(标准库、文件读写与网络)。" +
             "target=auto 时有在线云端电脑优先在云端执行，local 走本机 proot，cloud 指定云端。" +
-            "把要返回的结果赋给变量 result。返回 JSON(result/logs/error)。超时默认 30 秒。" +
-            "应用 filesDir 会映射到 guest 的 /muse-files;脚本内需要起子进程时使用 " +
+            "本机把要返回的结果赋给变量 result，print 输出在 logs。云端用 print 输出，result 是 stdout。" +
+            "返回 result、logs、error，默认超时 30 秒。本机可访问映射目录 /muse-files；脚本内需要启动子进程时使用 " +
             "sys.executable 或 os.environ['MUSE_PYTHON_BIN']。",
         parameters = mapOf(
-            "code" to "Python 脚本代码(可 import 标准库;结果赋给变量 result)",
+            "code" to "Python 源码。本机示例：result = 1 + 2。云端示例：print(1 + 2)",
             "timeout_ms" to "超时毫秒数,默认 30000,最大 300000",
             "target" to "执行位置:auto(默认,有在线云端电脑时优先云端)/local(本机 proot)/cloud(指定云端电脑)",
         ),
         required = setOf("code"),
         category = "built-in",
         parameterTypes = mapOf("timeout_ms" to "integer"),
+        parameterEnums = mapOf("target" to listOf("auto", "local", "cloud")),
         riskLevel = ToolRiskLevel.HIGH,
     )
 
@@ -68,8 +73,11 @@ object PythonScriptTool {
         remoteRuntime: RemoteComputeRuntime? = null,
         onRemoteExecStarted: (suspend (nodeId: String, remoteRunId: String) -> Unit)? = null,
         workspaceSessionId: String? = null,
+        executionTarget: String? = null,
+        taskId: String? = null,
+        workspaceScope: String? = null,
     ): String = WorkspaceScriptScope.execute(context, workspaceSessionId) {
-        executeAdmitted(context, args, remoteRuntime, onRemoteExecStarted)
+        executeAdmitted(context, args, remoteRuntime, onRemoteExecStarted, executionTarget, workspaceSessionId, taskId, workspaceScope)
     } ?: errorJson(WorkspaceScriptScope.EXTERNAL_OUTPUT_REFUSED)
 
     private suspend fun executeAdmitted(
@@ -77,17 +85,44 @@ object PythonScriptTool {
         args: Map<String, String>,
         remoteRuntime: RemoteComputeRuntime?,
         onRemoteExecStarted: (suspend (nodeId: String, remoteRunId: String) -> Unit)?,
+        executionTarget: String?,
+        workspaceSessionId: String?,
+        taskId: String?,
+        workspaceScope: String?,
     ): String {
         val code = args["code"].orEmpty()
         val timeoutMs = args["timeout_ms"]?.toLongOrNull()?.coerceIn(1L, MAX_TIMEOUT_MS) ?: DEFAULT_TIMEOUT_MS
         if (code.isBlank()) return errorJson("参数 code 缺失或为空")
         if (code.length > MAX_SCRIPT_CHARS) return errorJson("脚本超过最大长度($MAX_SCRIPT_CHARS 字符)")
-        val requested = args["target"].orEmpty().trim().ifBlank { ComputeTargetRouter.TARGET_AUTO }
-        if (requested.equals(ComputeTargetRouter.TARGET_CLOUD, ignoreCase = true) && remoteRuntime == null) {
+        val hostTarget = executionTarget?.trim().orEmpty()
+        val requested = ComputeTargetRouter.normalizeTarget(
+            raw = hostTarget.ifBlank { args["target"].orEmpty() },
+            allowNode = hostTarget.isNotBlank(),
+        ) ?: return errorJson(if (hostTarget.isNotBlank()) "执行设备无效" else "target 只能是 auto、local 或 cloud")
+        if (ComputeTargetRouter.requiresRemote(requested) && remoteRuntime == null) {
             return errorJson("云端电脑未配置")
         }
         val computeTarget = try {
-            remoteRuntime?.resolve(requested, TaskCategory.PYTHON) ?: ComputeTarget.LocalProot
+            if (remoteRuntime != null) {
+                when (
+                    val outcome = remoteRuntime.resolveForRun(
+                        requested = requested,
+                        taskCategory = TaskCategory.PYTHON,
+                        identity = executionRunIdentity(taskId, workspaceSessionId, workspaceScope),
+                        explicit = hostTarget.isNotBlank(),
+                        store = ExecutionRunBindingStore.forAppFiles(context.filesDir),
+                        localEnvironmentVersion = localExecutionEnvironmentVersion(
+                            context.filesDir,
+                            File(context.applicationInfo.nativeLibraryDir),
+                        ),
+                    )
+                ) {
+                    is ExecutionRunOutcome.Ready -> outcome.target
+                    is ExecutionRunOutcome.Blocked -> return errorJson(outcome.message)
+                }
+            } else {
+                ComputeTarget.LocalProot
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: MuseNodeException) {
@@ -102,7 +137,9 @@ object PythonScriptTool {
             return executeRemote(code, timeoutMs, computeTarget, runtime, onRemoteExecStarted)
         }
         return when {
-            !RuntimeBridge.isReady(context) -> RuntimeMissing.toJson()
+            PythonRuntime.availability(context) == PythonRuntime.Availability.RuntimeNotInstalled -> RuntimeMissing.toJson(
+                requiresPython = true,
+            )
             else -> formatResultJson(evaluate(context, code, timeoutMs))
         }
     }
@@ -154,11 +191,16 @@ object PythonScriptTool {
         when {
             code.isBlank() -> SkillEngineResult.Error("参数 code 缺失或为空")
             code.length > MAX_SCRIPT_CHARS -> SkillEngineResult.Error("脚本超过最大长度($MAX_SCRIPT_CHARS 字符)")
-            !RuntimeBridge.isReady(context) -> SkillEngineResult.Error(RuntimeMissing.toJson())
-            !PythonRuntime.isReady(context) -> SkillEngineResult.Error("已安装的运行环境没有 Ubuntu Python 3")
             else -> {
+                when (val availability = PythonRuntime.availability(context)) {
+                    PythonRuntime.Availability.RuntimeNotInstalled ->
+                        return@execute SkillEngineResult.Error(RuntimeMissing.toJson(requiresPython = true))
+                    is PythonRuntime.Availability.Unavailable ->
+                        return@execute SkillEngineResult.Error(availability.reason)
+                    is PythonRuntime.Availability.Available -> Unit
+                }
                 PythonRuntime.ensureData(context).getOrElse { e ->
-                    return@execute SkillEngineResult.Error("Python 运行时数据未就绪: ${e.message}")
+                    return@execute SkillEngineResult.Error("Python 3 自检未通过。${e.message.orEmpty()}")
                 }
                 PythonSkillEngine(context).eval(
                     script = code,
@@ -207,7 +249,18 @@ class PythonScriptToolRegistrar(
 
     fun registerAll() {
         toolRegistry.registerOutcomeWithContext(PythonScriptTool.toolDef()) { args, executionContext ->
-            scriptToolOutcome(PythonScriptTool.execute(context, args, remoteRuntime, executionContext?.onRemoteExecStarted, executionContext?.sessionId))
+            scriptToolOutcome(
+                PythonScriptTool.execute(
+                    context,
+                    args,
+                    remoteRuntime,
+                    executionContext?.onRemoteExecStarted,
+                    executionContext?.sessionId,
+                    executionContext?.executionTarget,
+                    taskId = executionContext?.taskId,
+                    workspaceScope = executionContext?.resourceScope,
+                ),
+            )
         }
     }
 }

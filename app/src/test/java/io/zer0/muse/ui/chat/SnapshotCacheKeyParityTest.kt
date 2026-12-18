@@ -2,6 +2,9 @@ package io.zer0.muse.ui.chat
 
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -26,12 +29,15 @@ class SnapshotCacheKeyParityTest {
     private val controller: ChatGenerationController by lazy {
         val accessor = mockk<ChatStateAccessor>()
         every { accessor.snapshot } returns state
+        every { accessor.coroutineScope } returns CoroutineScope(Dispatchers.Unconfined)
+        val settings = mockk<io.zer0.muse.data.SettingsRepository>(relaxed = true)
+        every { settings.currentSpaceIdFlow } returns flowOf("default")
         ChatGenerationController(
             deps = mockk(relaxed = true),
             accessor = accessor,
             chatGenerationManager = mockk(relaxed = true),
             sessionManager = mockk(relaxed = true),
-            settings = mockk(relaxed = true),
+            settings = settings,
             notificationManager = mockk(relaxed = true),
             onCancelAncillaryJobs = {},
             onCancelPendingApprovals = {},
@@ -52,8 +58,8 @@ class SnapshotCacheKeyParityTest {
         assertNotEquals(key(null), key("s1"))
         assertNotEquals(key("s1"), key("s2"))
         assertEquals(key("s1"), key("s1"))
-        assertTrue(key("s1").endsWith("|session=s1"))
-        assertTrue(key(null).endsWith("|session="))
+        assertTrue(key("s1").contains("|session=s1|"))
+        assertTrue(key(null).contains("|session=|"))
     }
 
     @Test
@@ -62,11 +68,11 @@ class SnapshotCacheKeyParityTest {
 
         val keyArgs = between(text, "val currentKey =", "val staticSnapshot =")
         assertTrue(keyArgs.contains("computeFullSnapshotKey("))
-        assertTrue(keyArgs.contains("sessionId = effSid,"))
+        assertTrue(keyArgs.contains("sessionId = sessionId,"))
 
         val buildArgs = between(text, "val staticSnapshot =", "is StaticPromptOutcome.Ready")
         assertTrue(buildArgs.contains("buildStaticSnapshot("))
-        assertTrue(buildArgs.contains("sessionId = effSid,"))
+        assertTrue(buildArgs.contains("sessionId = sessionId,"))
     }
 
     @Test
@@ -74,10 +80,11 @@ class SnapshotCacheKeyParityTest {
         val text = sourceOf("io/zer0/muse/ui/chat/ChatViewModel.kt")
         val writeArgs = between(
             text,
-            "cachedStaticSnapshotKey = generationController.computeFullSnapshotKey(",
+            "val staticSnapshotKey = generationController.computeFullSnapshotKey(",
             ")",
         )
         assertTrue(writeArgs.contains("sessionId = effSessionId,"))
+        assertTrue(text.contains("systemPromptCache.storeStaticPrompt(staticSnapshotKey, staticSnapshot)"))
     }
 
     /** 该文件是 CRLF，片段锚点必须取单行、不能带换行，否则匹配不到。 */

@@ -1,5 +1,8 @@
 package io.zer0.muse.tools
 
+import io.zer0.muse.automation.core.SCREEN_AUTOMATION_OFF
+import io.zer0.muse.automation.core.isScreenAutomationTool
+
 /**
  * v2.x 工具瘦身阶段3:find_tools 元工具 — 工具库检索 + 能力总览。
  *
@@ -112,13 +115,16 @@ object FindToolsTool {
             sb.appendLine()
             sb.appendLine(
                 "Channel status now — Accessibility=${readyLabel(status.accessibility)}, " +
-                    "Shizuku/Root=${readyLabel(status.shellTier)}, Termux=${readyLabel(status.termux)}",
+                    "Shizuku/Root=${readyLabel(status.shellTier)}, Termux=${readyLabel(status.termux)}. " +
+                    "Tools whose channels are NOT READY stay discoverable but need authorization before use; " +
+                    "run tool_status for the exact enable path.",
             )
         }
         sb.appendLine()
         sb.appendLine(
             "以上为完整目录。要使用其中某个工具:用它的名称或关键词再次调用 find_tools," +
-                "命中的工具从下一轮起可直接调用。应用层面的功能总览可用 knowledge_search(include_internal=true) 查询。",
+                "命中后可按需加载，执行仍按当前授权判定。未就绪时按恢复路径开通。" +
+                "应用功能可用 knowledge_search(internal_only=true) 查询。",
         )
         return sb.toString().trimEnd()
     }
@@ -140,6 +146,39 @@ object FindToolsTool {
         }
     }
 
+    /** 目录命中但当前不可直接执行时给出原因与恢复入口，避免把可发现误报成可执行。 */
+    private fun authorizationBlock(name: String, status: ToolPermissionStatus?, screenEnabled: Boolean): String? {
+        if (!screenEnabled && isScreenAutomationTool(name)) {
+            return "$SCREEN_AUTOMATION_OFF 重新开启后再次调用 find_tools。"
+        }
+        if (status == null) return null
+        val probed = setOf(
+            ToolRequirements.Channel.ACCESSIBILITY,
+            ToolRequirements.Channel.SHELL,
+            ToolRequirements.Channel.ROOT,
+            ToolRequirements.Channel.TERMUX,
+        )
+        val missing = missingRequirementChannels(name, status.toRequirementChannels(), probed)
+        if (missing.isEmpty()) return null
+        val note = ToolRequirements.of(name).note.takeIf { it.isNotBlank() }
+        return buildString {
+            append("needs ")
+            append(missing.joinToString(" or ") { it.englishLabel() })
+            append("; NOT READY. ")
+            if (note != null) append(note) else append("运行 tool_status 查看开通路径。")
+            append(" 开通后再次检索。")
+        }
+    }
+
+    private fun noMatchHint(query: String, criteria: ToolSchemaRules.Criteria?): String = buildString {
+        append("No tools matched \"")
+        append(query)
+        append("\". Try different or broader keywords.")
+        if (criteria != null && criteria.mcpServerIds.isNotEmpty()) {
+            append(" If you expected an MCP tool, check that its server is connected in Assistant settings → Tools.")
+        }
+    }
+
     /**
      * 执行:空 query = 能力总览(只读,不装载);有关键词 = 检索并装载(命中后下一轮起可用)。
      *
@@ -151,42 +190,84 @@ object FindToolsTool {
      */
     suspend fun execute(args: Map<String, String>, toolRegistry: ToolRegistry, executionContext: ToolExecutionContext): String {
         val query = args["query"]?.trim().orEmpty()
-        // 可检索目录 = 本地注册工具 + 当前会话技能(按 sessionId 取,防跨会话污染)。
-        val sessionSkills = toolRegistry.searchableSkills(executionContext.sessionId)
-        val allRegistered = toolRegistry.listTools() + sessionSkills
+        val catalog = toolRegistry.toolCatalog(executionContext)
+            ?: return "当前任务没有可用的工具目录。请从原任务重新打开。"
+        val uiContext = executionContext.appUiVisibility
+        val canDiscoverAppUi = uiContext != null && !executionContext.isSubagentContext && uiContext.current()
+        val searchable = catalog.definitions.filter { it.name != AppUiVisibilityTool.NAME || canDiscoverAppUi }
         val status = toolRegistry.permissionStatusProvider?.invoke()
-        // v2.6.1: 收窄到助手实际可见集(未登记 = 不作限制,兼容旧调用点)。
-        val visibleNames = toolRegistry.visibleTools(executionContext.sessionId)
-        val searchable = ToolSchemaRules.visibleSubset(allRegistered, visibleNames)
         if (query.isEmpty()) {
             return fullList(searchable, status = status)
         }
         val matches = search(query, searchable)
         if (matches.isEmpty()) {
-            // 区分“根本不存在”与“存在但不在本助手工具配置内”，后者给出可操作的指引，
-            // 不再用"No tools matched"掩盖真实原因。
-            val blockedByAssistant =
-                if (visibleNames == null) {
-                    emptyList()
-                } else {
-                    search(query, allRegistered).filterNot { it.name in visibleNames }
-                }
-            if (blockedByAssistant.isNotEmpty()) {
-                val names = blockedByAssistant.joinToString(", ") { it.name }
-                return "Found $names, but the current assistant is not configured to use them, " +
-                    "so they cannot be loaded here. Enable them in Assistant settings → Tools, then try again."
+            val criteria = catalog.criteria
+            if (criteria != null && ToolConfigStore.UNREADABLE in criteria.deniedToolNames) {
+                return "Tool policies could not be read. Open Settings → Tools to check the tool policy."
             }
-            return "No tools matched \"$query\". Try different or broader keywords."
+            val denied = toolRegistry.listTools().filter { it.name in criteria?.deniedToolNames.orEmpty() }
+            search(query, denied).firstOrNull()?.let { return unavailableToolHint(it, criteria) }
+            if (!executionContext.isSubagentContext &&
+                search(query, toolRegistry.listTools().filter { it.hiddenFromSchema }).isNotEmpty()
+            ) {
+                return "A matching compatibility tool is unavailable. Try another tool."
+            }
+            if (query.startsWith("mcp_") && catalog.criteria?.mcpServerIds?.isNotEmpty() == true) {
+                return "当前目录中没有这项连接工具。请在连接器设置查看连接状态，再检查助手的工具选项和工具批准。"
+            }
+            return noMatchHint(query, catalog.criteria)
         }
-        executionContext.sessionId?.let { sessionId ->
-            SessionToolLoadRegistry.markLoaded(sessionId, matches.map { it.name })
+        val screenEnabled = toolRegistry.isScreenAutomationEnabled()
+        val directoryRestricted = toolRegistry.hasDirectoryBinding(executionContext.sessionId)
+        val evaluated = matches.map { def ->
+            def to (io.zer0.muse.workspace.WorkspaceToolScope.refusalForBoundDirectory(def.name, directoryRestricted)
+                ?: authorizationBlock(def.name, status, screenEnabled))
         }
+        val ready = evaluated.filter { it.second == null }.map { it.first }
+        val blocked = evaluated.filter { it.second != null }
+        val loaded = catalog.loadMatches(ready)
         return buildString {
-            appendLine("Matched ${matches.size} tool(s), now available from your next call in this session:")
-            matches.forEach { def ->
-                val snippet = def.description.replace('\n', ' ').take(DESCRIPTION_SNIPPET)
-                appendLine("- ${def.name}${permissionHint(def.name, status)}: $snippet")
+            if (ready.isNotEmpty()) {
+                appendLine("Matched ${ready.size} tool(s) in this directory:")
+                ready.forEach { def ->
+                    val snippet = def.description.replace('\n', ' ').take(DESCRIPTION_SNIPPET)
+                    val availability = if (def.name in loaded) "已加载，执行时按当前授权判定" else "未加载，请重新查找"
+                    appendLine("- ${def.name}${permissionHint(def.name, status)} [$availability]: $snippet")
+                }
+            }
+            if (blocked.isNotEmpty()) {
+                if (ready.isNotEmpty()) appendLine()
+                appendLine("${blocked.size} matching tool(s) need authorization before use; not loaded:")
+                blocked.forEach { (def, reason) ->
+                    appendLine("! ${def.name}: ${reason.orEmpty()}")
+                }
             }
         }.trimEnd()
+    }
+}
+
+internal fun unavailableToolHint(tool: ToolRegistry.ToolDef, criteria: ToolSchemaRules.Criteria?): String {
+    val name = tool.name
+    if (tool.hiddenFromSchema) return "A matching compatibility tool is unavailable. Try another tool."
+    if (criteria == null) {
+        return if (name == AppUiVisibilityTool.NAME) {
+            "A matching interface setting tool is only available in foreground chat."
+        } else {
+            "A matching tool is unavailable in this context."
+        }
+    }
+    return when {
+        ToolConfigStore.UNREADABLE in criteria.deniedToolNames ->
+            "Tool policies could not be read. Open Settings → Tools to check the tool policy."
+        name in criteria.deniedToolNames ->
+            "A matching tool is disabled in tool approval settings. Re-enable it in Settings → Tools."
+        name == AppUiVisibilityTool.NAME && !criteria.allowsAppUiVisibility ->
+            "A matching interface setting tool is only available in foreground chat."
+        !ToolSchemaRules.localSelected(name, criteria.copy(configuredToolIds = emptySet())) ->
+            "A matching tool needs its MCP server connected to this assistant. " +
+            "Connect or reconnect it in Assistant settings → Tools."
+        else ->
+            "A matching tool is not enabled for the current assistant. " +
+            "Enable it in Assistant settings → Tools."
     }
 }

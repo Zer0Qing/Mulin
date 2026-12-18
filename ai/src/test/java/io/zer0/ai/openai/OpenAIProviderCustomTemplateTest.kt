@@ -12,7 +12,11 @@ import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderSpecificConfig
 import io.zer0.ai.core.ProviderType
+import io.zer0.ai.core.ToolCall
 import io.zer0.ai.core.UIMessage
+import io.zer0.common.AppJson
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import io.zer0.common.Logger
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -168,6 +172,87 @@ class OpenAIProviderCustomTemplateTest {
     }
 
     @Test
+    fun chatHistoryOmitsEmptyToolCallsAndPreservesPairedCalls() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val bodies = CopyOnWriteArrayList<String>()
+        server.createContext("/v1/chat/completions") { exchange ->
+            bodies.add(exchange.requestBody.readBytes().toString(StandardCharsets.UTF_8))
+            respond(exchange, 200, """data: {"choices":[{"delta":{"content":"normal response after a tool call"}}]}""" +
+                "\n\ndata: [DONE]\n\n", "text/event-stream")
+        }
+        server.start()
+        try {
+            val config = ProviderConfig(
+                id = "history", displayName = "History", type = ProviderType.OPENAI,
+                baseUrl = "http://127.0.0.1:${server.address.port}/v1", apiKey = "fixture",
+            )
+            val messages = listOf(
+                UIMessage(role = MessageRole.USER, content = "hi"),
+                UIMessage(role = MessageRole.ASSISTANT, content = "plain", toolCalls = emptyList()),
+                UIMessage(role = MessageRole.USER, content = "run"),
+                UIMessage(role = MessageRole.ASSISTANT, content = "", toolCalls = listOf(ToolCall("call_1", "echo", "{}"))),
+                UIMessage(role = MessageRole.TOOL, content = "result", toolCallId = "call_1"),
+            )
+            withTimeout(10_000) {
+                ChatService(FixedConfigStore(config)).streamChat(
+                    messages = messages, model = Model(id = "history-model", providerId = config.id), providerConfig = config,
+                ).toList()
+            }
+            val sent = AppJson.parseToJsonElement(bodies.first()).jsonObject.getValue("messages").jsonArray.map { it.jsonObject }
+            assertTrue("tool_calls" !in sent.single { it["content"].toString() == "\"plain\"" })
+            val calls = sent.mapNotNull { it["tool_calls"] }.single().jsonArray
+            assertEquals("\"call_1\"", calls.single().jsonObject["id"].toString())
+            assertEquals("\"call_1\"", sent.last()["tool_call_id"].toString())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun consecutivePlainRepliesOmitEmptyCallsEvenAfterCustomOverrides() {
+        val history = List(14) { index ->
+            val assistant = index % 2 == 0
+            UIMessage(
+                role = if (assistant) MessageRole.ASSISTANT else MessageRole.USER,
+                content = "round-$index",
+                toolCalls = if (assistant) emptyList() else null,
+            )
+        }
+        val model = Model(id = "same-model", providerId = "history")
+        val messages = AppJson.parseToJsonElement(
+            """[{"role":"assistant","content":"plain","tool_calls":[],"extra":{"tool_calls":[]}},
+               {"role":"assistant","content":"","tool_calls":[{"id":"a"}]},
+               {"role":"tool","tool_call_id":"a","content":"ok"}]""",
+        ).jsonArray
+        val configurations = listOf(
+            ProviderSpecificConfig.OpenAI(),
+            ProviderSpecificConfig.Custom(requestTemplate = """{"messages":{{messages}}}"""),
+            ProviderSpecificConfig.Custom(requestTemplate = """{"messages":$messages}"""),
+            ProviderSpecificConfig.Custom(customBody = mapOf("messages" to messages)),
+            ProviderSpecificConfig.OpenAI(customBody = mapOf("messages" to messages)),
+        )
+        configurations.forEachIndexed { index, specific ->
+            val provider = OpenAIProvider(
+                ProviderConfig(id = model.providerId, displayName = "History", type = ProviderType.OPENAI, specific = specific),
+            )
+            for (stream in listOf(false, true)) {
+                val wire = provider.buildRequestBody(ChatRequest(messages = history, model = model), stream)
+                val sent = AppJson.parseToJsonElement(wire).jsonObject.getValue("messages").jsonArray
+                if (index < 2) {
+                    assertEquals(14, sent.size)
+                    assertEquals("\"round-12\"", sent[12].jsonObject["content"].toString())
+                    assertTrue(sent.none { "tool_calls" in it.jsonObject })
+                } else {
+                    assertEquals(messages.first().jsonObject - "tool_calls", sent.first().jsonObject)
+                    assertEquals(messages.drop(1), sent.drop(1))
+                }
+            }
+        }
+        assertTrue("tool_calls" in messages.first().jsonObject)
+        assertEquals(emptyList<ToolCall>(), history[12].toolCalls)
+    }
+
+    @Test
     fun resumeFromTextAppendsAssistantMessage() = runBlocking {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val bodies = CopyOnWriteArrayList<String>()
@@ -209,7 +294,7 @@ class OpenAIProviderCustomTemplateTest {
     }
 
     @Test
-    fun emptyStreamingDoneFallsBackToNonStreaming() = runBlocking {
+    fun emptyStreamingDoneDoesNotSendANonStreamingRequest() = runBlocking {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val requestBodies = CopyOnWriteArrayList<String>()
         server.createContext("/v1/chat/completions") { exchange ->
@@ -244,13 +329,8 @@ class OpenAIProviderCustomTemplateTest {
                 ).toList()
             }
 
-            assertTrue(events.any { it is ChatStreamEvent.FallbackNotice })
-            assertTrue(
-                events.any {
-                    it is ChatStreamEvent.ContentDelta && it.delta == "fallback answer"
-                },
-            )
-            assertEquals(2, requestBodies.size)
+            assertEquals(listOf(ChatStreamEvent.Done()), events)
+            assertEquals(1, requestBodies.size)
         } finally {
             server.stop(0)
         }

@@ -1,7 +1,10 @@
 package io.zer0.muse.miniphone.ui.chat
 
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -43,6 +46,13 @@ class MiniPhoneGroupChatUiTest {
 
     private fun res(@androidx.annotation.StringRes id: Int): String =
         androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>().getString(id)
+
+    @Test
+    fun shortTapOffersTheMemberMenuWhenRemovalIsAllowed() {
+        renderMembers()
+        compose.onNodeWithTag(MiniPhoneChatTags.member("c2")).performClick()
+        compose.onNodeWithTag(MiniPhoneChatTags.MEMBER_MENU_REMOVE).assertIsDisplayed()
+    }
 
     @Test
     fun groupTopBarShowsTheTitleWithTheMemberCount() {
@@ -146,6 +156,26 @@ class MiniPhoneGroupChatUiTest {
     }
 
     @Test
+    fun renameCountsVisibleCharactersAndBlocksSilentTruncation() {
+        var renamed: String? = null
+        renderMembers(actions = GroupAdminActions(onRename = { renamed = it }))
+        compose.onNodeWithTag(MiniPhoneChatTags.GROUP_TITLE_ROW).performClick()
+        val field = compose.onNodeWithTag(MiniPhoneChatTags.GROUP_TITLE_EDIT_FIELD)
+        val save = compose.onNodeWithTag(MiniPhoneChatTags.GROUP_TITLE_EDIT_SAVE)
+        val title = "名".repeat(19) + "😀"
+        field.performTextClearance()
+        field.performTextInput(title + "尾")
+        compose.onNodeWithText("21 / 20").assertExists()
+        save.assertIsNotEnabled()
+        field.performTextClearance()
+        field.performTextInput(title)
+        compose.onNodeWithText("20 / 20").assertExists()
+        save.performClick()
+        compose.waitForIdle()
+        assertEquals(title, renamed)
+    }
+
+    @Test
     fun membersPageRenamesTheGroupAndRefusesABlankName() {
         var renamed: String? = null
         renderMembers(actions = GroupAdminActions(onRename = { title -> renamed = title }))
@@ -179,7 +209,8 @@ class MiniPhoneGroupChatUiTest {
 
         compose.onNodeWithTag(MiniPhoneTags.groupPick("c1")).assertDoesNotExist()
         compose.onNodeWithTag(MiniPhoneTags.groupPick("c2")).assertDoesNotExist()
-        compose.onNodeWithTag(MiniPhoneTags.groupPick("c3")).performClick()
+        compose.onNodeWithTag(MiniPhoneTags.groupPick("c3")).assertIsOff().performClick().assertIsOn()
+        compose.onNodeWithTag(MiniPhoneTags.groupPick("c4")).assertIsOff()
         compose.waitForIdle()
         compose.onNodeWithTag(MiniPhoneChatTags.GROUP_ADD_DONE).performClick()
         compose.waitForIdle()
@@ -211,7 +242,7 @@ class MiniPhoneGroupChatUiTest {
     fun theLastMemberHasNoRemoveEntry() {
         renderMembers(members = listOf(MEMBERS.first()))
 
-        compose.onNodeWithTag(MiniPhoneChatTags.member("c1")).performTouchInput { longClick() }
+        compose.onNodeWithTag(MiniPhoneChatTags.member("c1")).assertHasNoClickAction().performTouchInput { longClick() }
         compose.waitForIdle()
 
         compose.onNodeWithTag(MiniPhoneChatTags.MEMBER_MENU_REMOVE).assertDoesNotExist()

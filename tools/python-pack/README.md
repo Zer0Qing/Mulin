@@ -1,6 +1,8 @@
-# Muse Python Pack（内置 Python 运行时）
+# 旧版 Python APK 内置运行时打包工具
 
-Muse 应用沙盒的「Python 扩展运行时」构建工具。为助手与插件提供**完全内嵌**的
+> 此文档记录旧版 Python 随 APK 打包的方式。当前运行环境使用 proot 与按需下载的 Ubuntu rootfs，构建入口见 [runtime/build.sh](../../runtime/build.sh)。
+
+旧版应用沙盒的「Python 扩展运行时」构建工具。为助手与插件提供**完全内嵌**的
 Python 3.14 执行环境，不依赖用户安装 Termux 或任何外部应用。
 
 ## 为什么需要它
@@ -35,7 +37,7 @@ python.org 的 Android embeddable package **只提供 `libpython3.14.so`，没�
 `bin/python3` 可执行文件**（Android 没有"系统级安装 Python"的概念，官方文档
 明确说只能以嵌入模式使用）。
 
-Muse 采用与 Node 运行时同构的**子进程模型**：需要一个可 exec 的入口。
+这套工具采用与 Node 运行时同构的**子进程模型**：需要一个可 exec 的入口。
 `app/src/main/jni/muse_python.c` 是几十行的启动器，用 `dlopen` 加载
 `libpython3.14.so` 并调用 `Py_BytesMain`。
 

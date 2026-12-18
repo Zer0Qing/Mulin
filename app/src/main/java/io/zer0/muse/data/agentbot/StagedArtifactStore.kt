@@ -3,6 +3,10 @@ package io.zer0.muse.data.agentbot
 import io.zer0.common.AppJson
 import io.zer0.common.Hashing
 import io.zer0.common.Logger
+import io.zer0.muse.data.AtomicFileStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import java.security.MessageDigest
 import java.util.Base64
@@ -28,6 +32,9 @@ class StagedArtifactStore(
     private val stagingDir: java.io.File,
 ) {
 
+    private val receiptRevision = MutableStateFlow(0L)
+    internal val workspaceReceiptChanges = receiptRevision.asStateFlow()
+
     /** 一份候选产物。 */
     @Serializable
     data class Candidate(
@@ -45,6 +52,8 @@ class StagedArtifactStore(
         val hasBaseSnapshot: Boolean = false,
         val baseContent: String? = null,
         val generatedFile: GeneratedFile? = null,
+        val workspaceVersion: io.zer0.muse.workspace.WorkspaceFileSnapshot? = null,
+        val workspaceReceipt: WorkspaceCandidateReceipt? = null,
     )
 
     @Serializable
@@ -79,6 +88,8 @@ class StagedArtifactStore(
 
         /** 任务版本已推进，候选满足的是旧约束（V04）。 */
         data class Stale(val reason: String) : ApplyResult
+
+        data class WorkspaceBlocked(val receipt: WorkspaceCandidateReceipt, val reason: String) : ApplyResult
     }
 
     /**
@@ -122,19 +133,46 @@ class StagedArtifactStore(
         )
     }
 
+    @Synchronized
     fun updateVerificationState(stagedId: String, state: String): StagedArtifact? {
         val candidate = read(stagedId) ?: return null
         val file = java.io.File(stagingDir, stagedId)
         return runCatching {
-            file.writeText(encode(candidate.copy(verificationState = state)))
+            AtomicFileStore.writeText(file, encode(candidate.copy(verificationState = state)))
             readArtifact(stagedId)
         }.onFailure {
             Logger.w("StagedArtifact", "候选状态写入失败: $stagedId", it)
         }.getOrNull()
     }
 
+    @Synchronized
+    internal fun recordWorkspaceReceipt(
+        stagedId: String,
+        expected: Candidate,
+        receipt: WorkspaceCandidateReceipt,
+        verificationState: String = expected.verificationState,
+    ): Candidate? {
+        if (expected.workspaceVersion == null || read(stagedId) != expected) return null
+        val updated = expected.copy(workspaceReceipt = receipt, verificationState = verificationState)
+        return runCatching {
+            AtomicFileStore.writeText(java.io.File(stagingDir, stagedId), encode(updated))
+            read(stagedId)?.takeIf { it == updated }?.also { receiptRevision.update { revision -> revision + 1L } }
+        }.onFailure { Logger.w("StagedArtifact", "无法保存候选的文件回执", it) }.getOrNull()
+    }
+
+    @Synchronized
+    internal fun promoteWorkspaceVersion(stagedId: String, expected: Candidate, version: io.zer0.muse.workspace.WorkspaceFileSnapshot): Candidate? {
+        if (expected.workspaceVersion != null || read(stagedId) != expected) return null
+        return runCatching {
+            val updated = expected.copy(targetRef = version.path, workspaceVersion = version)
+            AtomicFileStore.writeText(java.io.File(stagingDir, stagedId), encode(updated))
+            read(stagedId)?.takeIf { it == updated }
+        }.onFailure { Logger.w("StagedArtifact", "无法保存原文件版本", it) }.getOrNull()
+    }
+
     /** 读回暂存条目；不存在或损坏返回 null。 */
     fun read(stagedId: String): Candidate? {
+        if (stagedId.isBlank() || java.io.File(stagedId).name != stagedId || stagedId in setOf(".", "..")) return null
         val file = java.io.File(stagingDir, stagedId)
         if (!file.isFile) return null
         return runCatching { decode(file.readText()) }
@@ -245,7 +283,7 @@ class StagedArtifactStore(
             .getOrNull()
             ?: return StagedListResult.Error("暂存区无法列出: ${stagingDir.absolutePath}")
         val entries = files
-            .filter { it.isFile }
+            .filter { it.isFile && !it.name.startsWith('.') }
             .sortedBy { it.name }
             .mapNotNull { file ->
                 // 单份候选损坏只丢这一条：一条坏文件不该让整个页面进错误态。
@@ -279,9 +317,13 @@ class StagedArtifactStore(
     )
 
     /** 丢弃暂存条目。 */
-    fun discard(stagedId: String) {
-        runCatching { java.io.File(stagingDir, stagedId).delete() }
-            .onFailure { Logger.w("StagedArtifact", "暂存清理失败: ${it.message}") }
+    @Synchronized
+    fun discard(stagedId: String): Boolean {
+        if (stagedId.isBlank() || java.io.File(stagedId).name != stagedId) return false
+        return runCatching {
+            val file = java.io.File(stagingDir, stagedId)
+            file.isFile && file.delete()
+        }.onFailure { Logger.w("StagedArtifact", "暂存清理失败", it) }.getOrDefault(false)
     }
 
     /** 清空暂存区（任务终结 / 恢复备份时调）。 */
@@ -293,6 +335,9 @@ class StagedArtifactStore(
     private fun encode(candidate: Candidate): String {
         if (candidate.generatedFile != null) {
             return "$FORMAT_GENERATED_FILE\n${AppJson.encodeToString(Candidate.serializer(), candidate)}"
+        }
+        if (candidate.workspaceVersion != null) {
+            return FORMAT_WORKSPACE_TEXT + "\n" + AppJson.encodeToString(Candidate.serializer(), candidate)
         }
         return encodeText(candidate)
     }
@@ -321,8 +366,24 @@ class StagedArtifactStore(
             val candidate = AppJson.decodeFromString(Candidate.serializer(), raw.substringAfter('\n'))
             val bytes = candidate.generatedFile?.decodeBytes() ?: return null
             return candidate.takeIf {
-                it.baseHash == MISSING_TARGET_HASH && it.hasBaseSnapshot && it.baseContent == null && it.content.isEmpty() &&
+                it.workspaceVersion == null && it.baseHash == MISSING_TARGET_HASH && it.hasBaseSnapshot &&
+                    it.baseContent == null && it.content.isEmpty() &&
                     it.contentHash == Hashing.sha256Hex(bytes)
+            }
+        }
+        if (raw.startsWith(FORMAT_WORKSPACE_TEXT + "\n")) {
+            val candidate = AppJson.decodeFromString(Candidate.serializer(), raw.substringAfter('\n'))
+            val version = candidate.workspaceVersion ?: return null
+            val baseBytes = candidate.baseContent?.toByteArray(Charsets.UTF_8)
+            return candidate.takeIf {
+                candidate.generatedFile == null && candidate.hasBaseSnapshot &&
+                    candidate.targetRef == version.path && version.sourceDevice == "local" &&
+                    !version.ownerAssistantId.isNullOrBlank() && candidate.sourceRunId.isNotBlank() &&
+                    version.exists == (baseBytes != null) &&
+                    candidate.contentHash == hashOf(candidate.content) &&
+                    candidate.baseHash == hashSnapshot(candidate.baseContent) &&
+                    (baseBytes == null || version.sizeBytes == baseBytes.size.toLong() &&
+                        version.contentSha256 == Hashing.sha256Hex(baseBytes))
             }
         }
         val parts = raw.split("\n", limit = 11)
@@ -385,6 +446,7 @@ class StagedArtifactStore(
     companion object {
         internal const val MAX_GENERATED_FILE_BYTES = 10 * 1024 * 1024
         private const val FORMAT_GENERATED_FILE = "MUSE_GENERATED_ARTIFACT_V1"
+        private const val FORMAT_WORKSPACE_TEXT = "MUSE_WORKSPACE_TEXT_V1"
         private const val FORMAT_V3 = "MUSE_ARTIFACT_V3"
         private const val FORMAT_V2 = "MUSE_ARTIFACT_V2"
 

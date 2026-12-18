@@ -41,8 +41,8 @@ class ApprovalAndBatchContractTest {
     @Test
     fun `argument check happens before the CAS settle`() {
         val svc = source("io/zer0/muse/data/agentbot/ApprovalService.kt")
-        val checkAt = svc.indexOf("approval.argumentsHash != currentArgumentsHash")
-        val settleAt = svc.indexOf("repository.settleApproval(approvalId, target")
+        val checkAt = svc.indexOf("val invalidationReason = staleReason(approval)")
+        val settleAt = svc.indexOf("repository.settleApproval(approvalId, status")
         assertTrue(
             "先核验再结算：反序会让不该生效的批准把状态占掉",
             checkAt in 0 until settleAt,

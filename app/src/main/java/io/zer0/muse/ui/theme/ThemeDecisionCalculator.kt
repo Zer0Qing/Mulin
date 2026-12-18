@@ -2,6 +2,7 @@ package io.zer0.muse.ui.theme
 
 import io.zer0.muse.data.ThemeScheduleConfig
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 
@@ -16,11 +17,7 @@ object ThemeDecisionCalculator {
         solar: SolarSchedule?,
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): ThemeDecision {
-        val baseIsDark = when (baseMode) {
-            BaseThemeMode.SYSTEM -> systemIsDark
-            BaseThemeMode.LIGHT -> false
-            BaseThemeMode.DARK -> true
-        }
+        val baseIsDark = baseMode.isDark(systemIsDark)
         return when (autoPolicy) {
             ThemeAutoPolicy.OFF -> ThemeDecision(baseIsDark, null, ThemeDecisionSource.BASE_MODE)
             ThemeAutoPolicy.CUSTOM_TIME -> evaluateCustomTime(schedule, now, zoneId, baseIsDark)
@@ -44,24 +41,30 @@ object ThemeDecisionCalculator {
             return ThemeDecision(true, null, ThemeDecisionSource.CUSTOM_TIME)
         }
 
-        val localNow = now.atZone(zoneId)
-        val currentTime = localNow.toLocalTime()
-        val lightPeriod = if (wake < sleep) {
-            currentTime >= wake && currentTime < sleep
-        } else {
-            currentTime >= wake || currentTime < sleep
+        val today = now.atZone(zoneId).toLocalDate()
+        val boundaries = listOf(wake to false, sleep to true).sortedBy { it.first }
+        val events = (-2L..2L).flatMap { offset ->
+            val date = today.plusDays(offset)
+            boundaries.map { (time, dark) -> boundaryInstant(date, time, zoneId) to dark }
         }
-        val nextChange = sequenceOf(wake, sleep)
-            .flatMap { boundary -> (-1L..2L).asSequence().map { localNow.toLocalDate().plusDays(it) to boundary } }
-            .map { (date, time) -> date.atTime(time).atZone(zoneId).toInstant() }
-            .filter { it > now }
-            .minOrNull()
+            .groupBy({ it.first }, { it.second })
+            .map { (at, states) -> at to states.last() }
+            .sortedBy { it.first }
+        val current = events.last { (at, _) -> at <= now }.second
+        val nextChange = events.firstOrNull { (at, dark) -> at > now && dark != current }?.first
 
         return ThemeDecision(
-            isDark = !lightPeriod,
+            isDark = current,
             nextChangeAt = nextChange?.toEpochMilli(),
             source = ThemeDecisionSource.CUSTOM_TIME,
         )
+    }
+
+    private fun boundaryInstant(date: LocalDate, time: LocalTime, zoneId: ZoneId): Instant {
+        val local = date.atTime(time)
+        val transition = zoneId.rules.getTransition(local)
+        // Skipped minutes share the first valid instant. Repeated minutes use their earlier occurrence.
+        return if (transition?.isGap == true) transition.instant else local.atZone(zoneId).toInstant()
     }
 
     private fun evaluateSolar(
@@ -80,9 +83,10 @@ object ThemeDecisionCalculator {
         if (fallback != null) {
             return ThemeDecision(
                 isDark = baseIsDark,
-                nextChangeAt = nextLocalMidnight(now, zoneId),
+                nextChangeAt = null,
                 source = ThemeDecisionSource.BASE_MODE,
                 fallback = fallback,
+                nextRefreshAt = nextLocalMidnight(now, zoneId),
             )
         }
 
@@ -90,13 +94,15 @@ object ThemeDecisionCalculator {
         return when (currentSolar.condition) {
             SolarCondition.POLAR_DAY -> ThemeDecision(
                 false,
-                nextLocalMidnight(now, zoneId),
+                null,
                 ThemeDecisionSource.SUNRISE_SUNSET,
+                nextRefreshAt = nextLocalMidnight(now, zoneId),
             )
             SolarCondition.POLAR_NIGHT -> ThemeDecision(
                 true,
-                nextLocalMidnight(now, zoneId),
+                null,
                 ThemeDecisionSource.SUNRISE_SUNSET,
+                nextRefreshAt = nextLocalMidnight(now, zoneId),
             )
             SolarCondition.INVALID_COORDINATES -> solarUnavailable(schedule, baseIsDark, zoneId, now)
             SolarCondition.NORMAL -> {
@@ -109,11 +115,11 @@ object ThemeDecisionCalculator {
                     val nextChange = sequenceOf(sunrise, sunset)
                         .filter { it > now }
                         .minOrNull()
-                        ?: nextLocalMidnight(now, zoneId)?.let(Instant::ofEpochMilli)
                     ThemeDecision(
                         isDark = !lightPeriod,
                         nextChangeAt = nextChange?.toEpochMilli(),
                         source = ThemeDecisionSource.SUNRISE_SUNSET,
+                        nextRefreshAt = nextLocalMidnight(now, zoneId),
                     )
                 }
             }
@@ -122,17 +128,18 @@ object ThemeDecisionCalculator {
 
     private fun solarUnavailable(schedule: ThemeScheduleConfig, baseIsDark: Boolean, zoneId: ZoneId, now: Instant) = ThemeDecision(
         isDark = baseIsDark,
-        nextChangeAt = nextLocalMidnight(now, zoneId),
+        nextChangeAt = null,
         source = ThemeDecisionSource.BASE_MODE,
         fallback = if (schedule.solarUnavailableReason == null) {
             ThemeDecisionFallback.SOLAR_EVENTS_UNAVAILABLE
         } else {
             ThemeDecisionFallback.SOLAR_CACHE_MISSING
         },
+        nextRefreshAt = nextLocalMidnight(now, zoneId),
     )
 
     private fun validTime(hour: Int, minute: Int): LocalTime? = if (hour in 0..23 && minute in 0..59) LocalTime.of(hour, minute) else null
 
-    private fun nextLocalMidnight(now: Instant, zoneId: ZoneId): Long? =
+    private fun nextLocalMidnight(now: Instant, zoneId: ZoneId): Long =
         now.atZone(zoneId).toLocalDate().plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
 }

@@ -1,186 +1,288 @@
 package io.zer0.muse.ui.settings
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import android.content.res.Resources
+import android.os.PersistableBundle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.memory.fact.MemoryAuditSource
 import io.zer0.muse.R
-import io.zer0.muse.diagnostic.DiagnosticExporter
+import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.diagnostics.ConnectionProbe
 import io.zer0.muse.diagnostics.DiagnosticsSnapshot
-import io.zer0.muse.diagnostics.MainThreadJankTracker
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.common.surface.CardGroupScope
-import io.zer0.muse.ui.theme.MuseDateFormats
-import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.util.ShareIntentHelper
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import org.koin.compose.koinInject
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
-/**
- * v2.6.23(S4): 运行诊断子页。
- *
- * 展示 [DiagnosticsSnapshot] 的各分区，提供 JSON 与诊断 ZIP 的分享入口。
- * 页面本身只读:不注册任务、不清缓存、不改任何配置 —— 诊断工具在排查现场时
- * 不该成为现场的修改者。
- */
+private data class CollectedDiagnostics(val snapshot: DiagnosticsSnapshot, val storageReadWrite: Boolean)
+
 @Composable
-fun SettingsDiagnosticsPage(onBack: () -> Unit) {
+fun SettingsDiagnosticsPage(onBack: () -> Unit, onOpenProxy: (() -> Unit)? = null) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    // M4: 审计源走装配,页面自己不开库、不猜 id;未装配时导出给 databasesChecked=0,
-    // 读导出的人能分辨「没装配」与「账本干净」。
+    val localizedResources = LocalResources.current
     val memoryAudit = koinInject<MemoryAuditSource>()
-    var snapshot by remember { mutableStateOf<DiagnosticsSnapshot?>(null) }
-    var reload by remember { mutableStateOf(0) }
-    var sharing by remember { mutableStateOf(false) }
+    val settings = koinInject<SettingsRepository>()
+    val proxyConfig by settings.proxyConfigFlow.collectAsStateWithLifecycle(initialValue = null)
+    var connection by remember(proxyConfig) { mutableStateOf<ConnectionProbe.Result?>(null) }
+    var collected by remember { mutableStateOf<Result<CollectedDiagnostics>?>(null) }
+    var reload by remember { mutableIntStateOf(0) }
+    var collectingZip by remember { mutableStateOf(false) }
+    val sharePreview = remember { DiagnosticSharePreview89() }
+    val scope = rememberCoroutineScope()
+
     LaunchedEffect(reload) {
-        // 28: LaunchedEffect 默认在 Main 派发，采集（读库/审计/文件）留在主线程就是打开卡顿。
-        // 页面已有 data == null 的加载态，挪到 IO 不改变可见行为，只去掉卡帧。
-        snapshot = withContext(Dispatchers.IO) {
-            runCatching { DiagnosticsSnapshot.collect(context, memoryAudit) }.getOrNull()
+        collected = withContext(Dispatchers.IO) {
+            collectDiagnostics {
+                val storage = checkDiagnosticStorage(context.cacheDir)
+                CollectedDiagnostics(DiagnosticsSnapshot.collect(context, memoryAudit), storage)
+            }
         }
     }
+    DiagnosticSharePreviewDialog(sharePreview)
 
+    val data = collected?.getOrNull()
+    val zipBusy = collectingZip || sharePreview.sharingFormat == DiagnosticShareFormat.ZIP
+    val canOpenExport = !zipBusy && !sharePreview.isSharing && sharePreview.pending == null
+    val retry = {
+        collected = null
+        reload++
+        Unit
+    }
     SettingsSubPageScaffold(
         title = stringResource(R.string.settings_screen_diagnostics),
         onBack = onBack,
         headerActions = {
-            // 刷新从动作卡里提到顶栏：原先埋在「操作」卡中，用户要滚到底才发现能重采集。
             MuseTactileButton(
                 icon = MuseIcons.refresh,
-                onClick = {
-                    reload++
-                    MuseToast.show(context.getString(R.string.settings_diagnostics_refreshing))
-                },
+                onClick = retry,
+                enabled = collected != null,
                 contentDescription = stringResource(R.string.settings_diagnostics_refresh),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 compact = true,
             )
         },
     ) {
-        val data = snapshot
-        if (data == null) {
-            item {
-                Text(
-                    text = stringResource(R.string.settings_diagnostics_loading),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = MusePaddings.screen, vertical = MusePaddings.contentGap),
-                )
+        item(key = "diagnostics_summary") {
+            if (data == null) {
+                DiagnosticsCollectionStatus(failed = collected?.isFailure == true, onRetry = retry)
+            } else {
+                DiagnosticsOverview(data.snapshot, data.storageReadWrite, connection)
             }
-        } else {
-            item { AppInfoCard(data) }
-            item { StorageCard(data) }
-            item { MainThreadCard(data) }
-            item { WebHostCard(data) }
-            item { BackgroundCard(data) }
-            item { MigrationCard(data) }
         }
-        item {
-            CardGroup(title = { Text(stringResource(R.string.settings_diagnostics_actions)) }) {
-                item(
-                    headlineContent = {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.settings_diagnostics_export_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            MuseCapsuleButton(
-                                text = stringResource(R.string.settings_diagnostics_copy_json),
-                                enabled = data != null,
-                                onClick = {
-                                    val json = data?.sanitizedJson() ?: return@MuseCapsuleButton
-                                    val clipboard = context.getSystemService(ClipboardManager::class.java)
-                                        ?: return@MuseCapsuleButton
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("MuseDiagnostics", json))
-                                    MuseToast.show(context.getString(R.string.settings_diagnostics_copied))
-                                },
-                            )
-                            MuseCapsuleButton(
-                                text = stringResource(R.string.settings_diagnostics_export_file),
-                                enabled = data != null && !sharing,
-                                onClick = {
-                                    val current = data ?: return@MuseCapsuleButton
-                                    if (sharing) return@MuseCapsuleButton
-                                    sharing = true
-                                    scope.launch {
-                                        try {
-                                            shareDiagnosticJson(context, current)
-                                        } finally {
-                                            sharing = false
-                                        }
-                                    }
-                                },
-                            )
-                            MuseCapsuleButton(
-                                text = stringResource(R.string.diagnostic_export_title),
-                                enabled = !sharing,
-                                onClick = {
-                                    if (sharing) return@MuseCapsuleButton
-                                    sharing = true
-                                    scope.launch {
-                                        try {
-                                            DiagnosticExporter.share(context)
-                                        } finally {
-                                            sharing = false
-                                        }
-                                    }
-                                },
-                            )
-                            MuseCapsuleButton(
-                                text = stringResource(R.string.settings_diagnostics_refresh),
-                                onClick = {
-                                    reload++
-                                    MuseToast.show(context.getString(R.string.settings_diagnostics_refreshing))
-                                },
-                            )
+        item(key = "diagnostics_export") {
+            DiagnosticsExportActions(
+                onReport = data?.let { checked ->
+                    { if (!collectingZip) openDiagnosticReport(sharePreview, checked, connection, context, localizedResources) }
+                },
+                onZip = {
+                    if (!collectingZip && sharePreview.pending == null && !sharePreview.isSharing) {
+                        collectingZip = true
+                        scope.launch {
+                            try {
+                                collectDiagnostics { sharePreview.openZip(context) }.onFailure {
+                                    Logger.w("DeviceDiagnostics", "Could not prepare the diagnostic ZIP preview")
+                                    MuseToast.show(localizedResources.getString(R.string.settings_diagnostics_export_failed))
+                                }
+                            } finally {
+                                collectingZip = false
+                            }
                         }
-                    },
-                )
+                    }
+                },
+                enabled = canOpenExport,
+                zipBusy = zipBusy,
+            )
+        }
+        if (data != null && !data.snapshot.background.hasDiagnosticProblem()) {
+            item(key = "diagnostics_background") { DiagnosticsBackground(data.snapshot.background) }
+        }
+        if (onOpenProxy != null || proxyConfig != null) {
+            item(key = "connection_diagnostic") {
+                val proxyTitle = stringResource(R.string.proxy_title)
+                CardGroup(title = if (onOpenProxy == null) ({ Text(proxyTitle) }) else null) {
+                    if (onOpenProxy != null) {
+                        navigationItem(title = proxyTitle, onClick = onOpenProxy, titleMaxLines = Int.MAX_VALUE)
+                    }
+                    proxyConfig?.let { saved ->
+                        content(key = "connection_probe") { ProxyTestRow(saved, { connection = it }, "diagnostics", connection) }
+                    }
+                }
             }
         }
     }
 }
 
-private suspend fun shareDiagnosticJson(context: Context, snapshot: DiagnosticsSnapshot) {
-    val uri = resultOf {
-        val file = snapshot.exportToCache(context) ?: return@resultOf null
-        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-    }.onError { _, _ -> Logger.w("DeviceDiagnostics", "Could not create a diagnostic JSON sharing URI") }.getOrNull()
+@Composable
+internal fun DiagnosticsCollectionStatus(failed: Boolean, onRetry: () -> Unit) {
+    CardGroup {
+        item(
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            headlineContent = {
+                Text(
+                    text = stringResource(
+                        if (failed) R.string.settings_diagnostics27_collection_failed else R.string.settings_diagnostics_loading,
+                    ),
+                    color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+        )
+        if (failed) {
+            navigationItem(title = stringResource(R.string.common_retry), onClick = onRetry, titleMaxLines = Int.MAX_VALUE)
+        }
+    }
+}
+
+@Composable
+internal fun DiagnosticsExportActions(
+    onReport: (() -> Unit)?,
+    onZip: () -> Unit,
+    enabled: Boolean,
+    zipBusy: Boolean,
+) {
+    val zipTitle = stringResource(
+        if (zipBusy) R.string.settings_diagnostics27_zip_preparing else R.string.settings_diagnostics27_export_zip,
+    )
+    val disabledModifier = if (enabled) Modifier else Modifier.semantics { disabled() }
+    CardGroup {
+        if (onReport != null) {
+            navigationItem(
+                title = stringResource(R.string.settings_diagnostics27_view_report),
+                onClick = onReport,
+                enabled = enabled,
+                modifier = disabledModifier,
+                titleMaxLines = Int.MAX_VALUE,
+            )
+        }
+        navigationItem(
+            title = zipTitle,
+            onClick = onZip,
+            enabled = enabled,
+            modifier = disabledModifier.semantics { liveRegion = LiveRegionMode.Polite },
+            titleMaxLines = Int.MAX_VALUE,
+        )
+    }
+}
+
+private fun openDiagnosticReport(
+    preview: DiagnosticSharePreview89,
+    data: CollectedDiagnostics,
+    connection: ConnectionProbe.Result?,
+    context: Context,
+    resources: Resources,
+) {
+    val payload = resultOf { connectionDiagnosticJson(data.snapshot.sanitizedJson(), connection, data.storageReadWrite) }
+        .onError { _, _ ->
+            Logger.w("DeviceDiagnostics", "Could not prepare the diagnostic report")
+            MuseToast.show(resources.getString(R.string.settings_diagnostics_export_failed))
+        }.getOrNull() ?: return
+    preview.openReport(
+        payload = payload,
+        copy = { copyDiagnosticReport(context, resources, it) },
+        share = { shareDiagnosticJson(context, it) },
+    )
+}
+
+private fun copyDiagnosticReport(context: Context, resources: Resources, payload: String): Boolean {
+    val copied = resultOf {
+        val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+        val clip = ClipData.newPlainText(resources.getString(R.string.settings_diagnostics27_report), payload)
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+        clipboard.setPrimaryClip(clip)
+    }.onError { _, _ -> Logger.w("DeviceDiagnostics", "Could not copy the diagnostic report") }.isSuccess
+    if (copied) MuseToast.show(resources.getString(R.string.settings_diagnostics_copied))
+    return copied
+}
+
+internal fun checkDiagnosticStorage(cache: File): Boolean = try {
+    val scratch = File.createTempFile("diagnostic-check-", ".tmp", cache)
+    try {
+        scratch.writeText("mulin-storage-check")
+        scratch.readText() == "mulin-storage-check"
+    } finally {
+        if (!scratch.delete() && scratch.exists()) Logger.w("DeviceDiagnostics", "Could not remove the storage check file")
+    }
+} catch (_: IOException) {
+    Logger.w("DeviceDiagnostics", "Storage read/write check failed")
+    false
+} catch (_: SecurityException) {
+    Logger.w("DeviceDiagnostics", "Storage read/write check was denied")
+    false
+}
+
+internal fun connectionDiagnosticJson(
+    snapshot: String,
+    connection: ConnectionProbe.Result?,
+    storageReadWrite: Boolean? = null,
+): String {
+    val fields = Json.parseToJsonElement(snapshot).jsonObject
+    val payload = buildJsonObject {
+        fields.forEach { (name, value) -> put(name, value) }
+        storageReadWrite?.let { put("storage_read_write_ok", it) }
+        if (connection != null) {
+            put("connection", buildJsonObject {
+                put("route", connection.route.name)
+                put("status", connection.status.name)
+                connection.httpStatus?.let { put("http_status", it) }
+            })
+        }
+    }
+    return Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), payload)
+}
+
+private suspend fun shareDiagnosticJson(context: Context, payload: String) {
+    val uri = withContext(Dispatchers.IO) {
+        resultOf {
+            val file = File.createTempFile("muse-diagnostics-", ".json", context.cacheDir)
+            var ready = false
+            try {
+                file.writeText(payload)
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file).also { ready = true }
+            } finally {
+                if (!ready) file.delete()
+            }
+        }.onError { _, _ -> Logger.w("DeviceDiagnostics", "Could not prepare a diagnostic JSON file") }.getOrNull()
+    }
     if (uri == null) {
         MuseToast.show(context.getString(R.string.settings_diagnostics_export_failed))
         return
@@ -192,162 +294,10 @@ private suspend fun shareDiagnosticJson(context: Context, snapshot: DiagnosticsS
     ShareIntentHelper.startChooserSafely(context, intent, context.getString(R.string.settings_diagnostics_export_file))
 }
 
-@Composable
-private fun AppInfoCard(data: DiagnosticsSnapshot) {
-    val title = stringResource(R.string.settings_diagnostics_app)
-    val rows = listOf(
-        stringResource(R.string.settings_diagnostics_version) to "${data.app.versionName} (${data.app.versionCode})",
-        stringResource(R.string.settings_diagnostics_db_versions) to
-            "muse ${data.app.museDbVersion} · facts ${data.app.factDbVersion} · memory ${data.app.memoryDbVersion}",
-        stringResource(R.string.settings_diagnostics_collected_at) to formatTime(data.collectedAt),
-    )
-    CardGroup(title = { Text(title) }) {
-        rows.forEach { (label, value) -> infoRow(label, value) }
-    }
+internal suspend fun <T> collectDiagnostics(read: suspend () -> T): Result<T> = try {
+    Result.success(read())
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    Result.failure(e)
 }
-
-@Composable
-private fun StorageCard(data: DiagnosticsSnapshot) {
-    val title = stringResource(R.string.settings_diagnostics_storage)
-    val unknownSuffix = stringResource(R.string.settings_diagnostics_unknown_db)
-    val rows = buildList {
-        add(stringResource(R.string.settings_diagnostics_total_bytes) to formatBytes(data.storage.totalBytes))
-        add(stringResource(R.string.settings_diagnostics_log_bytes) to formatBytes(data.storage.logBytes))
-        data.storage.databases.forEach { db ->
-            val suffix = if (db.known) "" else " · $unknownSuffix"
-            add(db.name to "${formatBytes(db.mainBytes)} + wal ${formatBytes(db.walBytes)}$suffix")
-        }
-    }
-    CardGroup(title = { Text(title) }) {
-        rows.forEach { (label, value) -> infoRow(label, value) }
-    }
-}
-
-@Composable
-private fun MainThreadCard(data: DiagnosticsSnapshot) {
-    val title = stringResource(R.string.settings_diagnostics_main_thread)
-    val mt = data.mainThread
-    // 阈值常量从 tracker 取,页面不许抄死数字
-    val rows = listOf(
-        stringResource(R.string.settings_diagnostics_window) to "${mt.windowSeconds} s",
-        stringResource(R.string.settings_diagnostics_jank_counts) to "${mt.jankCount} / ${mt.slowCount} / ${mt.blockCount}",
-        stringResource(R.string.settings_diagnostics_worst) to "${mt.worstMs} ms",
-        stringResource(R.string.settings_diagnostics_thresholds) to
-            "${MainThreadJankTracker.JANK_MS} / ${MainThreadJankTracker.SLOW_MS} / ${MainThreadJankTracker.BLOCK_MS} ms",
-    )
-    CardGroup(title = { Text(title) }) {
-        rows.forEach { (label, value) -> infoRow(label, value) }
-    }
-}
-
-/**
- * S3:上一次数据迁移的结果。
- *
- * 没有记录时明说「这台设备还没有迁移记录」而不是不画这张卡:
- * 全新安装与「迁移器没读到」在诊断里必须长得不一样。
- */
-@Composable
-private fun MigrationCard(data: DiagnosticsSnapshot) {
-    val title = stringResource(R.string.settings_diagnostics_migration)
-    val run = data.migration
-    val rows = if (run == null) {
-        listOf(stringResource(R.string.settings_diagnostics_migration_none) to "")
-    } else {
-        buildList {
-            add(
-                stringResource(R.string.settings_diagnostics_migration_summary, run.steps, run.totalMillis, run.slowestStepMillis) to
-                    "v${run.fromVersion} → v${run.toVersion}",
-            )
-            run.failedAtVersion?.let {
-                add(stringResource(R.string.settings_diagnostics_migration_failed, it) to "")
-            }
-        }
-    }
-    CardGroup(title = { Text(title) }) {
-        rows.forEach { (label, value) -> infoRow(label, value) }
-    }
-}
-
-@Composable
-private fun WebHostCard(data: DiagnosticsSnapshot) {
-    val title = stringResource(R.string.connection_service_diagnostics)
-    val p95 = data.webHost.p95Ms
-    val p95Value = when {
-        p95 == null -> stringResource(R.string.settings_diagnostics_no_requests)
-        !data.webHost.p95Reliable -> "$p95 ms · " + stringResource(R.string.settings_diagnostics_few_samples)
-        else -> "$p95 ms"
-    }
-    val rows = listOf(
-        stringResource(R.string.settings_diagnostics_samples) to data.webHost.latencySamples.toString(),
-        stringResource(R.string.settings_diagnostics_p95) to p95Value,
-    )
-    CardGroup(title = { Text(title) }) {
-        rows.forEach { (label, value) -> infoRow(label, value) }
-    }
-}
-
-@Composable
-private fun BackgroundCard(data: DiagnosticsSnapshot) {
-    val title = stringResource(R.string.settings_diagnostics_background)
-    val rows = buildList {
-        data.background.error?.let { add(stringResource(R.string.settings_diagnostics_bg_error) to it) }
-        if (data.background.entries.isEmpty()) {
-            add(stringResource(R.string.settings_diagnostics_bg_none) to "")
-        }
-        data.background.entries.forEach { entry ->
-            // 被系统推迟的任务会保留一个已经过去的时间；直接格式化会让人以为调度坏了。
-            val at = entry.nextRunAtMillis
-            val next = when {
-                at == null -> "—"
-                at < System.currentTimeMillis() - 60_000L -> "${formatEpochMillis(at)} (!)"
-                else -> formatEpochMillis(at)
-            }
-            add(entry.kind.name.lowercase() to "${entry.state.name} · $next")
-        }
-    }
-    CardGroup(title = { Text(title) }) {
-        rows.forEach { (label, value) -> infoRow(label, value) }
-    }
-}
-
-/**
- * 诊断行:挂在 [CardGroupScope] 上(item 是 DSL 方法,普通 @Composable 里不可用)。
- * label 由调用方在 Composable 上下文预解析 —— CardGroup 的 content 不是 @Composable lambda,
- * stringResource 不许出现在里面。
- */
-private fun CardGroupScope.infoRow(label: String, value: String) {
-    item(
-        headlineContent = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                if (value.isNotEmpty()) {
-                    Text(
-                        text = value,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        },
-    )
-}
-
-private fun formatBytes(bytes: Long): String = when {
-    bytes >= 1_000_000_000L -> String.format(Locale.US, "%.2f GB", bytes / 1_000_000_000.0)
-    bytes >= 1_000_000L -> String.format(Locale.US, "%.1f MB", bytes / 1_000_000.0)
-    bytes >= 1_000L -> String.format(Locale.US, "%.1f KB", bytes / 1_000.0)
-    else -> "$bytes B"
-}
-
-private val timeFormat = SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL_SEC, Locale.getDefault())
-
-private fun formatTime(iso: String): String = runCatching {
-    timeFormat.format(Date.from(java.time.Instant.parse(iso)))
-}.getOrDefault(iso)
-
-private fun formatEpochMillis(millis: Long): String = runCatching {
-    timeFormat.format(Date(millis))
-}.getOrDefault("")

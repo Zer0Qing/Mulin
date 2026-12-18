@@ -1,12 +1,15 @@
 package io.zer0.ai.core
 
+import io.zer0.common.ErrorCode
 import io.zer0.common.Logger
+import io.zer0.common.toMessage
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import java.net.SocketTimeoutException
 
 /**
  * 流式**帧间静默**阈值。
@@ -36,8 +39,12 @@ internal const val STREAM_IDLE_TIMEOUT_MS = 90_000L
  * 到点之后取消上游、发出一次中断事件并结束，不重试（重试由上层统一管预算）。
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-internal fun Flow<ChatStreamEvent>.withIdleWatchdog(idleMs: Long = STREAM_IDLE_TIMEOUT_MS): Flow<ChatStreamEvent> = channelFlow {
+internal fun Flow<ChatStreamEvent>.withIdleWatchdog(
+    idleMs: Long = STREAM_IDLE_TIMEOUT_MS,
+    reportEarlyTimeoutAsError: Boolean = false,
+): Flow<ChatStreamEvent> = channelFlow {
     val source = this@withIdleWatchdog.produceIn(this)
+    var forwarded = false
     try {
         // 用状态位收口成单一出口（仓库里 break/continue 堆在循环里会被 detekt 拦，
         // 而且这条循环有三个终止条件，多出口读起来更累）。
@@ -51,24 +58,35 @@ internal fun Flow<ChatStreamEvent>.withIdleWatchdog(idleMs: Long = STREAM_IDLE_T
                         "流式 ${idleMs / 1000}s 未收到任何事件，判定为静默挂起并中断（不再干等 readTimeout 的 300s）",
                     )
                     source.cancel()
-                    send(
+                    val event = if (!reportEarlyTimeoutAsError) {
                         ChatStreamEvent.StreamInterrupted(
                             "响应中断：${idleMs / 1000} 秒没有新的内容",
                             IOException("stream idle for $idleMs ms"),
-                        ),
-                    )
+                        )
+                    } else {
+                        val message = ErrorCode.REQUEST_TIMEOUT.toMessage()
+                        val failure = SocketTimeoutException("No response event for $idleMs ms")
+                        if (forwarded) ChatStreamEvent.StreamInterrupted(message, failure)
+                        else ChatStreamEvent.Error(message, failure)
+                    }
+                    send(event)
                     finished = true
                 }
 
-                arrived.isClosed -> finished = true
+                arrived.isClosed -> {
+                    arrived.exceptionOrNull()?.let { throw it }
+                    finished = true
+                }
 
                 else -> {
                     val event = arrived.getOrNull()
                     if (event == null) {
                         finished = true
                     } else {
+                        forwarded = true
                         send(event)
-                        if (event is ChatStreamEvent.Done) finished = true
+                        finished = event is ChatStreamEvent.Done ||
+                            event is ChatStreamEvent.Error || event is ChatStreamEvent.StreamInterrupted
                     }
                 }
             }

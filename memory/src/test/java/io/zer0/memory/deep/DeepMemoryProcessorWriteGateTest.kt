@@ -137,7 +137,7 @@ class DeepMemoryProcessorWriteGateTest {
         assertEquals(0, added)
         assertEquals(2, gate.blocksWriteCalls)
         assertEquals("发布前被挡:不得标记已处理", 0, dao.markProcessedCalls)
-        assertEquals("已 stage 的行仍在表里", 1, factCount())
+        assertEquals("待发布结果尚未进入可召回事实表", 0, factCount())
         assertTrue(
             "已 stage 的 generation 必须被孤立(可由对账清理)",
             store.reconcileOrphanedProjections() >= 1,
@@ -165,6 +165,51 @@ class DeepMemoryProcessorWriteGateTest {
         assertEquals(0, dao.markProcessedCalls)
     }
 
+    @Test
+    fun `late blank empty and tombstoned results leave the newer summary dirty`() = runTest {
+        val factStore = newProvider().getFactStore("default")
+        val text = "用户喜欢吃苹果"
+        val deletedId = factStore.add(io.zer0.memory.fact.FactStore.Fact(fact = text), spaceId = spaceId)
+        assertTrue(factStore.delete(deletedId))
+        for (response in listOf(" ", "[]", factJson)) {
+            val original = dirtyEntity().copy(
+                summary = "### 重要事实\n- 用户下周计划添置自行车",
+                updatedAt = java.time.Instant.now().plusSeconds(1).toString(),
+            )
+            val dao = FakeSummaryDao(original)
+            val newer = original.copy(summaryRevision = 4, sourceFingerprint = "fp-2", summary = "新的会话摘要")
+            val llm = CountingLlm(response) { dao.upsert(newer) }
+
+            DeepMemoryProcessor(provider, llm).processSession(sessionId, manager(dao, llm), null)
+
+            assertEquals(1, llm.calls)
+            assertEquals(newer, dao.get(sessionId))
+            assertEquals(0, dao.markProcessedCalls)
+            assertEquals(0, factCount())
+        }
+    }
+
+    @Test
+    fun `empty replacement publishes zero facts and retires old projection`() = runTest {
+        val facts = newProvider().getFactStore("default")
+        facts.stageSessionFacts(
+            "older-projection",
+            sessionId,
+            2,
+            listOf(io.zer0.memory.fact.FactStore.Fact(fact = "旧分支事实")),
+            "main",
+            spaceId,
+        )
+        facts.publishSessionFacts("older-projection", sessionId, 2)
+        val dao = FakeSummaryDao(dirtyEntity().copy(factReplacementRequired = true))
+        val llm = CountingLlm("[]")
+
+        DeepMemoryProcessor(provider, llm).processSession(sessionId, manager(dao, llm), null)
+
+        assertEquals(1, dao.markProcessedCalls)
+        assertEquals(0, factCount())
+    }
+
     /** 第一次 blocksWrite(模型返回后)放行、第二次(发布前)拦截。 */
     private class SecondCheckBlockingGate : MemoryWriteGate {
         var blocksWriteCalls = 0
@@ -184,7 +229,7 @@ class DeepMemoryProcessorWriteGateTest {
     /** 记录调用次数的 fake LLM,可在返回前插入动作(模拟恢复窗口)。 */
     private class CountingLlm(
         private val response: String,
-        private val during: () -> Unit = {},
+        private val during: suspend () -> Unit = {},
     ) : MemoryLlmClient {
         var calls = 0
 

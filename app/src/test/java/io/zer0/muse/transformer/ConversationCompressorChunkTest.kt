@@ -3,6 +3,7 @@ package io.zer0.muse.transformer
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -99,5 +100,51 @@ class ConversationCompressorChunkTest {
     fun `显式无内容的已否定段不算遗漏`() {
         val summary = "### 已否定\n- 无"
         assertEquals("- 无", ConversationCompressor.extractNegatedSection(summary))
+    }
+
+    @Test
+    fun `模型摘要提示固定保护用户目标禁止项待解决问题版本与引用`() {
+        val chinese = ConversationCompressor.buildSummarySystemPrompt(useChinese = true, hasPrevious = true)
+        listOf("用户目标", "禁止项", "待解决问题", "未解决问题", "交付版本", "引用").forEach { term ->
+            assertTrue("中文摘要提示应保护 $term", chinese.contains(term))
+        }
+        assertTrue(chinese.contains("### 关键约束"))
+        assertTrue("增量合并必须要求保留旧约束", chinese.contains("不得删除或改写"))
+
+        val english = ConversationCompressor.buildSummarySystemPrompt(useChinese = false, hasPrevious = true)
+        listOf("user goals", "prohibitions", "unresolved questions", "delivery versions", "references").forEach { term ->
+            assertTrue("英文摘要提示应保护 $term", english.contains(term))
+        }
+        assertTrue(english.contains("### Key constraints"))
+    }
+
+    @Test
+    fun `滚动压缩抽出已否定与关键约束并拼进用户消息`() {
+        val previous = """
+            ### 已完成
+            - 改了压缩器
+            ### 已否定
+            - 不引入新依赖
+            ### 关键约束
+            - 用户目标：保持关键约束
+            - 禁止项：不得覆盖旧摘要
+            ### 待办
+            - 真机验证
+        """.trimIndent()
+
+        val protected = ConversationCompressor.extractProtectedSections(previous)
+        assertTrue(protected.contains("- 不引入新依赖"))
+        assertTrue(protected.contains("用户目标：保持关键约束"))
+        assertTrue(protected.contains("禁止项：不得覆盖旧摘要"))
+        assertFalse("待办可随进展更新，不属于固定保留段", protected.contains("真机验证"))
+
+        val userContent = ConversationCompressor.buildSummaryUserContent(
+            chunk = listOf(UIMessage(role = MessageRole.USER, content = "新对话")),
+            previousSummary = previous,
+            useChinese = true,
+        )
+        assertTrue(userContent.contains("已有摘要:"))
+        assertTrue(userContent.contains("关键约束（用户目标、禁止项、未解决问题、交付版本、引用"))
+        assertTrue(userContent.contains("### 关键约束\n- 用户目标：保持关键约束"))
     }
 }

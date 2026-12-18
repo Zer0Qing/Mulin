@@ -13,7 +13,7 @@ import org.koin.core.context.GlobalContext
  *
  * [AutoBackupHelper] 类已存在(v1.107)但从未接入调度系统(孤儿组件)。
  * 本 Worker 通过 WorkManager 每日周期任务拉起,执行:
- *  1. [AutoBackupHelper.backupNow] — WAL checkpoint + 复制 muse.db 到 backups/
+ *  1. [AutoBackupHelper.backupIfDue] — WAL checkpoint + 复制 muse.db 到 backups/
  *  2. [AutoBackupHelper.trimOldBackups] — 保留最近 7 份,清理更旧的
  *
  * 设计取舍(与 [ScheduledTaskWorker] 一致):
@@ -52,7 +52,7 @@ class AutoBackupWorker(
             Logger.w(TAG, "AutoBackupHelper 解析失败,跳过本次 Worker 执行")
             return Result.success()
         }
-        val ok = resultOf { helper.backupNow() }
+        val ok = resultOf { helper.backupIfDue() }
             .onError { msg, t -> Logger.w(TAG, "backupNow failed: ${t?.message ?: msg}") }
             .getOrNull() ?: false
         if (!ok) {

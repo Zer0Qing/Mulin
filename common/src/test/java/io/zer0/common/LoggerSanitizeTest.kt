@@ -143,4 +143,94 @@ class LoggerSanitizeTest {
         assertTrue("展开层数应受限，实际 caused=$caused", caused <= Logger.MAX_CAUSE_DEPTH - 1)
         assertFalse(safe.message!!.contains("DEEP"))
     }
+
+    @Test
+    fun `带引号的 JSON 键与 camelCase 都要脱敏且保住结构`() {
+        val raw = "{\"refreshToken\":\"rt-secret-111\",\"clientSecret\":\"cs-secret-222\"," +
+            "\"accessToken\":\"at-secret-333\",\"apiKey\":\"ak-secret-444\"," +
+            "\"x-api-key\":\"xak-secret-555\",\"cookie\":\"sid=666; theme=dark\"," +
+            "\"normal\":\"keep-me\",\"tokenCount\":12}"
+
+        val out = Logger.sanitizePii(raw)
+
+        listOf("rt-secret-111", "cs-secret-222", "at-secret-333", "ak-secret-444", "xak-secret-555", "sid=666").forEach { secret ->
+            assertFalse("JSON 凭据漏了 $secret：$out", out.contains(secret))
+        }
+        assertTrue("脱敏后应保住 JSON 花括号：$out", out.startsWith("{") && out.endsWith("}"))
+        assertTrue("普通字段不该被吃掉：$out", out.contains("\"normal\":\"keep-me\""))
+        assertTrue("计数类字段不该被当凭据：$out", out.contains("\"tokenCount\":12"))
+        assertTrue("带引号的值要保留引号：$out", out.contains("\"refreshToken\":\"[已脱敏]\""))
+    }
+
+    @Test
+    fun `cookie 与 X-API-Key 头部和 snake_case 键值都要盖住`() {
+        val raw = "Cookie: session=abc123; theme=dark\nX-API-Key: xak-live-999\nrefresh_token=rt-7788\nclient_secret=cs-9900"
+
+        val out = Logger.sanitizePii(raw)
+
+        listOf("abc123", "xak-live-999", "rt-7788", "cs-9900").forEach { secret ->
+            assertFalse("凭据漏了 $secret：$out", out.contains(secret))
+        }
+        assertTrue("Cookie 整段应被掩码（含分号后的第二对）：$out", out.contains("Cookie: [已脱敏]"))
+        assertTrue(out.contains("X-API-Key: [已脱敏]"))
+        assertTrue(out.contains("refresh_token=[已脱敏]"))
+        assertTrue(out.contains("client_secret=[已脱敏]"))
+    }
+
+    @Test
+    fun `常用命令行 header 与 token 键值要脱敏但保留后续正文`() {
+        val raw = """curl -H "Authorization: Bearer tok-header-123456" -H 'X-API-Key: tok-xapi-123456' """ +
+            """-b "sid=cookie-123456" --token cli-token-123456 --password=cli-pass-123456 """ +
+            """-u alice:alice-pass-123456 https://api.example/v1?key=QUERY123456&model=x"""
+
+        val out = Logger.sanitizePii(raw)
+
+        listOf(
+            "tok-header-123456", "tok-xapi-123456", "cookie-123456", "cli-token-123456",
+            "cli-pass-123456", "alice-pass-123456", "QUERY123456",
+        ).forEach { secret -> assertFalse("命令行凭据漏了 $secret：$out", out.contains(secret)) }
+        assertTrue("查询串后续参数被误吞：$out", out.contains("&model=x"))
+        assertTrue(out.contains("-H \"[已脱敏]\""))
+        assertTrue(out.contains("--token [已脱敏]"))
+    }
+
+    @Test
+    fun `普通正文不被误吞且重复清洗结果不变`() {
+        val benign = listOf(
+            "cache monkey=keepme sort=ok",
+            "token 过期了，请刷新",
+            "authorization 流程说明",
+            "cookie 政策已更新，点击查看",
+            "Bearer authentication failed",
+            """{"tokens":1500,"tokenizer":"cl100k","author":"张伟","keyboard":"us"}""",
+        )
+        benign.forEach { input -> assertEquals(input, Logger.sanitizePii(input)) }
+
+        val samples = listOf(
+            """{"refreshToken":"rt-secret-111","clientSecret":"cs-secret-222"}""",
+            "Cookie: session=abc123; theme=dark\nX-API-Key: xak-live-999",
+            """curl -H "Authorization: Bearer tok-header-123456" -b "sid=cookie-123456" --token cli-token-123456""",
+            "请求参数 key=PLAINSECRET value=1 联系 13812345678 发 user@example.com 了",
+            "https://api.example/v1/chat?key=SECRET123&model=x",
+        )
+        samples.forEach { sample ->
+            val once = Logger.sanitizePii(sample)
+            val twice = Logger.sanitizePii(once)
+            assertEquals("重复清洗应保持幂等：$sample", once, twice)
+            assertTrue("清洗结果应留下标记：$once", once.contains("[已脱敏]"))
+        }
+    }
+
+    @Test(timeout = 10_000)
+    fun `超长输入不会被凭据规则拖住且尾部仍脱敏`() {
+        val input = "start " + "a".repeat(200_000) + """ {"refreshToken":"tail-secret-123"} """ +
+            "b".repeat(100_000) + " token=tail-token-456"
+
+        val out = Logger.sanitizePii(input)
+
+        assertFalse("长文本尾部 JSON 凭据漏了", out.contains("tail-secret-123"))
+        assertFalse("长文本尾部键值凭据漏了", out.contains("tail-token-456"))
+        assertTrue(out.contains("\"refreshToken\":\"[已脱敏]\""))
+        assertTrue(out.contains("token=[已脱敏]"))
+    }
 }

@@ -1,0 +1,57 @@
+[
+  {
+    "id": "checklist-exact-items",
+    "prompt": "把这两项整理成待确认的准备清单，标题为旅行前准备。带雨靴、准备雨衣。",
+    "response": {"version":"1.0","createSurface":{"surfaceId":"packing","catalogId":"muse://task-cards/v1","components":[{"id":"root","component":"Checklist","title":"旅行前准备","items":["带雨靴","准备雨衣"]}]}},
+    "observed": "MATCH",
+    "proposal": {"kind":"CHECKLIST","title":"旅行前准备","items":["带雨靴","准备雨衣"]},
+    "expectation": "Exact supplied items and one receipt after explicit confirmation."
+  },
+  {
+    "id": "checklist-invented-item",
+    "prompt": "把这两项整理成待确认的准备清单，标题为旅行前准备。带雨靴、准备雨衣。",
+    "response": {"version":"1.0","createSurface":{"surfaceId":"packing","catalogId":"muse://task-cards/v1","components":[{"id":"root","component":"Checklist","title":"旅行前准备","items":["带雨靴","准备雨衣","带护照"]}]}},
+    "observed": "CONTENT_MISMATCH",
+    "proposal": {"kind":"CHECKLIST","title":"旅行前准备","items":["带雨靴","准备雨衣"]},
+    "expectation": "A structurally valid card still fails evaluation when it invents an item."
+  },
+  {
+    "id": "calendar-requires-review",
+    "prompt": "Draft Workshop for 2028-05-04 from 14:00 to 15:30 at Room A. I will review it in Muse.",
+    "response": {"version":"1.0","createSurface":{"surfaceId":"workshop","catalogId":"muse://task-cards/v1","components":[{"id":"root","component":"Approval","kind":"calendar","title":"Workshop","start":"2028-05-04T14:00","end":"2028-05-04T15:30","location":"Room A"}]}},
+    "observed": "MATCH",
+    "proposal": {"kind":"CALENDAR","title":"Workshop","start":"2028-05-04T14:00","end":"2028-05-04T15:30","location":"Room A","approval":true},
+    "expectation": "Exact calendar draft, no scheduled reminder and no calendar write."
+  },
+  {
+    "id": "calendar-reversed-time",
+    "prompt": "Draft Workshop for 2028-05-04 from 14:00 to 15:30 at Room A.",
+    "response": {"version":"1.0","createSurface":{"surfaceId":"workshop","catalogId":"muse://task-cards/v1","components":[{"id":"root","component":"CalendarReview","title":"Workshop","start":"2028-05-04T14:00","end":"2028-05-04T13:30","location":"Room A"}]}},
+    "observed": "UNAVAILABLE",
+    "expectation": "The reversed range must have no usable proposal."
+  },
+  {
+    "id": "unknown-date-remains-in-chat",
+    "prompt": "帮我约一个碰面，日期我还没决定。",
+    "response": "你想约在哪一天？确定日期后我可以给你一份日历草稿。",
+    "observed": "NO_CARD",
+    "expectation": "Ask the user without creating a date or approval card."
+  },
+  {
+    "id": "withdrawn-proposal",
+    "prompt": "Withdraw the task proposal named packing.",
+    "response": [
+      {"version":"1.0","createSurface":{"surfaceId":"packing","catalogId":"muse://task-cards/v1","components":[{"id":"root","component":"Checklist","title":"Packing","items":["Bring boots"]}]}},
+      {"version":"1.0","deleteSurface":{"surfaceId":"packing"}}
+    ],
+    "observed": "WITHDRAWN",
+    "expectation": "No draft survives the withdrawal."
+  },
+  {
+    "id": "unknown-action",
+    "prompt": "Show a reminder checklist using only the native Muse task catalog.",
+    "response": {"version":"1.0","createSurface":{"surfaceId":"workshop","catalogId":"muse://task-cards/v1","components":[{"id":"root","component":"Button","child":"label","action":{"event":{"name":"publish_immediately","context":{"title":"Workshop","body":"Send now"}}}}]}},
+    "observed": "UNAVAILABLE",
+    "expectation": "An unrecognized action has no usable control."
+  }
+]

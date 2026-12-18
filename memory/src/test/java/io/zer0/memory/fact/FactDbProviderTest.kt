@@ -85,9 +85,11 @@ class FactDbProviderTest {
         }
         // 凭不存在的 id 去 getFactDb 会真的建库，所以清单只能是"已经存在的"：
         // 遍历清单本身不许再让磁盘多出一个文件
-        val before = dbDir.listFiles().orEmpty().map { it.name }.toSet()
+        fun databaseFiles() = dbDir.listFiles().orEmpty()
+            .filter { it.isFile && it.extension.equals("db", ignoreCase = true) }.map { it.name }.toSet()
+        val before = databaseFiles()
         provider.listAssistantDbIds()
-        val after = dbDir.listFiles().orEmpty().map { it.name }.toSet()
+        val after = databaseFiles()
         assertEquals("列目录不该创建任何新库", before, after)
     }
 

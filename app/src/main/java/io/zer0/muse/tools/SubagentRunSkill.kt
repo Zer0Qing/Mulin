@@ -70,9 +70,14 @@ object SubagentRunSkill {
      *
      * @param args 工具参数(task / context_text / target_paths / max_tool_calls)
      * @param subagentRunner 子 agent 运行器
+     * @param executionContext 宿主注入的会话与助手身份
      * @return 三阶段 XML 协议字符串
      */
-    suspend fun execute(args: Map<String, String>, subagentRunner: SubagentRunner): String {
+    suspend fun execute(
+        args: Map<String, String>,
+        subagentRunner: SubagentRunner,
+        executionContext: ToolExecutionContext? = null,
+    ): String {
         val task = args["task"]?.trim()
             ?: return errorXml("缺少必填参数 task")
         if (task.isBlank()) return errorXml("task 参数为空")
@@ -102,6 +107,12 @@ object SubagentRunSkill {
         // 未知 access 由 SubagentAccess.parse 降级为只读（fail-closed）。
         val access = SubagentAccess.parse(args["access"]).wire
         val profile = args["profile"]?.trim()?.takeIf { it.isNotBlank() }
+        val parentSessionId = executionContext?.delegationOrigin?.sessionId?.trim()?.takeIf { it.isNotBlank() }
+            ?: executionContext?.sessionId?.trim()?.takeIf { it.isNotBlank() }
+            ?: ""
+        val assistantId = executionContext?.delegationOrigin?.assistantId?.trim()?.takeIf { it.isNotBlank() }
+            ?: executionContext?.assistantId?.trim()?.takeIf { it.isNotBlank() }
+            ?: ""
         val params = SubagentRunner.Params(
             task = task,
             contextText = contextText,
@@ -109,6 +120,8 @@ object SubagentRunSkill {
             maxToolCalls = maxToolCalls,
             timeoutMs = timeoutMs,
             threadId = threadId,
+            parentSessionId = parentSessionId,
+            assistantId = assistantId,
             closeAfterRun = closeAfterRun,
             tokenBudget = tokenBudget,
             access = access,

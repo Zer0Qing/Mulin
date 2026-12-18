@@ -1,6 +1,8 @@
 package io.zer0.muse.miniphone.ui.room
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -101,12 +103,17 @@ class RoomPageTest {
     @Test
     fun `切换房间后画布换成新房间的锚点`() {
         render()
+        val livingChoice = compose.onNodeWithTag(MiniPhoneTags.roomSwitcher(MpRooms.find(null).id))
         val bedroom = MpRooms.all.first { it.id == "bedroom" }
-        compose.onNodeWithTag(MiniPhoneTags.roomSwitcher(bedroom.id)).performClick()
+        val bedroomChoice = compose.onNodeWithTag(MiniPhoneTags.roomSwitcher(bedroom.id))
+        livingChoice.assertIsSelected()
+        bedroomChoice.assertIsNotSelected().performClick()
         compose.waitUntil(timeoutMillis = 5_000) { runBlocking { store.state() }.roomId == bedroom.id }
         bedroom.anchors.forEach { anchor ->
             compose.onNodeWithTag(MiniPhoneTags.roomAnchor(anchor.id)).assertIsDisplayed()
         }
+        livingChoice.assertIsNotSelected()
+        bedroomChoice.assertIsSelected()
     }
 
     @Test

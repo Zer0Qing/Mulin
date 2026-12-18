@@ -7,7 +7,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +44,7 @@ data class MiniPhoneColors(
     val bubbleOtherBorder: Color,
     val wallpaperTop: Color,
     val wallpaperBottom: Color,
+    val switchAccent: Color = accent,
 )
 
 /**
@@ -82,6 +85,10 @@ data class MiniPhoneDimens(
     val dockHeight: Dp = 76.dp,
     /** 朋友圈封面的高度:压住一屏的顶部,又不把下面第一张卡片挤下去。 */
     val coverHeight: Dp = 160.dp,
+    val settingsCardRadius: Dp = 24.dp,
+    val settingsHairline: Dp = 0.5.dp,
+    val settingsRowHeight: Dp = 54.dp,
+    val settingsRowInset: Dp = 14.dp,
 )
 
 val LocalMiniPhoneColors = staticCompositionLocalOf<MiniPhoneColors> { error("MiniPhoneTheme not applied") }
@@ -95,10 +102,15 @@ val LocalMiniPhoneDimens = staticCompositionLocalOf { MiniPhoneDimens() }
  * 小手机同步跟随，观感与外面近似。尺寸阶梯是结构规格，保持本模块定义。
  */
 @Composable
-fun MiniPhoneTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+fun MiniPhoneTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    switchAccent: Color = MaterialTheme.colorScheme.primary,
+    content: @Composable () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
     val hostTypography = MaterialTheme.typography
-    val colors = remember(scheme, darkTheme) {
+    val motionScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
+    val colors = remember(scheme, darkTheme, switchAccent) {
         MiniPhoneColors(
             isDark = darkTheme,
             background = scheme.background,
@@ -117,6 +129,7 @@ fun MiniPhoneTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composa
             bubbleOtherBorder = scheme.outlineVariant,
             wallpaperTop = scheme.background,
             wallpaperBottom = scheme.surfaceVariant,
+            switchAccent = switchAccent,
         )
     }
     val typography = remember(hostTypography) {
@@ -131,6 +144,7 @@ fun MiniPhoneTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composa
         LocalMiniPhoneColors provides colors,
         LocalMiniPhoneTypography provides typography,
         LocalMiniPhoneDimens provides MiniPhoneDimens(),
+        LocalMiniPhoneMotionEnabled provides ((motionScale?.scaleFactor ?: 1f) > 0f),
         content = content,
     )
 }

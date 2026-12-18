@@ -1,6 +1,7 @@
 package io.zer0.ai.core
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /**
  * 供应商分类(用于 UI 分组展示)。
@@ -79,6 +80,12 @@ data class ProviderConfig(
     val specId: String? = null,
     val requestLimitPerMinute: Int = 0,
     val maxConcurrentRequests: Int = 0,
+    val oauthBinding: ProviderOAuthBinding? = null,
+    val hiddenModelIds: Set<String> = emptySet(),
+    val allowImplicitChatSelection: Boolean = true,
+    @Transient val catalogDisabled: Boolean = false,
+    val toolPkg: ToolPkgProviderReference? = null,
+    val requestPolicy: ProviderRequestPolicy = ProviderRequestPolicy(),
 ) {
     /**
      * v1.80 (H-CORE1): 自定义 toString 防止 apiKey 明文泄露到日志/调试输出。
@@ -107,6 +114,7 @@ data class ProviderConfig(
      * 提醒用户明文 HTTP 传输 apiKey 风险(默认值均已是 https,仅自定义 baseUrl 可能违规)。
      */
     fun resolvedBaseUrl(): String {
+        if (isToolPkgProvider) return ""
         val resolved = normalizeKnownBaseUrl(
             baseUrl.trimEnd('/').ifBlank {
                 when (type) {
@@ -120,7 +128,7 @@ data class ProviderConfig(
         if (resolved.isNotEmpty() && !resolved.startsWith("https://", ignoreCase = true)) {
             io.zer0.common.Logger.w(
                 "ProviderConfig",
-                "baseUrl 非 https(id=$id, type=$type),apiKey 可能明文传输: $resolved",
+                "模型供应商使用 HTTP (id=$id, type=$type)",
             )
         }
         return resolved
@@ -166,7 +174,21 @@ data class ProviderConfig(
      *   传入时按 model 进一步细化(如 deepseek-reasoner 关闭 tool calling);
      *   不传时仅按 type + baseUrl 派生。
      */
-    fun resolvedCompat(modelId: String? = null): ProviderCompat = ProviderCompatRules.resolve(type, baseUrl, modelId)
+    val catalogId: String?
+        get() {
+            if (catalogDisabled) return null
+            val spec = specId ?: id.takeIf { it.startsWith("preset_") }?.removePrefix("preset_")
+            return spec?.let(::catalogProviderId)
+        }
+
+    fun catalogRequestId(modelId: String): String = reasoningReplayIdentity(modelId).wireModelId
+
+    fun resolvedCompat(modelId: String? = null): ProviderCompat = ProviderCompatRules.resolve(
+        type,
+        resolvedBaseUrl(),
+        modelId?.let(::catalogRequestId),
+        catalogId,
+    )
 
     companion object {
         const val DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"

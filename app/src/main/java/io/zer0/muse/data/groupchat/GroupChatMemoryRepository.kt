@@ -1,8 +1,13 @@
 package io.zer0.muse.data.groupchat
 
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
+import io.zer0.memory.dream.MemoryMaintenanceLock
+import io.zer0.memory.space.MemorySpaceDao
+import io.zer0.memory.space.MemorySpaceEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -24,11 +29,11 @@ import java.util.UUID
  */
 class GroupChatMemoryRepository(
     private val dao: GroupChatMemoryDao,
+    private val spaces: MemorySpaceDao? = null,
 ) {
 
     private val TAG = "GroupChatMemRepo"
 
-    /** B-18: 同 (群聊, agent) 摘要去重窗口(30 分钟)。 */
     private companion object {
         const val DEDUP_WINDOW_MS = 30L * 60 * 1000
     }
@@ -36,9 +41,7 @@ class GroupChatMemoryRepository(
     /**
      * 写入一条群聊记忆摘要。
      *
-     * 审查修复 (2.0 B-18): 写入前按时间窗口去重 — 群聊轮转中每个 agent 每轮发言都触发
-     * 一次 saveSummary,短时间窗口内累积近 10 条高度相似摘要,注入侧线性膨胀;
-     * 同一 (群聊, agent) 在 [dedupWindowMs] 内已有摘要则跳过(返回既有摘要)。
+     * 同一群聊、助手和空间内，窗口内的相同摘要与到期时间复用现有记录。
      *
      * @param groupChatId 群聊 id
      * @param assistantId 助手 id
@@ -53,26 +56,35 @@ class GroupChatMemoryRepository(
         summary: String,
         expiresAt: Long? = null,
         dedupWindowMs: Long = DEDUP_WINDOW_MS,
-    ): GroupChatMemoryEntity = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        val latest = resultOf { dao.getByAssistantAndChat(assistantId, groupChatId, 1) }
-            .onError { msg, t -> Logger.w(TAG, "群聊记忆去重查询失败: $msg", t) }
-            .getOrNull()?.firstOrNull()
-        if (latest != null && now - latest.createdAt < dedupWindowMs) {
-            // B-18: 窗口内已有摘要,跳过重复写入(轮转各成员发言产生的摘要高度相似)
-            return@withContext latest
+        spaceId: String = "default",
+        isAuthorized: () -> Boolean = { true },
+    ): GroupChatMemoryEntity {
+        val generation = ProcessWriteGate.generation
+        return withContext(Dispatchers.IO) {
+            MemoryMaintenanceLock.mutex.withLock {
+                // 空间合并与写回串行，避免重建孤立摘要或自动改投其他空间。
+                check(spaceId == MemorySpaceEntity.DEFAULT_SPACE_ID || spaces == null || spaces.getById(spaceId) != null) {
+                    "Group memory space no longer exists"
+                }
+                val memory = GroupChatMemoryEntity(
+                    id = UUID.randomUUID().toString(),
+                    groupChatId = groupChatId,
+                    assistantId = assistantId,
+                    summary = summary,
+                    expiresAt = expiresAt,
+                    spaceId = spaceId,
+                )
+                resultOf {
+                    dao.saveDistinctSummary(memory, dedupWindowMs) {
+                        check(!ProcessWriteGate.restoring && generation == ProcessWriteGate.generation && isAuthorized()) {
+                            "Group memory authorization changed"
+                        }
+                    }
+                }.onError { _, error ->
+                    Logger.w(TAG, "群聊记忆写入失败 (${error?.javaClass?.simpleName ?: "Unknown"})")
+                }.getOrThrow()
+            }
         }
-        val memory = GroupChatMemoryEntity(
-            id = UUID.randomUUID().toString(),
-            groupChatId = groupChatId,
-            assistantId = assistantId,
-            summary = summary,
-            createdAt = now,
-            expiresAt = expiresAt,
-        )
-        resultOf { dao.insert(memory) }
-            .onError { msg, t -> Logger.w(TAG, "写入群聊记忆失败: $msg", t) }
-        memory
     }
 
     /**
@@ -93,12 +105,26 @@ class GroupChatMemoryRepository(
      *
      * **A-09 修复**:带群聊隔离的注入读取,供 SystemPromptAssembler 只注入当前群聊的记忆。
      */
-    suspend fun getByAssistantAndChat(assistantId: String, groupChatId: String, limit: Int = 10): List<GroupChatMemoryEntity> =
-        withContext(Dispatchers.IO) {
-            resultOf { dao.getByAssistantAndChat(assistantId, groupChatId, limit) }
-                .onError { msg, t -> Logger.w(TAG, "读取群聊记忆失败: $msg", t) }
-                .getOrNull() ?: emptyList()
-        }
+    suspend fun getByAssistantAndChat(
+        assistantId: String,
+        groupChatId: String,
+        limit: Int = 10,
+        spaceId: String = "default",
+    ): List<GroupChatMemoryEntity> = withContext(Dispatchers.IO) {
+        resultOf { dao.getByAssistantAndChat(assistantId, groupChatId, limit, spaceId) }
+            .onError { msg, t -> Logger.w(TAG, "读取群聊记忆失败: $msg", t) }
+            .getOrNull() ?: emptyList()
+    }
+
+    internal suspend fun arePromptRowsCurrent(
+        assistantId: String,
+        groupChatId: String,
+        spaceId: String,
+        included: List<GroupChatMemoryEntity>,
+    ): Boolean = withContext(Dispatchers.IO) {
+        // 只核对本次发送选中的记录，后续新增摘要不会改变既有快照。
+        dao.getPromptRows(assistantId, groupChatId, spaceId, included.map { it.id }).toSet() == included.toSet()
+    }
 
     /** 取指定群聊的全部记忆(供群聊详情页展示)。 */
     suspend fun getByGroupChat(groupChatId: String): List<GroupChatMemoryEntity> = withContext(Dispatchers.IO) {
@@ -127,7 +153,7 @@ class GroupChatMemoryRepository(
     suspend fun getAll(): List<GroupChatMemoryEntity> = withContext(Dispatchers.IO) {
         resultOf { dao.getAll() }
             .onError { msg, t -> Logger.w(TAG, "读取全部群聊记忆失败: $msg", t) }
-            .getOrNull() ?: emptyList()
+            .getOrThrow()
     }
 
     /** v1.0.72: 删除单条群聊记忆(记忆中心单条删除)。 */

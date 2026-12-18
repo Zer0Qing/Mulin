@@ -67,13 +67,15 @@ class AgentSpaceEngineTest {
         val engine = engine()
         val messageId = java.util.UUID.randomUUID().toString()
         val template = CardTemplate.CHECKLIST
-        val card = requireNotNull(engine.pinMessageCard(
-            messageId = messageId,
-            title = "Trip",
-            code = template.marker,
-            isSvg = false,
-            dataJson = """{"items":[{"id":"ticket","label":"Book tickets"}]}""",
-        ))
+        val card = requireNotNull(
+            engine.pinMessageCard(
+                messageId = messageId,
+                title = "Trip",
+                code = template.marker,
+                isSvg = false,
+                dataJson = """{"items":[{"id":"ticket","label":"Book tickets"}]}""",
+            ),
+        )
         val owner = requireNotNull(ChecklistStateStore.ownerId(card.id, card.originMessageId))
         assertTrue(progress.setChecked(owner, "ticket", true))
         refresher.reply = """{"items":[{"id":"bag","label":"Pack a bag","checked":true},{"id":"ticket","label":"Book train tickets","checked":false}]}"""
@@ -373,6 +375,32 @@ class AgentSpaceEngineTest {
         assertEquals("支出看板", AgentSpaceEngine.deriveSpaceTitle("<html><title>支出看板</title></html>", false))
         assertEquals("本周计划", AgentSpaceEngine.deriveSpaceTitle("<div><h1>本周计划</h1></div>", false))
         assertEquals("SVG", AgentSpaceEngine.deriveSpaceTitle("<svg></svg>", true))
+    }
+
+    @Test
+    fun siblingCardsCanPinUnpinAndRepinWithoutReplacingData() = runTest {
+        val engine = engine()
+        val source = "reply"
+        val first = requireNotNull(engine.pinMessageCard(source, "A", "<p>A</p>", false, """{"n":1}"""))
+        val secondId = io.zer0.muse.ui.markdown.richBlockId(source, 1)
+        assertEquals(source, io.zer0.muse.ui.markdown.richBlockId(source, 0))
+        assertTrue(secondId != source)
+        assertTrue(io.zer0.muse.ui.markdown.richBlockId(source, 0, 2) !in setOf(source, secondId))
+        assertTrue(engine.observePin(source, source, false, "<p>A</p>").first())
+        assertFalse(engine.observePin(secondId, source, false, "<p>B</p>").first())
+        writer.write(secondId, """{"n":2}""")
+        val second = requireNotNull(engine.pinMessageCard(source, "B", "<p>B</p>", false, sourceCardId = secondId))
+        assertTrue(first.id != second.id)
+        assertEquals("""{"n":2}""", writer.read(second.id))
+        assertTrue(engine.unpinCard(first.id))
+        assertEquals(second.id, engine.observePinnedSpaces().first().single().id)
+        assertFalse(engine.observePin(source, source, false, "<p>A</p>").first())
+        assertTrue(engine.observePin(secondId, source, false, "<p>B</p>").first())
+        writer.write(first.id, """{"n":3}""")
+        val again = engine.pinMessageCard(source, "A", "<p>A</p>", false, """{"n":1}""")
+        assertEquals(first.id, again?.id)
+        assertEquals("""{"n":3}""", writer.read(first.id))
+        assertEquals(2, database.cardEntityDao().getByOriginMessageId(source).size)
     }
 }
 

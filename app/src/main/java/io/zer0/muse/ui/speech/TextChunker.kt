@@ -6,7 +6,7 @@ package io.zer0.muse.ui.speech
  * 实现要点:
  *  - 用 lookbehind 正则 `(?<=[。！？，、：;.!?:,\n])` 按标点切分(标点保留在前片)
  *  - 累积策略:当前片 + 下一段不超过 [maxChunkLength] 就继续累积,超过才切新片
- *  - 硬截断兜底:无标点长段用 chunked(maxChunkLength) 强切,避免单段过长撑爆 TTS 合成
+ *  - 硬截断兜底:无标点长段按完整字符边界强切,不拆代理对,避免单段过长撑爆 TTS 合成
  *
  * 设计权衡:maxChunkLength = 150 兼顾「合成时延」与「断句自然度」
  *  - 太短(<50):每片几个字,合成开销大,断句破碎
@@ -30,7 +30,7 @@ object TextChunker {
      * 算法:
      *  1. 用 [sentenceEndRegex] 按标点切分,得到原始段落(标点已附在段尾)
      *  2. 遍历段落做累积:当前片 + 下一段超过 [maxChunkLength] → 提交当前片,开新片
-     *  3. 单段超过 [maxChunkLength](无标点长段)→ 用 [chunked] 硬切
+     *  3. 单段超过 [maxChunkLength](无标点长段)→ 按完整字符边界硬切
      *
      * @param text 原始文本(建议先经过 [TtsManager.stripMarkdown] 清理 Markdown)
      * @param maxChunkLength 单片最大字符数
@@ -48,18 +48,37 @@ object TextChunker {
                 result.add(current.toString())
                 current.clear()
             }
-            // 硬截断兜底:单段(无标点长段)超过上限,用 chunked 强切
+            // 硬截断兜底:单段(无标点长段)超过上限,按完整字符边界强切
             if (segment.length > maxChunkLength) {
                 if (current.isNotEmpty()) {
                     result.add(current.toString())
                     current.clear()
                 }
-                segment.chunked(maxChunkLength).forEach { result.add(it) }
+                splitByCodePoints(segment, maxChunkLength).forEach { result.add(it) }
             } else {
                 current.append(segment)
             }
         }
         if (current.isNotEmpty()) result.add(current.toString())
+        return result
+    }
+
+    /**
+     * 按完整字符切分超长段:切点不落在代理对中间,必要时退让一个 char。
+     * 每片至少前进一个 char(单字符代理对占两个 char 时整对保留),因此上限为 1 也不会停滞。
+     */
+    private fun splitByCodePoints(segment: String, maxChunkLength: Int): List<String> {
+        val bounded = maxChunkLength.coerceAtLeast(1)
+        val result = mutableListOf<String>()
+        var start = 0
+        while (start < segment.length) {
+            var end = minOf(segment.length, start + bounded)
+            if (end < segment.length && segment[end - 1].isHighSurrogate() && segment[end].isLowSurrogate()) {
+                end = if (end - 1 > start) end - 1 else end + 1
+            }
+            result.add(segment.substring(start, end))
+            start = end
+        }
         return result
     }
 }

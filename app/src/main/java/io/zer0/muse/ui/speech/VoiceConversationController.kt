@@ -16,6 +16,38 @@ import kotlinx.coroutines.launch
 
 enum class VoiceConversationState { IDLE, LISTENING, REVIEW, THINKING, SPEAKING }
 
+/**
+ * 打断时的已播报位置：未播部分不算已听到，界面只标出真正说出口的时长。
+ */
+data class SpokenCut(val spokenMs: Long, val totalMs: Long)
+
+/**
+ * H38 实验开关：停顿时预想，句尾确认后再出声。默认关闭，低电量与高费用时强制关闭。
+ */
+data class VoiceSpeculationConfig(
+    val enabled: Boolean = false,
+    val lowBattery: Boolean = false,
+    val highCost: Boolean = false,
+) {
+    val active: Boolean get() = enabled && !lowBattery && !highCost
+}
+
+/** 句尾否定或撤回时，预想中的那一句必须整句丢弃，不发消息也不播旧答案。 */
+internal fun isSpeculativeCancellation(text: String): Boolean =
+    io.zer0.muse.chat.VoiceDraftCancellation.isSpeculativeCancellation(text)
+
+/**
+ * 轻量文本整理：只收拢多余空白并补句末标点，不改写任何字词。
+ * 结果仍要经 [resolveTranscriptPostProcess] 校验，数字、代码与英文专名被改动时回退原稿。
+ */
+internal fun polishTranscriptLight(text: String): String {
+    val collapsed = text.trim().replace(Regex("\\s+"), " ")
+    if (collapsed.isEmpty()) return collapsed
+    val hasTerminal = collapsed.last() in "。！？.!?;；"
+    val cjk = collapsed.any { it.code in 0x4E00..0x9FFF }
+    return if (!hasTerminal && cjk) "$collapsed。" else collapsed
+}
+
 internal interface VoiceConversationAsr {
     val state: StateFlow<ASRState>
     fun shouldUseApiRecording(): Boolean
@@ -41,6 +73,7 @@ internal class VoiceConversationController(
     private val replyFailedHint: String,
     private val playbackFailedHint: String,
     private val scope: CoroutineScope,
+    private val speculation: VoiceSpeculationConfig = VoiceSpeculationConfig(),
 ) {
     private val _state = MutableStateFlow(VoiceConversationState.IDLE)
     val state = _state.asStateFlow()
@@ -52,6 +85,14 @@ internal class VoiceConversationController(
     val hint = _hint.asStateFlow()
     private val _finishing = MutableStateFlow(false)
     val finishing = _finishing.asStateFlow()
+    /** 润色前的可编辑原稿，用于「还原原稿」。 */
+    private val _rawTranscript = MutableStateFlow("")
+    val rawTranscript = _rawTranscript.asStateFlow()
+    private val _polished = MutableStateFlow(false)
+    val polished = _polished.asStateFlow()
+    /** 最近一次被打断时真正播出的位置。 */
+    private val _spokenCut = MutableStateFlow<SpokenCut?>(null)
+    val spokenCut = _spokenCut.asStateFlow()
     val asrState = asr.state
     val playbackState = tts.playbackState
 
@@ -72,7 +113,7 @@ internal class VoiceConversationController(
             _hint.value = unavailableMessage
             return false
         }
-        if (playbackState.value.status == PlaybackStatus.Playing) return false
+        if (playbackState.value.isActive) return false
 
         baseDraft = _transcript.value
         segmentText = ""
@@ -80,6 +121,7 @@ internal class VoiceConversationController(
         _finishing.value = false
         _hint.value = null
         _aiReply.value = ""
+        _spokenCut.value = null
         _state.value = VoiceConversationState.LISTENING
         val generation = ++captureGeneration
         val started = asr.startListening { incoming ->
@@ -107,7 +149,37 @@ internal class VoiceConversationController(
     }
 
     fun updateTranscript(value: String) {
-        if (_state.value == VoiceConversationState.REVIEW) _transcript.value = value
+        if (_state.value == VoiceConversationState.REVIEW) {
+            _transcript.value = value
+            _polished.value = false
+        }
+    }
+
+    /**
+     * 把可选文本整理（润色）结果并入可编辑原稿。
+     * 原稿中的数字、代码和英文专名被改写时拒绝采用，原稿保持可编辑、可还原。
+     */
+    fun applyPolishedText(polishedText: String?) {
+        if (_state.value != VoiceConversationState.REVIEW) return
+        val raw = _rawTranscript.value.ifBlank { _transcript.value }
+        val result = resolveTranscriptPostProcess(raw, polishedText, null)
+        _transcript.value = result.visibleText
+        _polished.value = result.usedPostProcessedText
+    }
+
+    /** 还原到润色前的原稿。 */
+    fun restoreRawTranscript() {
+        if (_state.value != VoiceConversationState.REVIEW) return
+        val raw = _rawTranscript.value
+        if (raw.isNotEmpty()) _transcript.value = raw
+        _polished.value = false
+    }
+
+    /** 用户主动要求轻量整理：只收拢空白与补句末标点，原稿保留供还原。 */
+    fun polishTranscript() {
+        if (_state.value != VoiceConversationState.REVIEW) return
+        val raw = _rawTranscript.value.ifBlank { _transcript.value }
+        applyPolishedText(polishTranscriptLight(raw))
     }
 
     fun sendDraft() {
@@ -121,6 +193,8 @@ internal class VoiceConversationController(
         }
         replyId = reply
         _transcript.value = ""
+        _rawTranscript.value = ""
+        _polished.value = false
         _hint.value = null
         _state.value = VoiceConversationState.THINKING
         observe()
@@ -150,6 +224,12 @@ internal class VoiceConversationController(
         val utterance = spokenUtteranceId
         spokenUtteranceId = null
         val wasListening = _state.value == VoiceConversationState.LISTENING
+        val wasSpeaking = _state.value == VoiceConversationState.SPEAKING
+        if (wasSpeaking) {
+            // 先记下真正播到的位置，再停播放；未播部分不计入已听到。
+            val played = playbackState.value
+            _spokenCut.value = SpokenCut(played.positionMs.coerceAtLeast(0L), played.durationMs.coerceAtLeast(0L))
+        }
         _state.value = VoiceConversationState.IDLE
         _finishing.value = false
         _aiReply.value = ""
@@ -182,8 +262,19 @@ internal class VoiceConversationController(
         captureGeneration++
         deadline?.cancel()
         saveSegment(asrState.value.transcript)
+        val cancelledSpeculation = speculation.active && isSpeculativeCancellation(_transcript.value)
+        if (cancelledSpeculation) {
+            // 预想期间禁止执行任何外部动作：句尾撤回就整句丢弃，不发消息也不播旧答案。
+            _transcript.value = ""
+            _rawTranscript.value = ""
+            _polished.value = false
+        }
         val hasText = _transcript.value.isNotBlank()
         _state.value = if (hasText) VoiceConversationState.REVIEW else VoiceConversationState.IDLE
+        if (hasText) {
+            _rawTranscript.value = _transcript.value
+            _polished.value = false
+        }
         _finishing.value = false
         _hint.value = error ?: retryHint.takeUnless { hasText }
         baseDraft = ""
@@ -253,7 +344,7 @@ internal class VoiceConversationController(
         deadline = scope.launch {
             val timeout = adaptiveSpeakingWatchdogMs(reply.length)
             delay(timeout)
-            if (playbackState.value.utteranceId == utterance && playbackState.value.status == PlaybackStatus.Playing) {
+            if (playbackState.value.utteranceId == utterance && playbackState.value.isActive) {
                 delay(timeout)
             }
             if (spokenUtteranceId == utterance) {
@@ -266,12 +357,12 @@ internal class VoiceConversationController(
     private fun handleSpeaking(playback: PlaybackState) {
         if (playback.utteranceId == spokenUtteranceId) {
             when (playback.status) {
-                PlaybackStatus.Playing, PlaybackStatus.Paused -> heardOwnPlayback = true
+                PlaybackStatus.Preparing, PlaybackStatus.Playing, PlaybackStatus.Paused -> heardOwnPlayback = true
                 PlaybackStatus.Ended -> {
                     finishPlayback()
                     startConversation()
                 }
-                PlaybackStatus.Idle -> finishPlayback(playbackFailedHint)
+                PlaybackStatus.Idle, PlaybackStatus.Failed -> finishPlayback(playbackFailedHint)
             }
         } else if (heardOwnPlayback) {
             finishPlayback(playbackFailedHint)

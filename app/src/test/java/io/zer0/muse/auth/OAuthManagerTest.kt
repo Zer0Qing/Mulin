@@ -8,6 +8,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OAuthManagerTest {
+    @Test
+    fun onlyTheMatchingBrowserDenialCompletesThePendingFlow() = runTest {
+        val pending = OAuthManager.PendingAuthCode("current", "verifier", CompletableDeferred())
+        assertTrue(!pending.deny("old"))
+        assertTrue(!pending.deny(""))
+        assertTrue(!pending.deferred.isCompleted)
+        assertTrue(pending.deny("current"))
+        assertTrue(OAuthManager.awaitAuthorizationCode(pending.deferred, 100).isFailure)
+    }
 
     @Test
     fun authorizationCodeWaitTimesOutInsteadOfHangingForever() = runTest {

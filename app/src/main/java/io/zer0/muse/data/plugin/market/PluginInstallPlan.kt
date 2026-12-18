@@ -1,5 +1,6 @@
 package io.zer0.muse.data.plugin.market
 
+import io.zer0.muse.data.plugin.PluginManager
 import io.zer0.muse.data.plugin.PluginSecurityGate
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -18,8 +19,49 @@ data class PluginInstallPlan(
     val preview: PluginSecurityGate.InstallPreview,
     val createdAtEpochMs: Long,
     val expiresAtEpochMs: Long,
+    internal val installedBaseline: MarketInstallBaseline? = null,
 ) {
+    private val installing = AtomicBoolean(false)
+
+    internal fun claimCommit(): Boolean = installing.compareAndSet(false, true)
+
     fun isExpired(nowEpochMs: Long): Boolean = nowEpochMs >= expiresAtEpochMs
+
+    fun matchesCatalog(catalog: SignedPluginCatalog?): Boolean = catalog?.payload?.installableEntries?.any(::matchesCatalogEntry) == true
+
+    /**
+     * 目录刷新后，原计划是否仍对应当前条目。
+     *
+     * 版本、包摘要、清单摘要、能力或权限任一变化都必须重新提案，不能沿用旧确认。
+     */
+    fun matchesCatalogEntry(entry: PluginCatalogEntry): Boolean = this.entry.id == entry.id &&
+        this.entry.version == entry.version &&
+        this.entry.publisherId == entry.publisherId &&
+        this.entry.publisherKeyFingerprint.equals(entry.publisherKeyFingerprint, ignoreCase = true) &&
+        artifactSha256.equals(entry.artifactSha256, ignoreCase = true) &&
+        preview.catalogSha256.equals(entry.manifestSha256, ignoreCase = true) &&
+        preview.capabilities.toSet() == entry.capabilities.toSet() &&
+        preview.permissions.toSet() == entry.permissions.toSet()
+}
+
+class MarketInstallBaseline internal constructor(
+    private val id: String,
+    registry: List<PluginManager.InstalledPlugin>,
+) {
+    private val installed = registry.firstOrNull { it.id == id }
+    private val registryWhenAbsent = registry.takeIf { installed == null }
+    internal val installedVersion: String? get() = installed?.version
+    internal val reviewedInstalled: PluginManager.InstalledPlugin? get() = installed
+
+    internal fun matches(pluginId: String, current: List<PluginManager.InstalledPlugin>): Boolean {
+        if (pluginId != id) return false
+        // The row is replaced on reinstall even when its bytes and timestamp happen to match.
+        return if (installed == null) {
+            registryWhenAbsent === current
+        } else {
+            installed === current.firstOrNull { it.id == id }
+        }
+    }
 }
 
 /** Carries one host approval in memory. A model call cannot construct or replay it. */
@@ -63,6 +105,7 @@ class PluginInstallCoordinator(
         artifactSha256: String,
         reviewedPackage: PluginPackageReview,
         nowEpochMs: Long = System.currentTimeMillis(),
+        installedBaseline: MarketInstallBaseline? = null,
     ): InstallPlanResult {
         val verification = PluginCatalogVerifier.verify(
             signed = signedCatalog,
@@ -80,7 +123,9 @@ class PluginInstallCoordinator(
         if (!artifactSha256.equals(entry.artifactSha256, ignoreCase = true)) {
             return InstallPlanResult.Rejected("插件包摘要与目录不一致")
         }
-        if (!reviewedPackage.contentSha256.equals(entry.manifestSha256, ignoreCase = true)) {
+        if (!reviewedPackage.contentSha256.equals(reviewedPackage.preview.contentSha256, ignoreCase = true) ||
+            !reviewedPackage.preview.catalogSha256.equals(entry.manifestSha256, ignoreCase = true)
+        ) {
             return InstallPlanResult.Rejected("插件内容摘要与目录不一致")
         }
         if (reviewedPackage.preview.id != entry.id) {
@@ -97,14 +142,28 @@ class PluginInstallCoordinator(
         if (!reviewedPackage.preview.publisherKeyFingerprint.equals(entry.publisherKeyFingerprint, ignoreCase = true)) {
             return InstallPlanResult.Rejected("插件发行者公钥与目录不一致")
         }
+        // 目录条目是用户实际看到的权限清单；包内 manifest 若声明更多能力，卡片就会少报权限。
+        if (reviewedPackage.preview.capabilities.toSet() != entry.capabilities.toSet() ||
+            reviewedPackage.preview.permissions.toSet() != entry.permissions.toSet()
+        ) {
+            return InstallPlanResult.Rejected("目录权限声明与插件包不一致")
+        }
         return InstallPlanResult.Ready(
             PluginInstallPlan(
                 entry = entry,
                 stagedFile = stagedFile,
                 artifactSha256 = artifactSha256,
-                preview = reviewedPackage.preview,
+                preview = reviewedPackage.preview.copy(
+                    marketInstalledVersion = installedBaseline?.installedVersion,
+                    installedCapabilities = installedBaseline?.reviewedInstalled?.let { installed ->
+                        val gateway = io.zer0.muse.data.plugin.PluginCapabilityGateway
+                        val declared = gateway.canonicalCapabilities(installed.capabilities + installed.permissions) - gateway.RUNTIME_PYTHON
+                        if (installed.entry.endsWith(".py", ignoreCase = true)) declared + gateway.RUNTIME_PYTHON else declared
+                    },
+                ),
                 createdAtEpochMs = nowEpochMs,
                 expiresAtEpochMs = minOf(nowEpochMs + planTtlMs, signedCatalog.payload.expiresAtEpochMs),
+                installedBaseline = installedBaseline,
             ),
         )
     }

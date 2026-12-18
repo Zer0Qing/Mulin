@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_access_conversation_menu">Menu da conversa</string>
+    <string name="mp_access_pick_failed">Não foi possível abrir o seletor de fotos. Tente mais tarde.</string>
+    <string name="mp_access_pick_limit">As primeiras %1$d imagens foram mantidas.</string>
+</resources>

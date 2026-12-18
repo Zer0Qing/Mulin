@@ -46,13 +46,15 @@ class ChatStreamFinalizationOrderTest {
         assertFalse(doneBody.contains("params.builder.append"))
         assertFalse(doneBody.contains("params.reasoningBuilder.setLength"))
 
-        val finalizationBody = source.substringAfter("// v1.0.4: 流结束 flush pendingBuilder")
-            .substringBefore("if (streamError != null)")
+        val finalizationBody = source.substringAfter("is ChatStreamEvent.Done ->")
+        val joinIndex = finalizationBody.indexOf("pendingFlushJob.cancelAndJoin()")
         val flushIndex = finalizationBody.indexOf("params.builder.append(pendingBuilder)")
-        val reasoningFallbackIndex = finalizationBody.indexOf("params.builder.isEmpty()")
-        val truncationIndex = finalizationBody.indexOf("ChatStopReason.isLengthLimited")
-        assertTrue(flushIndex >= 0)
-        assertTrue(reasoningFallbackIndex > flushIndex)
-        assertTrue(truncationIndex > reasoningFallbackIndex)
+        val visibleAnswerIndex = finalizationBody.indexOf("val visibleAnswer = evidence.answer.takeIf(VisibleReplyPolicy::hasText)")
+        val truncationIndex = finalizationBody.indexOf("ChatStopReason.isLengthLimited(doneFinishReason) && visibleAnswer.isNotBlank()")
+        assertTrue(joinIndex >= 0)
+        assertTrue(flushIndex > joinIndex)
+        assertTrue(visibleAnswerIndex > flushIndex)
+        assertTrue(truncationIndex > visibleAnswerIndex)
+        assertTrue(finalizationBody.contains("missingVisibleReply -> MessageMarkers.NO_VISIBLE_REPLY"))
     }
 }

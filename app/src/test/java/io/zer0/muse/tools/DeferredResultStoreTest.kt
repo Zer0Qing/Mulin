@@ -13,7 +13,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 /**
  * 审查修复 (2.0) 配套测试:
@@ -23,7 +25,33 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class DeferredResultStoreTest {
 
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
+
     private val dispatcher = StandardTestDispatcher()
+
+    @Test
+    fun `restart creates one receipt for each unconfirmed child and preserves completed results`() {
+        val journal = temporaryFolder.root.resolve("child-journal.json")
+        val store = DeferredResultStore(journal)
+        store.defer("pending", "s1", null, null, "work")
+        store.defer("finished", "s2", "child", "label", "work")
+        store.resolve("finished", "result")
+        val firstDelivery = store.consumeCompleted("s2").single()
+
+        val restarted = DeferredResultStore(journal)
+        val interrupted = restarted.pendingCompletions("s1").single()
+        assertEquals(DeferredResultStore.TaskStatus.FAILED, interrupted.status)
+        assertTrue(interrupted.error.orEmpty().contains("中断"))
+        assertTrue(restarted.listPendingTasks().isEmpty())
+        val receipt = restarted.pendingCompletions("s2").single()
+        assertEquals("result", receipt.result)
+        assertEquals(firstDelivery.receiptMessageId, receipt.receiptMessageId)
+        restarted.acknowledgeCompletion(receipt.taskId)
+        val reopened = DeferredResultStore(journal)
+        assertTrue(reopened.pendingCompletions("s2").isEmpty())
+        assertEquals(interrupted, reopened.pendingCompletions("s1").single())
+    }
 
     @Before
     fun setUp() {
@@ -135,5 +163,55 @@ class DeferredResultStoreTest {
         store.resolve("t1", "r")
         store.consumeCompleted("s1")
         assertEquals(0, store.consumeCompleted("s1").size)
+    }
+
+    @Test
+    fun cancelledWaitDoesNotResumeOnReentryAndExplicitWaitCanClaimRetainedResultOnce() {
+        val file = temporaryFolder.root.resolve("wait.json")
+        val store = DeferredResultStore(file)
+        store.defer("a", "origin", null, null, "work")
+        store.registerWaiter("a", "origin", "watch")
+        store.cancelWaiter("a", "watch")
+        store.resolve("a", "answer")
+        store.defer("b", "origin", null, null, "other")
+        store.resolve("b", "done")
+        val reopened = DeferredResultStore(file)
+        assertFalse(reopened.prepareDelivery("a", "origin"))
+        assertFalse(reopened.prepareDelivery("b", "other"))
+        assertTrue(reopened.prepareDelivery("b", "origin"))
+        reopened.acknowledgeCompletion("b")
+        assertEquals("answer", reopened.pendingCompletions("origin").single().result)
+        assertTrue(reopened.completedTasks.value.isEmpty())
+        reopened.registerWaiter("a", "origin", "watch-again")
+        assertEquals("a", reopened.completedTasks.value.getValue("origin").single().taskId)
+        assertTrue(reopened.prepareDelivery("a", "origin"))
+        val result = reopened.markDeliveredOnce("a", "origin", requireActiveWaiter = true)
+        assertTrue(result is DeferredResultStore.DeliveryClaimResult.Claimed)
+        val last = DeferredResultStore(file)
+        assertTrue(last.isDelivered("a"))
+        assertTrue(last.isDelivered("b"))
+        assertFalse(last.prepareDelivery("a", "origin"))
+        assertTrue(last.pendingCompletions("origin").isEmpty())
+        assertTrue(runCatching { last.defer("a", "origin", null, null, "again") }.isFailure)
+    }
+
+    @Test
+    fun restartBeforeConversationCommitDoesNotConsumeTheReceipt() {
+        val file = temporaryFolder.root.resolve("pending.json")
+        val store = DeferredResultStore(file)
+        store.defer("task", "one", null, null, "request")
+        store.resolve("task", "saved")
+        assertTrue(store.prepareDelivery("task", "one"))
+        val receipt = store.pendingCompletions("one").single()
+        val next = DeferredResultStore(file)
+        assertEquals(receipt, next.pendingCompletions("one").single())
+        assertTrue(next.prepareDelivery("task", "one"))
+        next.cancelWaiter("task")
+        assertFalse(next.prepareDelivery("task", "one"))
+        assertTrue(
+            next.markDeliveredOnce("task", "one", requireActiveWaiter = true) is
+                DeferredResultStore.DeliveryClaimResult.WaiterCancelled,
+        )
+        assertFalse(DeferredResultStore(file).isDelivered("task"))
     }
 }

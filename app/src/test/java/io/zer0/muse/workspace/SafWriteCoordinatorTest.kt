@@ -3,6 +3,7 @@ package io.zer0.muse.workspace
 import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -114,10 +115,8 @@ class SafWriteCoordinatorTest {
     fun `oversize input never touches the existing document`() {
         val backend = FakeBackend(initial = mapOf("note.txt" to "old".toByteArray()))
 
-        try {
+        assertThrows(WorkspaceIoException::class.java) {
             SafWriteCoordinator(backend).writeStream("note.txt", ByteArrayInputStream("toolong".toByteArray()), 3)
-            fail("oversize input must be rejected")
-        } catch (_: WorkspaceIoException) {
         }
 
         assertArrayEquals("超限不得截断原件", "old".toByteArray(), backend.bytes("note.txt"))
@@ -202,8 +201,10 @@ class SafWriteCoordinatorTest {
         val backend = object : SafWriteBackend {
             override fun openRead(documentId: String): InputStream = ByteArrayInputStream(ByteArray(0))
             override fun openWrite(documentId: String, mode: String): OutputStream = object : OutputStream() {
-                override fun write(byte: Int) {}
-                override fun write(b: ByteArray, off: Int, len: Int) { sinkCounts += len }
+                override fun write(byte: Int) = Unit
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    sinkCounts += len
+                }
             }
             override fun createDocument(name: String): String = "staging"
             override fun publish(stagingId: String, targetName: String): SafWriteBackend.PublishResult =

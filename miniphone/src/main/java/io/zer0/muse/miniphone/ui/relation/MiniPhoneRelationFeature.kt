@@ -2,15 +2,11 @@ package io.zer0.muse.miniphone.ui.relation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import io.zer0.muse.miniphone.api.MiniPhoneHost
 import io.zer0.muse.miniphone.api.MpCharacter
 import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.relation.MpRelationStore
-import io.zer0.muse.miniphone.ui.launchGuarded
 import org.koin.compose.koinInject
-
-private const val TAG_RELATION = "MiniPhoneRelation"
 
 /**
  * 关系网模块的装配点：从容器取库与宿主，持有门面与协程作用域，把纯渲染的页面接上动作。
@@ -23,21 +19,22 @@ internal fun MiniPhoneRelationFeature(characters: List<MpCharacter>, onBack: () 
     val db = koinInject<MiniPhoneDb>()
     val host = koinInject<MiniPhoneHost>()
     val store = remember(db, host) { MpRelationStore(db, host) }
-    val scope = rememberCoroutineScope()
+    val describe = io.zer0.muse.miniphone.ui.rememberMiniWrite(io.zer0.muse.miniphone.R.string.mp_generation_failed)
+    val remove = io.zer0.muse.miniphone.ui.rememberMiniWrite()
     MiniPhoneRelationScreen(
         edges = store.observeAll(),
         characters = characters,
         onSet = { fromId, toId, label ->
-            scope.launchGuarded(TAG_RELATION, "记下关系") { store.setEdge(fromId = fromId, toId = toId, label = label) }
+            store.setEdge(fromId = fromId, toId = toId, label = label)
         },
         onDescribe = { fromId, toId ->
-            scope.launchGuarded(TAG_RELATION, "让角色自述关系") {
+            describe {
                 val fromName = characters.firstOrNull { it.id == fromId }?.name ?: fromId
                 val toName = characters.firstOrNull { it.id == toId }?.name ?: toId
-                store.describeEdge(fromId, toId, fromName, toName)
+                check(store.describeEdge(fromId, toId, fromName, toName))
             }
         },
-        onDelete = { id -> scope.launchGuarded(TAG_RELATION, "删除关系") { store.deleteEdge(id) } },
+        onDelete = { id -> remove { store.deleteEdge(id) } },
         onBack = onBack,
     )
 }

@@ -81,6 +81,25 @@ class MiniPhoneChatImageSendTest {
     }
 
     @Test
+    fun lookupIsPerMessageEvenWhenTwoPicturesShareBytes() = runBlocking {
+        seedThread()
+        val host = RecordingHost()
+        val vm = createViewModel(host)
+        awaitChat(vm) { it.characterId == CHARACTER_ID }
+        vm.sendImages(listOf(uriOf("same")), allowLookup = true)
+        awaitChat(vm) { it.messages.size == 1 }
+        vm.sendImages(listOf(uriOf("same")))
+        val original = awaitChat(vm) { it.messages.size == 2 }
+        assertEquals(original.messages.first().mediaUri, original.messages.last().mediaUri)
+        assertEquals(original.messages.first().id, vm.findableImages(CHARACTER_ID).first().single().id)
+        assertTrue(vm.findableImages("other").first().isEmpty())
+        db.messageDao().deleteMessage(original.messages.first().id)
+        assertTrue(vm.findableImages(CHARACTER_ID).first().isEmpty())
+        assertEquals(1, db.messageDao().countInThread(THREAD_ID))
+        assertEquals(0, host.callCount)
+    }
+
+    @Test
     fun threeImagesBecomeThreeMessagesInSelectionOrderWithoutAskingTheCharacter() = runBlocking {
         seedThread()
         val host = RecordingHost()

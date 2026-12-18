@@ -76,6 +76,20 @@ class TokenUsageDaoTest {
     }
 
     @Test
+    fun `attempt metadata does not split usage by source`() = runTest {
+        record(base, UsageSource.CHAT)
+        record(base + 1, UsageSource.CHAT + "|retry=2|interrupted")
+        record(base + 2, UsageSource.CHAT + "|free")
+        val grouped = database.usageRecordDao().bySourceSince(base).single()
+        assertEquals(UsageSource.CHAT, grouped.source)
+        assertEquals(3, grouped.requests)
+        assertEquals(3_000L, grouped.promptTokens)
+        assertEquals(300L, grouped.completionTokens)
+        record(base, UsageSource.MEMORY + "|retry=2")
+        assertEquals(UsageSource.MEMORY + "|retry=2", database.usageRecordDao().recentBackground(1).single().source)
+    }
+
+    @Test
     fun `source and model breakdown only see the window`() = runTest {
         record(createdAt = base, source = UsageSource.CHAT, modelId = "m-1")
         record(createdAt = base + dayMs, source = UsageSource.TITLE, modelId = "m-2")

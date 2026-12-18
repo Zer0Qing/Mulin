@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +57,7 @@ import io.zer0.muse.R
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.media.quickCaptureWidth
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
@@ -76,6 +78,8 @@ internal fun QuickCaptureEdgeOverlay(enabled: Boolean, viewModel: QuickNotesView
 
     var expanded by rememberSaveable { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
+    var draftId by rememberSaveable { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
     var panelOffsetX by rememberSaveable { mutableIntStateOf(0) }
     var panelOffsetY by rememberSaveable { mutableIntStateOf(0) }
     // v2.6.1: FocusRequester 必须跨重组复用（每次重组新建会丢失焦点目标）。
@@ -97,15 +101,23 @@ internal fun QuickCaptureEdgeOverlay(enabled: Boolean, viewModel: QuickNotesView
 
     fun saveDraft() {
         val text = draft.trim()
-        if (text.isBlank()) return
+        if (text.isBlank() || saving) return
         val tags = extractHashTags(text)
+        val id = draftId ?: java.util.UUID.randomUUID().toString().also { draftId = it }
+        saving = true
         viewModel.add(
+            id = id,
             title = deriveTitle(text, tags),
             content = text,
             tags = tags,
-        )
-        draft = ""
-        closePanel()
+        ) { saved ->
+            if (saved && draftId == id) {
+                draft = ""
+                draftId = null
+                closePanel()
+            }
+            saving = false
+        }
     }
 
     BackHandler(enabled = expanded) { closePanel() }
@@ -115,6 +127,7 @@ internal fun QuickCaptureEdgeOverlay(enabled: Boolean, viewModel: QuickNotesView
             .fillMaxSize()
             .navigationBarsPadding(),
     ) {
+        val panelWidth = quickCaptureWidth(maxWidth)
         val maxDragX = (-constraints.maxWidth * 0.65f).toInt().coerceAtMost(-100)
         val maxDragY = (constraints.maxHeight * 0.4f).toInt().coerceAtLeast(150)
         if (!expanded) {
@@ -132,8 +145,7 @@ internal fun QuickCaptureEdgeOverlay(enabled: Boolean, viewModel: QuickNotesView
         ) {
             Surface(
                 modifier = Modifier
-                    .fillMaxWidth(0.9f)
-                    .widthIn(max = 360.dp)
+                    .width(panelWidth)
                     .heightIn(min = 240.dp, max = 390.dp)
                     .offset { IntOffset(panelOffsetX, panelOffsetY) }
                     .shadow(
@@ -185,7 +197,10 @@ internal fun QuickCaptureEdgeOverlay(enabled: Boolean, viewModel: QuickNotesView
                     }
                     MuseTextField(
                         value = draft,
-                        onValueChange = { draft = it },
+                        onValueChange = {
+                            if (it != draft) draftId = null
+                            draft = it
+                        },
                         placeholder = {
                             Text(stringResource(R.string.quick_notes_input_hint))
                         },
@@ -206,11 +221,11 @@ internal fun QuickCaptureEdgeOverlay(enabled: Boolean, viewModel: QuickNotesView
                     Text(
                         text = stringResource(R.string.quick_notes_tag_hint),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Surface(
                         onClick = ::saveDraft,
-                        enabled = draft.isNotBlank(),
+                        enabled = draft.isNotBlank() && !saving,
                         shape = MuseShapes.pill,
                         color = if (draft.isNotBlank()) {
                             MaterialTheme.colorScheme.primary

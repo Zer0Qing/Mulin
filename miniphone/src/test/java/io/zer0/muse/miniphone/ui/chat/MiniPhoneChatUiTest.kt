@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -129,6 +130,29 @@ class MiniPhoneChatUiTest {
     }
 
     @Test
+    fun typingAndToolFeedbackLeaveDraftInTheSameInput() {
+        var state by mutableStateOf(chatState())
+        compose.setContent {
+            MiniPhoneTheme(darkTheme = false) {
+                MiniPhoneChatScreen(state = state, onBack = {}, onLoadOlder = {})
+            }
+        }
+
+        val input = compose.onNodeWithTag(MiniPhoneChatTags.INPUT_FIELD)
+        input.performTextInput("draft")
+        val bounds = input.getBoundsInRoot()
+        compose.runOnIdle { state = state.copy(isGenerating = true) }
+        compose.onNodeWithTag(MiniPhoneChatTags.TYPING).assertExists()
+        compose.runOnIdle { state = state.copy(activity = MpActivityKind.SEARCHING) }
+        compose.onNodeWithTag(MiniPhoneChatTags.TYPING).assertDoesNotExist()
+        compose.onNodeWithTag(MiniPhoneChatTags.ACTIVITY).assertExists()
+        compose.runOnIdle { state = state.copy(isGenerating = false, activity = null) }
+        compose.onNodeWithTag(MiniPhoneChatTags.ACTIVITY).assertDoesNotExist()
+        input.assertTextContains("draft")
+        assertEquals(bounds, input.getBoundsInRoot())
+    }
+
+    @Test
     fun systemNoticeIsCenteredAndLongTextCollapses() {
         render(
             chatState(
@@ -192,6 +216,15 @@ class MiniPhoneChatUiTest {
 
         compose.onNodeWithTag(FAKE_CHAT_TAG).assertDoesNotExist()
         compose.onNodeWithTag(MiniPhoneTags.thread("t1")).assertExists()
+    }
+
+    @Test
+    fun shortMessageClickOpensActionsWithoutRunningAnyOfThem() {
+        render(chatState(message("m1", MpActorType.USER, "Hello", createdAt = MINUTE_MS)))
+        compose.onNodeWithTag(MiniPhoneChatTags.bubble("m1")).performClick()
+        compose.onNodeWithTag(MiniPhoneChatTags.MENU).assertIsDisplayed()
+        compose.onNodeWithTag(MiniPhoneChatTags.menuAction(ChatMenuAction.DELETE)).assertIsDisplayed()
+        compose.onNodeWithTag(MiniPhoneChatTags.bubble("m1")).assertExists()
     }
 
     @Test
@@ -335,6 +368,9 @@ class MiniPhoneChatUiTest {
         // 翻回更早的位置(程序化滚动,不是手势)
         compose.onNodeWithTag(MiniPhoneChatTags.MESSAGE_LIST).performScrollToIndex(20)
         compose.waitForIdle()
+        state = state.copy(messages = listOf(message("older", MpActorType.CHARACTER, "历史", createdAt = 0L)) + state.messages)
+        compose.waitForIdle()
+        compose.onNodeWithTag(MiniPhoneChatTags.NEW_MESSAGES_PILL).assertDoesNotExist()
 
         state = state.copy(
             messages = state.messages + message("arrived", MpActorType.CHARACTER, "刚发来的一句", createdAt = LEAVING_BOTTOM_MS),

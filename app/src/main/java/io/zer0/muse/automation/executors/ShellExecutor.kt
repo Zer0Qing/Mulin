@@ -109,10 +109,11 @@ open class ShellExecutor(
         ScreenInfo(
             packageName = pkg,
             activityName = activityName,
-            nodes = nodes,
+            nodes = nodes.orEmpty(),
             screenWidth = metrics.widthPixels,
             screenHeight = metrics.heightPixels,
-            source = if (shizukuAuthorizer != null) "shizuku" else "root",
+            source = if (level == PermissionLevel.ROOT) "root" else "shell",
+            incompleteReason = if (nodes == null) "设备通道未读到控件树" else null,
         )
     }
 
@@ -180,11 +181,14 @@ open class ShellExecutor(
             // 主线程写剪贴板后通过 KEYCODE_PASTE = 279 粘贴，避免 IO 线程触碰 ClipboardManager
             try {
                 withContext(Dispatchers.Main) {
+                    io.zer0.muse.automation.core.checkDeviceAutomationDispatch()
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                     cm.setPrimaryClip(android.content.ClipData.newPlainText("auto", text))
                 }
+                io.zer0.muse.automation.core.checkDeviceAutomationDispatch()
                 exec("input keyevent 279").isSuccess
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException || e is io.zer0.muse.automation.core.DeviceDispatchDenied) throw e
                 Logger.w(TAG, "inputText i18n failed: ${e.message}")
                 false
             }
@@ -358,7 +362,7 @@ open class ShellExecutor(
             append("[执行路径] ").append(authorizer.lastExecutionPath)
             append("\n[含义] exit=-1 是通道级失败,不是命令的退出码:")
             append("命令可能根本没执行,也可能执行了但结果没能回传。")
-            append("\n[下一步] 不要原样重发这条命令。先请用户确认 Shizuku 正在运行且已授权 Muse")
+            append("\n[下一步] 不要原样重发这条命令。先请用户确认 Shizuku 正在运行且已授权沐聆")
             append("(设置 → 权限配置向导);再用一条只读命令(如 `echo ok`)确认通道是否恢复;")
             append("若刚才那条命令带副作用,用只读命令核实它是否已经生效,再决定要不要重做。")
         }
@@ -400,17 +404,21 @@ open class ShellExecutor(
 
     // ── uiautomator dump ──────────────────────────────────────
 
-    private suspend fun dumpUiAutomator(): List<UiNode> = withContext(Dispatchers.IO) {
+    private suspend fun dumpUiAutomator(): List<UiNode>? = withContext(Dispatchers.IO) {
+        val dumpPath = "/sdcard/window_dump_${System.currentTimeMillis()}.xml"
         try {
-            // uiautomator dump 把 XML 写到文件,再读出来解析
-            val dumpPath = "/sdcard/window_dump_${System.currentTimeMillis()}.xml"
-            exec("uiautomator dump --compressed $dumpPath")
-            val xml = exec("cat $dumpPath").getOrDefault("")
-            exec("rm $dumpPath") // 清理
+            exec("uiautomator dump --compressed $dumpPath").getOrThrow()
+            val xml = exec("cat $dumpPath").getOrThrow()
+            check(Regex("<hierarchy\\b[^>]*?(?:/\\s*>|>.*</hierarchy\\s*>)", RegexOption.DOT_MATCHES_ALL).containsMatchIn(xml)) {
+                "控件树回执不完整"
+            }
             parseUiAutomatorXml(xml)
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException || e is io.zer0.muse.automation.core.DeviceDispatchDenied) throw e
             Logger.w(TAG, "uiautomator dump failed: ${e.message}")
-            emptyList()
+            null
+        } finally {
+            exec("rm -f $dumpPath")
         }
     }
 

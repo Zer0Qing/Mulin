@@ -11,6 +11,7 @@ import kotlinx.serialization.json.jsonObject
 data class ToolRouteSnapshot(
     val definitions: List<ToolDefinition>,
     val routes: Map<String, Route>,
+    internal val registrations: Map<String, ToolRegistry.Registration> = emptyMap(),
 ) {
     sealed interface Route {
         data object Local : Route
@@ -33,7 +34,14 @@ object RouteTable {
         "{\"type\":\"object\",\"properties\":{\"input\":{\"type\":\"string\"," +
             "\"description\":\"传给该技能的输入或请求文本;会代入指令中的 {{input}}/{{args}} 占位符,无占位符时追加到指令末尾\"}},\"required\":[]}"
 
-    fun snapshot(localDefinitions: List<ToolDefinition>, skills: Collection<SkillEntity>): ToolRouteSnapshot {
+    fun snapshot(localDefinitions: List<ToolDefinition>, skills: Collection<SkillEntity>): ToolRouteSnapshot =
+        snapshot(localDefinitions, skills, emptyMap())
+
+    internal fun snapshot(
+        localDefinitions: List<ToolDefinition>,
+        skills: Collection<SkillEntity>,
+        registrations: Map<String, ToolRegistry.Registration>,
+    ): ToolRouteSnapshot {
         val localByName = localDefinitions.distinctBy { it.name }.associateBy { it.name }
         val skillByName =
             skills
@@ -58,7 +66,7 @@ object RouteTable {
         val routes =
             localByName.keys.associateWith { ToolRouteSnapshot.Route.Local } +
                 skillByName.mapValues { (_, skill) -> ToolRouteSnapshot.Route.Skill(skill) }
-        return ToolRouteSnapshot(definitions = definitions, routes = routes)
+        return ToolRouteSnapshot(definitions, routes, registrations.filterKeys { it in localByName })
     }
 
     private fun normalizeObjectSchema(raw: String): String {

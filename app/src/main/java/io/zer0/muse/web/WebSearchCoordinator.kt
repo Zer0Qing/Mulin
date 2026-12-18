@@ -14,23 +14,22 @@ import kotlinx.coroutines.sync.withLock
 class WebSearchCoordinator(
     private val service: WebSearchService,
 ) {
-    private data class TurnState(
-        var used: Int = 0,
-        var empty: Int = 0,
-        val queries: MutableSet<String> = mutableSetOf(),
-    )
-
     private val mutex = Mutex()
-    private val turns = mutableMapOf<String, TurnState>()
+    private val turns = mutableMapOf<String, WebSearchTurn>()
     private val _lastResponse = MutableStateFlow<WebSearchResponse?>(null)
     val lastResponse: StateFlow<WebSearchResponse?> = _lastResponse.asStateFlow()
 
     suspend fun search(request: WebSearchRequest, turnKey: String, policy: WebSearchPolicy = WebSearchPolicy()): WebSearchResponse {
+        if (!policy.enabled) return WebSearchResponse(request.query, "", status = WebSearchStatus.BLOCKED)
         val normalized = WebSearchQueryNormalizer.normalize(request.query)
         if (normalized.isBlank()) {
             return WebSearchResponse(request.query, normalized, status = WebSearchStatus.EMPTY)
         }
-        val state = mutex.withLock { turns.getOrPut(turnKey) { TurnState() } }
+        val state = kotlin.coroutines.coroutineContext[WebSearchTurn] ?: if (turnKey.isBlank() || turnKey == "default") {
+            WebSearchTurn()
+        } else {
+            mutex.withLock { turns.getOrPut(turnKey) { WebSearchTurn() } }
+        }
         val normalizedKey = normalized.lowercase()
         val gate = mutex.withLock {
             when {
@@ -57,7 +56,11 @@ class WebSearchCoordinator(
             plan.effectiveDateRange?.let { put("date_range", it) }
         }
         return try {
-            val raw = service.searchWithOptions(plan.outboundQuery, request.maxResults, options)
+            val log = SearchAttemptLog()
+            val raw = kotlinx.coroutines.withContext(log) {
+                service.searchWithOptions(plan.outboundQuery, request.maxResults, options)
+            }
+            val actual = log.attempts.lastOrNull { it.status == WebSearchAttemptStatus.SUCCESS }?.provider ?: service.name
             val outcome = WebSearchResultPostProcessor.process(
                 raw,
                 plan,
@@ -68,13 +71,16 @@ class WebSearchCoordinator(
             val results = if (outcome.recallOk) outcome.results else emptyList()
             val status = when {
                 !outcome.recallOk && raw.isNotEmpty() -> WebSearchStatus.RECALL_IRRELEVANT
+                raw.isEmpty() && log.attempts.any { it.status == WebSearchAttemptStatus.FAILED } -> WebSearchStatus.FAILED
+                raw.isEmpty() && log.attempts.any { it.status == WebSearchAttemptStatus.RATE_LIMITED } -> WebSearchStatus.RATE_LIMITED
+                raw.isEmpty() && log.attempts.any { it.status == WebSearchAttemptStatus.BLOCKED } -> WebSearchStatus.RECALL_IRRELEVANT
                 results.isEmpty() -> WebSearchStatus.EMPTY
                 else -> WebSearchStatus.RESULTS
             }
             mutex.withLock { if (results.isEmpty()) state.empty++ else state.empty = 0 }
             val debug = WebSearchDebug(
                 outboundQuery = plan.outboundQuery,
-                effectiveProvider = service.name,
+                effectiveProvider = actual,
                 appliedDateRange = plan.effectiveDateRange,
                 inferredDateRange = request.dateRange == null && plan.inferredDateRange != null,
                 constraints = plan.constraints,
@@ -88,17 +94,19 @@ class WebSearchCoordinator(
             WebSearchResponse(
                 request.query,
                 normalized,
-                service.name,
+                actual,
                 results,
-                listOf(
-                    WebSearchAttempt(
-                        service.name,
-                        if (results.isEmpty()) WebSearchAttemptStatus.EMPTY else WebSearchAttemptStatus.SUCCESS,
-                        results.size,
-                        System.currentTimeMillis() - started,
-                        outcome.reason,
-                    ),
-                ),
+                log.attempts.toList().ifEmpty {
+                    listOf(
+                        WebSearchAttempt(
+                            service.name,
+                            if (results.isEmpty()) WebSearchAttemptStatus.EMPTY else WebSearchAttemptStatus.SUCCESS,
+                            results.size,
+                            System.currentTimeMillis() - started,
+                            outcome.reason,
+                        ),
+                    )
+                },
                 status,
                 debug,
             ).also {
@@ -110,6 +118,8 @@ class WebSearchCoordinator(
                 )
                 _lastResponse.value = it
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             val status = if (e is SearchRateLimitException) WebSearchStatus.RATE_LIMITED else WebSearchStatus.FAILED
             mutex.withLock { state.empty++ }
@@ -142,4 +152,12 @@ class WebSearchCoordinator(
     suspend fun clear(turnKey: String) {
         mutex.withLock { turns.remove(turnKey) }
     }
+}
+
+/** 未提供轮次标识的前台助手由本轮工具集持有状态，结束后随工具集释放。 */
+internal class WebSearchTurn : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<WebSearchTurn>
+    var used = 0
+    var empty = 0
+    val queries = mutableSetOf<String>()
 }

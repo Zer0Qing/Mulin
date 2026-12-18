@@ -33,9 +33,14 @@ data class PluginPermissionStore(
         fun fromFile(file: File): PluginPermissionStore = if (!file.exists()) {
             PluginPermissionStore()
         } else {
-            // 坏文件按空账本处理：宁可回到"未授权"，也不要拿半个 JSON 当授权用。
-            runCatching { AppJson.decodeFromString<PluginPermissionStore>(file.readText()) }
-                .getOrElse { PluginPermissionStore() }
+            val loaded = AppJson.decodeFromString<PluginPermissionStore>(file.readText())
+            // 重读旧账本时清掉已过期/已撤回的敏感授权：旧状态不能恢复敏感授权。
+            val now = System.currentTimeMillis()
+            loaded.copy(
+                plugins = loaded.plugins.mapValues { (_, record) ->
+                    PluginPermissionRevocations.sanitizeRestored(record, now)
+                },
+            )
         }
 
         fun toFile(file: File, store: PluginPermissionStore) {
@@ -55,6 +60,8 @@ data class PluginPermissionRecord(
     val declaredCapabilities: List<String> = emptyList(),
     val declarationHash: String = "",
     val grants: Map<String, PluginCapabilityGrant> = emptyMap(),
+    /** 已单站点撤回授权的站点（例如某个域名/资源），恢复旧状态时必须重新核对。 */
+    val revokedSites: List<String> = emptyList(),
 )
 
 @Serializable
@@ -63,6 +70,12 @@ data class PluginCapabilityGrant(
     /** 谁批的：user / install-auto / agent。用户要知道这条权限是自己点的还是升级时自动落的。 */
     val decidedBy: String = DECIDED_BY_USER,
     val decidedAt: Long = 0L,
+    val decisionId: String = "",
+    val packageIdentity: String? = null,
+    /** 过期时间（毫秒）；0 表示不过期。过期的敏感授权不随旧状态恢复。 */
+    val expiresAt: Long = 0L,
+    /** 撤回时间（毫秒）；0 表示未撤回。 */
+    val revokedAt: Long = 0L,
 ) {
     companion object {
         const val DECIDED_BY_USER = "user"
@@ -90,4 +103,65 @@ enum class PluginPermissionTier {
 
     /** 永久放行，落盘。 */
     ALWAYS,
+}
+
+/**
+ * 卡片/插件能力权限的撤回与过期处理（H56）。
+ *
+ * 回收站恢复旧卡或旧授权时不能把已撤回、已过期的敏感授权重新带上：
+ * 回收站里的授权只能作为待重核对的提示。
+ */
+object PluginPermissionRevocations {
+    private val SENSITIVE_HINTS = listOf(
+        "network", "http", "web", "browser", "file", "storage", "clipboard",
+        "location", "camera", "mic", "sms", "contact",
+    )
+
+    /** 能力是否涉及外部站点/资源或敏感数据。 */
+    fun isSensitive(capability: String): Boolean =
+        SENSITIVE_HINTS.any { capability.lowercase().contains(it) }
+
+    /** 授权现在是否仍然有效：未撤回、未过期。 */
+    fun isGrantActive(grant: PluginCapabilityGrant, now: Long): Boolean =
+        grant.allowed && grant.revokedAt == 0L && (grant.expiresAt == 0L || grant.expiresAt > now)
+
+    /**
+     * 恢复/升级重读旧记录时清理不再有效的敏感授权；其它能力原样保留。
+     */
+    fun sanitizeRestored(record: PluginPermissionRecord, now: Long): PluginPermissionRecord = record.copy(
+        grants = record.grants.mapValues { (capability, grant) ->
+            if (grant.allowed && !isGrantActive(grant, now) && isSensitive(capability)) {
+                grant.copy(allowed = false, revokedAt = if (grant.revokedAt == 0L) now else grant.revokedAt)
+            } else {
+                grant
+            }
+        },
+    )
+
+    /** 单站点撤权：只撤回该插件对这一站点的授权记录，其它能力/站点保留。 */
+    fun revokeSite(
+        store: PluginPermissionStore,
+        pluginId: String,
+        site: String,
+        now: Long,
+    ): PluginPermissionStore {
+        val key = site.trim().lowercase()
+        if (pluginId.isBlank() || key.isEmpty()) return store
+        val record = store.plugins[pluginId] ?: return store
+        val updated = record.copy(
+            revokedSites = (record.revokedSites + key).distinct(),
+            grants = record.grants.mapValues { (_, grant) ->
+                if (grant.packageIdentity?.lowercase() == key) {
+                    grant.copy(allowed = false, revokedAt = now)
+                } else {
+                    grant
+                }
+            },
+        )
+        return store.copy(plugins = store.plugins + (pluginId to updated))
+    }
+
+    /** 全部已撤回的站点（供卡片恢复时核对）。 */
+    fun revokedSites(store: PluginPermissionStore): Set<String> =
+        store.plugins.values.flatMap { it.revokedSites }.map { it.lowercase() }.toSet()
 }

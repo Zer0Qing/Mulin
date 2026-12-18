@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui106_mini_title">ミニフォン</string>
+    <string name="ui106_mini_recent">最近</string>
+    <string name="ui106_mini_search_messages">チャットを検索</string>
+    <string name="ui106_mini_search_contacts">連絡先を検索</string>
+    <string name="ui106_mini_clear_search">検索をクリア</string>
+    <string name="ui106_mini_no_message_matches">一致するチャットがありません</string>
+    <string name="ui106_mini_no_contact_matches">一致する連絡先がありません</string>
+    <string name="ui106_mini_other_features">その他の機能</string>
+    <string name="ui106_mini_moments_hint">投稿を読んだり、いいねやコメントをしたりできます</string>
+    <string name="ui106_mini_messages_and_moments">メッセージと投稿</string>
+    <string name="ui106_mini_management">管理</string>
+    <string name="ui106_mini_proactive_hint">おやすみ時間以外はキャラクターからメッセージが届きます</string>
+    <string name="ui106_mini_decrease_hour">%1$sを1時間早める</string>
+    <string name="ui106_mini_increase_hour">%1$sを1時間遅らせる</string>
+    <string name="ui106_mini_pinned">固定済み</string>
+</resources>

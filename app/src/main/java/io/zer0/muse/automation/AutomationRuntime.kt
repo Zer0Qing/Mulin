@@ -1,5 +1,7 @@
 package io.zer0.muse.automation
 
+import io.zer0.muse.automation.vdisplay.VirtualDisplayClient.ScreenshotResult
+
 /**
  * 自动化运行时对界面暴露的最小通道。
  *
@@ -14,7 +16,7 @@ package io.zer0.muse.automation
 object AutomationRuntime {
 
     @Volatile
-    private var screenshotFn: (suspend (Int) -> ByteArray?)? = null
+    private var screenshotFn: (suspend (Int) -> ScreenshotResult.Success?)? = null
 
     @Volatile
     private var tapFn: (suspend (displayId: Int, x: Int, y: Int) -> Boolean)? = null
@@ -36,7 +38,7 @@ object AutomationRuntime {
 
     /** 由 [AutomationInitializer] 在虚拟屏组件就绪后调用一次。 */
     fun install(
-        screenshot: suspend (Int) -> ByteArray?,
+        screenshot: suspend (Int) -> ScreenshotResult.Success?,
         tap: suspend (displayId: Int, x: Int, y: Int) -> Boolean,
         destroy: suspend (Int) -> Boolean,
         /** 在主屏（默认显示屏）拉起目标应用 —— "交回主屏"用的就是它。 */
@@ -57,7 +59,7 @@ object AutomationRuntime {
     /** 虚拟屏通道是否可用（界面据此决定显不显示预览入口）。 */
     val isReady: Boolean get() = screenshotFn != null
 
-    suspend fun screenshot(displayId: Int): ByteArray? = screenshotFn?.invoke(displayId)
+    suspend fun screenshot(displayId: Int): ScreenshotResult.Success? = screenshotFn?.invoke(displayId)
 
     suspend fun tap(displayId: Int, x: Int, y: Int): Boolean = tapFn?.invoke(displayId, x, y) ?: false
 

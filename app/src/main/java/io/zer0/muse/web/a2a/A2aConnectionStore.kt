@@ -33,6 +33,7 @@ internal data class A2aConnection(
     val phoneTaskGrant: String? = null,
     val workflowResultGrant: String? = null,
     val workflowRunGrant: String? = null,
+    val lastAccessAt: Long? = null,
 ) {
     val shortId: String get() = id.take(8)
 
@@ -49,7 +50,8 @@ internal class A2aConnectionStore(
     resultCipher: SecureKeyCipher = SecureKeyStore,
     resultDirectory: File? = null,
 ) {
-    val phoneTasks = A2aPhoneTaskStore(store, ::activeConnection, now, resultCipher, resultDirectory?.let { A2aResultFiles(it, resultCipher) })
+    val phoneTasks =
+        A2aPhoneTaskStore(store, ::activeConnection, now, resultCipher, resultDirectory?.let { A2aResultFiles(it, resultCipher) })
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val connections: Flow<List<A2aConnection>> = store.data.transformLatest { preferences ->
@@ -95,8 +97,27 @@ internal class A2aConnectionStore(
         return activeConnection(preferences, id, signingScope)
     }
 
+    suspend fun recordAuthenticatedAccess(connection: A2aConnection) {
+        val time = now()
+        if (!shouldRecordAccess(connection, time)) return
+        try {
+            store.edit { preferences ->
+                val latest = activeConnection(preferences, connection.id, connection.signingScope) ?: return@edit
+                if (shouldRecordAccess(latest, time)) preferences[key(latest.id)] = encode(latest.copy(lastAccessAt = time))
+            }
+        } catch (error: IOException) {
+            Logger.w("A2aConnectionStore", "Unable to record connection access: ${error.javaClass.simpleName}")
+        }
+    }
+
+    private fun shouldRecordAccess(connection: A2aConnection, time: Long): Boolean =
+        connection.lastAccessAt?.let { time / ACCESS_WRITE_INTERVAL_MS != it / ACCESS_WRITE_INTERVAL_MS } ?: true
+
     suspend fun setPhoneTaskAccess(
-        id: String, signingScope: String, enabled: Boolean, access: PhoneTaskAccess = PhoneTaskAccess.APP_LAUNCH,
+        id: String,
+        signingScope: String,
+        enabled: Boolean,
+        access: PhoneTaskAccess = PhoneTaskAccess.APP_LAUNCH,
     ): Boolean {
         var changed = false
         store.edit { preferences ->
@@ -152,6 +173,7 @@ internal class A2aConnectionStore(
 
     companion object {
         private const val MAX_ACTIVE_CONNECTIONS = 32
+        private const val ACCESS_WRITE_INTERVAL_MS = 60_000L
         private val stores = mutableMapOf<File, A2aConnectionStore>()
 
         fun forApplication(context: Context): A2aConnectionStore {

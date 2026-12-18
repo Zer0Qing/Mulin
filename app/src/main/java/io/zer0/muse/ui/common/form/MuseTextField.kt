@@ -24,8 +24,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.text.input.VisualTransformation
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
@@ -90,16 +94,25 @@ fun MuseTextField(
      * 默认 0 = 关闭,走原有 String 绑定路径,既有调用方行为不变。
      */
     caretAtEndTick: Int = 0,
+    /** Applies edits with the previous selection available, including replacements from the clipboard. */
+    onTextEdit: ((TextFieldValue, TextFieldValue) -> TextFieldValue)? = null,
+    /** Names the editable node when the visual label is rendered outside it. */
+    fieldContentDescription: String? = null,
+    onPreviewFieldKey: ((KeyEvent, TextFieldValue, (TextFieldValue) -> Unit) -> Boolean)? = null,
 ) {
     // v1.0.74 fix (前端审计 3.5): interactionSource 改为可空 + 内部 remember 兜底。
     // 原实现默认参数里 remember{...} 在调用方组合上下文求值,循环内多次调用共享同一实例。
     val resolvedInteractionSource = interactionSource ?: remember { MutableInteractionSource() }
     val scheme = MaterialTheme.colorScheme
 
-    // 受控路径(仅 caretAtEndTick > 0 时启用):用 TextFieldValue 承载选区。
-    // 未启用时下面的 String 路径完全不参与,既有调用方行为不变。
-    val useControlledField = caretAtEndTick > 0
+    val useControlledField = caretAtEndTick > 0 || onTextEdit != null || onPreviewFieldKey != null
     var fieldValue by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    fun applyEdit(next: TextFieldValue) {
+        val previous = fieldValue
+        val accepted = onTextEdit?.invoke(previous, next) ?: next
+        fieldValue = accepted
+        if (onTextEdit == null || accepted.text != previous.text) onValueChange(accepted.text)
+    }
     // 外部文本变化时同步正文(保留选区,与 String 重载一致)
     LaunchedEffect(value) {
         if (useControlledField && fieldValue.text != value) {
@@ -109,7 +122,7 @@ fun MuseTextField(
     }
     // 信号变化:光标落到末尾
     LaunchedEffect(caretAtEndTick) {
-        if (useControlledField) {
+        if (caretAtEndTick > 0) {
             fieldValue = fieldValue.copy(selection = TextRange(fieldValue.text.length))
         }
     }
@@ -133,19 +146,29 @@ fun MuseTextField(
             .then(
                 if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier,
             )
+            .then(
+                if (fieldContentDescription == null) Modifier else Modifier.semantics {
+                    contentDescription = fieldContentDescription
+                },
+            )
+            .then(
+                if (onPreviewFieldKey == null) Modifier else Modifier.onPreviewKeyEvent { event ->
+                    enabled && !readOnly && onPreviewFieldKey(event, fieldValue, ::applyEdit)
+                },
+            )
         val fieldColors = OutlinedTextFieldDefaults.colors(
             // 填充背景:聚焦时用 surfaceContainerHigh(略深),未聚焦用 surfaceVariant
             // v1.0.72: containerColor 传非 null 时全部用自定义色(输入栏场景透明)
             // v2.0: 填充色加深一档(用户反馈与背景对比过弱)——向 onSurface 混色,
             // 浅色主题自动加深、深色主题自动提亮,兼容全部预设主题。
             focusedContainerColor = containerColor
-                ?: androidx.compose.ui.graphics.lerp(scheme.surfaceContainerHigh, scheme.onSurface, 0.10f),
+                ?: scheme.surfaceContainerHigh,
             unfocusedContainerColor = containerColor
-                ?: androidx.compose.ui.graphics.lerp(scheme.surfaceVariant, scheme.onSurface, 0.06f),
+                ?: scheme.surfaceContainer,
             disabledContainerColor = containerColor
-                ?: androidx.compose.ui.graphics.lerp(scheme.surfaceVariant, scheme.onSurface, 0.06f),
+                ?: scheme.surfaceContainer,
             errorContainerColor = containerColor
-                ?: androidx.compose.ui.graphics.lerp(scheme.surfaceVariant, scheme.onSurface, 0.06f),
+                ?: scheme.surfaceContainer,
             // 透明边框:不用 Material 默认的 outlined 框线
             focusedBorderColor = Color.Transparent,
             unfocusedBorderColor = Color.Transparent,
@@ -174,10 +197,7 @@ fun MuseTextField(
         if (useControlledField) {
             OutlinedTextField(
                 value = fieldValue,
-                onValueChange = { v ->
-                    fieldValue = v
-                    onValueChange(v.text)
-                },
+                onValueChange = ::applyEdit,
                 modifier = fieldModifier,
                 enabled = enabled,
                 readOnly = readOnly,

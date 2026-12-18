@@ -198,6 +198,18 @@ class ToolAutoReviewerTest {
     }
 
     @Test
+    fun `auto review failure falls back to manual approval`() {
+        assertEquals(
+            ToolApprovalState.Pending,
+            ToolAutoReviewer.resolveState { error("fixture review timeout") },
+        )
+        assertEquals(
+            ToolApprovalState.Auto,
+            ToolAutoReviewer.resolveState { ToolAutoReviewer.Decision(ToolAutoReviewer.Outcome.ALLOW, "read-only", "") },
+        )
+    }
+
+    @Test
     fun `auto review policy is honored by the central resolver`() {
         assertEquals(
             ToolApprovalState.Auto,

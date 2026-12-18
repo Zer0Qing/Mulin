@@ -30,6 +30,17 @@ class RestoreStagingStore(context: Context) {
     private val directory = File(context.filesDir, DIRECTORY_NAME)
     private val json = AppJson
 
+    @Serializable
+    internal data class TaskMergeRecovery(val previous: String?, val added: List<String>, val transactionSession: String?)
+
+    internal fun writeTaskMerge(entry: RestoreJournal.Entry, state: TaskMergeRecovery) {
+        directory.mkdirs()
+        AtomicFileStore.writeText(fileFor(entry.recoveryFileName), json.encodeToString(TaskMergeRecovery.serializer(), state))
+    }
+
+    internal fun readTaskMerge(entry: RestoreJournal.Entry): TaskMergeRecovery =
+        json.decodeFromString(TaskMergeRecovery.serializer(), fileFor(entry.recoveryFileName).readText())
+
     fun writeTarget(entry: RestoreJournal.Entry, backup: BackupService.Backup) {
         write(fileFor(entry.stagingFileName), backup)
     }
@@ -101,9 +112,9 @@ class RestoreStagingStore(context: Context) {
     /** 在文件仍打开时消费 NDJSON 恢复点，避免把整个恢复点读入内存。 */
     suspend fun <T> readRecoveryNdJson(entry: RestoreJournal.Entry, read: suspend (Sequence<String>) -> T): T =
         withContext(Dispatchers.IO) {
-            fileFor(entry.recoveryFileName)
-                .bufferedReader(StandardCharsets.UTF_8)
-                .use { reader -> read(reader.lineSequence()) }
+            val file = fileFor(entry.recoveryFileName)
+            BoundedBackupInput(file.inputStream()).backupReader()
+                .use { reader -> read(generateSequence { reader.readLine() }) }
         }
 
     /** 完成或放弃恢复后清除私有恢复副本；删除失败只记日志，不暴露文件内容。 */

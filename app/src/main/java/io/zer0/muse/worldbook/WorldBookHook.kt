@@ -32,7 +32,7 @@ import io.zer0.muse.hook.SystemPromptComposeHook
  *  - 条目名称经 [sanitizeName] 过滤,防 XML 标签注入
  *  - 仅修改 SYSTEM 消息的 content 字段;USER/ASSISTANT 注入采用插入新消息(不修改已有消息,避免破坏 toolCalls/imageUrls)
  *
- * priority=60: 高于 FloorContextLimiterHook(30),确保 Worldbook 注入在楼层截断之前完成
+ * priority=20: 按楼层裁剪保留的真实消息计算扫描与插入位置。
  * (先注入再截断,避免注入的内容被楼层截断丢弃)。
  */
 class WorldBookHook(
@@ -47,7 +47,7 @@ class WorldBookHook(
     }
 
     override val id: String = "worldbook_dynamic_injection"
-    override val priority: Int = 60
+    override val priority: Int = 20
 
     // ── SystemPromptComposeHook: 常驻条目注入 ──
 
@@ -56,12 +56,10 @@ class WorldBookHook(
      * 仅返回条目内容块,由 SystemPromptAssembler 拼接到 system prompt。
      */
     override suspend fun afterComposeSystemPrompt(context: PromptContext): String {
-        val entries = runCatching { repository.getAlwaysActive(context.assistantId) }
-            .getOrElse { e ->
-                Logger.w(TAG, "getAlwaysActive 失败: ${e.message}")
-                return ""
-            }
-        if (entries.isEmpty()) return ""
+        val candidates = io.zer0.common.resultOf { repository.getAlwaysActive(context.assistantId) }
+            .onError { _, cause -> Logger.w(TAG, "Could not read always-active world book entries", cause) }
+            .getOrNull().orEmpty()
+        val entries = withinBudget(candidates) { it }
         val block = buildWorldBookBlock(entries)
         Logger.d(TAG, "常驻注入: ${entries.size} 条, ${block.length} 字符")
         return block
@@ -81,14 +79,18 @@ class WorldBookHook(
     override suspend fun beforeFinalizePrompt(event: PromptFinalizeEvent): PromptFinalizeResult {
         val history = event.preparedHistory
         val userMessages = history.filter { it.role == MessageRole.USER }
-        if (userMessages.isEmpty()) return PromptFinalizeResult(history)
+        if (userMessages.isEmpty()) {
+            repository.recordKeywordHits(emptyList())
+            return PromptFinalizeResult(history)
+        }
 
-        val matched = runCatching { repository.getKeywordEntries(userMessages, event.assistantId) }
-            .getOrElse { e ->
-                Logger.w(TAG, "getKeywordEntries 失败: ${e.message}")
-                return PromptFinalizeResult(history)
-            }
-        if (matched.isEmpty()) return PromptFinalizeResult(history)
+        val matched = io.zer0.common.resultOf { repository.getKeywordHits(userMessages, event.assistantId) }
+            .onError { message, error -> Logger.w(TAG, "读取世界书命中失败: $message", error) }
+            .getOrNull()
+        if (matched == null) {
+            repository.recordKeywordHits(emptyList())
+            return PromptFinalizeResult(history)
+        }
 
         Logger.d(TAG, "关键词注入: 命中 ${matched.size} 条")
         val injected = injectMatchedEntries(history, matched)
@@ -101,32 +103,42 @@ class WorldBookHook(
      * 把命中的条目按 (injectTarget, injectPosition) 分组,分别注入。
      * 受 [WORLDBOOK_BUDGET_CHARS] 预算限制:已用字符数超预算后停止追加。
      */
-    private fun injectMatchedEntries(history: List<UIMessage>, matched: List<WorldBookEntryEntity>): List<UIMessage> {
-        var usedChars = 0
-        val budgeted = ArrayList<WorldBookEntryEntity>(matched.size)
-        for (entry in matched) {
-            if (usedChars + entry.content.length > WORLDBOOK_BUDGET_CHARS) {
-                Logger.w(TAG, "注入预算超限(${WORLDBOOK_BUDGET_CHARS}),截断剩余 ${matched.size - budgeted.size} 条")
-                break
-            }
-            budgeted.add(entry)
-            usedChars += entry.content.length
-        }
+    private fun injectMatchedEntries(history: List<UIMessage>, matched: List<WorldBookKeywordHit>): List<UIMessage> {
+        val budgeted = withinBudget(matched) { it.entry }
+        repository.recordKeywordHits(budgeted)
         if (budgeted.isEmpty()) return history
 
-        // 按 (target, position) 分组,同组条目合并为一个块后统一注入
+        // Group only entries that are inserted at the same location.
         val result = history.toMutableList()
-        val grouped = budgeted.groupBy {
-            WorldBookInjectTarget.fromStorage(it.injectTarget) to WorldBookInjectPosition.fromStorage(it.injectPosition)
+        val originalUserMessages = history.filter { it.role == MessageRole.USER }
+        val grouped = budgeted.map { it.entry }.groupBy { entry ->
+            val position = WorldBookInjectPosition.fromStorage(entry.injectPosition)
+            Triple(
+                WorldBookInjectTarget.fromStorage(entry.injectTarget),
+                position,
+                if (position == WorldBookInjectPosition.AT_DEPTH) entry.insertionDepth else 0,
+            )
         }
 
         for ((key, entries) in grouped) {
-            val (target, position) = key
+            val (target, position, depth) = key
             val block = buildWorldBookBlock(entries)
             if (block.isBlank()) continue
-            injectBlock(result, target, position, entries.first().insertionDepth, block)
+            injectBlock(result, target, position, depth, block, originalUserMessages)
         }
         return result
+    }
+
+    private fun <T> withinBudget(items: List<T>, entryOf: (T) -> WorldBookEntryEntity): List<T> {
+        var remaining = WORLDBOOK_BUDGET_CHARS
+        return buildList {
+            for (item in items) {
+                val content = entryOf(item).content
+                if (content.isBlank() || content.length > remaining) continue
+                add(item)
+                remaining -= content.length
+            }
+        }
     }
 
     /**
@@ -141,6 +153,7 @@ class WorldBookHook(
         injectPosition: WorldBookInjectPosition,
         insertionDepth: Int,
         block: String,
+        originalUserMessages: List<UIMessage>,
     ) {
         when (injectTarget) {
             WorldBookInjectTarget.SYSTEM -> {
@@ -164,7 +177,7 @@ class WorldBookHook(
                         }
                     }
                     WorldBookInjectPosition.AT_DEPTH -> {
-                        val insertIdx = resolveDepthIndex(target, insertionDepth)
+                        val insertIdx = resolveDepthIndex(target, originalUserMessages, insertionDepth)
                         target.add(insertIdx, UIMessage(role = MessageRole.SYSTEM, content = block))
                     }
                 }
@@ -175,7 +188,7 @@ class WorldBookHook(
                     WorldBookInjectPosition.APPEND -> target.indexOfLast { it.role == MessageRole.USER }.let {
                         if (it >= 0) it + 1 else target.size
                     }
-                    WorldBookInjectPosition.AT_DEPTH -> resolveDepthIndex(target, insertionDepth)
+                    WorldBookInjectPosition.AT_DEPTH -> resolveDepthIndex(target, originalUserMessages, insertionDepth)
                 }
                 target.add(insertIdx, UIMessage(role = MessageRole.USER, content = block))
             }
@@ -185,7 +198,7 @@ class WorldBookHook(
                     WorldBookInjectPosition.APPEND -> target.indexOfLast { it.role == MessageRole.ASSISTANT }.let {
                         if (it >= 0) it + 1 else target.size
                     }
-                    WorldBookInjectPosition.AT_DEPTH -> resolveDepthIndex(target, insertionDepth)
+                    WorldBookInjectPosition.AT_DEPTH -> resolveDepthIndex(target, originalUserMessages, insertionDepth)
                 }
                 target.add(insertIdx, UIMessage(role = MessageRole.ASSISTANT, content = block))
             }
@@ -196,12 +209,10 @@ class WorldBookHook(
      * 解析 AT_DEPTH 插入位置:倒数第 [depth] 层 USER 消息的索引。
      * depth=1 → 最后一层 USER 消息之前;depth=0 或越界 → 列表末尾。
      */
-    private fun resolveDepthIndex(history: List<UIMessage>, depth: Int): Int {
+    private fun resolveDepthIndex(history: List<UIMessage>, originalUserMessages: List<UIMessage>, depth: Int): Int {
         if (depth <= 0) return history.size
-        val userIdxList = history.mapIndexedNotNull { idx, msg -> if (msg.role == MessageRole.USER) idx else null }
-        if (userIdxList.isEmpty()) return history.size
-        val targetPos = userIdxList.size - depth
-        return if (targetPos >= 0) userIdxList[targetPos] else history.size
+        val anchor = originalUserMessages.getOrNull(originalUserMessages.size - depth) ?: return history.size
+        return history.indexOfFirst { it === anchor }.takeIf { it >= 0 } ?: history.size
     }
 
     /**

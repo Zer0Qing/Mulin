@@ -1,6 +1,20 @@
 package io.zer0.muse.ui.settings
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkRequest
+import io.zer0.common.Logger
 import io.zer0.muse.web.WebServerConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
@@ -148,3 +162,44 @@ internal suspend fun applyWebAccessEnabled(host: WebAccessHost, current: WebServ
     if (running) return true
     return host.startServer()
 }
+
+internal fun WebServerConfig.withNewPin(generate: () -> String = { WebServerConfig.generateRandomPin() }): WebServerConfig {
+    var candidate = generate()
+    while (candidate == pin) candidate = generate()
+    return copy(pin = candidate)
+}
+
+internal fun WebServerConfig.currentAddress(port: Int, resolve: () -> String? = ::resolveLanIpAddress): WebAccessAddress =
+    resolveWebAccessAddress(allowLan, if (allowLan) resolve() else null, port, httpsEnabled)
+
+internal fun observeLanAddresses(context: Context): Flow<String?> = callbackFlow<Unit> {
+    val manager = context.getSystemService(ConnectivityManager::class.java)
+    val callback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            trySend(Unit)
+        }
+        override fun onLost(network: Network) {
+            trySend(Unit)
+        }
+        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+            trySend(Unit)
+        }
+    }
+    val registered = try {
+        manager?.registerNetworkCallback(NetworkRequest.Builder().build(), callback)
+        manager != null
+    } catch (e: RuntimeException) {
+        Logger.w("WebAccess", "Network changes unavailable: " + e.javaClass.simpleName)
+        false
+    }
+    trySend(Unit)
+    awaitClose {
+        if (registered) {
+            try {
+                manager?.unregisterNetworkCallback(callback)
+            } catch (e: RuntimeException) {
+                Logger.w("WebAccess", "Network callback already released: " + e.javaClass.simpleName)
+            }
+        }
+    }
+}.conflate().map { withContext(Dispatchers.IO) { resolveLanIpAddress() } }.distinctUntilChanged()

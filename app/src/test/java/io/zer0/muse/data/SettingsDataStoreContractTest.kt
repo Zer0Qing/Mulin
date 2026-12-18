@@ -101,7 +101,10 @@ class SettingsDataStoreContractTest {
         assertFalse(writer.isCompleted)
         assertEquals("before", store.data.first()[probeKey])
         release.complete(Unit)
-        withTimeout(5_000) { restore.await(); writer.await() }
+        withTimeout(5_000) {
+            restore.await()
+            writer.await()
+        }
         assertEquals("after", store.data.first()[probeKey])
     }
 

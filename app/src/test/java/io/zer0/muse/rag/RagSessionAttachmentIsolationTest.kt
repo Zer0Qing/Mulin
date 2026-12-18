@@ -153,6 +153,7 @@ class RagSessionAttachmentIsolationTest {
         val docDao = mockk<KnowledgeDocDao>(relaxed = true)
         val ftsDao = mockk<KnowledgeChunkFtsDao>(relaxed = true)
         coEvery { chunkDao.countIndexed() } returns 0
+        coEvery { docDao.hasUserLibraryDocuments(any(), any()) } returns true
         coEvery { docDao.getByIds(any()) } coAnswers {
             val ids = firstArg<List<String>>()
             docs.filter { it.id in ids }

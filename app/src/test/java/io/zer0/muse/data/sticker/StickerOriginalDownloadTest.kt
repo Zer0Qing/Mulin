@@ -184,4 +184,20 @@ class StickerOriginalDownloadTest {
         assertEquals("只取勾中的那一张", 1, asked)
         assertEquals(1, result.getOrThrow().first)
     }
+
+    @Test
+    fun deselectingActualLinksMakesNoRequestsOrWrites() = runTest {
+        val draft = repository.prepareDocument(docxWithLinks(), "links.docx").getOrThrow()
+        assertTrue(draft.items.any { it.sourceUrl != null })
+        val before = draft.items.map { it.file.readBytes().toList() }
+        var attempts = 0
+        val result = repository.downloadDraftOriginals(draft.id, emptySet()) { _, _ ->
+            attempts++
+            null
+        }
+        assertTrue(result.isError)
+        assertEquals(0, attempts)
+        assertEquals(before, draft.items.map { it.file.readBytes().toList() })
+        assertTrue(repository.listStickers().isEmpty())
+    }
 }

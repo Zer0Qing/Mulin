@@ -103,6 +103,24 @@ class ContextTokenUsageTest {
     }
 
     @Test
+    fun `old model usage does not define the new model context`() {
+        val messages = listOf(user("Question"), assistant("Reply", promptTokens = 100_000).copy(modelId = "old-model"))
+
+        assertEquals(TokenEstimator.estimate(messages, systemPrompt), ContextTokenUsage.estimate(messages, systemPrompt, "new-model"))
+    }
+
+    @Test
+    fun `usage and preview capacity handle large counts without overflow`() {
+        val usage = assistant("Reply", promptTokens = Int.MAX_VALUE, completionTokens = 100)
+        val preview = TokenCountSnapshot(Int.MAX_VALUE, Int.MAX_VALUE, 16_000, "Fixture")
+
+        assertEquals(Int.MAX_VALUE, ContextTokenUsage.measuredTokens(usage))
+        assertEquals(Int.MAX_VALUE, ContextTokenUsage.blend(Int.MAX_VALUE, 100, 0))
+        assertEquals(2L * Int.MAX_VALUE, preview.usedTokens)
+        assertEquals(0L, preview.remainingTokens)
+    }
+
+    @Test
     fun `非 assistant 消息上的 usage 不参与水位线`() {
         val messages = listOf(
             user("带数字的输入", promptTokens = 9_000, completionTokens = 9_000),

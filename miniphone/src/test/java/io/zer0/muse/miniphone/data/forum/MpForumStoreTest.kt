@@ -13,6 +13,7 @@ import io.zer0.muse.miniphone.newInMemoryMiniPhoneDb
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -72,6 +73,18 @@ class MpForumStoreTest {
                 source = MpMomentSource.AI,
             ),
         )
+    }
+
+    @Test
+    fun concurrentLikesDoNotOverwriteAnotherReader() = runBlocking {
+        val row = post()
+        kotlinx.coroutines.coroutineScope {
+            listOf("a", "b").forEach { user ->
+                launch(kotlinx.coroutines.Dispatchers.Default) { store.toggleLike(row.id, user) }
+            }
+        }
+        val stored = checkNotNull(db.forumPostDao().get(row.id))
+        assertEquals(setOf("a", "b"), MpForumStore.decodeLikeIds(stored.likeIdsJson).toSet())
     }
 
     @Test

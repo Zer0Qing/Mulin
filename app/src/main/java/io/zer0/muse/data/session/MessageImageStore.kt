@@ -1,9 +1,16 @@
 package io.zer0.muse.data.session
 
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
+import io.zer0.common.resultOf
+import io.zer0.muse.ui.chat.ChatInputDraft
 import java.io.File
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.Base64
 import java.util.LinkedHashMap
+import kotlinx.serialization.json.Json
 
 /**
  * v1.134 P1-2: 消息图片存储服务 — base64 ↔ 文件路径双向转换。
@@ -29,9 +36,12 @@ import java.util.LinkedHashMap
  *
  * @param storageDir 持久化目录(filesDir/muse_images/)
  */
-class MessageImageStore(
+class MessageImageStore internal constructor(
     private val storageDir: File,
+    private val readImageBytes: (File) -> ByteArray,
 ) {
+    constructor(storageDir: File) : this(storageDir, File::readBytes)
+
     /** base64 长度阈值,超过此值才落盘(短数据仍存 base64)。 */
     private val minLengthToPersist: Int = MIN_LENGTH_TO_PERSIST
 
@@ -45,6 +55,7 @@ class MessageImageStore(
      * 不再自己定一个固定值。
      */
     private var imageCacheBytes = 0L
+    private var imageCacheRevision = ProcessWriteGate.restoreChanges.value
     private val imageCache = object : LinkedHashMap<String, String>(MAX_CACHE_ENTRIES, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
             if (size > MAX_CACHE_ENTRIES || imageCacheBytes > maxCacheBytes) {
@@ -70,9 +81,17 @@ class MessageImageStore(
      * @param base64List 原始 base64 列表(可能含 data:image/...;base64, 前缀)
      * @return 可持久化形式列表(路径或 base64)
      */
-    fun toPersistable(messageId: String, base64List: List<String>): List<String> {
+    fun toPersistable(messageId: String, base64List: List<String>): List<String> =
+        toPersistable(messageId, base64List, null)
+
+    internal fun toPersistable(
+        messageId: String,
+        base64List: List<String>,
+        validate: (() -> Unit)?,
+    ): List<String> {
         if (base64List.isEmpty()) return emptyList()
         return base64List.mapIndexed { idx, value ->
+            validate?.invoke()
             // 已是路径,原样返回(避免重复写)
             if (value.startsWith(FILE_PREFIX)) return@mapIndexed value
             // 短数据,原样返回
@@ -82,12 +101,24 @@ class MessageImageStore(
                 // 剥离 data:image/...;base64, 前缀后写入
                 val raw = stripDataUriPrefix(value)
                 val file = File(storageDir, "${messageId}_${idx}_${contentHash(raw)}.bin")
+                require('/' !in messageId && '\\' !in messageId && file.parentFile == storageDir)
                 if (!storageDir.exists()) storageDir.mkdirs()
+                check(safeRoot() && !Files.isSymbolicLink(file.toPath()) && file.canonicalFile.parentFile == storageDir.canonicalFile)
                 // B-03: 上游可能按 76 字符换行输出 base64,JDK basic 解码遇换行抛异常
                 // (此前 runCatching 降级为把整串 base64 存 DB);改用 MIME 解码器忽略换行
-                file.writeBytes(Base64.getMimeDecoder().decode(raw))
+                if (!file.isFile || file.length() == 0L) {
+                    val bytes = Base64.getMimeDecoder().decode(raw)
+                    validate?.invoke()
+                    io.zer0.muse.data.AtomicFileStore.write(file) { stream ->
+                        stream.write(bytes)
+                        validate?.invoke()
+                    }
+                }
+                validate?.invoke()
                 FILE_PREFIX + file.absolutePath
             }.getOrElse { e ->
+                // 过期草稿和图片保存失败都要交给原输入框处理，不能降级写入新库。
+                if (validate != null) throw e
                 Logger.w(TAG, "图片落盘失败,降级为 base64: ${e.message}")
                 value
             }
@@ -105,33 +136,85 @@ class MessageImageStore(
      *
      * 读取失败返回空字符串(不抛异常,避免阻塞消息列表加载)。
      */
-    fun toBase64List(persistableList: List<String>): List<String> {
-        if (persistableList.isEmpty()) return emptyList()
-        return persistableList.map { value ->
-            if (!value.startsWith(FILE_PREFIX)) return@map value
-            val path = value.removePrefix(FILE_PREFIX)
+    fun toBase64List(persistableList: List<String>): List<String> = persistableList.map { value ->
+        if (value.startsWith(FILE_PREFIX)) readFileImage(value.removePrefix(FILE_PREFIX)) else value
+    }
+
+    private fun readFileImage(path: String, retryAfterRestore: Boolean = true): String {
+        val revision = ProcessWriteGate.restoreChanges.value
+        val wasRestoring = ProcessWriteGate.restoring
+        if (!wasRestoring) {
             synchronized(imageCache) {
-                imageCache[path]?.let { return@map it }
-            }
-            val encoded = runCatching {
-                val bytes = File(path).readBytes()
-                // 文件存的是原始 base64 解码后的二进制,重新编码为 base64
-                // 不加 data: 前缀(UI 层 Picasso/Coil 等会自动识别纯 base64)
-                Base64.getEncoder().encodeToString(bytes)
-            }.getOrElse { e ->
-                Logger.w(TAG, "图片读取失败: ${e.message}")
-                ""
-            }
-            if (encoded.isNotEmpty()) {
-                synchronized(imageCache) {
-                    // 撤销旧值字节计数(同 path 覆盖时避免重复累计),再计入新值;
-                    // 随后 put 触发 removeEldestEntry 扣减被淘汰的 eldest。
-                    imageCache.remove(path)?.let { imageCacheBytes -= it.length }
-                    imageCacheBytes += encoded.length
-                    imageCache[path] = encoded
+                if (revision == ProcessWriteGate.restoreChanges.value && !ProcessWriteGate.restoring) {
+                    if (imageCacheRevision != revision) {
+                        imageCache.clear()
+                        imageCacheBytes = 0
+                        imageCacheRevision = revision
+                    }
+                    imageCache[path]?.let { return it }
                 }
             }
-            encoded
+        }
+        val encoded = runCatching {
+            Base64.getEncoder().encodeToString(readImageBytes(File(path)))
+        }.getOrElse { error ->
+            Logger.w(TAG, "图片读取失败: ${error.message}")
+            ""
+        }
+        val retry = synchronized(imageCache) {
+            val changed = revision != ProcessWriteGate.restoreChanges.value
+            val restoring = ProcessWriteGate.restoring
+            // 旧读可能在回滚或同路径替换后才结束。盘读仍在锁外，过期结果不进缓存。
+            if (!changed && !restoring && !wasRestoring && imageCacheRevision == revision && encoded.isNotEmpty()) {
+                imageCache.remove(path)?.let { imageCacheBytes -= it.length }
+                imageCacheBytes += encoded.length
+                imageCache[path] = encoded
+            }
+            changed && !restoring
+        }
+        return if (retryAfterRestore && retry) readFileImage(path, retryAfterRestore = false) else encoded
+    }
+
+    internal fun readImageForRequest(value: String, maxEncodedLength: Int): String {
+        if (!value.startsWith(FILE_PREFIX)) return value
+        if (maxEncodedLength <= 0 || !isOwnedImageReference(value)) return ""
+        val maxBytes = maxEncodedLength / 4 * 3
+        val file = File(value.removePrefix(FILE_PREFIX))
+        return try {
+            if (!file.isFile || file.length() !in 1L..maxBytes.toLong()) return ""
+            file.inputStream().use { input ->
+                val sink = StringBuilder((file.length().coerceIn(0L, maxBytes.toLong()).toInt() + 2) / 3 * 4)
+                val output = object : java.io.OutputStream() {
+                    override fun write(value: Int) {
+                        sink.append(value.toChar())
+                    }
+                }
+                Base64.getEncoder().wrap(output).use { encoder ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var read = input.read(buffer)
+                    var remaining = maxBytes
+                    while (read >= 0) {
+                        if (read > remaining) return ""
+                        encoder.write(buffer, 0, read)
+                        remaining -= read
+                        read = input.read(buffer)
+                    }
+                }
+                sink.toString()
+            }
+        } catch (error: java.io.IOException) {
+            Logger.w(TAG, "读取请求图片失败", error)
+            ""
+        }
+    }
+
+    internal fun isOwnedImageReference(value: String): Boolean {
+        if (!value.startsWith(FILE_PREFIX)) return !value.contains("://")
+        return runCatching {
+            File(value.removePrefix(FILE_PREFIX)).canonicalFile.parentFile == storageDir.canonicalFile
+        }.getOrElse {
+            Logger.w(TAG, "无法解析草稿图片路径", it)
+            false
         }
     }
 
@@ -139,19 +222,23 @@ class MessageImageStore(
      * 删除指定消息的所有图片文件(删除消息时调用,避免孤儿文件)。
      * 文件不存在静默忽略。
      *
-     * 扫描的是 `{messageId}_` 前缀，所以除了本类落盘的 `{messageId}_{idx}_{hash}.bin`，
+     * 只匹配完整的所有者及命名格式，所以除了本类落盘的 `{messageId}_{idx}_{hash}.bin`，
      * 也会清理历史内联图片 `{messageId}_inline_{hash}.{ext}`，避免留下孤儿文件。
      */
     fun deleteByMessageId(messageId: String) {
-        runCatching {
-            if (!storageDir.exists()) return@runCatching
-            val prefix = "${messageId}_"
-            storageDir.listFiles { f -> f.isFile && f.name.startsWith(prefix) }
-                ?.forEach { f -> runCatching { f.delete() } }
-        }.onFailure { e ->
-            Logger.w(TAG, "删除消息图片失败: $messageId", e)
-        }
+        deleteMessageFiles(messageId)
     }
+
+    internal fun deleteMessageFiles(messageId: String): Boolean = runCatching {
+        if (!storageDir.exists()) return@runCatching true
+        if (!safeRoot()) return@runCatching false
+        val files = checkNotNull(storageDir.listFiles { f -> ownerOf(f) == messageId && isDirectFile(f) })
+        var complete = true
+        files.forEach { file ->
+            if (!file.delete() && file.exists()) complete = false
+        }
+        complete
+    }.onFailure { Logger.w(TAG, "删除消息图片失败", it) }.getOrDefault(false)
 
     /** 恢复事务成功前记录候选 sidecar;新写入的文件不纳入旧文件清理。 */
     fun snapshotStoredFilePaths(): Set<String> {
@@ -161,21 +248,92 @@ class MessageImageStore(
             .orEmpty()
     }
 
-    /** 只删除恢复前已存在且恢复后不再被任何消息引用的图片文件。 */
+    private fun ownerOf(file: File): String? =
+        SIDECAR.matchEntire(file.name)?.groupValues?.get(1) ?: INLINE.matchEntire(file.name)?.groupValues?.get(1)
+
+    internal fun storedFilePathsForMessages(messageIds: Set<String>): Set<String> =
+        storageDir.listFiles { file -> ownerOf(file) in messageIds && file.isFile }
+            ?.mapTo(HashSet()) { it.absolutePath }
+            .orEmpty()
+
+    private fun safeRoot(): Boolean {
+        val root = storageDir.absoluteFile.toPath()
+        val parent = root.parent ?: return false
+        return Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) && root.toRealPath() == parent.toRealPath().resolve(root.fileName)
+    }
+
+    private fun isDirectFile(file: File): Boolean =
+        file.absoluteFile.parentFile == storageDir.absoluteFile &&
+            Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+            file.canonicalFile.parentFile == storageDir.canonicalFile
+
+    // 异主引用必须来自被删行本身。草稿由发件箱管理，不能从消息引用推断其生命周期。
+    internal suspend fun deletionPaths(ids: Collection<String>, read: suspend (List<String>) -> List<String>): Set<String> {
+        if (ids.isEmpty()) return emptySet()
+        return resultOf {
+            if (!safeRoot()) return@resultOf emptySet<String>()
+            val paths = storedFilePathsForMessages(ids.toSet()).toMutableSet()
+            for (page in ids.chunked(8)) {
+                for (json in read(page)) {
+                    if (json == "[]") continue
+                    for (value in Json.decodeFromString<List<String>>(json)) {
+                        // 原始路径和编码 URI 指向两个现存文件时，无法唯一确定候选。
+                        val file = localFiles(value).filter(::isDirectFile).singleOrNull() ?: continue
+                        if (!file.name.startsWith("draft-") && file.name.endsWith(".bin")) {
+                            paths.add(file.absolutePath)
+                        }
+                    }
+                }
+            }
+            paths
+        }.onError { _, error -> Logger.w(TAG, "无法确认待删图片，保留文件", error) }.getOrNull().orEmpty()
+    }
+
+    // 与消息引用在同一事务读取。回收站内仍可恢复，不能按会话可见性过滤。
+    internal fun draftImagePaths(db: MuseDb): Set<String>? = resultOf {
+        val paths = mutableSetOf<String>()
+        val prefix = "\u001eMuseDraft:1\n"
+        // 普通旧文本不含附件。仅逐行读取带格式标记的草稿，不让正文或内联图片留在引用集合中。
+        val sql = "SELECT input_draft FROM sessions WHERE substr(input_draft, 1, 1) = char(30)"
+        db.openHelper.writableDatabase.query(sql).use { rows ->
+            while (rows.moveToNext()) {
+                val raw = rows.getString(0)
+                require(raw.startsWith(prefix))
+                val draft = Json.decodeFromString(ChatInputDraft.serializer(), raw.removePrefix(prefix))
+                for (value in draft.imageRefs) localFiles(value).mapTo(paths) { it.path }
+            }
+        }
+        db.openHelper.writableDatabase.query(
+            "SELECT imageBase64Json, payloadJson FROM message_outbox WHERE imageBase64Json != '[]' OR payloadJson IS NOT NULL",
+        ).use { rows ->
+            while (rows.moveToNext()) {
+                localImageFiles(rows.getString(0)).mapTo(paths) { it.path }
+                if (!rows.isNull(1)) {
+                    val payload = Json.parseToJsonElement(rows.getString(1)) as? kotlinx.serialization.json.JsonObject
+                    val composer = payload?.get("composer") ?: continue
+                    val draft = Json.decodeFromJsonElement(ChatInputDraft.serializer(), composer)
+                    for (value in draft.imageRefs) localFiles(value).mapTo(paths) { it.path }
+                }
+            }
+        }
+        paths
+    }.onError { _, _ -> Logger.w(TAG, "无法确认草稿图片引用，保留快照") }.getOrNull()
+
+    /** 全部引用解析成功后才允许删除。保留别名的目标，但绝不沿候选链接删除目标。 */
     fun deleteSnapshotFilesNotReferenced(snapshot: Set<String>, referencedValues: Set<String>) {
-        val referencedPaths = referencedValues
-            .filter { it.startsWith(FILE_PREFIX) }
-            .map { it.removePrefix(FILE_PREFIX) }
-            .toSet()
-        val root = runCatching { storageDir.canonicalFile }.getOrNull() ?: return
+        val referencedPaths = runCatching {
+            if (!safeRoot()) return
+            referencedValues.flatMapTo(HashSet()) { value -> localFiles(value).map { it.canonicalFile } }
+        }.getOrElse {
+            Logger.w(TAG, "无法确认图片引用，保留快照")
+            return
+        }
         snapshot.forEach { path ->
             runCatching {
-                val candidate = File(path).canonicalFile
-                if (
-                    candidate.parentFile == root &&
-                    candidate.path !in referencedPaths &&
-                    candidate.delete()
-                ) {
+                val candidate = File(path)
+                // 草稿与待发队列共用此命名空间，消息快照无权回收它。
+                if (candidate.name.startsWith("draft-")) return@runCatching
+                if (isDirectFile(candidate) && candidate.canonicalFile !in referencedPaths && candidate.delete()) {
                     synchronized(imageCache) {
                         imageCache.remove(candidate.path)?.let { imageCacheBytes -= it.length }
                     }
@@ -205,6 +363,8 @@ class MessageImageStore(
 
     private companion object {
         private const val TAG = "MessageImageStore"
+        private val SIDECAR = Regex("""(.+)_[0-9]+(?:_[0-9a-f]{8})?[.]bin""")
+        private val INLINE = Regex("""(.+)_inline_[0-9a-fA-F]+[.][a-zA-Z0-9]+""")
 
         /** base64 长度阈值,超过此值才落盘(约 1KB,对应 ~750 字节二进制)。 */
         private const val MIN_LENGTH_TO_PERSIST = 1024
@@ -218,4 +378,49 @@ class MessageImageStore(
         /** LRU 缓存字节上限：由 [io.zer0.muse.perf.MemoryBudget] 统一分配。 */
         private val maxCacheBytes: Long get() = io.zer0.muse.perf.MemoryBudget.base64StringBytes
     }
+}
+
+// A JPEG often starts with a slash. A file with a suffix, e.g. /9j/album/photo.jpg, is still a path.
+internal fun String.isInlineJpegPayload(): Boolean =
+    startsWith("/9j/") && length >= 16 && all { char ->
+        char in 'A'..'Z' || char in 'a'..'z' || char in '0'..'9' || char in "+/=\r\n"
+    }
+
+// 只保留路径投影，避免旧库的内联图片随全表结果一起常驻内存。
+data class ImageReferenceRow(val position: Long, val imageBase64Json: String, val imageUrlsJson: String)
+
+internal suspend fun collectImageReferences(page: suspend (Long) -> List<ImageReferenceRow>): List<String> {
+    val paths = mutableSetOf<String>()
+    var start = Long.MIN_VALUE
+    while (true) {
+        val rows = page(start)
+        if (rows.isEmpty()) break
+        for (row in rows) {
+            localImageFiles(row.imageBase64Json).mapTo(paths) { it.path }
+            localImageFiles(row.imageUrlsJson).mapTo(paths) { it.path }
+        }
+        val last = rows.last().position
+        if (last == Long.MAX_VALUE) break
+        start = last + 1
+    }
+    return paths.chunked(128) { Json.encodeToString(it) }
+}
+
+private fun localImageFiles(json: String): List<File> =
+    if (json == "[]") emptyList() else Json.decodeFromString<List<String>>(json).flatMap(::localFiles)
+
+private fun localFiles(value: String): List<File> {
+    // 合法受管图片都有扩展名。旧 JPEG 正文可能以斜线开头且长达数 MB。
+    if (value.isInlineJpegPayload()) return emptyList()
+    if (!value.startsWith("file:", ignoreCase = true)) {
+        if (!value.startsWith('/') && File.separatorChar == '/') return emptyList()
+        return listOfNotNull(File(value).takeIf { it.isAbsolute })
+    }
+    // 存储层直接拼接前缀，标准 URI 还可能含百分号编码。
+    val raw = File(value.substringAfter(':').removePrefix("//"))
+    if (raw.isAbsolute && '%' !in value && '?' !in value && '#' !in value) return listOf(raw)
+    val uri = URI(value)
+    require(uri.authority.isNullOrEmpty() || uri.authority.equals("localhost", ignoreCase = true))
+    val decoded = File(URI("file", null, uri.path, null))
+    return listOfNotNull(raw.takeIf { it.isAbsolute }, decoded).distinct()
 }

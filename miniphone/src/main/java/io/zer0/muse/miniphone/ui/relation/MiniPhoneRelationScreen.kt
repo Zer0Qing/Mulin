@@ -2,6 +2,7 @@ package io.zer0.muse.miniphone.ui.relation
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,6 +13,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material3.Icon
@@ -21,12 +25,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.miniphone.R
@@ -47,15 +53,15 @@ import kotlinx.coroutines.flow.Flow
 internal fun MiniPhoneRelationScreen(
     edges: Flow<List<MpRelationEdgeEntity>>,
     characters: List<MpCharacter>,
-    onSet: (String, String, String) -> Unit,
+    onSet: suspend (String, String, String) -> Unit,
     onDescribe: (String, String) -> Unit,
     onDelete: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = MiniPhoneTheme.colors
     val rows by edges.collectAsStateWithLifecycle(initialValue = emptyList())
-    var selectedId by remember { mutableStateOf(characters.firstOrNull()?.id) }
-    val selected = selectedId
+    var selectedId by rememberSaveable { mutableStateOf(characters.firstOrNull()?.id) }
+    val selected = selectedId?.takeIf { id -> characters.any { it.id == id } } ?: characters.firstOrNull()?.id
     Column(
         modifier = Modifier.fillMaxSize().testTag(MiniPhoneRelationTags.PAGE).background(colors.background),
     ) {
@@ -136,7 +142,9 @@ private fun RelationHeader(onBack: () -> Unit) {
 private fun RelationCharacterPicker(characters: List<MpCharacter>, selectedId: String, onSelect: (String) -> Unit) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = MiniPhoneTheme.dimens.pageMargin, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(
+            rememberScrollState(),
+        ).selectableGroup().padding(horizontal = MiniPhoneTheme.dimens.pageMargin, vertical = 4.dp),
     ) {
         characters.forEach { character ->
             RelationChip(
@@ -152,19 +160,24 @@ private fun RelationCharacterPicker(characters: List<MpCharacter>, selectedId: S
 private fun RelationSetPanel(
     characters: List<MpCharacter>,
     selectedId: String,
-    onSet: (String, String, String) -> Unit,
+    onSet: suspend (String, String, String) -> Unit,
     onDescribe: (String, String) -> Unit,
 ) {
-    var targetId by remember(selectedId) { mutableStateOf<String?>(null) }
-    var draft by remember(selectedId) { mutableStateOf("") }
+    var targetId by rememberSaveable(selectedId) { mutableStateOf<String?>(null) }
+    val save = io.zer0.muse.miniphone.ui.rememberMiniWrite()
+    var draft by rememberSaveable(selectedId, targetId) { mutableStateOf("") }
     val colors = MiniPhoneTheme.colors
     val typography = MiniPhoneTheme.typography
 
     fun commit() {
         val target = targetId ?: return
         if (draft.isBlank()) return
-        onSet(selectedId, target, draft)
-        draft = ""
+        if (characters.none { it.id == target }) return
+        val text = draft
+        save {
+            onSet(selectedId, target, text)
+            if (draft == text) draft = ""
+        }
     }
 
     Column(Modifier.fillMaxWidth().padding(horizontal = MiniPhoneTheme.dimens.pageMargin, vertical = 4.dp)) {
@@ -177,7 +190,10 @@ private fun RelationSetPanel(
             style = typography.caption.copy(color = colors.textSecondary),
             modifier = Modifier.padding(top = 2.dp),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()).selectableGroup().padding(top = 4.dp),
+        ) {
             characters.filter { it.id != selectedId }.forEach { character ->
                 RelationChip(
                     label = character.name,
@@ -199,7 +215,7 @@ private fun RelationSetPanel(
                 text = stringResource(R.string.mp_relation_set),
                 style = typography.body.copy(color = colors.accent),
                 modifier = Modifier.clip(CircleShape)
-                    .clickable(enabled = targetId != null) { commit() }
+                    .clickable(enabled = characters.any { it.id == targetId }) { commit() }
                     .padding(horizontal = 12.dp, vertical = 8.dp)
                     .testTag(MiniPhoneRelationTags.SET),
             )
@@ -207,7 +223,7 @@ private fun RelationSetPanel(
                 text = stringResource(R.string.mp_relation_describe),
                 style = typography.body.copy(color = colors.accent),
                 modifier = Modifier.clip(CircleShape)
-                    .clickable(enabled = targetId != null) { targetId?.let { onDescribe(selectedId, it) } }
+                    .clickable(enabled = characters.any { it.id == targetId }) { targetId?.let { onDescribe(selectedId, it) } }
                     .padding(horizontal = 12.dp, vertical = 8.dp)
                     .testTag(MiniPhoneRelationTags.DESCRIBE),
             )
@@ -282,7 +298,7 @@ private fun RelationChip(label: String, active: Boolean, tag: String, onClick: (
         style = MiniPhoneTheme.typography.caption.copy(
             color = if (active) colors.accent else colors.textSecondary,
         ),
-        modifier = Modifier.clip(CircleShape).clickable(onClick = onClick)
+        modifier = Modifier.clip(CircleShape).selectable(active, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp).testTag(tag),
     )
 }

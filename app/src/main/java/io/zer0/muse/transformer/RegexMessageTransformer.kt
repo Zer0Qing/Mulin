@@ -34,7 +34,7 @@ class RegexMessageTransformer : Transformer {
         if (rules.isEmpty()) return messages
 
         // 仅 visualOnly=false 的规则在管道中应用
-        val pipelineRules = rules.filter { it.enabled && !it.visualOnly && it.findRegex.isNotBlank() }
+        val pipelineRules = rules.filter { it.enabled && !it.visualOnly && it.findRegex.isNotEmpty() }
         if (pipelineRules.isEmpty()) return messages
 
         var changed = false

@@ -22,6 +22,9 @@ sealed class ChatStreamEvent {
         val signature: String? = null,
         /** B5-03: OpenAI Responses reasoning item 的 encrypted_content(回放关键)。 */
         val encryptedContent: String? = null,
+        val origin: ReasoningReplayIdentity? = null,
+        val isPublicSummary: Boolean = false,
+        val isSnapshot: Boolean = false,
     ) : ChatStreamEvent()
 
     /** 正文增量。 */
@@ -57,7 +60,7 @@ sealed class ChatStreamEvent {
         val isSnapshot: Boolean = false,
     ) : ChatStreamEvent()
 
-    /** 一轮正常结束,带可选的停止原因。 */
+    /** The provider sent a terminal marker. [finishReason] may indicate a limit or refusal. */
     data class Done(val finishReason: String? = null) : ChatStreamEvent()
 
     /** 出错,流被中断。 */
@@ -159,6 +162,12 @@ data class ChatRequest(
      * 此时由 [RelayRequiredHeaders] 退化为 provider 粒度稳定值。
      */
     val sessionId: String? = null,
+    val acceptedRequestObserver: AcceptedModelRequestObserver? = null,
+    val singleAttempt: Boolean = false,
+    val privateFacts: (suspend () -> String?)? = null,
+    internal val hasPrivateFacts: Boolean = false,
+    internal val conversationContextAuthorization: ConversationContextAuthorization? = null,
+    internal val authorizeBodyWrite: (() -> Unit)? = null,
 )
 
 /**
@@ -237,6 +246,10 @@ data class ChatCompletion(
     val thinkingEncryptedContent: String? = null,
     /** 原生搜索返回的引用 URL。 */
     val citationUrls: List<String> = emptyList(),
+    val reasoningOrigin: ReasoningReplayIdentity? = null,
+    val images: List<ChatStreamEvent.ImageDelta> = emptyList(),
+    val fallbackNotice: ChatStreamEvent.FallbackNotice? = null,
+    val isReasoningPublicSummary: Boolean = false,
 )
 
 /**
@@ -346,20 +359,27 @@ interface Provider {
     suspend fun healthCheck(model: Model): HealthCheckResult {
         return try {
             val result = withTimeoutOrNull(HEALTH_CHECK_TIMEOUT_MS) {
+                val messages = listOf(UIMessage(role = MessageRole.USER, content = "Reply exactly OK."))
+                val fitted = ModelOutputPolicy.fitContext(messages, tools = null, model = model, reserveTokens = 0)
                 val request = ChatRequest(
-                    messages = listOf(
-                        UIMessage(role = MessageRole.USER, content = "Reply exactly OK."),
-                    ),
+                    messages = fitted,
                     model = model,
                     // issue #3.2: 从 16 提到 256。
                     // 原值 16 对思维链模型(DeepSeek Flash / o 系列等)根本不够:
                     // 额度全被 reasoning 吃掉,content 为空 → 误判 empty response,
                     // 而实际聊天完全正常。用户看到「几乎所有模型测试都失败」即源于此。
-                    maxTokens = 256,
+                    maxTokens = ModelOutputPolicy.resolveForContext(
+                        requestedMaxTokens = 256,
+                        model = model,
+                        inputTokens = ModelOutputPolicy.estimateInputTokens(fitted),
+                        reserveTokens = 0,
+                    ),
                     // 后台任务模式:关思考,降延迟
                     mode = ChatRequestMode.UTILITY,
+                    singleAttempt = true,
                 )
-                completeText(request)
+                UtilityRequestTrace.record(UtilityRequestOrigin(UtilityPurpose.PROVIDER_CHECK), stream = false)
+                request.abortSignal.awaitCompletion { completeText(request) }
             }
             when {
                 result == null -> HealthCheckResult(
@@ -370,12 +390,16 @@ interface Provider {
                 // issue #3.2: 有工具调用也算链路通 —— 说明模型服务正常响应了。
                 // 旧逻辑还会把「只回 toolCalls 不回正文」判为失败,属误报。
                 !result.toolCalls.isNullOrEmpty() ->
-                    HealthCheckResult(success = true, message = result.text.take(80).ifBlank { "tool_calls ok" })
+                    HealthCheckResult(
+                        success = true,
+                        message = result.text.take(80).ifBlank { "tool_calls ok" },
+                        visibleReply = result.text.isNotBlank(),
+                    )
                 // issue #3.2: 正文为空但思考链非空 → 也算通(思维链模型常态)。
                 result.text.isBlank() && result.reasoningContent.isNullOrBlank() ->
                     HealthCheckResult(success = false, message = "empty response")
                 result.text.isBlank() ->
-                    HealthCheckResult(success = true, message = "reasoning ok")
+                    HealthCheckResult(success = true, message = "reasoning ok", visibleReply = false)
                 else -> HealthCheckResult(success = true, message = result.text.take(80))
             }
         } catch (t: Throwable) {
@@ -425,4 +449,5 @@ data class HealthCheckResult(
     val success: Boolean,
     val message: String?,
     val error: ProviderError? = null,
+    val visibleReply: Boolean = success,
 )

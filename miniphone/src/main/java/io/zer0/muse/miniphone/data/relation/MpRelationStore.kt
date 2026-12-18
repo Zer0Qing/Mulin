@@ -1,5 +1,6 @@
 package io.zer0.muse.miniphone.data.relation
 
+import androidx.room.withTransaction
 import io.zer0.muse.miniphone.api.MiniPhoneHost
 import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.entity.MpRelationEdgeEntity
@@ -34,9 +35,9 @@ internal class MpRelationStore(
      *
      * 覆盖时沿用旧边主键，让 REPLACE 落在同一行上；反方向的边不受影响。
      */
-    suspend fun setEdge(fromId: String, toId: String, label: String, note: String = "") {
+    suspend fun setEdge(fromId: String, toId: String, label: String, note: String = "") = db.withTransaction {
         val text = label.trim()
-        if (text.isEmpty()) return
+        if (text.isEmpty()) return@withTransaction
         val existing = db.relationEdgeDao().get(fromId, toId)
         db.relationEdgeDao().insert(
             MpRelationEdgeEntity(
@@ -64,7 +65,8 @@ internal class MpRelationStore(
      *
      * 拿不到结果就不写、不编内容 —— 不覆盖既有记录，也不凭空造一条。
      */
-    suspend fun describeEdge(fromId: String, toId: String, fromName: String, toName: String, toTagline: String = "") {
+    suspend fun describeEdge(fromId: String, toId: String, fromName: String, toName: String, toTagline: String = ""): Boolean {
+        val initial = db.relationEdgeDao().get(fromId, toId)
         val resolvedTagline = toTagline.trim().ifBlank {
             runCatching {
                 host.observeCharacters().first().firstOrNull { it.id == toId }?.tagline?.trim().orEmpty()
@@ -78,7 +80,7 @@ internal class MpRelationStore(
             append("用一个 2–6 字的短语概括你怎么看$toName（例如「挚友」「竞争对手」「陌生人」）。只输出这个短语，不要句号、引号或任何解释。")
         }
         val raw = host.composeScene(fromId, brief)
-        if (raw.isNullOrBlank()) return
+        if (raw.isNullOrBlank()) return false
         val phrase = raw.lineSequence()
             .firstOrNull { it.isNotBlank() }
             ?.trim()
@@ -86,9 +88,12 @@ internal class MpRelationStore(
             ?.trim()
             ?.take(MAX_LABEL_CHARS)
             .orEmpty()
-        if (phrase.isBlank()) return
-        val note = db.relationEdgeDao().get(fromId, toId)?.note.orEmpty()
-        setEdge(fromId, toId, phrase, note)
+        if (phrase.isBlank()) return false
+        return db.withTransaction {
+            if (db.relationEdgeDao().get(fromId, toId) != initial) return@withTransaction false
+            setEdge(fromId, toId, phrase, initial?.note.orEmpty())
+            true
+        }
     }
 
     private companion object {

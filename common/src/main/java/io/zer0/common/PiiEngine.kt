@@ -71,24 +71,63 @@ object PiiEngine {
         "-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----.*?-----END (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----",
         setOf(RegexOption.DOT_MATCHES_ALL),
     )
+    private val PRIVATE_KEY_END = Regex("-----END (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----")
     private val ID_CARD = Regex(
         "(?<!\\d)(?:[1-9]\\d{5}(?:19|20)\\d{2}(?:0[1-9]|1[0-2])" +
             "(?:0[1-9]|[12]\\d|3[01])\\d{3}[0-9Xx]|[1-9]\\d{5}\\d{2}" +
             "(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])\\d{3})(?!\\d)",
     )
     private val CREDIT_CARD = Regex("(?<!\\d)(?:\\d{4}[- ]?){3}\\d{4,7}(?!\\d)")
-    private val EMAIL = Regex("(?i)(?<!\\w)[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}(?!\\w)")
+    // 本地段/域名长度按常见上限收敛，超长无 `@` 文本不会在每个起点重复回溯扫描整行。
+    private val EMAIL = Regex("(?i)(?<!\\w)[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,255}\\.[a-z]{2,}(?!\\w)")
     private val PHONE = Regex("(?<!\\d)1[3-9](?:[ -]?\\d){9}(?!\\d)")
     private val IPV4 = Regex(
         "(?<!\\d)(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}" +
             "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(?!\\d)",
     )
 
-    // 传输形状的凭据（从 `Logger` 搬来；`Logger` 从此不再自带正则表）
-    private val HEADER_CREDENTIAL = Regex("""(?i)\b(authorization|bearer|x-api-key)\s*[:\s]\s*[^\n,;]+""")
-    private val KEY_VALUE_CREDENTIAL =
-        Regex("""(?i)\b(token|password|secret|apikey|api_key|access_token|refresh_token|client_secret|client_id|key)\s*"?\s*[=:]\s*"?\S+""")
-    private val URL_QUERY_CREDENTIAL = Regex("""(?i)([?&])(key|token|api_key|apikey)=\S+""")
+    // 传输形状的凭据（从 `Logger` 搬来；`Logger` 从此不再自带正则表）。
+    // 名称表分头部与键值两套：头部按整段值掩码（Cookie 含多对分号分隔值），
+    // 键值规则同时接受普通写法、带引号的 JSON 键和 camelCase（refreshToken / clientSecret / apiKey）。
+    private const val REDACTED_LOG_VALUE = "[已脱敏]"
+    private const val SENSITIVE_HEADER_NAMES =
+        "authorization|proxy[_-]authorization|x[_-]api[_-]key|api[_-]key|x[_-]goog[_-]api[_-]key|" +
+            "x[_-]auth[_-]token|x[_-]subscription[_-]token|x[_-]amz[_-]security[_-]token"
+    private const val SENSITIVE_KEY_NAMES =
+        "authorization|proxy[_-]?authorization|x[_-]?api[_-]?key|api[_-]?key|x[_-]?goog[_-]?api[_-]?key|" +
+            "x[_-]?auth[_-]?token|x[_-]?subscription[_-]?token|x[_-]?amz[_-]?security[_-]?token|" +
+            "client[_-]?secret|client[_-]?id|refresh[_-]?token|access[_-]?token|id[_-]?token|" +
+            "auth[_-]?token|session[_-]?token|secret[_-]?key|private[_-]?key|set[_-]?cookie|cookie|" +
+            "password|passwd|credentials?|token|secret|key|signature"
+    // 值要么是带引号字符串（JSON 常见，允许转义），要么是不含空白/分隔符的裸值。
+    // 裸值不吃 `]`（已脱敏标记以 `]` 结尾，重复清洗要保持原样），也不吃 `, ; & } ) < >` 这些正文/结构分隔符。
+    private const val LOG_QUOTED_VALUE = """(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')"""
+    private const val LOG_BARE_VALUE = """(?:[^\s,;&}"'<>)]+)"""
+    private val HEADER_CREDENTIAL = Regex(
+        """(?i)(?<![A-Za-z0-9_])($SENSITIVE_HEADER_NAMES)(["']?)(\s*[:=]\s*)""" +
+            """($LOG_QUOTED_VALUE|(?:(?:bearer|basic|token|digest)\s+)?(?:[^\s,;"'<>)]+))""",
+    )
+    private val COOKIE_HEADER = Regex(
+        """(?i)(?<![A-Za-z0-9_])(set[_-]?cookie|cookie)(["']?)(\s*[:=]\s*)""" +
+            """($LOG_QUOTED_VALUE|(?:[^\s=;"'<>]+=[^\s;"'<>]*)(?:\s*;\s*[^\s=;"'<>]+(?:=[^\s;"'<>]*)?)*)""",
+    )
+    private val KEY_VALUE_CREDENTIAL = Regex(
+        """(?i)(?<![A-Za-z0-9_])($SENSITIVE_KEY_NAMES)(["']?)(\s*[:=]\s*)($LOG_QUOTED_VALUE|$LOG_BARE_VALUE)""",
+    )
+    private val URL_QUERY_CREDENTIAL = Regex(
+        """(?i)([?&])(key|token|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|""" +
+            """client[_-]?secret|password|secret|sig|signature)=([^&\s"'<>#]+)""",
+    )
+    // 独立 Bearer 值要求 8 位以上且含数字或符号，避免把 "Bearer authentication failed" 这类正文当凭据。
+    private val BEARER_TOKEN = Regex(
+        """(?i)\b(bearer)\s+((?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])[A-Za-z0-9._~+/=-]{8,})""",
+    )
+    // 常用命令行形式：-H/--header、-b/--cookie、-u/--user、--token/--password 等，短开关区分大小写。
+    private val CLI_CREDENTIAL_OPTION = Regex(
+        """(?<![A-Za-z0-9_-])(-[HbuUe]|--(?:header|headers|cookie|cookies|token|auth|api-key|apikey|key|secret|""" +
+            """password|passwd|user|proxy-user|oauth2-bearer|bearer))(\s+|=)""" +
+            """($LOG_QUOTED_VALUE|[^\s"'<>]+)""",
+    )
 
     /**
      * **路径里**的机器人令牌：Telegram Bot API 的 URL 形如
@@ -214,6 +253,46 @@ object PiiEngine {
         return MaskResult(current, map)
     }
 
+    private fun maskedLogValue(value: String): String {
+        if (value.length >= 2) {
+            val quote = value[0]
+            if ((quote == '"' || quote == '\'') && value[value.length - 1] == quote) {
+                return "$quote$REDACTED_LOG_VALUE$quote"
+            }
+        }
+        return REDACTED_LOG_VALUE
+    }
+
+    // 只处理到最后一个 END 标记为止：其后不可能再有完整私钥块，
+    // 免得大量残缺 BEGIN 尾缀在惰性匹配上反复扫描整行。
+    private fun scrubPrivateKeyBlocks(text: String): String {
+        if (!text.contains("-----BEGIN ")) return text
+        val lastEnd = PRIVATE_KEY_END.findAll(text).lastOrNull() ?: return text
+        val begin = text.indexOf("-----BEGIN ")
+        if (begin < 0 || begin > lastEnd.range.first) return text
+        val limit = lastEnd.range.last + 1
+        return text.substring(0, limit).replace(PRIVATE_KEY_BLOCK, "[私钥块]") + text.substring(limit)
+    }
+
+    private fun scrubCredentialShapes(text: String): String {
+        var current = COOKIE_HEADER.replace(text) { match ->
+            match.groupValues[1] + match.groupValues[2] + match.groupValues[3] + maskedLogValue(match.groupValues[4])
+        }
+        current = HEADER_CREDENTIAL.replace(current) { match ->
+            match.groupValues[1] + match.groupValues[2] + match.groupValues[3] + maskedLogValue(match.groupValues[4])
+        }
+        current = CLI_CREDENTIAL_OPTION.replace(current) { match ->
+            match.groupValues[1] + match.groupValues[2] + maskedLogValue(match.groupValues[3])
+        }
+        current = BEARER_TOKEN.replace(current) { match ->
+            match.groupValues[1] + " " + REDACTED_LOG_VALUE
+        }
+        current = KEY_VALUE_CREDENTIAL.replace(current) { match ->
+            match.groupValues[1] + match.groupValues[2] + match.groupValues[3] + maskedLogValue(match.groupValues[4])
+        }
+        return URL_QUERY_CREDENTIAL.replace(current, "$1$2=$REDACTED_LOG_VALUE")
+    }
+
     /**
      * 日志用的脱敏（`Logger.sanitizePii` 直接调这里）。
      *
@@ -227,11 +306,13 @@ object PiiEngine {
      * 真正要用的上下文一起吃掉 —— 而聊天/记忆链路已有 [scrubMemory] 兜住。
      *
      * 替换顺序沿用 `Logger` 原来的链条（大块先吃、标识类在后），避免顺带改行为。
+     * 外层凭据规则额外覆盖带引号的 JSON 键、camelCase 与常用命令行参数，
+     * 并保留引号与分隔符；裸值不吃结构分隔符，重复清洗保持幂等。
      */
     fun scrubForLogs(text: String): String {
         if (text.isEmpty()) return text
-        return text
-            .replace(PRIVATE_KEY_BLOCK, "[私钥块]")
+        var current = scrubPrivateKeyBlocks(text)
+        current = current
             .replace(BARE_API_KEY, "[密钥]")
             .replace(BOT_PATH_TOKEN, "/bot<已隐藏>/")
             .replace(PHONE, "[手机号]")
@@ -239,9 +320,7 @@ object PiiEngine {
             .replace(ID_CARD, "[身份证]")
             .replace(CREDIT_CARD, "[银行卡]")
             .replace(IPV4, "[IP]")
-            .replace(HEADER_CREDENTIAL, "$1: [已脱敏]")
-            .replace(KEY_VALUE_CREDENTIAL, "$1=[已脱敏]")
-            .replace(URL_QUERY_CREDENTIAL, "$1$2=[已脱敏]")
+        return scrubCredentialShapes(current)
     }
 
     fun unmaskMemory(text: String, map: Map<String, String>): String {

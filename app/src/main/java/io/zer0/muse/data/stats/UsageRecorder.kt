@@ -10,10 +10,17 @@ import io.zer0.common.Logger
  */
 class UsageRecorder(private val dao: UsageRecordDao) {
 
+    /** 最近已记账的 (requestId, attemptIndex)，有界防止长期运行无限增长。 */
+    private val recentAttempts = HashSet<String>()
+    private val recentOrder = ArrayDeque<String>()
+
     /**
      * 记录一次请求。
      *
      * @param source 来源，见 [UsageSource]
+     * @param attemptIndex 1 = 首次尝试；>1 表示同一请求的重试
+     * @param interrupted 流式响应中断（未收到结束标记）
+     * @param freeCall 免费调用（零计费），与本地模型、未知价格分列
      * @param promptTokens 输入 token
      * @param completionTokens 输出 token（已含 reasoning，避免重复计）
      * @param reasoningTokens 推理 token（仅展示）
@@ -21,6 +28,7 @@ class UsageRecorder(private val dao: UsageRecordDao) {
      * @param cacheWriteTokens 缓存**写入** token（仅展示;与读取分列，两者单价不同）
      * @param firstTokenMs 首字延迟；0 表示未记录（非流式）
      * @param durationMs 总耗时；0 表示未记录
+     * @param requestId 同一逻辑请求的标识；与 [attemptIndex] 一起用于重放防重，留空保持旧行为
      */
     suspend fun record(
         source: String,
@@ -33,14 +41,27 @@ class UsageRecorder(private val dao: UsageRecordDao) {
         cacheWriteTokens: Int = 0,
         firstTokenMs: Long = 0,
         durationMs: Long = 0,
+        attemptIndex: Int = 1,
+        interrupted: Boolean = false,
+        freeCall: Boolean = false,
+        requestId: String? = null,
     ) {
         // 全零记录没有统计价值，只会在表里堆垃圾（如本地工具轮、缓存命中回放）。
         if (promptTokens == 0 && completionTokens == 0) return
-        runCatching {
+        // 重试 / 流式中断 / 免费调用编码进 source 字段，不改表结构，聚合仍按基础名识别。
+        val taggedSource = io.zer0.muse.data.memory.encodeUsageSourceTag(
+            base = source,
+            attemptIndex = attemptIndex,
+            interrupted = interrupted,
+            freeCall = freeCall,
+        )
+        // 同一次尝试的回调重放/恢复重播只记一次；写入失败时释放占位，允许后续重试补记。
+        if (!claimAttempt(requestId, attemptIndex)) return
+        val inserted = runCatching {
             dao.insert(
                 UsageRecordEntity(
                     createdAt = System.currentTimeMillis(),
-                    source = source,
+                    source = taggedSource,
                     modelId = modelId,
                     providerId = providerId,
                     promptTokens = promptTokens,
@@ -52,10 +73,33 @@ class UsageRecorder(private val dao: UsageRecordDao) {
                     durationMs = durationMs.coerceAtLeast(0),
                 ),
             )
-        }.onFailure {
-            Logger.w("UsageRecorder", "写入用量记录失败(source=$source): ${it.message}")
+        }
+        inserted.onFailure {
+            releaseAttempt(requestId, attemptIndex)
+            Logger.w("UsageRecorder", "写入用量记录失败(source=$taggedSource): ${it.message}")
         }
     }
+
+    /** 记录过就返回 false；无 requestId 的旧调用不做去重。 */
+    @Synchronized
+    private fun claimAttempt(requestId: String?, attemptIndex: Int): Boolean {
+        val key = attemptKey(requestId, attemptIndex) ?: return true
+        if (!recentAttempts.add(key)) return false
+        recentOrder.addLast(key)
+        while (recentOrder.size > MAX_TRACKED_ATTEMPTS) {
+            recentAttempts.remove(recentOrder.removeFirst())
+        }
+        return true
+    }
+
+    @Synchronized
+    private fun releaseAttempt(requestId: String?, attemptIndex: Int) {
+        val key = attemptKey(requestId, attemptIndex) ?: return
+        recentAttempts.remove(key)
+    }
+
+    private fun attemptKey(requestId: String?, attemptIndex: Int): String? =
+        requestId?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it#${attemptIndex.coerceAtLeast(1)}" }
 
     /**
      * 清理过期记录。
@@ -67,5 +111,9 @@ class UsageRecorder(private val dao: UsageRecordDao) {
         val cutoff = System.currentTimeMillis() - retentionDays * 24L * 60 * 60 * 1000
         runCatching { dao.deleteBefore(cutoff) }
             .onFailure { Logger.w("UsageRecorder", "清理用量记录失败: ${it.message}") }
+    }
+
+    private companion object {
+        const val MAX_TRACKED_ATTEMPTS = 512
     }
 }

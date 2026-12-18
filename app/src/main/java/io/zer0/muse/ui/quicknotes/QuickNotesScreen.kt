@@ -2,108 +2,99 @@
 
 package io.zer0.muse.ui.quicknotes
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.animateContentSize
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.quicknote.QuickNoteEntity
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseChip
-import io.zer0.muse.ui.common.form.MuseSwitch
+import io.zer0.muse.ui.common.form.MuseChipRole
+import io.zer0.muse.ui.common.form.MuseSearchField
 import io.zer0.muse.ui.common.form.MuseTactileButton
-import io.zer0.muse.ui.common.form.MuseTextField
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.navigation.MuseTopBar
 import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
+import io.zer0.muse.ui.common.settings.SettingsSwitchRow
 import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseErrorStateBox
-import io.zer0.muse.ui.markdown.MarkdownText
-import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.common.state.MuseLoadingState
+import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.pill
-import io.zer0.muse.util.ShareIntentHelper
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.util.launchSafely
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
+import java.util.UUID
 
-/**
- * v1.0.19: 快速记录页面按新设计重写。
- *
- * 主要变化:
- *  - 顶部栏改为标题居中 + 两侧操作图标(导出/删除),使用大标题
- *  - 搜索框胶囊化、居中占位符
- *  - 标签筛选使用 MuseChip,选中态为品牌绿
- *  - 历史记录区域显示"历史记录 / 共 N 条"
- *  - 卡片列表重新设计:
- *    - 置顶记录:浅绿背景 + AutoAwesome 图标 + 无底部操作按钮
- *    - 普通记录:白色卡片 + 复制/发送/更多 操作
- *    - 单击卡片可展开/收起正文
- *    - 加密记录显示 Lock 图标 + 占位文案
- *    - 文件夹/提醒使用独立小 chip 展示
- *  - 保留回收站、导入导出、文件夹、提醒、加密、编辑等全部既有能力
- */
 @Composable
-fun QuickNotesScreen(
+internal fun QuickNotesScreen(
     onBack: () -> Unit,
     viewModel: QuickNotesViewModel,
+    chatActions: QuickNoteChatActions,
     initialNoteId: String? = null,
-    onSendToNewChat: (String) -> Unit = {},
+    onOpenScheduledTask: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -119,15 +110,23 @@ fun QuickNotesScreen(
             value = System.currentTimeMillis()
         }
     }
-    var editingNote by remember { mutableStateOf<QuickNoteEntity?>(null) }
+    var activeNoteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var creatingNoteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showListActions by remember { mutableStateOf(false) }
+    var editingNoteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var savingEdit by remember { mutableStateOf(false) }
+    var updatingChecklist by remember { mutableStateOf(false) }
     var noteToDelete by remember { mutableStateOf<QuickNoteEntity?>(null) }
     var noteForMenu by remember { mutableStateOf<QuickNoteEntity?>(null) }
+    var sendConfirmation by remember { mutableStateOf<QuickNoteSendConfirmation?>(null) }
     // 前端修复 (持久化-6): 输入草稿改 rememberSaveable,旋转/进程重建不丢已输入内容
     var inputText by rememberSaveable { mutableStateOf("") }
+    var draftId by rememberSaveable { mutableStateOf<String?>(null) }
+    var savingInput by remember { mutableStateOf(false) }
     // 回收站相关弹窗状态
     // 前端修复 (持久化-6): 弹窗目标为 QuickNoteEntity 复杂对象,无法直接 saveable,保持 remember
     var noteToPermanentDelete by remember { mutableStateOf<QuickNoteEntity?>(null) }
-    var showClearTrashConfirm by rememberSaveable { mutableStateOf(false) }
+    var trashToClear by remember { mutableStateOf<List<QuickNoteEntity>>(emptyList()) }
     // 导出/导入菜单 + 文件夹设置 + 提醒设置 弹窗状态
     // 前端修复 (持久化-6): Boolean 弹窗态改 rememberSaveable;实体引用保持 remember
     var showExportMenu by rememberSaveable { mutableStateOf(false) }
@@ -135,16 +134,16 @@ fun QuickNotesScreen(
     var noteForFolder by remember { mutableStateOf<QuickNoteEntity?>(null) }
     var noteForReminder by remember { mutableStateOf<QuickNoteEntity?>(null) }
     // v2.6.7: 待加附件的笔记（选图器异步回调时菜单已关，必须先把目标存下来）
-    var noteForAttach by remember { mutableStateOf<QuickNoteEntity?>(null) }
+    var noteIdForAttachment by rememberSaveable { mutableStateOf<String?>(null) }
     // v2.6.7: 附件选图器。用 PickVisualMedia（系统照片选择器）而不是 OpenDocument，
     // 避免为了读一张图去申请全库权限。
     val attachImageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
     ) { uri: Uri? ->
-        val note = noteForAttach
-        noteForAttach = null
-        if (uri != null && note != null) {
-            viewModel.attachImage(note.id, uri)
+        val noteId = noteIdForAttachment
+        noteIdForAttachment = null
+        if (uri != null && noteId != null) {
+            viewModel.attachImage(noteId, uri)
         }
     }
     val importLauncher = rememberLauncherForActivityResult(
@@ -152,20 +151,28 @@ fun QuickNotesScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                val json = runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() }
-                }.getOrNull()
-                if (json.isNullOrBlank()) {
+                resultOf {
+                    val json = withContext(Dispatchers.IO) {
+                        checkNotNull(context.contentResolver.openInputStream(uri)).bufferedReader().use { it.readText() }
+                    }
+                    viewModel.importFromJson(json)
+                }.onSuccess { summary ->
+                    val message = if (summary.alreadyPresent > 0) {
+                        context.getString(R.string.quick_notes_import_with_duplicates, summary.added, summary.alreadyPresent)
+                    } else if (summary.added > 0) {
+                        context.getString(R.string.quick_notes_import_done, summary.added)
+                    } else {
+                        context.getString(R.string.quick_notes_import_no_notes)
+                    }
+                    val warning = if (summary.failedReminders > 0) {
+                        context.getString(R.string.notes_import_reminders_failed, summary.failedReminders)
+                    } else {
+                        ""
+                    }
+                    MuseToast.show(listOf(message, warning).filter { it.isNotEmpty() }.joinToString("\n"))
+                }.onError { _, cause ->
+                    Logger.w("QuickNotes", "导入文件失败", cause)
                     MuseToast.show(context.getString(R.string.quick_notes_import_failed))
-                } else {
-                    val count = viewModel.importFromJson(json)
-                    MuseToast.show(
-                        if (count > 0) {
-                            context.getString(R.string.quick_notes_import_done, count)
-                        } else {
-                            context.getString(R.string.quick_notes_parse_empty)
-                        },
-                    )
                 }
             }
         }
@@ -179,32 +186,48 @@ fun QuickNotesScreen(
             total > 0 && lastVisible >= total - 3
         }
     }
-    LaunchedEffect(reachedBottom, state.hasMore) {
-        if (reachedBottom && state.hasMore) viewModel.loadMore()
+    LaunchedEffect(reachedBottom, state.hasMore, state.notes.size, activeNoteId, editingNoteId, creatingNoteId) {
+        if (reachedBottom && state.hasMore && activeNoteId == null && editingNoteId == null && creatingNoteId == null) {
+            viewModel.loadMore()
+        }
     }
+    var positioned by rememberSaveable(initialNoteId) { mutableStateOf(false) }
     LaunchedEffect(initialNoteId) {
         initialNoteId?.let(viewModel::revealNote)
     }
     LaunchedEffect(initialNoteId, state.notes) {
         val targetIndex = initialNoteId?.let { id -> state.notes.indexOfFirst { it.id == id } } ?: -1
-        if (targetIndex >= 0) {
-            listState.scrollToItem(targetIndex)
+        if (!positioned && targetIndex >= 0) {
+            listState.requestScrollToItem(targetIndex + if (state.hasPrevious) 2 else 1)
+            activeNoteId = initialNoteId
+            positioned = true
         }
     }
 
     fun saveInput() {
-        val text = inputText.trim()
-        if (text.isBlank()) return
+        val draft = inputText
+        val text = draft.trim()
+        if (text.isBlank() || savingInput) return
         val tags = extractHashTags(text)
         val title = deriveTitle(text, tags)
-        viewModel.add(title, text, tags)
-        inputText = ""
+        val id = draftId ?: UUID.randomUUID().toString().also { draftId = it }
+        savingInput = true
+        viewModel.add(id, title, text, tags, folder = state.selectedFolder.orEmpty()) { saved ->
+            if (saved) {
+                if (draftId == id) {
+                    inputText = ""
+                    draftId = null
+                }
+                MuseToast.show(context.getString(R.string.quick_notes_saved))
+            }
+            savingInput = false
+        }
     }
 
     fun copyNote(note: QuickNoteEntity) {
         val text = buildString {
             if (note.title.isNotBlank()) appendLine(note.title)
-            if (note.content.isNotBlank()) appendLine(note.content)
+            if (!note.encrypted && note.content.isNotBlank()) appendLine(note.content)
             if (note.tags.isNotEmpty()) {
                 appendLine(note.tags.joinToString(" ") { "#$it" })
             }
@@ -213,216 +236,232 @@ fun QuickNotesScreen(
         MuseToast.show(context.getString(R.string.quick_notes_copied))
     }
 
-    fun sendNoteToChat(note: QuickNoteEntity) {
-        val text = buildString {
-            if (note.title.isNotBlank()) appendLine(note.title)
-            if (note.content.isNotBlank()) appendLine(note.content)
-        }.trim()
-        onSendToNewChat(text)
-    }
-
-    // 导出为 Markdown/JSON — 通过系统分享面板让用户保存或转发
-    fun shareText(text: String, mimeType: String) {
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = mimeType
-            putExtra(Intent.EXTRA_TEXT, text)
-            putExtra(Intent.EXTRA_TITLE, context.getString(R.string.quick_notes_share_title))
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        ShareIntentHelper.startChooserSafely(context, intent, context.getString(R.string.quick_notes_export))
-    }
-
-    fun exportMarkdown() {
+    val exportResources by rememberUpdatedState(localizedResources)
+    fun saveExport(uri: Uri?, produce: suspend () -> String) {
+        if (uri == null) return
         scope.launch {
-            val md = viewModel.exportToMarkdown()
-            if (md.isBlank()) {
-                MuseToast.show(context.getString(R.string.quick_notes_export_empty))
-            } else {
-                shareText(md, "text/markdown")
+            resultOf {
+                withContext(Dispatchers.IO) {
+                    val text = produce()
+                    checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(text) }
+                }
+            }.onSuccess {
+                MuseToast.show(context.getString(R.string.quick_notes_export_saved))
+            }.onError { _, cause ->
+                Logger.w("QuickNotes", "写出文件失败", cause)
+                MuseToast.show(
+                    exportResources.getString(
+                        if (cause is NoteExportConflict) {
+                            R.string.notes_export_conflict
+                        } else {
+                            R.string.quick_notes_export_failed
+                        },
+                    ),
+                )
             }
         }
     }
-
-    fun exportJson() {
-        scope.launch {
-            val json = viewModel.exportToJson()
-            if (json.isBlank() || json == "[]") {
-                MuseToast.show(context.getString(R.string.quick_notes_export_empty))
-            } else {
-                shareText(json, "application/json")
-            }
-        }
+    val markdownExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        saveExport(uri, viewModel::exportToMarkdown)
+    }
+    val jsonExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        saveExport(uri, viewModel::exportToJson)
     }
 
-    io.zer0.muse.ui.common.surface.MusePageScaffold(
-        topBar = {
-            MuseTopBar(
-                title = stringResource(R.string.quick_notes_title),
-                onBack = onBack,
-                largeTitle = true,
-                actions = {
-                    // 2026-11-20(P2-5):这个入口打开的是「快速记录设置」,却用了文档图标,
-                    // 看着像「记录文档」;换成滑杆(muse 里代表设置的那颗)。
-                    MuseTactileButton(
-                        icon = MuseIcons.sliders,
-                        onClick = { showQuickCaptureSettings = true },
-                        contentDescription = stringResource(R.string.settings_screen_quick_notes),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        iconSize = MuseIconSizes.icon,
-                    )
-                    // 导出/导入入口
-                    MuseTactileButton(
-                        icon = MuseIcons.share,
-                        onClick = { showExportMenu = true },
-                        contentDescription = stringResource(R.string.quick_notes_export),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        iconSize = MuseIconSizes.icon,
-                    )
-                    // 回收站入口
-                    MuseTactileButton(
-                        icon = MuseIcons.trash,
-                        onClick = { viewModel.toggleTrash(true) },
-                        contentDescription = stringResource(R.string.quick_notes_trash),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        iconSize = MuseIconSizes.icon,
-                    )
-                },
-            )
-        },
-        containerColor = MaterialTheme.colorScheme.background,
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = MusePaddings.screen)
-                .navigationBarsPadding(),
-        ) {
-            Spacer(Modifier.height(MusePaddings.contentGap))
-            QuickNoteSearchField(
-                value = state.searchKeyword,
-                onValueChange = viewModel::onSearchKeywordChange,
-                placeholder = stringResource(R.string.quick_notes_search),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(MusePaddings.sectionGap))
-            QuickNoteInputCard(
-                value = inputText,
-                onValueChange = { inputText = it },
-                onSend = ::saveInput,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(MusePaddings.sectionGap))
-            // 文件夹筛选条(有文件夹时展示)
-            if (state.folders.isNotEmpty()) {
-                QuickNoteFolderFilterRow(
-                    folders = state.folders,
-                    selectedFolder = state.selectedFolder,
-                    onFolderSelected = viewModel::onFolderSelected,
-                )
-                Spacer(Modifier.height(MusePaddings.sectionGap))
-            }
-            if (state.allTags.isNotEmpty()) {
-                QuickNoteTagFilterRow(
-                    tags = state.allTags,
-                    selectedTag = state.selectedTag,
-                    onTagSelected = viewModel::onTagSelected,
-                )
-                Spacer(Modifier.height(MusePaddings.sectionGap))
-            }
-            // ST-01: 列表加载失败错误态 + 重试(notes 为空时才显示,避免与已有数据重叠)
-            if (state.error != null && state.notes.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    MuseErrorStateBox(
-                        message = state.error.orEmpty(),
-                        onRetry = viewModel::retryLoad,
-                    )
-                }
-            } else if (state.notes.isEmpty()) {
-                MuseEmptyState(
-                    icon = MuseIcons.bulb,
-                    title = if (state.searchKeyword.isBlank()) {
-                        stringResource(R.string.quick_notes_empty_title)
-                    } else {
-                        stringResource(R.string.quick_notes_empty_search_title)
-                    },
-                    subtitle = if (state.searchKeyword.isBlank()) {
-                        stringResource(R.string.quick_notes_empty_subtitle)
-                    } else {
-                        stringResource(R.string.quick_notes_empty_search_subtitle)
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                )
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // LAYOUT-01: 标题取剩余宽度 + 限行(仅取宽时剩余宽度仍可能极小),
-                    // 计数是定宽短标注,限 1 行即可。
-                    Text(
-                        text = stringResource(R.string.quick_notes_history),
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = stringResource(R.string.quick_notes_count, state.notes.size),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.outline,
-                        maxLines = 1,
-                    )
-                }
-                Spacer(Modifier.height(MusePaddings.contentGap))
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
-                ) {
-                    items(state.notes, key = { it.id }) { note ->
-                        QuickNoteCard(
-                            note = note,
-                            now = timeTicker,
-                            initiallyExpanded = note.id == initialNoteId,
-
-                            onEdit = { editingNote = note },
-                            onDelete = { noteToDelete = note },
-                            onMore = { noteForMenu = note },
-                        )
+    val selectedNoteId = editingNoteId ?: activeNoteId
+    val liveNote = key(selectedNoteId) {
+        selectedNoteId?.let { id ->
+            val noteFlow = remember(viewModel, id) { viewModel.observeActiveNote(id) }
+            noteFlow.collectAsStateWithLifecycle(initialValue = state.notes.firstOrNull { it.id == id }).value
+        }
+    }
+    val editingNote = liveNote?.takeIf { it.id == editingNoteId }
+    val activeNote = liveNote?.takeIf { it.id == activeNoteId }
+    val newId = creatingNoteId
+    when {
+        editingNote != null -> {
+            val original = remember(editingNote.id) { editingNote }
+            QuickNoteDialog(
+                existing = original,
+                saving = savingEdit,
+                onDismiss = { editingNoteId = null },
+                onSave = { title, content, tags, contentType ->
+                    if (!savingEdit) {
+                        savingEdit = true
+                        viewModel.edit(original, title, content, tags, contentType) { saved ->
+                            if (saved) editingNoteId = null
+                            savingEdit = false
+                        }
                     }
-                    // 分页 — 还有更多时显示加载更多提示
-                    if (state.hasMore) {
-                        item(key = "load_more") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = MusePaddings.contentGap),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.quick_notes_load_more),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.outline,
+                },
+                knownTags = state.allTags,
+            )
+        }
+        newId != null -> QuickNoteDialog(
+            existing = null,
+            saving = savingEdit,
+            onDismiss = { creatingNoteId = null },
+            onSave = { title, content, tags, _ ->
+                if (!savingEdit) {
+                    savingEdit = true
+                    viewModel.add(newId, title, content, tags.distinct(), folder = state.selectedFolder.orEmpty()) { saved ->
+                        if (saved) {
+                            creatingNoteId = null
+                            MuseToast.show(context.getString(R.string.quick_notes_saved))
+                        }
+                        savingEdit = false
+                    }
+                }
+            },
+            knownTags = state.allTags,
+        )
+        activeNote != null -> Ui106QuickNoteDetail(
+            note = activeNote,
+            noteActions = {
+                Ui107QuickNoteActions(activeNote, viewModel, state.allTags, onOpenScheduledTask)
+            },
+            now = timeTicker,
+            reminderFailed = state.failedReminders[activeNote.id] == activeNote.reminderAt,
+            onBack = { activeNoteId = null },
+            onEdit = { editingNoteId = activeNote.id },
+            onMore = { noteForMenu = activeNote },
+            updatingChecklist = updatingChecklist,
+            onChecklistChange = { body ->
+                if (!updatingChecklist) {
+                    updatingChecklist = true
+                    viewModel.edit(activeNote, activeNote.title, body, activeNote.tags, activeNote.contentType) {
+                        updatingChecklist = false
+                    }
+                }
+            },
+        )
+        else -> io.zer0.muse.ui.common.surface.MusePageScaffold(
+            topBar = {
+                MuseTopBar(
+                    title = stringResource(R.string.quick_notes_title),
+                    onBack = onBack,
+                    actions = {
+                        MuseTactileButton(
+                            icon = MuseIcons.plus,
+                            onClick = { creatingNoteId = UUID.randomUUID().toString() },
+                            contentDescription = stringResource(R.string.quick_notes_new),
+                        )
+                        Box {
+                            MuseTactileButton(
+                                icon = MuseIcons.moreVertical,
+                                onClick = { showListActions = true },
+                                contentDescription = stringResource(R.string.quick_notes_more),
+                            )
+                            MuseAnchoredMenu(showListActions, { showListActions = false }, alignEnd = true) {
+                                MuseListItem(
+                                    onClick = {
+                                        showListActions = false
+                                        showQuickCaptureSettings = true
+                                    },
+                                    headlineContent = { Text(stringResource(R.string.settings_screen_quick_notes)) },
+                                )
+                                MuseListItem(
+                                    onClick = {
+                                        showListActions = false
+                                        showExportMenu = true
+                                    },
+                                    headlineContent = { Text(stringResource(R.string.quick_notes_file_actions)) },
+                                )
+                                MuseListItem(
+                                    onClick = {
+                                        showListActions = false
+                                        viewModel.toggleTrash(true)
+                                    },
+                                    headlineContent = { Text(stringResource(R.string.quick_notes_trash)) },
                                 )
                             }
                         }
+                    },
+                )
+            },
+            containerColor = MaterialTheme.colorScheme.background,
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = MusePaddings.screen, vertical = MusePaddings.contentGap),
+                    verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                ) {
+                    item(key = "browse") {
+                        Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
+                            MuseSearchField(
+                                query = state.searchKeyword,
+                                onQueryChange = viewModel::onSearchKeywordChange,
+                                placeholder = stringResource(R.string.quick_notes_search),
+                                clearActionLabel = stringResource(R.string.quick_notes_clear_search),
+                            )
+                            if (state.folders.isNotEmpty()) {
+                                QuickNoteFolderFilterRow(state.folders, state.selectedFolder, viewModel::onFolderSelected)
+                            }
+                            if (state.allTags.isNotEmpty()) {
+                                QuickNoteTagFilterRow(state.allTags, state.selectedTag, viewModel::onTagSelected)
+                            }
+                        }
+                    }
+                    val filtered = state.searchKeyword.isNotBlank() || state.selectedTag != null || state.selectedFolder != null
+                    val loadError = state.error
+                    if (loadError != null) {
+                        item(key = "error") {
+                            MuseErrorStateBox(message = loadError, onRetry = viewModel::retryLoad)
+                        }
+                    } else if (state.isInitialLoading) {
+                        item(key = "loading") { MuseLoadingState() }
+                    } else if (state.notes.isEmpty()) {
+                        item(key = "empty") {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                MuseEmptyState(
+                                    icon = MuseIcons.bulb,
+                                    title = stringResource(
+                                        if (filtered) R.string.quick_notes_empty_search_title else R.string.quick_notes_empty_title,
+                                    ),
+                                )
+                                if (filtered) {
+                                    MuseTextAction(stringResource(R.string.quick_notes_clear_filters), viewModel::clearFilters)
+                                }
+                            }
+                        }
+                    }
+                    if (state.hasPrevious) {
+                        item(key = "load_previous") {
+                            MuseTextAction(stringResource(R.string.notes_load_newer), viewModel::loadPrevious)
+                        }
+                    }
+                    items(state.notes, key = { "note-" + it.id }) { note ->
+                        Ui106QuickNoteCard(
+                            note = note,
+                            now = timeTicker,
+                            reminderFailed = state.failedReminders[note.id] == note.reminderAt,
+                            onOpen = { activeNoteId = note.id },
+                            onMore = { noteForMenu = note },
+                        )
+                    }
+                    if (state.hasMore) {
+                        item(key = "load_more") {
+                            MuseTextAction(stringResource(R.string.quick_notes_load_more), viewModel::loadMore)
+                        }
                     }
                 }
+                Ui106QuickNoteCapture(
+                    value = inputText,
+                    onValueChange = { text ->
+                        if (text != inputText) draftId = null
+                        inputText = text
+                    },
+                    onSave = ::saveInput,
+                    saving = savingInput,
+                )
             }
         }
     }
@@ -437,45 +476,48 @@ fun QuickNotesScreen(
         )
     }
 
-    editingNote?.let { note ->
-        QuickNoteDialog(
-            existing = note,
-            onDismiss = { editingNote = null },
-            onSave = { title, content, tags, contentType ->
-                viewModel.update(note.id, title, content, tags, contentType = contentType)
-                editingNote = null
-            },
-        )
-    }
-
     noteToDelete?.let { note ->
         ConfirmDeleteDialog(
             title = stringResource(R.string.quick_notes_delete_title),
             itemName = note.title,
+            consequence = stringResource(R.string.quick_notes_move_to_trash_hint),
             onConfirm = {
                 // 改为 soft delete(移入回收站),用户可在回收站恢复或永久删除
                 viewModel.delete(note.id)
+                if (activeNoteId == note.id) activeNoteId = null
                 noteToDelete = null
             },
             onDismiss = { noteToDelete = null },
         )
     }
 
-    noteForMenu?.let { note ->
+    noteForMenu?.let { selected ->
+        val note = state.notes.firstOrNull { it.id == selected.id } ?: return@let
+        val chatText = note.chatHandoffText()?.takeUnless { chatActions.opening }
         QuickNoteActionMenu(
             note = note,
             onDismiss = { noteForMenu = null },
             onEdit = {
                 noteForMenu = null
-                editingNote = note
+                editingNoteId = note.id
             },
             onCopy = {
                 noteForMenu = null
                 copyNote(note)
             },
-            onSendToChat = {
-                noteForMenu = null
-                sendNoteToChat(note)
+            onOpenChatDraft = chatText?.let { text ->
+                open@{
+                    if (noteForMenu?.id != note.id) return@open
+                    noteForMenu = null
+                    chatActions.open(text, null)
+                }
+            },
+            directRecipient = chatActions.recipient?.takeIf { chatText?.supportsDirectSend == true },
+            onConfirmDirectSend = { recipient ->
+                if (chatText != null && noteForMenu?.id == note.id) {
+                    noteForMenu = null
+                    sendConfirmation = QuickNoteSendConfirmation(note.id, chatText, recipient)
+                }
             },
             onSetFolder = {
                 noteForMenu = null
@@ -494,7 +536,7 @@ fun QuickNotesScreen(
             attachments = QuickNotesViewModel.parseAttachments(note.attachmentsJson),
             onAttachImage = {
                 noteForMenu = null
-                noteForAttach = note
+                noteIdForAttachment = note.id
                 attachImageLauncher.launchSafely(
                     "image/*",
                     context,
@@ -511,17 +553,40 @@ fun QuickNotesScreen(
         )
     }
 
+    sendConfirmation?.let { confirmation ->
+        QuickNoteSendDialog(
+            confirmation = confirmation,
+            onDismiss = { sendConfirmation = null },
+            onConfirm = confirm@{
+                if (sendConfirmation != confirmation) return@confirm
+                val current = viewModel.state.value.notes.firstOrNull { it.id == confirmation.noteId }?.chatHandoffText()
+                sendConfirmation = null
+                if (current != null) {
+                    chatActions.open(current, confirmation.recipientFor(current))
+                }
+            },
+        )
+    }
+
     // 导出/导入菜单
     if (showExportMenu) {
         QuickNoteExportMenu(
             onDismiss = { showExportMenu = false },
             onExportMarkdown = {
                 showExportMenu = false
-                exportMarkdown()
+                if (state.hasActiveNotes) {
+                    markdownExport.launchSafely("Mulin-quick-notes.md", context)
+                } else {
+                    MuseToast.show(localizedResources.getString(R.string.quick_notes_export_empty))
+                }
             },
             onExportJson = {
                 showExportMenu = false
-                exportJson()
+                if (state.hasActiveNotes) {
+                    jsonExport.launchSafely("Mulin-quick-notes.json", context)
+                } else {
+                    MuseToast.show(localizedResources.getString(R.string.quick_notes_export_empty))
+                }
             },
             onImportJson = {
                 showExportMenu = false
@@ -543,16 +608,18 @@ fun QuickNotesScreen(
     }
 
     // 提醒设置弹窗(日期 + 时间选择器)
-    noteForReminder?.let { note ->
+    noteForReminder?.let { selected ->
+        val note = state.notes.firstOrNull { it.id == selected.id } ?: selected
         QuickNoteReminderDialog(
             currentReminderAt = note.reminderAt,
+            deliveryFailed = state.failedReminders[note.id] == note.reminderAt,
             onDismiss = { noteForReminder = null },
             onSet = { timestamp ->
-                viewModel.setReminder(note.id, note.title, note.content, timestamp)
+                viewModel.setReminder(note.id, timestamp)
                 noteForReminder = null
             },
             onCancel = {
-                viewModel.cancelReminder(note.id)
+                viewModel.cancelReminder(note.id, note.reminderAt)
                 noteForReminder = null
             },
         )
@@ -565,7 +632,7 @@ fun QuickNotesScreen(
             onDismiss = { viewModel.toggleTrash(false) },
             onRestore = { viewModel.restore(it.id) },
             onPermanentDelete = { noteToPermanentDelete = it },
-            onClearAll = { showClearTrashConfirm = true },
+            onClearAll = { trashToClear = state.trashItems.toList() },
         )
     }
 
@@ -583,7 +650,7 @@ fun QuickNotesScreen(
             confirmText = stringResource(R.string.quick_notes_delete_permanent),
             destructive = true,
             onConfirm = {
-                viewModel.deletePermanent(note.id)
+                viewModel.deletePermanent(listOf(note))
                 noteToPermanentDelete = null
             },
             dismissText = stringResource(R.string.common_cancel),
@@ -592,15 +659,15 @@ fun QuickNotesScreen(
     }
 
     // 清空回收站确认
-    if (showClearTrashConfirm) {
+    if (trashToClear.isNotEmpty()) {
         MuseDialog(
-            onDismissRequest = { showClearTrashConfirm = false },
+            onDismissRequest = { trashToClear = emptyList() },
             title = stringResource(R.string.quick_notes_clear_trash),
             content = {
                 Text(
                     text = stringResource(
                         R.string.quick_notes_clear_trash_confirm,
-                        state.trashItems.size,
+                        trashToClear.size,
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -608,11 +675,11 @@ fun QuickNotesScreen(
             confirmText = stringResource(R.string.quick_notes_clear_trash),
             destructive = true,
             onConfirm = {
-                viewModel.clearTrash()
-                showClearTrashConfirm = false
+                viewModel.deletePermanent(trashToClear)
+                trashToClear = emptyList()
             },
             dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { showClearTrashConfirm = false },
+            onDismiss = { trashToClear = emptyList() },
         )
     }
 }
@@ -621,7 +688,7 @@ fun QuickNotesScreen(
 private fun QuickCaptureSettingsSheet(
     quickCaptureEnabled: Boolean,
     quickCaptureOverlayEnabled: Boolean,
-    context: android.content.Context,
+    context: Context,
     settings: SettingsRepository,
     onDismiss: () -> Unit,
 ) {
@@ -637,210 +704,103 @@ private fun QuickCaptureSettingsSheet(
             Text(
                 text = stringResource(R.string.quick_notes_settings_title),
                 style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
             )
-            QuickCaptureSettingRow(
-                title = stringResource(R.string.quick_capture_swipe_title),
-                description = stringResource(R.string.quick_capture_swipe_desc),
-                checked = quickCaptureEnabled,
-                onCheckedChange = { enabled ->
+            QuickCaptureSettingsRows(
+                quickCaptureEnabled = quickCaptureEnabled,
+                quickCaptureOverlayEnabled = quickCaptureOverlayEnabled,
+                canDrawOverlays = { Settings.canDrawOverlays(context) },
+                openOverlayPermission = {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}"),
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                },
+                onCaptureChange = { enabled ->
                     scope.launch {
                         settings.saveQuickCaptureEnabled(enabled)
-                        if (!enabled) {
-                            settings.saveQuickCaptureOverlayEnabled(false)
-                            QuickCaptureOverlayService.stop(context)
-                        }
+                        if (!enabled) QuickCaptureOverlayService.stop(context)
                     }
                 },
-            )
-            QuickCaptureSettingRow(
-                title = stringResource(R.string.quick_capture_overlay_title),
-                description = stringResource(R.string.quick_capture_overlay_desc),
-                checked = quickCaptureOverlayEnabled,
-                enabled = quickCaptureEnabled,
-                onCheckedChange = { enabled ->
-                    if (!enabled) {
-                        scope.launch { settings.saveQuickCaptureOverlayEnabled(false) }
-                    } else if (
-                        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M &&
-                        !android.provider.Settings.canDrawOverlays(context)
-                    ) {
-                        runCatching {
-                            context.startActivity(
-                                Intent(
-                                    android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:${context.packageName}"),
-                                ).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                },
-                            )
-                        }.onFailure {
-                            MuseToast.show(context.getString(R.string.quick_capture_overlay_permission_error))
-                        }
-                    } else {
-                        scope.launch { settings.saveQuickCaptureOverlayEnabled(true) }
-                    }
+                onOverlayChange = { enabled ->
+                    scope.launch { settings.saveQuickCaptureOverlayEnabled(enabled) }
                 },
-            )
-            Text(
-                text = stringResource(R.string.quick_capture_overlay_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.padding(bottom = MusePaddings.sectionGap),
             )
         }
     }
 }
 
 @Composable
-private fun QuickCaptureSettingRow(
-    title: String,
-    description: String,
-    checked: Boolean,
-    enabled: Boolean = true,
-    onCheckedChange: (Boolean) -> Unit,
+internal fun QuickCaptureSettingsRows(
+    quickCaptureEnabled: Boolean,
+    quickCaptureOverlayEnabled: Boolean,
+    canDrawOverlays: () -> Boolean,
+    openOverlayPermission: () -> Unit,
+    onCaptureChange: (Boolean) -> Unit,
+    onOverlayChange: (Boolean) -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (enabled) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.outline
-                },
-            )
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline,
-            )
-        }
-        MuseSwitch(
-            checked = checked,
-            onCheckedChange = if (enabled) onCheckedChange else null,
-            contentDescription = title,
-        )
-    }
-}
-
-@Composable
-private fun QuickNoteSearchField(value: String, onValueChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
-    MuseTextField(
-        value = value,
-        onValueChange = onValueChange,
-        placeholder = {
-            Text(
-                text = placeholder,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        leadingIcon = {
-            Icon(
-                imageVector = MuseIcons.search,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.size(MuseIconSizes.iconMedium),
-            )
-        },
-        trailingIcon = {
-            if (value.isNotBlank()) {
-                MuseTactileButton(
-                    icon = MuseIcons.x,
-                    onClick = { onValueChange("") },
-                    contentDescription = stringResource(R.string.quick_notes_clear_search),
-                    tint = MaterialTheme.colorScheme.outline,
-                    iconSize = MuseIconSizes.iconMedium,
-                )
+    var needsPermission by rememberSaveable { mutableStateOf(false) }
+    var permissionRequestLaunched by rememberSaveable { mutableStateOf(false) }
+    var permissionGranted by remember { mutableStateOf(canDrawOverlays()) }
+    val permissionError = stringResource(R.string.quick_capture_overlay_permission_error)
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        permissionGranted = canDrawOverlays()
+        if (permissionRequestLaunched) {
+            permissionRequestLaunched = false
+            if (quickCaptureEnabled && permissionGranted) {
+                needsPermission = false
+                onOverlayChange(true)
             }
+        }
+    }
+    val rowPadding = PaddingValues(vertical = MuseSpacing.xs)
+    SettingsSwitchRow(
+        title = stringResource(R.string.quick_capture_settings_in_app_entry),
+        checked = quickCaptureEnabled,
+        onCheckedChange = { enabled ->
+            if (!enabled) {
+                needsPermission = false
+                permissionRequestLaunched = false
+            }
+            onCaptureChange(enabled)
         },
-        singleLine = true,
-        modifier = modifier,
+        titleMaxLines = 3,
+        contentPadding = rowPadding,
     )
-}
-
-@Composable
-private fun QuickNoteInputCard(value: String, onValueChange: (String) -> Unit, onSend: () -> Unit, modifier: Modifier = Modifier) {
-    Surface(
-        shape = MuseShapes.extraLarge,
-        color = MaterialTheme.colorScheme.surface,
-        modifier = modifier,
-    ) {
-        Column(
-            modifier = Modifier.padding(MusePaddings.cardInner),
-        ) {
-            MuseTextField(
-                value = value,
-                onValueChange = onValueChange,
-                placeholder = { Text(stringResource(R.string.quick_notes_input_hint)) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 90.dp),
-                minLines = 3,
-                maxLines = 6,
-            )
-            Spacer(Modifier.height(MusePaddings.contentGap))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // LAYOUT-01: 提示文案取剩余宽度 —— 否则窄窗口下发送按钮会被长文案挤掉;
-                // 同时限 1 行,防止放大字号下提示逐字换行撑高整行。
-                Text(
-                    text = stringResource(R.string.quick_notes_tag_hint),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                SendButton(
-                    enabled = value.trim().isNotBlank(),
-                    onClick = onSend,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SendButton(enabled: Boolean, onClick: () -> Unit) {
-    Surface(
-        shape = MuseShapes.pill,
-        color = if (enabled) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant
-        },
-        contentColor = if (enabled) {
-            MaterialTheme.colorScheme.onPrimary
-        } else {
-            MaterialTheme.colorScheme.outline
-        },
-        onClick = onClick,
-        enabled = enabled,
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-        ) {
-            Icon(
-                imageVector = MuseIcons.send,
-                contentDescription = null,
-                modifier = Modifier.size(MuseIconSizes.iconSmall),
-            )
+    Column {
+        val showPermission = quickCaptureEnabled && needsPermission && !permissionGranted
+        SettingsSwitchRow(
+            title = stringResource(R.string.quick_capture_settings_cross_app),
+            checked = quickCaptureEnabled && quickCaptureOverlayEnabled && permissionGranted,
+            enabled = quickCaptureEnabled,
+            onCheckedChange = { enabled ->
+                permissionGranted = canDrawOverlays()
+                needsPermission = enabled && !permissionGranted
+                if (!needsPermission) onOverlayChange(enabled)
+            },
+            titleMaxLines = 3,
+            contentPadding = rowPadding,
+        )
+        if (showPermission) {
             Text(
-                text = stringResource(R.string.common_save),
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = FontWeight.SemiBold,
-                ),
+                text = stringResource(R.string.quick_capture_settings_overlay_needed),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            MuseTextAction(
+                text = stringResource(R.string.quick_capture_settings_open_overlay_permission),
+                onClick = {
+                    runCatching {
+                        permissionRequestLaunched = true
+                        openOverlayPermission()
+                    }.onFailure { failure ->
+                        permissionRequestLaunched = false
+                        Logger.w("QuickCaptureSettings", "Could not open overlay permission settings", failure)
+                        MuseToast.show(permissionError)
+                    }
+                },
             )
         }
     }
@@ -854,255 +814,19 @@ private fun QuickNoteTagFilterRow(
     modifier: Modifier = Modifier,
 ) {
     LazyRow(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp, max = 56.dp),
+        modifier = modifier.selectableGroup().fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-        contentPadding = PaddingValues(horizontal = 2.dp),
+        contentPadding = PaddingValues(horizontal = MuseSpacing.xxs),
     ) {
         items(tags, key = { it }) { tag ->
             MuseChip(
+                chipRole = MuseChipRole.RadioButton,
                 selected = tag == selectedTag,
                 onClick = { onTagSelected(tag) },
                 label = "#$tag",
+                modifier = Modifier.heightIn(min = MusePaddings.touchTarget),
             )
-        }
-    }
-}
-
-@Composable
-private fun QuickNoteCard(
-    note: QuickNoteEntity,
-    /** 前端修复 (性能-3): 页面级共享 ticker 时间戳,用于相对时间刷新。 */
-    now: Long,
-    initiallyExpanded: Boolean = false,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
-    /** 卡上只留一个「更多」入口，复制/发送/文件夹/提醒/加密/附件都在菜单里。 */
-    onMore: () -> Unit,
-) {
-    val isPinned = note.pinned
-    val canExpand = !note.encrypted && note.content.isNotBlank()
-    var expanded by rememberSaveable(note.id) { mutableStateOf(initiallyExpanded) }
-    val cardBackground = if (isPinned) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
-    val contentTint = if (isPinned) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-    val attachments = remember(note.attachmentsJson) {
-        QuickNotesViewModel.parseAttachments(note.attachmentsJson)
-    }
-
-    Surface(
-        onClick = { if (canExpand) expanded = !expanded },
-        enabled = canExpand,
-        shape = MuseShapes.extraLarge,
-        color = cardBackground,
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(
-                animationSpec = MuseMotion.tween(MuseAnimation.NORMAL_MS, easing = MuseAnimation.GrowEase),
-            ),
-    ) {
-        Column(
-            modifier = Modifier.padding(MusePaddings.cardInner),
-        ) {
-            // 标题行:置顶时左侧显示 AI 星星图标
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-            ) {
-                if (isPinned) {
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = MuseIcons.sparkle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(MuseIconSizes.iconSmall),
-                        )
-                    }
-                }
-                Text(
-                    text = note.title,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    color = contentTint,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (canExpand) {
-                    Icon(
-                        imageVector = if (expanded) {
-                            MuseIcons.chevronUp
-                        } else {
-                            MuseIcons.chevronDown
-                        },
-                        contentDescription = stringResource(
-                            if (expanded) R.string.common_collapse else R.string.common_expand,
-                        ),
-                        tint = MaterialTheme.colorScheme.outline,
-                        modifier = Modifier.size(MuseIconSizes.iconSmall),
-                    )
-                }
-            }
-
-            // 内容区 — 加密时显示占位,Markdown 时用 MarkdownText 渲染
-            if (note.encrypted) {
-                Spacer(Modifier.height(MusePaddings.tightGap))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = MuseIcons.lock,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.outline,
-                        modifier = Modifier.size(MuseIconSizes.iconSmall),
-                    )
-                    Spacer(Modifier.width(MusePaddings.tightGap))
-                    Text(
-                        text = stringResource(R.string.quick_notes_encrypt_placeholder),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline,
-                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-                    )
-                }
-            } else if (note.content.isNotBlank()) {
-                Spacer(Modifier.height(MusePaddings.tightGap))
-                if (note.contentType == "markdown") {
-                    if (expanded) {
-                        MarkdownText(
-                            text = note.content,
-                            modifier = Modifier.fillMaxWidth(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isPinned) {
-                                contentTint
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                    } else {
-                        Text(
-                            text = note.content,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isPinned) {
-                                contentTint
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                } else {
-                    Text(
-                        text = note.content,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (isPinned) contentTint else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = if (expanded) Int.MAX_VALUE else 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            // 附件指示
-            if (attachments.isNotEmpty()) {
-                Spacer(Modifier.height(MusePaddings.labelVerticalGap))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = MuseIcons.paperclip,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.outline,
-                        modifier = Modifier.size(MuseIconSizes.iconSmall),
-                    )
-                    Spacer(Modifier.size(MusePaddings.tightGap))
-                    Text(
-                        text = stringResource(R.string.quick_notes_attachment_count, attachments.size),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
-                    )
-                }
-            }
-
-            // 标签
-            if (note.tags.isNotEmpty()) {
-                Spacer(Modifier.height(MusePaddings.labelVerticalGap))
-                Text(
-                    text = note.tags.joinToString("  #", prefix = "#"),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isPinned) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            // 文件夹/提醒 chip
-            val showFolder = note.folder.isNotBlank()
-            val showReminder = note.reminderAt > 0
-            if (showFolder || showReminder) {
-                Spacer(Modifier.height(MusePaddings.labelVerticalGap))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (showFolder) {
-                        NoteMetaChip(
-                            icon = MuseIcons.folder,
-                            text = note.folder,
-                        )
-                    }
-                    if (showReminder) {
-                        NoteMetaChip(
-                            icon = MuseIcons.bell,
-                            text = formatReminderAt(note.reminderAt),
-                            tint = MaterialTheme.colorScheme.tertiary,
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(MusePaddings.auxGap))
-
-            // 底部:时间 + 操作。卡内不再画分割线 —— 卡片本身已有边界，
-            // 时间与操作紧贴内容底部，多一条线只是把一张便签切成两半。
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = formatNoteTime(note.updatedAt, now),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
-                )
-                Spacer(Modifier.weight(1f))
-
-                // 每张卡只留一个「更多」入口：复制 / 发送到对话 / 编辑 / 删除
-                // 都在那个菜单里。三个并列图标让每张便签底部都是一排按钮，
-                // 而便签的主要动作是「读」，不是「操作」。
-                MuseTactileButton(
-                    icon = MuseIcons.moreVertical,
-                    onClick = onMore,
-                    contentDescription = stringResource(R.string.quick_notes_more),
-                    tint = MaterialTheme.colorScheme.outline,
-                    size = MuseIconSizes.touchTarget,
-                    iconSize = MuseIconSizes.iconSmall,
-                )
-            }
         }
     }
 }

@@ -15,6 +15,18 @@ import org.junit.Test
 class MarkdownParserTest {
 
     @Test
+    fun `an indented list continuation stays within the numbered item during streaming`() {
+        val parser = IncrementalMarkdownParser()
+        val first = "19. **长段** with inline code\n"
+        parser.parse(first)
+        val next = first + "    并继续说明 mixed English text\n20. 下一项"
+        val parsed = parser.parse(next)
+        assertEquals(parseMarkdown(next), parsed)
+        assertEquals(MarkdownBlock.ListItem(true, 19, "**长段** with inline code 并继续说明 mixed English text"), parsed.first())
+        assertEquals(MarkdownBlock.ListItem(true, 20, "下一项"), parsed.last())
+    }
+
+    @Test
     fun `plain paragraph parses as Paragraph`() {
         val blocks = parseMarkdown("Hello world")
         assertEquals(1, blocks.size)

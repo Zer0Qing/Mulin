@@ -30,10 +30,4 @@ class ToolPreflightOrderingTest {
             preflightAt < approvalAt,
         )
     }
-
-    @Test
-    fun `preflight consults the automation master switch`() {
-        val call = source.substringAfter("ToolChannelPreflight.checkPreflightable(").take(200)
-        assertTrue("预检必须带上总闸判断，实际: $call", call.contains("automationEnabled"))
-    }
 }

@@ -125,6 +125,7 @@ class ForegroundCoordinator(
         inputImageBase64List: List<String> = emptyList(),
         replyPreference: String? = null,
         selectedSkillInstructions: String? = null,
+        foregroundCurrent: () -> Boolean = { true },
     ): Turn? {
         if (userText.isBlank()) return null
         val identityError = identity.validate()
@@ -240,6 +241,9 @@ class ForegroundCoordinator(
                     items = listOf(PublicationService.Item(PublicationKind.TEXT, turn.say)),
                     currentRequestRevision = currentRequestRevision(),
                     moodByItem = listOf(turn.mood.ifBlank { null }),
+                    retry = identity.retry,
+                    agentRestoreGeneration = identity.retry?.generation,
+                    foregroundCurrent = foregroundCurrent,
                 )
             }.onFailure {
                 Logger.w("ForegroundCoordinator", "发布失败: ${it.message}")

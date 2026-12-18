@@ -65,4 +65,23 @@ object StickerEmotionTagger {
         if (itemEmotions.isEmpty()) return true
         return itemEmotions.any { emotion -> wanted.any { it.equals(emotion, ignoreCase = true) } }
     }
+
+    /**
+     * 取条目当前有效的标签。
+     *
+     * 标签跟着图片内容走：同名换图后内容摘要变化，旧标签作废，按当前文本重新打标；
+     * 未记录摘要的旧条目（两个字段都为空）保持原标签不变。
+     */
+    fun emotionsOf(
+        fileName: String,
+        caption: String?,
+        category: String?,
+        emotions: List<String>,
+        contentSha256: String,
+        emotionsSha256: String,
+    ): List<String> = when {
+        emotions.isEmpty() -> emptyList()
+        contentSha256.isEmpty() || contentSha256 == emotionsSha256 -> emotions
+        else -> tagOf(fileName, caption, category)
+    }
 }

@@ -1,6 +1,8 @@
 package io.zer0.muse.ui.chat
 
 import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.ProviderPayloadNormalizer
+import io.zer0.ai.core.ReasoningReplayIdentity
 import io.zer0.ai.core.UIMessage
 
 /**
@@ -15,28 +17,8 @@ import io.zer0.ai.core.UIMessage
  */
 internal object ModelSwitchHistoryPolicy {
 
-    /**
-     * 按「当前模型」清洗历史。
-     *
-     * @param history 待发送的历史（已按 token 预算截断）
-     * @param currentModelId 本轮要用的模型 id；null 表示没指定，此时不做任何改动
-     */
-    fun sanitize(history: List<UIMessage>, currentModelId: String?): List<UIMessage> {
-        if (currentModelId.isNullOrBlank()) return history
-        var changed = false
-        val result = history.map { message ->
-            val fromOtherModel = !message.modelId.isNullOrBlank() && message.modelId != currentModelId
-            if (!fromOtherModel) return@map message
-            changed = true
-            // 换过模型的这条消息：正文与角色保留，只剥掉只属于旧模型的附加结构。
-            message.copy(
-                reasoning = null,
-                thinkingSignature = null,
-                thinkingEncryptedContent = null,
-            )
-        }
-        return if (changed) result else history
-    }
+    fun sanitize(history: List<UIMessage>, currentModelId: String?, target: ReasoningReplayIdentity? = null): List<UIMessage> =
+        ProviderPayloadNormalizer.sanitizeReasoning(history, currentModelId, target)
 
     /**
      * 这条历史里有没有「来自别的模型」的工具调用痕迹。

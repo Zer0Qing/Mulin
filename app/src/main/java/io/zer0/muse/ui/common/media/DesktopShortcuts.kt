@@ -28,6 +28,13 @@ import androidx.compose.ui.platform.LocalConfiguration
  *  - 无修饰:Esc 关闭
  */
 object DesktopShortcuts {
+    internal fun canNavigate(
+        enabled: Boolean,
+        settingsReady: Boolean,
+        onboarding: Boolean,
+        destination: androidx.lifecycle.Lifecycle.State?,
+    ): Boolean = enabled && settingsReady && !onboarding && destination == androidx.lifecycle.Lifecycle.State.RESUMED
+
     /** Enter(无 Shift): 发送消息 — 仅在 `enterToSend=true` 时由 InputBar 自身处理 */
     val SEND_MESSAGE: Key = Key.Enter
 
@@ -40,7 +47,7 @@ object DesktopShortcuts {
     /** Ctrl+N: 新建对话 */
     val NEW_CHAT: Key = Key.N
 
-    /** Ctrl+,: 打开设置(对齐 VS Code / Slack 等桌面应用习惯) */
+    /** 外接键盘按 Ctrl + 逗号打开设置。 */
     val OPEN_SETTINGS: Key = Key.Comma
 
     /** Ctrl+Shift+C: 复制最后一条 AI 回复到剪贴板 */

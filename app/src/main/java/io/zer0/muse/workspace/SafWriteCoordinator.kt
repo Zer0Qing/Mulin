@@ -16,11 +16,14 @@ internal interface SafWriteBackend {
     fun openRead(documentId: String): InputStream
     fun openWrite(documentId: String, mode: String): OutputStream
     fun createDocument(name: String): String
+
     /**
      * 发布已完整暂存的文档。成功时目标名必须指向新内容；失败时若旧件已改名保留，
      * 返回其实际文件名，供调用方明确告知用户。
      */
     fun publish(stagingId: String, targetName: String): PublishResult
+    fun publishNew(stagingId: String, targetName: String): PublishResult =
+        throw WorkspaceSaveRefused("此目录暂不支持安全新建")
     fun delete(documentId: String): Boolean
     fun find(name: String): String?
     fun displayName(documentId: String): String = documentId
@@ -46,13 +49,35 @@ internal class SafWriteCoordinator(
 ) {
 
     /** 完整写入。maxBytes 限制的是新数据的字节数。 */
-    fun writeStream(name: String, source: InputStream, maxBytes: Long): Long {
+    fun writeStream(name: String, source: InputStream, maxBytes: Long): Long =
+        writeStaged(name, source, maxBytes, beforePublish = null)
+
+    fun writeConfirmedText(
+        name: String,
+        bytes: ByteArray,
+        replaceExisting: Boolean,
+        beforePublish: () -> Unit,
+    ): Long {
+        // 提供方不支持按预期版本做原子替换，保留原件和另存副本的入口。
+        if (replaceExisting) throw WorkspaceSaveRefused("此目录暂不支持安全覆盖，请保存副本", canSaveCopy = true)
+        return bytes.inputStream().use { writeStaged(name, it, bytes.size.toLong(), beforePublish) }
+    }
+
+    private fun writeStaged(
+        name: String,
+        source: InputStream,
+        maxBytes: Long,
+        beforePublish: (() -> Unit)?,
+    ): Long {
         checkActive()
         val stagingId = workspaceIo("创建暂存") { backend.createDocument(safWorkspaceStageName()) }
         val written = try {
             backend.openWrite(stagingId, "wt").use { output ->
                 copyWorkspaceStream(source, output, maxBytes, checkActive)
-            }.also { checkActive() }
+            }.also {
+                checkActive()
+                beforePublish?.invoke()
+            }
         } catch (error: Exception) {
             val cleaned = runCatching { backend.delete(stagingId) }.getOrElse {
                 Logger.w("SafWriteCoordinator", "无法清理未完成的系统目录写入", it)
@@ -69,16 +94,22 @@ internal class SafWriteCoordinator(
             throw WorkspaceIoException(hint, error)
         }
 
-        return when (val result = workspaceIo("发布写入") { backend.publish(stagingId, name) }) {
+        val publication = workspaceIo("发布写入") {
+            if (beforePublish == null) backend.publish(stagingId, name)
+            else backend.publishNew(stagingId, name)
+        }
+        return when (val result = publication) {
             is SafWriteBackend.PublishResult.Published -> written
             is SafWriteBackend.PublishResult.Failed -> {
                 val hint = buildList {
                     val cause = result.cause
-                    add(when {
-                        cause != null && workspaceStorageFull(cause) -> WORKSPACE_STORAGE_FULL
-                        cause is WorkspaceIoException && !cause.message.isNullOrBlank() -> cause.message.orEmpty()
-                        else -> "写入未完成。"
-                    })
+                    add(
+                        when {
+                            cause != null && workspaceStorageFull(cause) -> WORKSPACE_STORAGE_FULL
+                            cause is WorkspaceIoException && !cause.message.isNullOrBlank() -> cause.message.orEmpty()
+                            else -> "写入未完成。"
+                        },
+                    )
                     result.retainedOriginalName?.let { add("原文件保留为 $it。") }
                     result.incompleteName?.let { add("未完成的副本保留为 $it。") }
                     result.stagingName?.let { add("完整暂存文件保留为 $it。") }

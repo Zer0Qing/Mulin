@@ -1,12 +1,18 @@
 package io.zer0.muse.tools
 
 import io.zer0.common.Logger
+import io.zer0.muse.computenode.ComputeTarget
 import io.zer0.muse.computenode.ComputeTargetRouter
 import io.zer0.muse.computenode.EnvEcosystem
 import io.zer0.muse.computenode.EnvEnsureRequest
 import io.zer0.muse.computenode.EnvEnsureResult
+import io.zer0.muse.computenode.ExecutionEnvironmentGate
+import io.zer0.muse.computenode.ExecutionRunBindingStore
+import io.zer0.muse.computenode.ExecutionRunOutcome
 import io.zer0.muse.computenode.MuseNodeClient
 import io.zer0.muse.computenode.MuseNodeException
+import io.zer0.muse.computenode.TaskCategory
+import io.zer0.muse.computenode.executionRunIdentity
 import io.zer0.muse.data.agentbot.LiveMissionProgressBus
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
 import kotlinx.coroutines.CancellationException
@@ -14,13 +20,13 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.File
 
 /**
  * 云端电脑依赖安装工具（remote_ensure_env）。
  *
  * pip / npm 安装落在节点自己的 venv 与 tools 目录，属于隔离环境内的可逆操作；
- * apt 会改动宿主机系统，因此不直接执行，而是返回带 APPROVAL_REQUIRED 的结构化结果，
- * 由宿主渲染流内审批卡，用户批准后再以 allowSystem=true 重试。
+ * 系统包会改动宿主机，在没有独立授权流程时拒绝提交。
  */
 class RemoteEnvEnsureTool(
     private val router: ComputeTargetRouter,
@@ -30,10 +36,10 @@ class RemoteEnvEnsureTool(
 
     fun toolDef(): ToolRegistry.ToolDef = ToolRegistry.ToolDef(
         name = NAME,
-        description = "在云端电脑安装依赖：pip/npm 装到节点隔离环境，apt 为系统级安装需用户审批。" +
+        description = "在云端电脑安装依赖：pip/npm 装到节点隔离环境，暂不支持 apt 系统包。" +
             "返回 JSON(ok/ecosystem/packages/exitCode/outputTail/error)。",
         parameters = mapOf(
-            "ecosystem" to "依赖生态：pip、npm 或 apt",
+            "ecosystem" to "依赖生态：pip 或 npm",
             "packages" to "包名列表，用逗号或空格分隔（如 pandas,numpy）",
             "node_id" to "可选，指定云端节点 id；留空使用默认在线节点",
         ),
@@ -43,19 +49,24 @@ class RemoteEnvEnsureTool(
         riskLevel = ToolRiskLevel.HIGH,
     )
 
-    suspend fun execute(args: Map<String, String>): ToolOutcome {
+    suspend fun execute(args: Map<String, String>, executionContext: ToolExecutionContext? = null): ToolOutcome {
         val ecosystem = when (val raw = args["ecosystem"].orEmpty().trim().lowercase()) {
             "pip" -> EnvEcosystem.PIP
             "npm" -> EnvEcosystem.NPM
             "apt" -> EnvEcosystem.APT
-            else -> return ToolOutcome.error("参数 ecosystem 必须是 pip、npm 或 apt（实际为 '$raw'）")
+            else -> return ToolOutcome.error("参数 ecosystem 必须是 pip 或 npm（实际为 '$raw'）")
         }
         val packages = parsePackages(args["packages"].orEmpty())
         if (packages.isEmpty()) {
             return ToolOutcome.error("参数 packages 缺失或为空")
         }
+        if (ecosystem == EnvEcosystem.APT) return unsupportedInstall(ecosystem, packages)
         val node = try {
-            resolveNode(args["node_id"].orEmpty())
+            when (val pinned = pinnedResolution(executionContext)) {
+                is PinResolution.Blocked -> return ToolOutcome.error(pinned.message)
+                is PinResolution.Node -> return install(ecosystem, packages, pinned.node)
+                PinResolution.NotPinned -> resolveNode(args["node_id"].orEmpty())
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: MuseNodeException) {
@@ -66,9 +77,10 @@ class RemoteEnvEnsureTool(
             null
         } ?: return ToolOutcome.error("没有可用的在线云端电脑，请先在工作台接入并启动节点")
 
-        if (ecosystem == EnvEcosystem.APT) {
-            return approvalRequired(node, packages)
-        }
+        return install(ecosystem, packages, node)
+    }
+
+    private suspend fun install(ecosystem: EnvEcosystem, packages: List<String>, node: RemoteComputeNodeEntity): ToolOutcome {
         val result = try {
             client.envEnsure(
                 node = node,
@@ -107,7 +119,7 @@ class RemoteEnvEnsureTool(
                     }.toString(),
                 )
             }
-            is EnvEnsureResult.ApprovalRequired -> approvalRequired(node, packages, result.message, ecosystem)
+            is EnvEnsureResult.ApprovalRequired -> unsupportedInstall(ecosystem, packages)
             is EnvEnsureResult.Failed -> ToolOutcome.error(
                 buildJsonObject {
                     put("ok", false)
@@ -122,6 +134,66 @@ class RemoteEnvEnsureTool(
         }
     }
 
+    /**
+     * 本次运行固定的执行位置：固定到电脑时依赖装在那台电脑上；固定到手机或固定电脑不可用时
+     * 说明原因，不换到其他节点。尚未固定的运行保持原有的默认节点选择。
+     */
+    private suspend fun pinnedResolution(executionContext: ToolExecutionContext?): PinResolution {
+        val identity = executionRunIdentity(
+            executionContext?.taskId,
+            executionContext?.sessionId,
+            executionContext?.resourceScope,
+        )
+        if (!identity.pinning) return PinResolution.NotPinned
+        val filesDir = appFilesDir() ?: return PinResolution.NotPinned
+        val store = ExecutionRunBindingStore.forAppFiles(filesDir)
+        if (store.find(identity.key) == null) return PinResolution.NotPinned
+        return when (
+            val outcome = ExecutionEnvironmentGate.resolve(
+                router = router,
+                requested = ComputeTargetRouter.TARGET_AUTO,
+                taskCategory = TaskCategory.GENERAL,
+                identity = identity,
+                explicit = false,
+                store = store,
+                localEnvironmentVersion = "",
+            )
+        ) {
+            is ExecutionRunOutcome.Blocked -> PinResolution.Blocked(outcome.message)
+            is ExecutionRunOutcome.Ready -> when (val target = outcome.target) {
+                ComputeTarget.LocalProot -> PinResolution.Blocked("本次运行已固定在手机，不会切换到云端安装依赖。")
+                is ComputeTarget.RemoteNode -> {
+                    val node = try {
+                        router.nodeFor(target)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: MuseNodeException) {
+                        Logger.w(TAG, "pinned compute node unavailable: " + e.message, e)
+                        null
+                    }
+                    if (node == null) {
+                        PinResolution.Blocked("本次运行固定的电脑当前不可用，不会切换到其他电脑。")
+                    } else {
+                        PinResolution.Node(node)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun appFilesDir(): File? = runCatching {
+        org.koin.core.context.GlobalContext.getOrNull()
+            ?.get<android.content.Context>()
+            ?.filesDir
+    }.onFailure { Logger.w(TAG, "读取应用目录失败: " + it.javaClass.simpleName) }
+        .getOrNull()
+
+    private sealed interface PinResolution {
+        data object NotPinned : PinResolution
+        data class Node(val node: RemoteComputeNodeEntity) : PinResolution
+        data class Blocked(val message: String) : PinResolution
+    }
+
     private suspend fun resolveNode(nodeId: String): RemoteComputeNodeEntity? {
         if (nodeId.isNotBlank()) {
             val node = router.nodeById(nodeId) ?: return null
@@ -132,20 +204,13 @@ class RemoteEnvEnsureTool(
         return remote?.let { router.nodeFor(it) }
     }
 
-    private fun approvalRequired(
-        node: RemoteComputeNodeEntity,
-        packages: List<String>,
-        message: String = "需要用户审批系统级安装",
-        ecosystem: EnvEcosystem = EnvEcosystem.APT,
-    ): ToolOutcome = ToolOutcome.error(
-        content = "ApprovalRequired: " + message + "（node=" + node.name.ifBlank { node.nodeId } +
-            "，packages=" + packages.joinToString(",") + "）。用户批准后将以 allowSystem=true 重试。",
+    private fun unsupportedInstall(ecosystem: EnvEcosystem, packages: List<String>): ToolOutcome = ToolOutcome.error(
+        content = "此安装需要系统权限，当前工具不支持。请在云端电脑上手动安装。",
         details = mapOf(
-            "errorType" to "approval_required",
-            "code" to "APPROVAL_REQUIRED",
+            "errorType" to "unsupported_install",
+            "code" to "SYSTEM_INSTALL_UNAVAILABLE",
             "ecosystem" to ecosystem.wireValue,
             "packages" to packages,
-            "nodeId" to node.nodeId,
             "allowSystem" to false,
         ),
     )
@@ -183,8 +248,8 @@ class RemoteEnvEnsureToolRegistrar(
     }
 
     fun registerAll() {
-        toolRegistry.registerOutcome(tool.toolDef()) { args ->
-            tool.execute(args)
+        toolRegistry.registerOutcomeWithContext(tool.toolDef()) { args, executionContext ->
+            tool.execute(args, executionContext)
         }
     }
 }

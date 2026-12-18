@@ -175,4 +175,17 @@ class RenderCachesTest {
         assertNotEquals(a, b)
         assertEquals(a, DataUriImageCache.keyOf("data:image/png;base64,AAAA"))
     }
+
+    @Test
+    fun equalHashesDoNotReuseOtherMarkdown() {
+        assertEquals("Aa".hashCode(), "BB".hashCode())
+        for (id in listOf(null, "same")) {
+            MarkdownParseCache.getOrParse(id, "Aa")
+            assertNotEquals(MarkdownParseCache.keyOf(id, "Aa"), MarkdownParseCache.keyOf(id, "BB"))
+            var parses = 0
+            MarkdownParseCache.getOrParse(id, "BB", countingParser { parses++ })
+            MarkdownParseCache.getOrParse(id, "Aa", countingParser { parses++ })
+            assertEquals(1, parses)
+        }
+    }
 }

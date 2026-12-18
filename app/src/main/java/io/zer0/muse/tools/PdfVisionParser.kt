@@ -293,6 +293,7 @@ class DefaultVisionOcrClient(
                 providerConfig = routed?.first,
                 reasoningLevel = ReasoningLevel.OFF,
                 mode = ChatRequestMode.UTILITY,
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.OCR,
             )
         }.getOrElse {
             return "[OCR 调用失败: ${it.message}]"

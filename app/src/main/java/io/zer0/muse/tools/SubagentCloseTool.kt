@@ -19,7 +19,7 @@ object SubagentCloseTool {
     fun toolDef() = ToolRegistry.ToolDef(
         name = "subagent_close",
         description = "关闭一个子代理线程,释放它的会话记账。之后这个 thread_id 不能再用于续接。" +
-            "不再需要该子代理会话时使用。",
+            "不再需要该子代理会话时使用。关闭线程不会停止已经运行的任务;停止任务需另行调用。",
         parameters = mapOf(
             "thread_id" to "Required. The thread id to close (returned by subagent_task launch or subagent_run).",
             "reason" to "Optional. Reason for closing (recorded in logs).",
@@ -34,18 +34,34 @@ object SubagentCloseTool {
      *
      * @param args 工具参数(thread_id 必填 / reason 可选)
      * @param threadStore 子 agent 线程账本(持久化版)
+     * @param origin 当前执行所属会话；提供时只允许关闭该会话的线程
+     * @param hostSessionId 宿主注入的当前会话 id；无 origin 时用于同一范围校验
      * @return 操作结果字符串
      */
-    suspend fun execute(args: Map<String, String>, threadStore: SubagentThreadStore): String {
+    suspend fun execute(
+        args: Map<String, String>,
+        threadStore: SubagentThreadStore,
+        origin: DelegationOrigin? = null,
+        hostSessionId: String? = null,
+    ): String {
         val threadId = args["thread_id"]?.trim()
             ?: return "Error: thread_id is required."
         if (threadId.isBlank()) return "Error: thread_id is empty."
+
+        val ownedSession = origin?.sessionId ?: hostSessionId
+        if (ownedSession != null) {
+            val entry = threadStore.getThread(threadId)
+            if (entry?.parentSessionId != ownedSession) {
+                return "Error: thread '$threadId' not found."
+            }
+        }
 
         val reason = args["reason"]?.trim()?.takeIf { it.isNotBlank() }
         val closed = threadStore.close(threadId)
         return when {
             closed ->
-                "Thread '$threadId' closed successfully." +
+                "Thread '$threadId' closed for new replies. Running work is not stopped; " +
+                    "stop a running task separately." +
                     (reason?.let { " Reason: $it" } ?: "")
             else -> "Thread '$threadId' not found or already closed."
         }

@@ -68,8 +68,54 @@ class SubagentSessionStoreTest {
         assertEquals(messages, store.load("thread-1"))
     }
 
+    @Test
+    fun missingBrokenAndPartiallyReadableHistoriesRemainDistinct() = runTest {
+        val store = SubagentSessionStore(dir, persistenceCipher = cipher)
+        assertFalse(store.loadHistory("missing", 500).incomplete)
+        val first = UIMessage(role = MessageRole.USER, content = "first")
+        assertTrue(store.append("mixed", listOf(first)).isSuccess)
+        store.pathOf("mixed").appendText("\nbad-record\n")
+        val mixed = store.loadHistory("mixed", 500)
+        assertTrue(mixed.incomplete)
+        assertEquals(listOf(first), mixed.messages)
+        store.pathOf("mixed").writeText("bad-record\n")
+        val broken = store.loadHistory("mixed", 500)
+        assertTrue(broken.incomplete)
+        assertTrue(broken.messages.isEmpty())
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun pathRejectsTraversalThreadIds() {
         SubagentSessionStore(dir, persistenceCipher = cipher).pathOf("../../outside")
+    }
+
+    @Test
+    fun distinguishesEmptyMalformedAndPartiallyReadableHistory() = runTest {
+        val store = SubagentSessionStore(dir, persistenceCipher = cipher)
+        assertFalse(store.loadHistory("thread", 100).incomplete)
+        store.pathOf("thread").writeText("invalid\n")
+        val broken = store.loadHistory("thread", 100)
+        assertTrue(broken.incomplete)
+        assertTrue(broken.messages.isEmpty())
+        val message = UIMessage(role = MessageRole.USER, content = "ok")
+        assertTrue(store.append("thread", listOf(message)).isSuccess)
+        val partial = store.loadHistory("thread", 100)
+        assertTrue(partial.incomplete)
+        assertEquals(listOf(message), partial.messages)
+    }
+
+    @Test
+    fun unreadableRowsAreDistinctFromEmptyAndDoNotHideGoodRows() = runTest {
+        val store = SubagentSessionStore(dir, persistenceCipher = cipher)
+        assertFalse(store.readHistory("partial", 6000).incomplete)
+        val message = UIMessage(role = MessageRole.USER, content = "sample")
+        assertTrue(store.append("partial", listOf(message)).isSuccess)
+        store.pathOf("partial").appendText("\ninvalid\n")
+        val partial = store.readHistory("partial", 6000)
+        assertTrue(partial.incomplete)
+        assertEquals(listOf(message), partial.messages)
+        store.pathOf("partial").writeText("invalid")
+        val unreadable = store.readHistory("partial", 6000)
+        assertTrue(unreadable.incomplete && unreadable.messages.isEmpty())
     }
 }

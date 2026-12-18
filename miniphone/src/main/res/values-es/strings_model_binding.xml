@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_role_model_unavailable">El modelo de este personaje no está disponible. Elige otro en los ajustes del personaje.</string>
+</resources>

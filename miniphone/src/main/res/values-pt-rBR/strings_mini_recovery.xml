@@ -1,0 +1,14 @@
+<resources>
+    <string name="mp_write_failed">Não foi possível concluir a ação. Tente novamente.</string>
+    <string name="mp_generation_failed">Não foi possível gerar uma resposta. Tente novamente.</string>
+    <string name="mp_pick_failed">Não foi possível abrir o seletor de fotos. Tente novamente.</string>
+    <string name="mp_simulated_video">Videochamada simulada (sem usar a câmera)</string>
+    <string name="mp_case_delete_confirm">Excluir este caso e todas as provas?</string>
+    <string name="mp_case_analyze">Analisar novamente</string>
+    <string name="mp_replace_script">Descartar o rascunho atual e editar este roteiro?</string>
+    <string name="mp_discard_draft">Descartar rascunho</string>
+    <string name="mp_pick_limit">Escolha até 9 fotos. Nenhuma foto foi adicionada.</string>
+    <string name="mp_publish_failed">Não foi possível publicar. Seu rascunho foi mantido. Confira as fotos e tente novamente.</string>
+    <string name="mp_remove_photo">Remover foto</string>
+    <string name="mp_voice_permission">Permita o acesso ao microfone nas configurações do dispositivo e toque em Gravar novamente.</string>
+</resources>

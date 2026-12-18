@@ -54,12 +54,13 @@ internal object WorkspaceDocumentTool {
         }
         val message = execution.messageId?.takeIf(String::isNotBlank)
         if (stage == null && message == null) return ToolOutcome.error("需要消息上下文才能保存产物")
-        val path = args["path"]?.trim()?.takeIf(String::isNotEmpty) ?: return ToolOutcome.error("需要文件路径")
+        val requested = args["path"]?.trim()?.takeIf(String::isNotEmpty) ?: return ToolOutcome.error("需要文件路径")
+        val path = workspace.sessionWorkspaceToolPath(session, requested)
         val format = WorkspaceDocumentFormat.fromPath(path)
             ?: return ToolOutcome.error("请选择 .pdf、.docx、.xlsx 或 .svg 后缀")
         execution.resourceScope?.let { scope ->
             val mounts = workspace.mounts().mapTo(mutableSetOf()) { it.id }
-            WorkspaceTool.resourceScopeError(NAME, args, scope, mounts)?.let { return ToolOutcome.error(it) }
+            WorkspaceTool.resourceScopeError(NAME, args + ("path" to path), scope, mounts)?.let { return ToolOutcome.error(it) }
         }
         val title = args["title"]?.trim()?.take(120)?.takeIf(String::isNotEmpty)
             ?: path.substringAfterLast('/').substringBeforeLast('.').take(120).ifBlank { format.extension.uppercase() }
@@ -79,10 +80,12 @@ internal object WorkspaceDocumentTool {
                     ?: return@withFileReferences ToolOutcome.error("无法暂存此文件，请核对目标路径是否可写、文件名是否已存在")
                 return@withFileReferences ToolOutcome.ok("文件已暂存，审核通过后保存到工作区。", mapOf("stagedArtifact" to staged, "path" to path))
             }
-            when (val saved = workspace.createGeneratedFile(path, bytes, session)) {
+            when (val saved = workspace.createGeneratedFile(path, bytes, session, readbackSha256 = Hashing.sha256Hex(bytes))) {
                 is WorkspaceManager.GeneratedFileResult.Failed -> ToolOutcome.error(saved.reason)
                 is WorkspaceManager.GeneratedFileResult.Created -> withContext(NonCancellable) {
-                    recordArtifact(saved.path, bytes, format, title, session, requireNotNull(message), artifacts)
+                    val generationStep = execution.stepId?.takeIf(String::isNotBlank)
+                        ?: execution.toolCallId?.takeIf(String::isNotBlank)
+                    recordArtifact(saved.path, bytes, format, title, session, requireNotNull(message), artifacts, generationStep)
                 }
             }
         }
@@ -117,9 +120,11 @@ internal object WorkspaceDocumentTool {
             requireShareableDocumentText(table.columns.joinToString("\n"))
             requireShareableDocumentText(table.rows.joinToString("\n") { row -> row.joinToString(" ") { it.content } })
             val sensitive = table.columns.indices.filter { ToolDataPrivacy.isSensitiveFieldLabel(table.columns[it]) }
-            require(sensitive.none { column ->
-                table.rows.any { row -> row.getOrNull(column)?.contentOrNull?.isNotBlank() == true }
-            }) {
+            require(
+                sensitive.none { column ->
+                    table.rows.any { row -> row.getOrNull(column)?.contentOrNull?.isNotBlank() == true }
+                },
+            ) {
                 "产物含疑似凭据，请移除后再生成"
             }
         }
@@ -138,11 +143,16 @@ internal object WorkspaceDocumentTool {
         session: String,
         message: String,
         artifacts: ArtifactRepository,
+        generationStep: String?,
     ): ToolOutcome {
         val id = Uuid.random().toString()
         val file = WorkspaceFileArtifact(
-            path, path.substringAfterLast('/'), format.mimeType, bytes.size.toLong(),
+            path,
+            path.substringAfterLast('/'),
+            format.mimeType,
+            bytes.size.toLong(),
             contentSha256 = Hashing.sha256Hex(bytes),
+            generationStep = generationStep,
         )
         val saved = resultOf {
             artifacts.upsert(

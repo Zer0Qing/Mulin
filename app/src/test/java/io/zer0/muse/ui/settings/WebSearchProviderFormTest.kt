@@ -1,20 +1,25 @@
 package io.zer0.muse.ui.settings
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import android.content.Context
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.Modifier
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.AnnotatedString
+import androidx.test.core.app.ApplicationProvider
 import io.mockk.mockk
+import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.web.WebSearchConfig
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.SupervisorJob
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -42,18 +47,14 @@ class WebSearchProviderFormTest {
     private fun show(providerKey: String = "Tavily", config: WebSearchConfig = WebSearchConfig(), repo: SettingsRepository = settings) {
         composeTestRule.setContent {
             MaterialTheme {
-                // 生产里这一段是 SettingsSubPageScaffold 的 LazyColumn item（可滚动）。
-                // 测试也必须给滚动容器：15 个 chip + 动态字段远超一屏，
-                // 不滚动时屏外节点 performClick 会静默点空、assertIsDisplayed 会假红。
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    WebSearchProviderTypeSection(
-                        providerKey = providerKey,
-                        config = config,
-                        settings = repo,
-                        scope = CoroutineScope(SupervisorJob()),
-                        webSearchClient = OkHttpClient(),
-                    )
-                }
+                WebSearchProviderTypeSection(
+                    providerKey = providerKey,
+                    config = config,
+                    settings = repo,
+                    scope = rememberCoroutineScope(),
+                    webSearchClient = OkHttpClient(),
+                    onBack = {},
+                )
             }
         }
         composeTestRule.waitForIdle()
@@ -72,8 +73,15 @@ class WebSearchProviderFormTest {
     fun `默认 Tavily 显示 Key 池与默认端点 hint 不显示模型名`() {
         show()
         assertVisible("API Key")
+        val context: Context = ApplicationProvider.getApplicationContext()
+        composeTestRule.onNode(
+            hasSetTextAction() and hasContentDescription(context.getString(R.string.ui107_searchmodel_query)),
+        ).performScrollTo().assertIsDisplayed()
+        val keyFormatHint = context.getString(R.string.settings_web_search_key_pool_hint)
+        assertVisible(keyFormatHint)
+        assertEquals(1, countOf(keyFormatHint))
         assertVisible("Connection endpoint")
-        assertVisible("Managed automatically by Muse; changes are usually unnecessary")
+        assertVisible(context.getString(R.string.settings_web_search_endpoint_managed))
         // 普通供应商的默认端点只读展示，不再要求用户填写 URL。
         assertEquals(1, countOf("https://api.tavily.com"))
         assertEquals(0, countOf("Custom URL (optional)"))
@@ -170,12 +178,51 @@ class WebSearchProviderFormTest {
         // mockk 存储不会重发 flow，重组断言在测试夹具里不可观测；
         // 改为断言落库参数：剩余池恰好是第二把，且双写兼容位同步为首把。
         io.mockk.coVerify {
-            settings.saveWebSearchConfig(
-                match { cfg ->
+            settings.updateWebSearchConfig(
+                match { change ->
+                    val cfg = change(seededConfig)
                     val entry = cfg.providerEntries.first { it.type == "Tavily" }
                     entry.apiKeys == listOf("tvly-beta444555666") && cfg.apiKeys["Tavily"] == "tvly-beta444555666"
                 },
             )
         }
+    }
+
+    private fun scrollToApiKeyDraft() = composeTestRule.run {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        onNode(
+            hasSetTextAction() and hasContentDescription(
+                context.getString(R.string.settings_web_search_key_pool_label),
+            ),
+        )
+            .performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun deletingSavedKeyKeepsUnrelatedDraft() {
+        show(config = seededConfig)
+        scrollToApiKeyDraft().performTextInput("new-fixture")
+        composeTestRule.onAllNodes(
+            androidx.compose.ui.test.hasContentDescription("Delete this key"),
+        )[0].performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        scrollToApiKeyDraft().assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("new-fixture")),
+        )
+    }
+
+    @Test
+    fun noKeyReportsIncompleteSetupAndEditingClearsTheProbe() {
+        show()
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val missing = context.getString(R.string.settings_web_search_provider_status_needs_key)
+        composeTestRule.onNodeWithText(context.getString(R.string.settings_web_search_key_verify))
+            .performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertVisible(missing)
+        assertEquals(0, countOf(context.getString(R.string.settings_web_search_key_verify_empty)))
+        scrollToApiKeyDraft().performTextInput("fixture")
+        composeTestRule.waitForIdle()
+        assertEquals(0, countOf(missing))
     }
 }

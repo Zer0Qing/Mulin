@@ -3,6 +3,7 @@ package io.zer0.muse.ui.speech
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -15,7 +16,7 @@ import java.io.File
  * [VoiceMessageStore] 行为测试（纯 JVM，不依赖 Android 音频栈）。
  *
  * 时长探测通过 [VoiceDurationProbe] 注入固定值，因此不触碰 MediaMetadataRetriever。
- * 覆盖：落盘/解析往返、同键复用、源文件缺失降级、越界引用拒绝、删除单条、
+ * 覆盖：落盘/解析往返、同键独立存档、源文件缺失降级、越界引用拒绝、删除单条、
  * 孤儿清理（含落盘中断留下的 .tmp）。
  */
 class VoiceMessageStoreTest {
@@ -46,15 +47,22 @@ class VoiceMessageStoreTest {
     }
 
     @Test
-    fun persistSameKeyReusesSingleFile() = runBlocking {
+    fun discardingRepeatedSynthesisKeepsPriorAudioAndTranscript() = runBlocking {
         val store = store()
+        val first = requireNotNull(store.persist(tempAudio(content = "v1"), "same-text"))
+        val second = requireNotNull(store.persist(tempAudio(content = "v2"), "same-text"))
+        store.saveTranscript(first, "first transcript")
+        store.saveTranscript(second, "second transcript")
 
-        val first = store.persist(tempAudio(content = "v1"), "same-text")
-        val second = store.persist(tempAudio(content = "v2"), "same-text")
+        assertNotEquals(first, second)
+        assertEquals("v1", store.resolve(first)?.readText())
+        assertEquals("v2", store.resolve(second)?.readText())
+        store.delete(second)
 
-        assertEquals("同键应命中同一存档引用", first, second)
-        assertEquals("目录里只应有一个文件", 1, storeDir(store).listFiles()!!.size)
-        assertEquals("重复合成应覆盖为最新内容", "v2", store.resolve(second!!)!!.readText())
+        assertNull(store.resolve(second))
+        assertNull(store.readTranscript(second))
+        assertEquals("v1", store.resolve(first)?.readText())
+        assertEquals("first transcript", store.readTranscript(first))
     }
 
     @Test

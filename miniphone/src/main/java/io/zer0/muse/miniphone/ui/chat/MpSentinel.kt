@@ -31,7 +31,8 @@ object MpSentinel {
     )
 
     /** 把库里读出的一句话归一成记号；普通文本原样返回。 */
-    fun normalize(stored: String): String = LEGACY[stored] ?: stored
+    fun normalize(stored: String): String =
+        if (stored == io.zer0.muse.miniphone.data.chat.FINDABLE_IMAGE) IMAGE else LEGACY[stored] ?: stored
 }
 
 /** 记号 → 当前界面的那句话；普通文本原样返回。 */

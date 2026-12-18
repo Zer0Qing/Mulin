@@ -15,7 +15,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 
 /**
- * 「语音条：多常用语音回你」的档位（整改计划 第 4 条 ④，参照图 3/图 4）。
+ * 语音回复频率的各档位为模型提供选用语音的指引。
  *
  * 为什么必须做成**提示词政策而不是客户端开关**：
  * 主聊天里的语音回复是模型自己调用「发语音」工具产生的（`tools/MediaGenToolsRegistrar` 的工具描述），

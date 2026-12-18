@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -74,6 +75,7 @@ internal class MpVoiceRecorder(
         scope.launch { cleanupStaleRecordings(directory) }
     }
 
+    @Synchronized
     override fun start(): Boolean {
         if (session != null) return false
         val record = openRecord() ?: return false
@@ -99,20 +101,26 @@ internal class MpVoiceRecorder(
         .onFailure { Logger.w(TAG, "起采失败: ${it.message}") }
         .isSuccess
 
-    override suspend fun stop(): ByteArray? = withContext(ioDispatcher) {
-        val current = session ?: return@withContext null
-        session = null
-        current.record.stopQuietly()
-        current.job?.join()
-        current.record.releaseQuietly()
-        val wav = readWavOrNull(current.file)
-        current.file.delete()
-        wav
+    override suspend fun stop(): ByteArray? {
+        val current = takeSession() ?: return null
+        // 一旦接管录音，页面取消也必须完成释放和临时文件清理。
+        return withContext(ioDispatcher + NonCancellable) {
+            try {
+                current.record.stopQuietly()
+                current.job?.join()
+                readWavOrNull(current.file)
+            } finally {
+                current.record.releaseQuietly()
+                current.file.delete()
+            }
+        }
     }
 
+    @Synchronized
+    private fun takeSession(): Session? = session.also { session = null }
+
     override fun cancel() {
-        val current = session ?: return
-        session = null
+        val current = takeSession() ?: return
         current.record.stopQuietly()
         current.job?.cancel()
         // 等采集循环真的退出再删,免得删在一个还开着的流上

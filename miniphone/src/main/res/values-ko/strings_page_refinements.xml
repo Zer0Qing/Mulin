@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_memo_personal">개인 메모</string>
+    <string name="mp_memo_missing_character">삭제된 캐릭터</string>
+    <string name="mp_memo_share">이 메모 공유</string>
+    <string name="mp_memo_save_failed">저장하지 못했습니다. 메모 내용은 남아 있습니다.</string>
+    <string name="mp_memo_share_failed">메모를 받을 앱이 없습니다.</string>
+    <string name="mp_memo_edit">편집</string>
+    <string name="mp_memo_delete_failed">삭제하지 못했습니다. 다시 시도하세요.</string>
+    <string name="mp_inner_voice_open_chat">원래 대화 열기</string>
+    <string name="mp_inner_voice_chat_unavailable">원래 대화를 열 수 없음</string>
+    <string name="mp_holiday_local_dates">이 기기의 시간대를 사용합니다.</string>
+    <string name="mp_holiday_invalid_date">올바른 날짜를 입력하세요.</string>
+    <string name="mp_roam_generating">캐릭터 생성 중…</string>
+    <string name="mp_roam_encounter_failed">캐릭터를 생성하지 못했습니다. 모델이나 연결을 확인하고 다시 시도하세요.</string>
+    <string name="mp_roam_model_required">캐릭터를 만나려면 모델에 연결해야 합니다.</string>
+    <string name="mp_redpacket_send_failed">홍바오를 보내지 못했습니다. 다시 시도하세요.</string>
+    <string name="mp_redpacket_already_claimed">받음</string>
+    <string name="mp_redpacket_withdraw">회수</string>
+    <string name="mp_redpacket_state_withdrawn">회수됨</string>
+    <string name="mp_ringtone_choose_file">오디오 선택</string>
+    <string name="mp_ringtone_preview">미리 듣기</string>
+</resources>

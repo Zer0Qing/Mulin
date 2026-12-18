@@ -175,6 +175,5 @@ class HostAuthProviderTest {
 
     private companion object {
         const val AUTH_NAME = "auth-jwt"
-
     }
 }

@@ -151,7 +151,7 @@ class EncodingToolsRegistrar(
             if (min > max) {
                 min = max.also { max = min }
             }
-            context.getString(R.string.tool_random_number_result, kotlin.random.Random.nextInt(min, max + 1))
+            context.getString(R.string.tool_random_number_result, kotlin.random.Random.nextLong(min.toLong(), max.toLong() + 1L).toInt())
         }
     }
 }

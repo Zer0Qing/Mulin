@@ -210,11 +210,12 @@ class BackupCardEntitiesTest {
         val src = source()
         assertTrue(
             "NDJSON 导出必须写 cardEntity 行",
-            src.contains("writeTypedLines(writer, \"cardEntity\""),
+            src.contains("records.writeAll(\"cardEntity\", db.cardEntityDao().getAll()"),
         )
         assertTrue(
             "NDJSON meta 必须声明 cardEntities 计数",
-            src.contains("put(\"cardEntities\", cardEntities.size)"),
+            src.contains("for (key in ndjsonTypeToMetaKey.values.toSet())") &&
+                src.contains("counts[key] ?: 0"),
         )
         assertTrue(
             "type→meta 映射必须含 cardEntity(缺失会让读回校验与对账漏掉整张表)",

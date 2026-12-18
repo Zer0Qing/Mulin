@@ -193,6 +193,8 @@ html,body{overflow:visible;}
 .m-textarea{min-height:88px;resize:vertical;}
 .m-field{margin-bottom:var(--muse-s3);}
 .m-field-label{display:block;margin-bottom:5px;font-size:12.5px;color:var(--muse-muted);}
+.m-field-error{display:block;margin-top:4px;font-size:12px;line-height:1.4;color:var(--muse-danger);}
+.m-input[aria-invalid="true"],.m-textarea[aria-invalid="true"],.m-select select[aria-invalid="true"]{border-color:var(--muse-danger);}
 .m-check{
   display:inline-flex;align-items:center;gap:8px;
   font-size:13.5px;color:var(--muse-fg);cursor:pointer;

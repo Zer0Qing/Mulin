@@ -7,8 +7,7 @@ internal object DailyScheduleTimes {
     private val clockTime = Regex("[0-9]{2}:[0-9]{2}")
     private val legacyDaily = Regex("""([0-9]{1,2})\s+([0-9]{1,2})\s+\*\s+\*\s+\*""")
 
-    fun encode(times: List<LocalTime>): String =
-        if (times.isEmpty()) "" else times.distinct().sorted().joinToString(",", prefix = PREFIX)
+    fun encode(times: List<LocalTime>): String = if (times.isEmpty()) "" else times.distinct().sorted().joinToString(",", prefix = PREFIX)
 
     fun parse(expression: String): List<LocalTime> {
         require(expression.startsWith(PREFIX))

@@ -18,16 +18,20 @@ import io.zer0.muse.ui.chat.ChatUiState
 import io.zer0.muse.ui.taskcard.TaskStepStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * P2-33: 阻塞型工具超时后必须切断回写。
@@ -39,6 +43,9 @@ import java.util.concurrent.TimeUnit
  */
 class ToolOrchestratorTimeoutAbandonTest {
 
+    @get:Rule
+    val checkpoint = ToolCheckpointRule()
+
     private lateinit var registry: ToolRegistry
     private lateinit var skillRepository: SkillRepository
     private lateinit var skillExecutor: SkillExecutor
@@ -49,6 +56,7 @@ class ToolOrchestratorTimeoutAbandonTest {
     @Before
     fun setUp() {
         registry = mockk(relaxed = true)
+        coEvery { registry.screenAutomationBlock(any()) } returns null
         skillRepository = mockk(relaxed = true)
         skillExecutor = mockk(relaxed = true)
         assistantRepository = mockk(relaxed = true)
@@ -136,10 +144,36 @@ class ToolOrchestratorTimeoutAbandonTest {
     )
 
     @Test
+    fun `stopping the parent interrupts a running tool and rejects its late result`() = runBlocking {
+        val orchestrator = orchestrator(10_000)
+        val entered = CountDownLatch(1)
+        val interrupted = CountDownLatch(1)
+        val child = launch(Dispatchers.Default) {
+            orchestrator.executeBlockingToolWithHardTimeout(10_000, "cancelled-call") {
+                entered.countDown()
+                try {
+                    CountDownLatch(1).await(5, TimeUnit.SECONDS)
+                } catch (_: InterruptedException) {
+                    interrupted.countDown()
+                }
+                "late result"
+            }
+        }
+        assertTrue(entered.await(3, TimeUnit.SECONDS))
+        child.cancelAndJoin()
+        assertTrue(interrupted.await(3, TimeUnit.SECONDS))
+        withTimeout(3_000) {
+            while (orchestrator.droppedLateResultCount() == 0) delay(10)
+        }
+        assertTrue(orchestrator.isToolCallAbandoned("cancelled-call"))
+    }
+
+    @Test
     fun `late result of interrupt-ignoring tool is dropped and never pollutes state`() = runBlocking {
         val latePayload = "LATE_PAYLOAD_MUST_NOT_LAND"
         val toolCallId = "t-late-1"
         val returned = CountDownLatch(1)
+        val interruptCount = AtomicInteger(0)
 
         // 忽略中断、延迟返回的执行体:模拟 WebView 等不可中断的阻塞调用
         coEvery { registry.executeFromJson("calculator", any()) } coAnswers {
@@ -149,6 +183,7 @@ class ToolOrchestratorTimeoutAbandonTest {
                     Thread.sleep(20)
                 } catch (_: InterruptedException) {
                     // 关键:吞掉中断,继续执行 —— cancel(true) 对它无效
+                    interruptCount.incrementAndGet()
                 }
             }
             returned.countDown()
@@ -184,6 +219,7 @@ class ToolOrchestratorTimeoutAbandonTest {
 
         // 2) 迟到执行确实跑完了(忽略中断),结果被闸门丢弃
         assertTrue("阻塞工具应在超时后仍然跑完", returned.await(5, TimeUnit.SECONDS))
+        assertTrue("忽略中断的工具应至少收到一次中断: ${interruptCount.get()}", interruptCount.get() > 0)
         withTimeout(5_000) {
             while (orchestrator.droppedLateResultCount() == 0) delay(10)
         }

@@ -11,13 +11,13 @@ import io.zer0.muse.miniphone.data.chat.MpInnerVoiceStore
 import io.zer0.muse.miniphone.data.chat.MpOfflineQueueStore
 import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.MpActorType
-import io.zer0.muse.miniphone.data.db.MpMessageStatus
 import io.zer0.muse.miniphone.data.db.MpMessageType
 import io.zer0.muse.miniphone.data.db.dao.MpMessageDao
 import io.zer0.muse.miniphone.data.db.dao.MpThreadDao
 import io.zer0.muse.miniphone.data.db.dao.MpThreadMemberDao
 import io.zer0.muse.miniphone.data.db.entity.MpThreadMemberEntity
 import io.zer0.muse.miniphone.data.media.MpImageStore
+import io.zer0.muse.miniphone.data.settings.miniPhoneSettingsDataStore
 import io.zer0.muse.miniphone.ui.launchGuarded
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -95,6 +95,7 @@ class MiniPhoneChatViewModel(
     private var markReadJob: Job? = null
 
     private val writer = ChatMessageWriter(
+        db = db,
         threadId = threadId,
         messageDao = messageDao,
         threadDao = threadDao,
@@ -102,8 +103,8 @@ class MiniPhoneChatViewModel(
         newId = clock.newId,
         onStored = { message ->
             mutableState.update { it.copy(messages = it.messages + message) }
-            maybeGenerateInnerVoice(message)
         },
+        onFreshReply = ::maybeGenerateInnerVoice,
         onStatusChanged = { messageId, status ->
             mutableState.update { state ->
                 state.copy(
@@ -147,6 +148,7 @@ class MiniPhoneChatViewModel(
         scope = viewModelScope,
         pauseBetweenResponders = pauseBetweenResponders,
         groupContext = ::groupResponderContext,
+        segment = context?.let { ChatSegment(messageDao, it.miniPhoneSettingsDataStore, threadDao) },
     )
 
     /**
@@ -179,12 +181,15 @@ class MiniPhoneChatViewModel(
     init {
         // 进程被回收后残留的「发送中」：那次应答再也不会回来。
         // 把它们标成发送失败，用户就能用气泡上的重发按钮重新问一次，而不是永远卡在转圈。
-        // 清队列放在同一协程里，避免重发时又看到一条陈旧的待应答记录。
+        // 逐条结算，避免清掉恢复期间刚入队的新消息。
         viewModelScope.launchGuarded(TAG_CHAT_VM, "恢复上次未完成的应答") {
-            offlineQueue.pendingInThread(threadId).forEach { pending ->
-                writer.updateStatus(pending.id, MpMessageStatus.FAILED)
+            try {
+                writer.recoverySnapshots().forEach { pending ->
+                    writer.recover(pending)
+                }
+            } finally {
+                paging.open()
             }
-            offlineQueue.clearThread(threadId)
         }
         // 心声：观察本会话条目，按 messageId 建映射进状态，供气泡折叠区取用。
         viewModelScope.launchGuarded(TAG_CHAT_VM, "接心声") {
@@ -236,7 +241,6 @@ class MiniPhoneChatViewModel(
         viewModelScope.launchGuarded(TAG_CHAT_VM, "读表情包库") {
             mutableState.update { it.copy(stickers = host.listStickers()) }
         }
-        paging.open()
         sender.start()
     }
 
@@ -274,14 +278,18 @@ class MiniPhoneChatViewModel(
     }
 
     /** 发送一条文本。 */
-    fun send(text: String) {
-        sender.send(text)
+    fun send(text: String, onStored: (Boolean) -> Unit = {}) {
+        sender.send(text, onStored)
     }
 
     /** 发送若干张图,按选择顺序各落一条。 */
-    fun sendImages(uris: List<Uri>) {
-        sender.sendImages(uris)
+    fun sendImages(uris: List<Uri>, allowLookup: Boolean = false) {
+        sender.sendImages(uris, allowLookup)
     }
+
+    internal fun findableImages(owner: String) =
+        messageDao.findableImages(threadId, owner, io.zer0.muse.miniphone.data.chat.FINDABLE_IMAGE)
+            .map { rows -> rows.map { it.toChatMessageUi() } }
 
     /** 重发一条自己发出的文本:同一行原地重走一次发送流程。 */
     fun resend(messageId: String) {
@@ -290,7 +298,9 @@ class MiniPhoneChatViewModel(
 
     /** 本机删掉一条消息;会话本身不动。 */
     fun deleteMessage(messageId: String) {
-        viewModelScope.launchGuarded(TAG_CHAT_VM, "删除一条消息") { writer.delete(messageId) }
+        viewModelScope.launchGuarded(TAG_CHAT_VM, "删除一条消息") {
+            ChatSegment.erase(context?.miniPhoneSettingsDataStore, threadId, messageId) { writer.delete(messageId) }
+        }
     }
 
     /**

@@ -16,7 +16,7 @@ class LegacyConversationMigrator(
         require(database.sessionDao().getById(sessionId) != null) { "session not found: $sessionId" }
         val existing = database.conversationSelectionDao().find(selectionSetId)
         if (existing != null) return existing.selectionSetId
-        val messages = database.messageDao().observeBySession(sessionId).first()
+        val messages = database.messageDao().observeBySession(sessionId).first().filterNot { it.superseded }
         val slots = LegacySlotImporter.import(messages)
         store.importLegacySlots(sessionId, selectionSetId, slots)
         return selectionSetId

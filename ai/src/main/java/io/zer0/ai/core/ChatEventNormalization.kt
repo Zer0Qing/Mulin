@@ -1,5 +1,40 @@
 package io.zer0.ai.core
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+
+/** Utility results replace or persist user data. A partial stream is only a preview. */
+suspend fun Flow<ChatStreamEvent>.collectCompletedText(onPreview: ((String) -> Unit)? = null): NormalizedChatResult {
+    val reducer = ChatEventReducer()
+    var completed = false
+    collect { event ->
+        currentCoroutineContext().ensureActive()
+        when (event) {
+            is ChatStreamEvent.Error -> throw ProviderException(
+                providerError = event.providerError ?: ProviderError.Unknown(displayMessage = event.message),
+                cause = event.throwable,
+            )
+            is ChatStreamEvent.StreamInterrupted -> throw ProviderException(
+                providerError = ProviderError.Network(event.message, event.throwable),
+                cause = event.throwable,
+            )
+            is ChatStreamEvent.Done -> {
+                if (!ChatStopReason.isNormalCompletion(event.finishReason)) {
+                    throw ProviderException(ProviderError.Unknown(displayMessage = "Incomplete model response"))
+                }
+                completed = true
+            }
+            else -> Unit
+        }
+        reducer.reduce(event)
+        if (!completed && event is ChatStreamEvent.ContentDelta) onPreview?.invoke(reducer.toResult().text)
+    }
+    currentCoroutineContext().ensureActive()
+    if (!completed) throw ProviderException(ProviderError.Network("Missing model completion"))
+    return reducer.toResult()
+}
+
 /**
  * M2.4/M2.5: 流式与非流式的统一事件边界。
  *
@@ -18,20 +53,24 @@ package io.zer0.ai.core
 /**
  * 把非流式完整结果转换为与流式等价的事件序列。
  *
- * 空正文、仅 reasoning 的响应(部分推理模型的非流式行为)也产生有效序列:
- * reasoning 事件照常发出,调用方据此判断响应有效,而不是误报空文本错误。
+ * An empty or reasoning-only completion keeps its stop reason and separate reasoning events.
  */
 fun ChatCompletion.toEventSequence(): List<ChatStreamEvent> = buildList {
-    reasoningContent?.takeIf { it.isNotEmpty() }?.let {
+    fallbackNotice?.let { add(it) }
+    if (!reasoningContent.isNullOrEmpty() || thinkingSignature != null || thinkingEncryptedContent != null) {
         add(
             ChatStreamEvent.ReasoningDelta(
-                delta = it,
+                delta = reasoningContent.orEmpty(),
                 signature = thinkingSignature,
                 encryptedContent = thinkingEncryptedContent,
+                origin = reasoningOrigin,
+                isPublicSummary = isReasoningPublicSummary,
+                isSnapshot = true,
             ),
         )
     }
     text.takeIf { it.isNotEmpty() }?.let { add(ChatStreamEvent.ContentDelta(it)) }
+    addAll(images)
     toolCalls.orEmpty().forEachIndexed { index, toolCall ->
         add(
             ChatStreamEvent.ToolCallDelta(
@@ -81,13 +120,15 @@ data class NormalizedChatResult(
     val error: String? = null,
     val interrupted: Boolean = false,
     val postFinishFramesDropped: Int = 0,
+    val reasoningOrigin: ReasoningReplayIdentity? = null,
 )
 
 /**
  * M2.6: [ChatStreamEvent] 聚合器(fixture replay 的核心纯函数)。
  *
  * 聚合规则:
- *  - ContentDelta/ReasoningDelta:按到达顺序追加。
+ *  - ContentDelta/ReasoningDelta:按到达顺序追加,三路(正文/推理/工具参数)各自缓冲
+ *    跨分片代理对,末尾孤立高代理项暂存到下一分片或正常终态。
  *  - ToolCallDelta:按 index 聚合;isSnapshot=true 时替换该 index 的参数(重复快照帧
  *    天然去重),否则增量追加;id/name 首个非空值生效;输出按 index 升序。
  *    注:正文 ContentDelta 不做任意去重 —— 合法响应可能含重复片段,
@@ -100,7 +141,9 @@ data class NormalizedChatResult(
 class ChatEventReducer {
 
     private val content = StringBuilder()
+    private val contentBoundary = SurrogateBoundaryBuffer()
     private val reasoning = StringBuilder()
+    private val reasoningBoundary = SurrogateBoundaryBuffer()
     private val toolCalls = sortedMapOf<Int, ToolCallAccumulator>()
     private val images = mutableListOf<String>()
     private val citations = linkedSetOf<String>()
@@ -115,6 +158,7 @@ class ChatEventReducer {
     private var usage: UsageTokens? = null
     private var signature: String? = null
     private var encryptedContent: String? = null
+    private var reasoningOrigin: ReasoningReplayIdentity? = null
     private var error: String? = null
     private var interrupted = false
     private var postFinishFramesDropped = 0
@@ -128,7 +172,7 @@ class ChatEventReducer {
         }
         when (event) {
             is ChatStreamEvent.ReasoningDelta -> consumeReasoning(event)
-            is ChatStreamEvent.ContentDelta -> content.append(event.delta)
+            is ChatStreamEvent.ContentDelta -> content.append(contentBoundary.append(event.delta))
             is ChatStreamEvent.ImageDelta -> images.add(event.imageBase64)
             is ChatStreamEvent.ToolCallDelta -> consumeToolCall(event)
             else -> reduceControl(event)
@@ -137,9 +181,10 @@ class ChatEventReducer {
 
     /** 思考增量:正文累积 + 签名/加密内容取非空覆盖。 */
     private fun consumeReasoning(event: ChatStreamEvent.ReasoningDelta) {
-        reasoning.append(event.delta)
+        reasoning.append(reasoningBoundary.append(event.delta))
         event.signature?.let { signature = it }
         event.encryptedContent?.let { encryptedContent = it }
+        event.origin?.let { reasoningOrigin = it }
     }
 
     /** 终结性/控制事件(用量、引用、完成、错误、断流、降级提示)。 */
@@ -147,12 +192,21 @@ class ChatEventReducer {
         is ChatStreamEvent.UsageDelta -> usage = event.usage
         is ChatStreamEvent.CitationDelta -> citations.addAll(event.urls)
         is ChatStreamEvent.Done -> {
+            // 正常终态:仍被暂存的孤立高代理项不是合法字符,收敛为一个替换字符
+            flushPendingSurrogates()
             finishReason = event.finishReason
             // 审查修复(P2): Done(null) 也是终态,必须置位,后续增量帧才会被丢弃
             doneSeen = true
         }
-        is ChatStreamEvent.Error -> recordFailure(event.message, interrupted = false)
-        is ChatStreamEvent.StreamInterrupted -> recordFailure(event.message, interrupted = true)
+        is ChatStreamEvent.Error -> {
+            // 取消/出错:丢弃未完成的高代理项,不补写任何内容
+            dropPendingSurrogates()
+            recordFailure(event.message, interrupted = false)
+        }
+        is ChatStreamEvent.StreamInterrupted -> {
+            dropPendingSurrogates()
+            recordFailure(event.message, interrupted = true)
+        }
         else -> Unit
     }
 
@@ -160,6 +214,20 @@ class ChatEventReducer {
     private fun consumeToolCall(event: ChatStreamEvent.ToolCallDelta) {
         val acc = toolCalls.getOrPut(event.index) { ToolCallAccumulator() }
         acc.consume(event)
+    }
+
+    /** 正常终态:把三路仍暂存的孤立高代理项收敛为替换字符。 */
+    private fun flushPendingSurrogates() {
+        content.append(contentBoundary.flush())
+        reasoning.append(reasoningBoundary.flush())
+        toolCalls.values.forEach { it.flushPending() }
+    }
+
+    /** 取消/中断:丢弃三路暂存项,不伪造内容。 */
+    private fun dropPendingSurrogates() {
+        contentBoundary.clear()
+        reasoningBoundary.clear()
+        toolCalls.values.forEach { it.dropPending() }
     }
 
     /** 错误/断流落账:保留已聚合内容(部分回复不丢)。 */
@@ -196,6 +264,7 @@ class ChatEventReducer {
         error = error,
         interrupted = interrupted,
         postFinishFramesDropped = postFinishFramesDropped,
+        reasoningOrigin = reasoningOrigin,
     )
 
     /**
@@ -206,17 +275,27 @@ class ChatEventReducer {
         var id: String? = null
         var name: String? = null
         private val arguments = StringBuilder()
+        private val boundary = SurrogateBoundaryBuffer()
 
         fun consume(event: ChatStreamEvent.ToolCallDelta) {
             if (id == null && event.id != null) id = event.id
             if (name == null && event.name != null) name = event.name
             val delta = event.argumentsDelta ?: return
             if (event.isSnapshot) {
+                boundary.clear()
                 arguments.setLength(0)
-                arguments.append(delta)
+                arguments.append(boundary.append(delta))
             } else {
-                arguments.append(delta)
+                arguments.append(boundary.append(delta))
             }
+        }
+
+        fun flushPending() {
+            arguments.append(boundary.flush())
+        }
+
+        fun dropPending() {
+            boundary.clear()
         }
 
         fun toToolCall(index: Int): ToolCall = ToolCall(

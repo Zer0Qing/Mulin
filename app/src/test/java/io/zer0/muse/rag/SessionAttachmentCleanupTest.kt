@@ -23,6 +23,7 @@ class SessionAttachmentCleanupTest {
         val service: SessionAttachmentService,
         val ragService: RagService,
         val docDao: KnowledgeDocDao,
+        val settings: SettingsRepository,
     )
 
     private fun harness(): Harness {
@@ -31,7 +32,7 @@ class SessionAttachmentCleanupTest {
         val docDao = mockk<KnowledgeDocDao>(relaxed = true)
         every { settings.ragConfigFlow } returns flowOf(RagConfig())
         val service = SessionAttachmentService(ragService, settings, docDao)
-        return Harness(service, ragService, docDao)
+        return Harness(service, ragService, docDao, settings)
     }
 
     /** 让索引一直挂着,直到测试显式放行 —— 这样内存里始终有一条「活动」附件。 */
@@ -78,6 +79,21 @@ class SessionAttachmentCleanupTest {
         assertEquals("读库失败不能当作「全部是孤儿」", 0, h.service.cleanupOrphanedAttachments())
         coVerify(exactly = 0) { h.ragService.deleteDocIndex(any()) }
         coVerify(exactly = 0) { h.docDao.delete(any()) }
+    }
+
+    @Test
+    fun `disabling attachment retrieval immediately revokes existing session access`() = runBlocking<Unit> {
+        val h = harness()
+        val release = startBlockedIndexing(h, "session-x")
+        try {
+            coEvery { h.settings.getRagConfig() } returns RagConfig(sessionAttachmentEnabled = true)
+            assertEquals(1, h.service.authorizedAttachmentDocIds("session-x").size)
+            coEvery { h.settings.getRagConfig() } returns RagConfig(sessionAttachmentEnabled = false)
+            assertEquals(emptySet<String>(), h.service.authorizedAttachmentDocIds("session-x"))
+            assertEquals(1, h.service.activeAttachmentDocIds("session-x").size)
+        } finally {
+            release.complete(Unit)
+        }
     }
 
     @Test

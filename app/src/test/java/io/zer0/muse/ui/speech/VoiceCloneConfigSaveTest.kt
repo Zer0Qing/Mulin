@@ -53,4 +53,13 @@ class VoiceCloneConfigSaveTest {
         assertEquals("", saved.ttsModel)
         assertEquals(false, saved.ttsFollowProvider)
     }
+
+    @Test
+    fun deletingACurrentCloneOnlyClearsTheSameAccount() {
+        val current = MediaConfig(ttsEngine = "fish", ttsVoice = "same-id", ttsApiKey = "saved-key")
+        assertEquals(current, current.afterClonedVoiceDeleted("fish", "same-id", "other-key", emptyList()))
+        assertEquals(current, current.afterClonedVoiceDeleted("elevenlabs", "same-id", "saved-key", emptyList()))
+        assertEquals(current, current.afterClonedVoiceDeleted("fish", "other-id", "saved-key", emptyList()))
+        assertEquals(current.copy(ttsVoice = ""), current.afterClonedVoiceDeleted("fish", "same-id", "saved-key", emptyList()))
+    }
 }

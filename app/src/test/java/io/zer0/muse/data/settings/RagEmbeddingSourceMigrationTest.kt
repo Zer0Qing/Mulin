@@ -3,6 +3,7 @@ package io.zer0.muse.data.settings
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.mockk
 import io.zer0.muse.data.SettingsRepository
@@ -41,6 +42,42 @@ class RagEmbeddingSourceMigrationTest {
 
     /** 与 SettingsRepository 内 KEY_RAG_EMBEDDING_SOURCE_MIGRATED 对应的持久化 key(私有常量,测试按名取)。 */
     private val migratedKey = booleanPreferencesKey("rag_embedding_source_migrated")
+    private val configKey = stringPreferencesKey("rag_config_json")
+
+    @Test
+    fun unreadableConfigDoesNotReenableSearchAndCanBeRepaired() = runBlocking {
+        val repo = newRepository()
+        assertEquals(RagConfig(), repo.getRagConfig())
+        repo.saveRagConfig(RagConfig(enabled = false, sessionAttachmentEnabled = false, topK = 7))
+        assertEquals(7, repo.getRagConfig().topK)
+        context.museSettingsDataStore.edit { it[configKey] = "{" }
+        assertEquals(null, repo.ragSettingsFlow.first())
+        val safe = RagConfig(enabled = false, sessionAttachmentEnabled = false)
+        assertEquals(safe, repo.getRagConfig())
+        assertEquals("{", context.museSettingsDataStore.data.first()[configKey])
+        context.museSettingsDataStore.edit { it[configKey] = """{"enabled":null,"cloudModel":"fixture"}""" }
+        repo.migrateRagEmbeddingSourceIfNeeded()
+        assertEquals(safe, repo.getRagConfig())
+        repo.updateRagConfig { it.copy(enabled = false) }
+        assertEquals(safe, repo.ragSettingsFlow.first())
+        repo.updateRagConfig { it.copy(enabled = true) }
+        assertEquals(safe.copy(enabled = true), repo.getRagConfig())
+    }
+
+    @Test
+    fun queuedRetrievalEditsPreserveOrderAndOtherFields() = runBlocking {
+        val repo = newRepository()
+        val failed = java.util.concurrent.atomic.AtomicBoolean()
+        val writes = listOf(
+            repo.submitRagEdit({ failed.set(true) }) { it.copy(cloudModel = "first") },
+            repo.submitRagEdit({ failed.set(true) }) { it.copy(cloudModel = "latest") },
+            repo.submitRagEdit({ failed.set(true) }) { it.copy(cloudParserEndpoint = "example") },
+        )
+        writes.forEach { it.join() }
+        assertEquals(false, failed.get())
+        assertEquals("latest", repo.getRagConfig().cloudModel)
+        assertEquals("example", repo.getRagConfig().cloudParserEndpoint)
+    }
 
     @Before
     fun resetSettings() {
@@ -57,7 +94,7 @@ class RagEmbeddingSourceMigrationTest {
         val repo = newRepository()
         // v1.0.53 之前存下的配置:JSON 里没有 embeddingSource 字段,反序列化默认 LOCAL_KEYWORD,
         // 但云端字段是用户配过的。旧版本靠读路径改写掩盖问题,现在读路径必须原样返回。
-        repo.saveRagConfig(RagConfig().copy(cloudModel = "text-embedding-3-small"))
+        context.museSettingsDataStore.edit { it[configKey] = """{"cloudModel":"fixture-model"}""" }
         assertEquals(
             "读路径不得再改写配置(写入什么就读出什么)",
             RagConfig.EmbeddingSource.LOCAL_KEYWORD,
@@ -94,6 +131,28 @@ class RagEmbeddingSourceMigrationTest {
             RagConfig.EmbeddingSource.LOCAL_KEYWORD,
             repo.getRagConfig().embeddingSource,
         )
+    }
+
+    @Test
+    fun explicitlySavedLocalAndOldDefaultsSurviveWhileMissingFieldsUseNewDefaults() = runBlocking {
+        val repo = newRepository()
+        context.museSettingsDataStore.edit {
+            it[configKey] = """{"embeddingSource":"LOCAL_KEYWORD","cloudModel":"fixture-model","enabled":false,"tokenBudget":0,"cloudParserEndpoint":""}"""
+        }
+        repo.migrateRagEmbeddingSourceIfNeeded()
+        val explicit = repo.getRagConfig()
+        assertEquals(RagConfig.EmbeddingSource.LOCAL_KEYWORD, explicit.embeddingSource)
+        assertEquals(false, explicit.enabled)
+        assertEquals(0, explicit.tokenBudget)
+        assertEquals("", explicit.cloudParserEndpoint)
+
+        context.museSettingsDataStore.edit { it[configKey] = """{"topK":5}""" }
+        repo.updateRagConfig { it.copy(chunkOverlap = 12) }
+        val partial = repo.getRagConfig()
+        assertEquals(true, partial.enabled)
+        assertEquals(1024, partial.tokenBudget)
+        assertEquals(5, partial.topK)
+        assertEquals(12, partial.chunkOverlap)
     }
 
     @Test

@@ -44,6 +44,28 @@ class ToolConfigStoreTest {
     }
 
     @Test
+    fun restoringDefaultClearsOnlyThatOverrideAndReturnsHighRiskToolToApproval() = runBlocking {
+        val reset = "probe_reset"
+        val keep = "probe_keep"
+        store.setPolicy(reset, ToolApprovalPolicy.ALWAYS_ALLOW)
+        store.setPolicy(keep, ToolApprovalPolicy.ALWAYS_DENY)
+        store.setPolicy(reset, null)
+        store.setPolicy(reset, null)
+
+        assertNull(store.getConfiguredPolicy(reset))
+        assertEquals(ToolApprovalPolicy.ALWAYS_DENY, store.getConfiguredPolicy(keep))
+        assertEquals(
+            ToolApprovalState.Pending,
+            ToolPermissionResolver.resolve(
+                toolName = reset,
+                risk = ToolRiskLevel.HIGH,
+                mode = SessionPermissionMode.ASK,
+                perToolPolicy = store.getConfiguredPolicy(reset),
+            ),
+        )
+    }
+
+    @Test
     fun denyAndAskPoliciesRoundTrip() = runBlocking {
         store.setPolicy("probe_deny", ToolApprovalPolicy.ALWAYS_DENY)
         store.setPolicy("probe_ask", ToolApprovalPolicy.ASK_EVERY_TIME)
@@ -103,5 +125,27 @@ class ToolConfigStoreTest {
                 perToolPolicy = policy,
             ),
         )
+    }
+
+    @Test
+    fun damagedPoliciesBlockDispatchAndCannotBeOverwritten() {
+        for (document in listOf("{", "null", """{"policies":false}""", """{"unrelated":1}""")) {
+            val policies = readToolPolicies(document)
+            assertEquals(ToolApprovalPolicy.ALWAYS_DENY, policies[ToolConfigStore.UNREADABLE])
+            val criteria = ToolSchemaRules.Criteria(deniedToolNames = policies.keys)
+            assertTrue(!ToolSchemaRules.localSelected("calculator", criteria))
+            assertTrue(!ToolSchemaRules.skillSelected("custom", emptySet(), criteria))
+            assertTrue(runCatching { updateToolPolicy(document, "calculator", ToolApprovalPolicy.ALWAYS_ALLOW) }.isFailure)
+        }
+    }
+
+    @Test
+    fun unknownPolicyIsBlockedWithoutErasingOtherChoicesOrFutureFields() {
+        val document = """{"version":3,"policies":{"x":"FUTURE","y":"ALWAYS_DENY"}}"""
+        val edited = updateToolPolicy(document, "z", ToolApprovalPolicy.ASK_EVERY_TIME)
+        assertTrue(edited.contains("FUTURE") && edited.contains("version"))
+        assertEquals(ToolApprovalPolicy.ALWAYS_DENY, readToolPolicies(edited)["x"])
+        assertEquals(ToolApprovalPolicy.ALWAYS_DENY, readToolPolicies(edited)["y"])
+        assertEquals(ToolApprovalPolicy.ASK_EVERY_TIME, readToolPolicies(edited)["z"])
     }
 }

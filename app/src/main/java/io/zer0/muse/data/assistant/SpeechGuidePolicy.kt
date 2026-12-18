@@ -25,7 +25,8 @@ enum class SpeechGuideStyle {
 
     companion object {
         /** 存不认识的值（降级安装、手改文件）回落默认档，不能抛。 */
-        fun fromName(raw: String?): SpeechGuideStyle = entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: CONVERSATIONAL
+        fun fromName(raw: String?): SpeechGuideStyle =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: CONVERSATIONAL
     }
 }
 

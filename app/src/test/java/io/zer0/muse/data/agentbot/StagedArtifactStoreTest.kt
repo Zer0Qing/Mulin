@@ -41,6 +41,18 @@ class StagedArtifactStoreTest {
     )
 
     @Test
+    fun discardReportsMissingAndUnremovableCandidates() {
+        val id = store.stage(candidate())
+        assertFalse(store.discard("../$id"))
+        assertNotNull(store.read(id))
+        assertTrue(store.discard(id))
+        assertFalse(store.discard(id))
+        assertTrue(File(dir, id).mkdir())
+        assertFalse(store.discard(id))
+        assertTrue(File(dir, id).isDirectory)
+    }
+
+    @Test
     fun `staged candidate round-trips`() = kotlinx.coroutines.test.runTest {
         val id = store.stage(candidate())
         val read = store.read(id)

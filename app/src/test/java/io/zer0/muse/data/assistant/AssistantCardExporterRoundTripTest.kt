@@ -86,4 +86,104 @@ class AssistantCardExporterRoundTripTest {
         bad.writeText("not a zip")
         assertNull(AssistantCardExporter.import(context, repository, Uri.fromFile(bad)))
     }
+
+    @Test
+    fun failedImportOnlyRemovesItsOwnAvatar() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = mockk<AssistantRepository>()
+        coEvery { repo.upsert(any()) } throws java.io.IOException("test")
+        coEvery { repo.getById(any()) } returns null
+        val dir = File(context.filesDir, "avatars").apply { mkdirs() }
+        val previous = File.createTempFile("previous", ".png", dir)
+        val before = dir.listFiles().orEmpty().toSet()
+        val entity = AssistantEntity(id = "old", name = "test")
+        val card = AssistantCardExporter.ParsedCard(
+            entity,
+            byteArrayOf(1, 2),
+            "png",
+            PersonaCardCodec.fromEntity(entity),
+            false,
+        )
+        val failure = runCatching { AssistantCardExporter.commitParsed(context, repo, card) }.exceptionOrNull()
+        assertTrue(failure is java.io.IOException)
+        assertEquals(before, dir.listFiles().orEmpty().toSet())
+        assertTrue(previous.exists())
+    }
+
+    @Test
+    fun missingOrFailingOutputNeverReportsSuccess() {
+        val assistant = AssistantEntity("fixture", "A")
+        assertTrue(runCatching { AssistantCardExporter.exportToStream(null, assistant) }.exceptionOrNull() is java.io.IOException)
+        val broken = object : java.io.OutputStream() {
+            override fun write(b: Int) {
+                throw java.io.IOException("fixture")
+            }
+        }
+        assertTrue(runCatching { AssistantCardExporter.exportToStream(broken, assistant) }.isFailure)
+    }
+
+    @Test
+    fun failedInsertRollsBackOnlyTheNewAvatarAndStaleConsumptionKeepsTheNewUri() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val file = File.createTempFile("persona", ".zip", context.cacheDir)
+        val uri = Uri.fromFile(file)
+        val previous = Uri.fromFile(File(context.cacheDir, "previous"))
+        AssistantCardImportBridge.offer(previous)
+        val first = AssistantCardImportBridge.pending.value.single()
+        AssistantCardImportBridge.offer(uri)
+        val second = AssistantCardImportBridge.pending.value.last()
+        assertTrue(!AssistantCardImportBridge.consume(second))
+        assertTrue(AssistantCardImportBridge.consume(first))
+        assertTrue(!AssistantCardImportBridge.consume(first))
+        assertEquals(uri, AssistantCardImportBridge.pending.value.single().uri)
+        val image = File(context.cacheDir, "fixture.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        AssistantCardExporter.export(context, AssistantEntity("source", "A", avatarImageUrl = image.path), uri)
+        val card = requireNotNull(AssistantCardExporter.parse(context, uri))
+        assertTrue(AssistantCardImportBridge.consume(second))
+        assertTrue(!AssistantCardImportBridge.consume(second))
+        assertNotNull(card.avatarBytes)
+        val repository = mockk<AssistantRepository>()
+        coEvery { repository.upsert(any()) } throws IllegalStateException("fixture")
+        coEvery { repository.getById(any()) } returns null
+        val directory = File(context.filesDir, "avatars")
+        val before = directory.list().orEmpty().toSet()
+        assertTrue(runCatching { AssistantCardExporter.commitParsed(context, repository, card) }.isFailure)
+        assertEquals(before, directory.list().orEmpty().toSet())
+    }
+
+    @Test
+    fun `importing a card with an existing name creates a new assistant and never overwrites`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val existing = AssistantEntity(
+            id = "existing-1",
+            name = "阿澈",
+            personaDefinition = "原人设，不可被覆盖",
+            customHeadersJson = """{"Authorization":"Bearer sk-original"}""",
+            providerId = "prov-local",
+            messageCount = 99,
+        )
+        val repository = mockk<AssistantRepository>()
+        val saved = mutableListOf<AssistantEntity>()
+        coEvery { repository.upsert(any()) } answers { saved += firstArg<AssistantEntity>() }
+        coEvery { repository.getById("existing-1") } returns existing
+        coEvery { repository.getAll() } returns listOf(existing)
+
+        val zip = File.createTempFile("same_name_", ".muse-assistant", context.cacheDir)
+        AssistantCardExporter.export(
+            context,
+            AssistantEntity(id = "other", name = "阿澈", personaDefinition = "新人设"),
+            Uri.fromFile(zip),
+        )
+        val imported = AssistantCardExporter.import(context, repository, Uri.fromFile(zip))
+
+        assertNotNull(imported)
+        assertNotEquals("同名导入必须新建记录", "existing-1", imported!!.id)
+        assertEquals("阿澈", imported.name)
+        assertEquals(1, saved.size)
+        assertEquals(imported.id, saved.single().id)
+        assertNotEquals("原助手不能被更新", existing, saved.single())
+        // 新卡也不带原助手的本机凭据
+        assertEquals("{}", imported.customHeadersJson)
+        assertNull(imported.providerId)
+    }
 }

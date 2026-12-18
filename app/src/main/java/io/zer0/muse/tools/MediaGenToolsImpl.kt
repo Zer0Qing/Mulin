@@ -10,20 +10,20 @@ import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.agentbot.StagedArtifactStore
+import io.zer0.muse.data.media.MediaGenTaskEntity
 import io.zer0.muse.data.media.MediaGenerationRoute
 import io.zer0.muse.data.media.MediaGenerationRouting
-import io.zer0.muse.data.media.MediaTaskWithAssets
-import io.zer0.muse.data.media.MediaGenTaskEntity
 import io.zer0.muse.data.media.MediaTaskRecovery
+import io.zer0.muse.data.media.MediaTaskWithAssets
 import io.zer0.muse.data.media.StudioImageRequest
 import io.zer0.muse.data.media.WorkflowMediaOwner
 import io.zer0.muse.data.media.mediaTaskRecovery
-import io.zer0.muse.workspace.WorkspaceManager
 import io.zer0.muse.ui.qrcode.QrCodeGenerator
 import io.zer0.muse.ui.speech.TtsSynthResult
 import io.zer0.muse.ui.speech.VoiceMessageArchiver
 import io.zer0.muse.ui.speech.VoiceSynthesizer
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
+import io.zer0.muse.workspace.WorkspaceManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -190,17 +190,20 @@ class MediaGenToolsImpl(
         // v1.0.18: 参考图(图生图),支持 URL / base64 / data URI。仅取工具参数 —
         // 用户在相册里选的临时参考图不持久化,无 UI 进程也无从注入。
         val referenceImage = args["reference_image"]?.takeIf { it.isNotBlank() }
-        val (providerConfig, model) = when (val route = MediaGenerationRouting.resolveImage(
-            settings.getAllProviders(),
-            settings.activeProviderIdFlow.first(),
-            genConfig.providerId,
-            args["model"]?.takeIf { it.isNotBlank() } ?: genConfig.modelId,
-        )) {
+        val (providerConfig, model) = when (
+            val route = MediaGenerationRouting.resolveImage(
+                settings.getAllProviders(),
+                settings.activeProviderIdFlow.first(),
+                genConfig.providerId,
+                args["model"]?.takeIf { it.isNotBlank() } ?: genConfig.modelId,
+            )
+        ) {
             is MediaGenerationRoute.Ready -> route
             is MediaGenerationRoute.Unavailable -> return ToolOutcome.error(context.getString(route.issue.messageRes))
         }
         if (execution?.stageWorkspaceGeneratedFile != null) {
-            val request = StudioImageRequest(prompt, providerConfig.id, model, size, quality, style, n, referenceImage, genConfig.responseFormat)
+            val request =
+                StudioImageRequest(prompt, providerConfig.id, model, size, quality, style, n, referenceImage, genConfig.responseFormat)
             return generateForWorkflow(args, execution, MediaGenTaskEntity.KIND_IMAGE) { owner, canRun ->
                 mediaGenerationManager?.generateWorkflowImage(owner, request, canRun)
             }
@@ -233,6 +236,7 @@ class MediaGenToolsImpl(
                 providerId = providerConfig.id,
                 modelId = effectiveModel,
                 rawSources = urls,
+                params = params,
                 source = io.zer0.muse.data.media.MediaGenTaskEntity.SOURCE_TOOL,
             )?.takeIf { it.isNotEmpty() } ?: urls
             if (slot != null) {
@@ -278,18 +282,24 @@ class MediaGenToolsImpl(
         val referenceImages = (listOfNotNull(singleRef) + parseReferenceImages(args["reference_images"])).distinct()
 
         val config = settings.videoGenConfigFlow.first()
-        val (providerConfig, videoModelId) = when (val route = MediaGenerationRouting.resolveVideo(
-            providers = settings.getAllProviders(),
-            providerId = requestedProviderId ?: if (requestedModelId == null) config.providerId else "",
-            modelId = requestedModelId ?: if (requestedProviderId == null) config.modelId else "",
-            requireRequestedModel = requestedModelId != null,
-        )) {
+        val (providerConfig, videoModelId) = when (
+            val route = MediaGenerationRouting.resolveVideo(
+                providers = settings.getAllProviders(),
+                providerId = requestedProviderId ?: if (requestedModelId == null) config.providerId else "",
+                modelId = requestedModelId ?: if (requestedProviderId == null) config.modelId else "",
+                requireRequestedModel = requestedModelId != null,
+            )
+        ) {
             is MediaGenerationRoute.Ready -> route
             is MediaGenerationRoute.Unavailable -> return ToolOutcome.error(context.getString(route.issue.messageRes))
         }
         val request = VideoGenRequest(
-            prompt = prompt, model = videoModelId, duration = duration, resolution = resolution,
-            aspectRatio = aspectRatio, referenceImages = referenceImages,
+            prompt = prompt,
+            model = videoModelId,
+            duration = duration,
+            resolution = resolution,
+            aspectRatio = aspectRatio,
+            referenceImages = referenceImages,
         )
         if (execution?.stageWorkspaceGeneratedFile != null) {
             return generateForWorkflow(args, execution, MediaGenTaskEntity.KIND_VIDEO) { owner, canRun ->
@@ -330,8 +340,10 @@ class MediaGenToolsImpl(
                     MediaTaskRecovery.QUERY_VIDEO -> "已记录供应商任务，可在创作工坊继续查询。"
                     MediaTaskRecovery.SUBMISSION_UNCERTAIN -> context.getString(R.string.media_studio_submission_unknown)
                     MediaTaskRecovery.REFERENCES_REQUIRED -> context.getString(R.string.media_studio_references_required)
-                    MediaTaskRecovery.RETRY, MediaTaskRecovery.DOWNLOAD_VIDEO,
-                    MediaTaskRecovery.DOWNLOAD_VIDEO_WITH_REFRESH, null ->
+                    MediaTaskRecovery.IMAGE_LINK_UNAVAILABLE -> context.getString(R.string.media_studio_image_download_unavailable)
+                    MediaTaskRecovery.RETRY, MediaTaskRecovery.DOWNLOAD_IMAGES, MediaTaskRecovery.DOWNLOAD_VIDEO,
+                    MediaTaskRecovery.DOWNLOAD_VIDEO_WITH_REFRESH, null,
+                    ->
                         task?.error ?: context.getString(R.string.err_chat_unknown)
                 }
                 slot.safeReport(MediaGenResult.Failure(message))
@@ -360,7 +372,9 @@ class MediaGenToolsImpl(
     }
 
     private suspend fun generateForWorkflow(
-        args: Map<String, String>, execution: ToolExecutionContext, kind: String,
+        args: Map<String, String>,
+        execution: ToolExecutionContext,
+        kind: String,
         generate: suspend (WorkflowMediaOwner, suspend () -> Boolean) -> MediaTaskWithAssets?,
     ): ToolOutcome {
         val manager = mediaGenerationManager ?: return ToolOutcome.error("创作任务不可用")

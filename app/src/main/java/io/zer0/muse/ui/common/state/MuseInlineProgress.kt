@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.common.state
 
-import androidx.compose.foundation.progressSemantics
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -11,9 +10,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -49,46 +49,35 @@ fun MuseSpinner(
     size: Dp = MuseIconSizes.iconSmall,
     strokeWidth: Dp = MuseIconSizes.progressStroke,
     color: Color = LocalContentColor.current,
+    progress: Float? = null,
 ) {
     val density = LocalDensity.current
     val diameterPx = with(density) { size.toPx() }
     val strokePx = with(density) { strokeWidth.toPx() }
     val reducedMotion = MuseMotion.isReducedMotion()
 
-    val angle = if (reducedMotion) {
-        0f
-    } else {
-        val transition = rememberInfiniteTransition(label = "muse_spinner")
-        val animated by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = MuseMotion.tween(MuseAnimation.LOOP_EXTRA_SLOW_MS, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "muse_spinner_angle",
-        )
-        animated
-    }
-    // 弧长呼吸：循环时长统一放慢后为 1.8 秒一圈;弧长在 60°↔300° 之间往复,避免硬重启闪烁。
-    // 视觉上接近 Material 标准指示器,既能看出在转又不抢注意力。
-    val sweep = if (reducedMotion) {
-        90f
-    } else {
-        val transition = rememberInfiniteTransition(label = "muse_spinner_sweep")
-        val animated by transition.animateFloat(
-            initialValue = 60f,
-            targetValue = 300f,
-            animationSpec = infiniteRepeatable(
-                animation = MuseMotion.tween(MuseAnimation.LOOP_SLOW_MS, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "muse_spinner_sweep",
-        )
-        animated
-    }
-
-    Canvas(modifier = modifier.size(size)) {
+    val motion = if (progress == null && !reducedMotion) rememberInfiniteTransition(label = "muse_spinner") else null
+    val angle = motion?.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = MuseMotion.tween(MuseAnimation.LOOP_EXTRA_SLOW_MS, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "muse_spinner_angle",
+    )
+    val sweep = motion?.animateFloat(
+        initialValue = 60f,
+        targetValue = 300f,
+        animationSpec = infiniteRepeatable(
+            animation = MuseMotion.tween(MuseAnimation.LOOP_SLOW_MS, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "muse_spinner_sweep",
+    )
+    val stroke = remember(strokePx) { Stroke(width = strokePx, cap = StrokeCap.Round) }
+    val progressSemantics = if (progress == null) Modifier.progressSemantics() else Modifier.progressSemantics(progress.coerceIn(0f, 1f))
+    Canvas(modifier = modifier.size(size).then(progressSemantics)) {
         val inset = strokePx / 2f
         val arcSize = Size(diameterPx - strokePx, diameterPx - strokePx)
         drawArc(
@@ -98,16 +87,16 @@ fun MuseSpinner(
             useCenter = false,
             topLeft = Offset(inset, inset),
             size = arcSize,
-            style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            style = stroke,
         )
         drawArc(
             color = color,
-            startAngle = angle,
-            sweepAngle = sweep,
+            startAngle = if (progress != null) -90f else angle?.value ?: 0f,
+            sweepAngle = if (progress != null) progress.coerceIn(0f, 1f) * 360f else sweep?.value ?: 90f,
             useCenter = false,
             topLeft = Offset(inset, inset),
             size = arcSize,
-            style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            style = stroke,
         )
     }
 }
@@ -157,10 +146,10 @@ fun MuseIndeterminateProgressBar(
 ) {
     val reducedMotion = MuseMotion.isReducedMotion()
     val head = if (reducedMotion) {
-        0.35f
+        null
     } else {
         val transition = rememberInfiniteTransition(label = "muse_progress")
-        val animated by transition.animateFloat(
+        transition.animateFloat(
             initialValue = -MuseProgressDefaults.segmentFraction,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -169,7 +158,6 @@ fun MuseIndeterminateProgressBar(
             ),
             label = "muse_progress_head",
         )
-        animated
     }
     Canvas(
         modifier = modifier
@@ -182,7 +170,7 @@ fun MuseIndeterminateProgressBar(
         val segment = size.width * MuseProgressDefaults.segmentFraction
         drawRoundRect(
             color = color,
-            topLeft = Offset(size.width * head, 0f),
+            topLeft = Offset(size.width * (head?.value ?: 0.35f), 0f),
             size = Size(segment, size.height),
             cornerRadius = radius,
         )

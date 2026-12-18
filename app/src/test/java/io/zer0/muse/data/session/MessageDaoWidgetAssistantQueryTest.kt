@@ -3,6 +3,8 @@ package io.zer0.muse.data.session
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.muse.data.assistant.AssistantEntity
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -37,6 +39,7 @@ class MessageDaoWidgetAssistantQueryTest {
     }
 
     private suspend fun session(id: String, assistantId: String, deletedAt: Long? = null) {
+        database.assistantDao().upsert(AssistantEntity(assistantId, assistantId))
         val now = 1_000L
         database.sessionDao().insert(
             SessionEntity(
@@ -72,17 +75,18 @@ class MessageDaoWidgetAssistantQueryTest {
         // b 的回复更晚,但用户选的是 a
         assistantMessage("m-b1", "s-b", "b-newest", createdAt = 9_000L)
 
-        val msg = database.messageDao().getLastAssistantMessageForAssistant("assistant-a")
+        val msg = database.messageDao().observeWidgetReply("assistant-a", 100).first()
 
-        assertEquals("a-new", msg?.content)
+        assertEquals("a-new", msg?.preview)
     }
 
     @Test
     fun returnsNullWhenSelectedAssistantHasNoReply() = runTest {
         session("s-a", "assistant-a")
         assistantMessage("m-a1", "s-a", "a-only", createdAt = 1_000L)
+        session("s-b", "assistant-b")
 
-        assertNull(database.messageDao().getLastAssistantMessageForAssistant("assistant-b"))
+        assertNull(database.messageDao().observeWidgetReply("assistant-b", 100).first())
     }
 
     @Test
@@ -90,7 +94,7 @@ class MessageDaoWidgetAssistantQueryTest {
         session("s-gone", "assistant-a", deletedAt = 500L)
         assistantMessage("m-gone", "s-gone", "from-deleted-session", createdAt = 9_000L)
 
-        assertNull(database.messageDao().getLastAssistantMessageForAssistant("assistant-a"))
+        assertNull(database.messageDao().observeWidgetReply("assistant-a", 100).first())
     }
 
     @Test
@@ -99,9 +103,9 @@ class MessageDaoWidgetAssistantQueryTest {
         assistantMessage("m-ok", "s-a", "kept", createdAt = 1_000L)
         assistantMessage("m-del", "s-a", "removed", createdAt = 9_000L, deletedAt = 9_500L)
 
-        val msg = database.messageDao().getLastAssistantMessageForAssistant("assistant-a")
+        val msg = database.messageDao().observeWidgetReply("assistant-a", 100).first()
 
-        assertEquals("kept", msg?.content)
+        assertEquals("kept", msg?.preview)
     }
 
     @Test
@@ -118,8 +122,8 @@ class MessageDaoWidgetAssistantQueryTest {
             ),
         )
 
-        val msg = database.messageDao().getLastAssistantMessageForAssistant("assistant-a")
+        val msg = database.messageDao().observeWidgetReply("assistant-a", 100).first()
 
-        assertEquals("reply", msg?.content)
+        assertEquals("reply", msg?.preview)
     }
 }

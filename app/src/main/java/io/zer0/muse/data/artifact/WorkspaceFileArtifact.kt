@@ -16,6 +16,15 @@ internal data class WorkspaceFileArtifact(
     val sizeBytes: Long,
     val pendingMove: WorkspaceArtifactMove? = null,
     val contentSha256: String? = null,
+    /** 真实的本机生成步骤/调用 ID；没有时交付记录写 [WORKSPACE_DELIVERY_UNKNOWN_STEP]，不用文件扩展名代替。 */
+    val generationStep: String? = null,
+    /**
+     * 正式交付时固定的不可变记录：摘要、大小、出处、生成步骤和可复核版本。
+     *
+     * 随引用一起写入已有的 content 字段（不改表结构）；移动、重命名只改 [path]，不改这里的交付出处。
+     */
+    val delivery: WorkspaceFileDelivery? =
+        deliverySnapshot(path, fileName, mimeType, sizeBytes, contentSha256, generationStep),
 ) {
     fun encode(): String = AppJson.encodeToString(serializer(), this)
 
@@ -36,10 +45,9 @@ internal data class WorkspaceFileArtifact(
     }
 
     companion object {
-        fun decode(encoded: String): WorkspaceFileArtifact? =
-            runCatching { AppJson.decodeFromString(serializer(), encoded) }
-                .onFailure { Logger.w("WorkspaceFileArtifact", "无法读取产物文件引用: ${it.javaClass.simpleName}") }
-                .getOrNull()
+        fun decode(encoded: String): WorkspaceFileArtifact? = runCatching { AppJson.decodeFromString(serializer(), encoded) }
+            .onFailure { Logger.w("WorkspaceFileArtifact", "无法读取产物文件引用: ${it.javaClass.simpleName}") }
+            .getOrNull()
     }
 }
 

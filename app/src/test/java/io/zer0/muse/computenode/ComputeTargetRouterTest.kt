@@ -147,7 +147,54 @@ class ComputeTargetRouterTest {
         assertEquals(MuseNodeError.NODE_NOT_CONFIGURED, error.error)
     }
 
+    @Test
+    fun exactNodeTargetKeepsRequestedNodeInsteadOfDefault() = runBlocking {
+        val nodes = listOf(
+            node("node-default", isDefault = true).copy(encryptedNodeToken = "encrypted-test-token"),
+            node("node-selected").copy(encryptedNodeToken = "encrypted-test-token"),
+        )
+        val router = ComputeTargetRouter(
+            nodeProvider = { nodes },
+            snapshotProvider = {
+                nodes.associate { it.nodeId to readySnapshot(it.nodeId) }
+            },
+        )
+
+        assertEquals(
+            ComputeTarget.RemoteNode("node-selected"),
+            router.resolve("node:node-selected", TaskCategory.SHELL),
+        )
+    }
+
+    @Test
+    fun exactNodeTargetDoesNotFallbackWhenRequestedNodeIsOffline() {
+        val nodes = listOf(
+            node("node-default", isDefault = true).copy(encryptedNodeToken = "encrypted-test-token"),
+            node("node-offline", status = ComputeNodeStatus.OFFLINE).copy(encryptedNodeToken = "encrypted-test-token"),
+        )
+        val router = ComputeTargetRouter(
+            nodeProvider = { nodes },
+            snapshotProvider = {
+                mapOf(
+                    "node-default" to readySnapshot("node-default"),
+                    "node-offline" to ComputeNodeSnapshot("node-offline", ComputeNodeStatus.OFFLINE),
+                )
+            },
+        )
+        val error = assertThrows(MuseNodeException::class.java) {
+            runBlocking { router.resolve("node:node-offline", TaskCategory.SHELL) }
+        }
+
+        assertEquals(MuseNodeError.NODE_NOT_CONFIGURED, error.error)
+    }
+
     private fun routerWith(nodes: List<RemoteComputeNodeEntity>): ComputeTargetRouter = ComputeTargetRouter(nodeProvider = { nodes })
+
+    private fun readySnapshot(id: String): ComputeNodeSnapshot = ComputeNodeSnapshot(
+        nodeId = id,
+        status = ComputeNodeStatus.ONLINE,
+        health = NodeHealth(packs = listOf("core")),
+    )
 
     private fun node(
         id: String,

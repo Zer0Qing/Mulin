@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_access_conversation_menu">会話メニュー</string>
+    <string name="mp_access_pick_failed">画像選択画面を開けません。しばらくしてからお試しください。</string>
+    <string name="mp_access_pick_limit">最初の %1$d 枚を残しました。</string>
+</resources>

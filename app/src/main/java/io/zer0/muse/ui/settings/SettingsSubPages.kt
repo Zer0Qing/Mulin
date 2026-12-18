@@ -5,13 +5,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -24,11 +22,9 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -36,57 +32,50 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.zer0.ai.ProviderRegistry
-import io.zer0.common.Result
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.zer0.ai.core.ProviderConfig
+import io.zer0.ai.core.hasProviderCredentials
 import io.zer0.common.resultOf
 import io.zer0.muse.BuildConfig
 import io.zer0.muse.R
-import io.zer0.muse.auth.OAuthManager
-import io.zer0.muse.data.ChatPreferences
-import io.zer0.muse.data.HomeLayoutMode
 import io.zer0.muse.data.SettingsRepository
-import io.zer0.muse.data.assistant.AssistantRepository
-import io.zer0.muse.perf.MemoryBudget
+import io.zer0.muse.data.provider.ProviderConnectionProbe
+import io.zer0.muse.data.provider.ProviderProbeResult
+import io.zer0.muse.data.provider.canCheckTextReply
+import io.zer0.muse.data.routing.ModelCallHealthStore
+import io.zer0.muse.data.routing.ModelCallRole
 import io.zer0.muse.ui.chat.usableProviderPresent
 import io.zer0.muse.ui.common.feedback.MuseAlertDialog
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.common.findActivity
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.navigation.MuseCompactTitleHeader
-import io.zer0.muse.ui.common.navigation.MuseStickyBackButton
-import io.zer0.muse.ui.common.settings.ChevronRight
-import io.zer0.muse.ui.common.settings.SettingsSegmentedRow
-import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.common.state.MuseLoadingState
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.common.surface.museSafeTopInsetPadding
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
-import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSettingsSizes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.update.UpdateCheckResult
 import io.zer0.muse.update.UpdateChecker
 import io.zer0.muse.update.UpdateNotifier
-import io.zer0.muse.util.ShareIntentHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -94,15 +83,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
-/**
- * v0.34: 通用二级设置页容器 — 大标题栏。
- *
- * 三段式导航(左返回 + 中大标题 + 右空)。用 LazyColumn(支持 LazyListScope 扩展如
- * providerListSection)。
- *
- * P1-4 平板适配:[onBack] 改为可空(双列模式下右栏无需返回按钮);
- * Expanded 模式下 LazyColumn 居中限宽 720dp,避免大屏上列表项过度拉伸。
- */
+/** Keeps navigation above the scroll viewport so text stays clear of the back button. */
 @Composable
 fun SettingsSubPageScaffold(
     title: String,
@@ -110,30 +91,33 @@ fun SettingsSubPageScaffold(
     /** 搜索直达时先滚到的 item 下标(null 表示普通进组,保持顶部)。 */
     focusItemIndex: Int? = null,
     headerActions: (@Composable androidx.compose.foundation.layout.RowScope.() -> Unit)? = null,
-    content: LazyListScope.() -> Unit,
+    itemSpacing: Dp = MuseSettingsSizes.groupGap,
+    modifier: Modifier = Modifier,
+    body: (@Composable () -> Unit)? = null,
+    titleMaxLines: Int = SETTINGS_DIRECTORY_TITLE_LINES,
+    titleModifier: Modifier = Modifier,
+    content: LazyListScope.() -> Unit = {},
 ) {
-    // 双平面翻新: 子页改用紧凑标题（item 0，圆底返回键 + 22sp 同排），随滚动推出。
-    // 搜索栏只保留在一级设置页；二三级子页不再放置搜索栏。
-    // 紧凑标题推出后，左上角渐显吸顶返回键（MuseStickyBackButton），保证随时可返回。
-    val listState = rememberLazyListState()
-    // 搜索直达开关时:进组即滚到那张卡片,剩下的"看哪一行"交给行内短暂高亮。
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = LocalSettingsSearchFocus.current?.card ?: 0)
     LaunchedEffect(focusItemIndex) {
         focusItemIndex?.let { listState.scrollToItem(it) }
     }
-    val isHeaderStuck by remember {
-        derivedStateOf { listState.firstVisibleItemIndex >= 1 }
-    }
-    val backStuckProgress by animateFloatAsState(
-        targetValue = if (isHeaderStuck) 1f else 0f,
-        animationSpec = MuseMotion.tween(MuseAnimation.FAST_NORMAL_MS),
-        label = "settingsSubBackStuck",
-    )
 
     io.zer0.muse.ui.common.surface.MusePageScaffold(
-        // 双平面翻新: 紧凑标题移入列表（随滚动推出），topBar 留空。
-        topBar = {},
+        modifier = modifier,
+        topBar = {
+            MuseCompactTitleHeader(
+                title = title,
+                onBack = onBack,
+                modifier = Modifier.museSafeTopInsetPadding(),
+                horizontalPadding = MuseSettingsSizes.horizontalPadding,
+                titleMaxLines = titleMaxLines,
+                titleModifier = titleModifier,
+                actions = headerActions,
+            )
+        },
         containerColor = MaterialTheme.colorScheme.background,
-        topBarHandlesInsets = true,
+        enableAutoBackdrop = false,
     ) { innerPadding ->
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -146,9 +130,7 @@ fun SettingsSubPageScaffold(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    // v2.0.1: 状态栏内边距由滚动容器承担（大标题随列表滚动、吸顶搜索栏吸附于状态栏下方）。
-                    // 用 museSafeTopInsetPadding：insets 异常小（如 MuMu 虚拟屏）时回退保守值，避免吸顶栏侵入状态栏。
-                    .museSafeTopInsetPadding()
+                    .padding(top = innerPadding.calculateTopPadding())
                     // 普通设置页只避让键盘和导航栏，不把 system gestures inset 叠加到整个滚动容器。
                     // OPPO 全面屏手势兼容层可能回报异常的横向手势区，导致页面看起来整体缩小。
                     .imePadding()
@@ -159,44 +141,26 @@ fun SettingsSubPageScaffold(
                     parentMaxHeight = maxHeight,
                     windowHeight = LocalConfiguration.current.screenHeightDp.dp,
                 )
+                if (body != null) {
+                    Box(Modifier.fillMaxWidth().heightIn(max = boundedHeight)) { body() }
+                    return@BoxWithConstraints
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = boundedHeight)
                         .testTag(SETTINGS_SCROLL_CONTAINER_TAG)
-                        // 设置页保持设备窗口的完整宽度；不能用固定 720dp 截断手机窗口。
-                        // 双平面翻新：设置族水平外边距用 pageMargin(20dp),比通用 screen 宽一档。
-                        .padding(horizontal = MusePaddings.pageMargin),
+                        .padding(horizontal = MuseSettingsSizes.horizontalPadding),
                     contentPadding = PaddingValues(
                         // 保持 top 恒定，避免惯性滑动中途扩张顶部 padding 把末项顶回屏外。
                         top = 0.dp,
                         bottom = innerPadding.calculateBottomPadding() + MusePaddings.screen,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(MusePaddings.cardGap),
+                    verticalArrangement = Arrangement.spacedBy(itemSpacing),
                 ) {
-                    item(key = "settings_large_header") {
-                        // LazyColumn 已有 pageMargin 水平内边距，头部设 0.dp 让左右按钮与卡片边缘严格对齐。
-                        MuseCompactTitleHeader(
-                            title = title,
-                            onBack = onBack,
-                            horizontalPadding = 0.dp, // inset-guard: allow — LazyColumn 外层已加 pageMargin，头部再加会双重缩进
-                            actions = headerActions,
-                        )
-                    }
                     content()
                 }
-            }
-            // v2.0.1: 滚动后渐显的吸顶返回键（大标题推出后仍可返回）。
-            if (onBack != null && backStuckProgress > 0.01f) {
-                MuseStickyBackButton(
-                    onBack = onBack,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .museSafeTopInsetPadding()
-                        .padding(start = MuseSpacing.sm, top = MuseSpacing.sm)
-                        .alpha(backStuckProgress),
-                )
             }
         }
     }
@@ -229,27 +193,28 @@ internal fun boundedSettingsScrollHeight(parentMaxHeight: Dp, windowHeight: Dp):
 @Composable
 fun SettingsModelPage(
     onBack: () -> Unit,
+    onOpenProviderPicker: () -> Unit,
     /** v1.x: 语音识别引擎设置入口(供应商页 → ASR 页)。 */
     onOpenAsr: () -> Unit = {},
+    onOpenLocalModels: (() -> Unit)? = null,
 ) {
     val settings: SettingsRepository = koinInject()
-    val assistantRepository: AssistantRepository = koinInject()
+    val toolPkgProviders: io.zer0.muse.data.plugin.ToolPkgProviderService = koinInject()
     // v1.48: h13 initialValue 用 null,首次进入显示加载态而非闪空状态
-    val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = null)
+    val snapshot by settings.providerManagementFlow.collectAsStateWithLifecycle(initialValue = null)
+    val providers = snapshot?.first
+    val unreadable = snapshot?.second == true
     val visibleProviders = providers?.filterNot { it.hiddenFromSettings }
     val activeProviderId by settings.activeProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
-    var editingConfig by remember { mutableStateOf<io.zer0.ai.core.ProviderConfig?>(null) }
-    var isNewProvider by remember { mutableStateOf(false) }
-    var isFromPreset by remember { mutableStateOf(false) }
-    // v1.38: 预设供应商选择全屏页面显示状态(原 ModalBottomSheet 改为全屏页面)
-    var showPresetPicker by remember { mutableStateOf(false) }
-    // v2.6.0: 一键 OAuth 登录的 Device Flow 提示状态(userCode, verificationUri)。
-    // Device Flow 必须在 UI 展示 user_code,用户才能去授权页输入;原一键路径只弹
-    // “正在打开浏览器”却不展示码 → 用户无从完成授权。
-    var quickLoginDeviceInfo by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val sheet: ProviderEditorSelectionState = viewModel(key = "settings-provider-selection")
+    var editingConfig by sheet::config
+    var isNewProvider by sheet::isNew
+    var isFromPreset by sheet::fromPreset
+    var beginDefaultSelection by remember { mutableStateOf(false) }
+    var showToolPkgPicker by remember { mutableStateOf(false) }
     // v1.97: 扫描二维码导入 Provider
-    var showQrScanDialog by remember { mutableStateOf(false) }
+    var showQrScanDialog by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
 
     // v1.133: 供应商批量健康检测状态(列表头部"全部检测"按钮触发)
@@ -257,7 +222,39 @@ fun SettingsModelPage(
     //  - isTestingAllProviders: 全局检测进行中(用于禁用按钮 + 显示头部转圈)
     // 用 mutableStateMapOf 而非 mutableStateOf<Map> 是为了让并发 async 各自更新自己的 key,
     // 避免读-改-写竞态丢失(每条 async 完成后独立 set 自己的 key,SnapshotStateMap 保证原子)。
-    val providerTestStatuses = remember { mutableStateMapOf<String, ProviderTestStatus>() }
+    val healthEntries by ModelCallHealthStore.entries.collectAsStateWithLifecycle()
+    val savedStatuses = remember(healthEntries, visibleProviders) {
+        mutableStateMapOf<String, ProviderTestStatus>().apply {
+            healthEntries.values
+                .filter { record ->
+                    record.role == ModelCallRole.PROVIDER_TEST.name &&
+                        visibleProviders?.any { it.id == record.providerId && it.enabled && it.hasProviderCredentials() } == true
+                }
+                .mapNotNull { ModelCallHealthStore.providerTestSummary(it.providerId) }
+                .forEach { record ->
+                    val failed = (record.lastFailureAt ?: Long.MIN_VALUE) >= (record.lastSuccessAt ?: Long.MIN_VALUE)
+                    if (failed) {
+                        put(
+                            record.providerId,
+                            ProviderTestStatus.Failed(
+                                record.lastErrorText ?: record.lastErrorKind
+                                    ?: context.getString(R.string.settings_provider_test_error_failed, ""),
+                            ),
+                        )
+                    } else {
+                        put(
+                            record.providerId,
+                            ProviderTestStatus.Success(
+                                latencyMs = record.lastLatencyMs ?: 0L,
+                                modelCount = record.lastModelCount ?: 0,
+                                checkedBy = if (record.lastCheckKind == "CHAT") ProviderCheckKind.CHAT else ProviderCheckKind.LIST,
+                            ),
+                        )
+                    }
+                }
+        }
+    }
+    val providerTestStatuses = remember(visibleProviders) { mutableStateMapOf<String, ProviderTestStatus>() }
     var isTestingAllProviders by remember { mutableStateOf(false) }
 
     // v1.133: "全部检测" — 并发测试所有已配置供应商,各 provider 独立显示 loading/结果
@@ -275,87 +272,34 @@ fun SettingsModelPage(
                 )
             }
             else -> {
+                isTestingAllProviders = true
                 scope.launch {
-                    isTestingAllProviders = true
-                    // 重置:所有 provider 标记为 Testing
-                    providerTestStatuses.clear()
-                    list.forEach { providerTestStatuses[it.id] = ProviderTestStatus.Testing }
-                    // 并发测试:每个 provider 一个 async,完成后独立更新状态
-                    coroutineScope {
-                        list.map { config ->
-                            async(Dispatchers.IO) {
-                                val isLocalEndpoint = config.baseUrl.contains("localhost", ignoreCase = true) ||
-                                    config.baseUrl.contains("127.0.0.1") ||
-                                    config.baseUrl.contains("10.0.2.2") ||
-                                    config.baseUrl.contains("::1")
-                                val status: ProviderTestStatus = if (config.apiKey.isBlank() && !isLocalEndpoint) {
-                                    // 无 API Key 且非本地端点，直接判失败，不发网络请求
-                                    ProviderTestStatus.Failed(
-                                        context.getString(R.string.settings_provider_test_skip_no_key),
-                                    )
-                                } else {
-                                    val start = System.currentTimeMillis()
-                                    val provider = ProviderRegistry.create(config)
-                                    val probeModelId = config.models.firstOrNull { it.id.isNotBlank() }?.id
-                                    val outcome: Result<Int> = if (probeModelId != null) {
-                                        val health = resultOf {
-                                            provider.healthCheck(
-                                                io.zer0.ai.core.Model(id = probeModelId, providerId = config.id),
-                                            )
-                                        }
-                                        when (health) {
-                                            is Result.Success -> if (health.data.success) {
-                                                Result.Success(config.models.size)
-                                            } else {
-                                                Result.Error(
-                                                    message = health.data.message ?: "health check failed",
-                                                    throwable = IllegalStateException(health.data.message ?: "health check failed"),
-                                                )
-                                            }
-                                            is Result.Error -> health
-                                        }
-                                    } else {
-                                        when (val listed = resultOf { provider.listModels(config) }) {
-                                            is Result.Success -> Result.Success(listed.data.size)
-                                            is Result.Error -> listed
-                                        }
+                    try {
+                        providerTestStatuses.clear()
+                        val revisions = list.associate { it.id to ModelCallHealthStore.revision(it.id) }
+                        list.forEach { providerTestStatuses[it.id] = ProviderTestStatus.Testing }
+                        val results = coroutineScope {
+                            list.map { config ->
+                                async {
+                                    val status = runProviderListCheck(config, revisions.getValue(config.id)) { reason ->
+                                        context.getString(reason.messageRes())
                                     }
-                                    val latency = System.currentTimeMillis() - start
-                                    when (outcome) {
-                                        is Result.Success -> ProviderTestStatus.Success(latency, outcome.data)
-                                        is Result.Error -> {
-                                            val msg = outcome.throwable?.message ?: outcome.message
-                                            val classified = when {
-                                                msg.contains("401") || msg.contains("403") ->
-                                                    context.getString(R.string.settings_provider_test_error_auth)
-                                                msg.contains("404") ->
-                                                    context.getString(R.string.settings_provider_test_error_404)
-                                                msg.contains("Unable to resolve", ignoreCase = true) ||
-                                                    msg.contains("UnknownHost", ignoreCase = true) ->
-                                                    context.getString(R.string.settings_provider_test_error_unknown_host)
-                                                msg.contains("timeout", ignoreCase = true) ->
-                                                    context.getString(R.string.settings_provider_test_error_timeout)
-                                                else -> context.getString(
-                                                    R.string.settings_provider_test_error_failed,
-                                                    msg.take(80),
-                                                )
-                                            }
-                                            ProviderTestStatus.Failed(classified)
-                                        }
-                                    }
+                                    providerTestStatuses[config.id] = status
+                                    status
                                 }
-                                // 单条完成 — 独立更新自己的 key(原子,无竞态)
-                                providerTestStatuses[config.id] = status
-                            }
-                        }.awaitAll()
+                            }.awaitAll()
+                        }
+                        MuseToast.show(
+                            context.getString(
+                                R.string.provider_bulk_results,
+                                results.count { it is ProviderTestStatus.Success },
+                                results.count { it is ProviderTestStatus.Failed },
+                                results.count { it is ProviderTestStatus.Skipped },
+                            ),
+                        )
+                    } finally {
+                        isTestingAllProviders = false
                     }
-                    isTestingAllProviders = false
-                    // 汇总:成功 / 失败计数,Toast 通知用户最终结果
-                    val successCount = providerTestStatuses.values.count { it is ProviderTestStatus.Success }
-                    val failedCount = providerTestStatuses.values.count { it is ProviderTestStatus.Failed }
-                    io.zer0.muse.ui.common.feedback.MuseToast.show(
-                        context.getString(R.string.settings_provider_test_all_done, successCount, failedCount),
-                    )
                 }
             }
         }
@@ -369,19 +313,13 @@ fun SettingsModelPage(
                 showQrScanDialog = false
                 val provider = io.zer0.muse.ui.qrcode.QrCodeGenerator.parseProviderQr(content)
                 if (provider != null) {
-                    // 生成新 id 避免与原配置冲突,把 models 的 providerId 也一并更新。
-                    // 用 UUID 而非时间戳 —— 预设/二维码连续导入时同毫秒会撞 id。
-                    val newId = "provider-" + java.util.UUID.randomUUID()
-                    val imported = provider.copy(
-                        id = newId,
-                        builtIn = false,
-                        models = provider.models.map { it.copy(providerId = newId) },
-                    )
+                    val imported = provider.asQrImport()
                     scope.launch {
-                        settings.addProvider(imported)
-                        io.zer0.muse.ui.common.feedback.MuseToast.show(
-                            context.getString(R.string.qr_import_success, imported.displayName),
-                        )
+                        resultOf { settings.addProvider(imported) }
+                            .onSuccess { MuseToast.show(context.getString(R.string.qr_import_success, imported.displayName)) }
+                            .onError { _, cause ->
+                                MuseToast.show(context.getString(providerWriteError(cause, R.string.common_save_failed)))
+                            }
                     }
                 } else {
                     io.zer0.muse.ui.common.feedback.MuseToast.show(
@@ -397,252 +335,169 @@ fun SettingsModelPage(
     // 默认按组合位置保存/恢复,连续编辑不同供应商时会把上一个供应商的 apiKey 等
     // 状态带到下一个(用户实测:测试连接报旧密钥里的非 ASCII 字符)。按配置 id 分隔后,
     // 切换编辑对象会重建该子树的全部状态,不再残留。
-    editingConfig?.let { config ->
-        key(config.id) {
-            ProviderEditPage(
-                config = config,
-                isNew = isNewProvider,
-                isFromPreset = isFromPreset,
-                isActive = !isNewProvider && config.id == activeProviderId,
-                onActivate = {
-                    scope.launch { settings.setActiveProvider(config.id) }
-                },
-                onDismiss = { editingConfig = null },
-                onSave = { saved ->
-                    scope.launch {
-                        if (isNewProvider) {
-                            settings.addProvider(saved)
-                        } else {
-                            settings.updateProvider(saved)
-                        }
-                        editingConfig = null
-                    }
-                },
-                onDelete = {
-                    scope.launch {
-                        settings.deleteProvider(config.id)
-                        assistantRepository.removeProviderBinding(config.id)
-                        editingConfig = null
-                    }
-                },
-            )
+    if (showToolPkgPicker) {
+        ToolPkgProviderPicker(onBack = { showToolPkgPicker = false }) { registration ->
+            val existing = providers?.firstOrNull { it.id == registration.routeId }
+            editingConfig = existing ?: registration.draft()
+            isNewProvider = existing == null
+            isFromPreset = false
+            beginDefaultSelection = false
+            showToolPkgPicker = false
         }
         return
     }
-
-    // v2.6.0: 一键登录的 Device Flow 提示弹窗 —— 展示 user_code + 一键打开授权页。
-    quickLoginDeviceInfo?.let { (userCode, verificationUri) ->
-        MuseDialog(
-            onDismissRequest = {
-                OAuthManager.cancel()
-                quickLoginDeviceInfo = null
-            },
-            title = stringResource(R.string.oauth_login),
-            content = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = stringResource(R.string.oauth_device_code_prompt, verificationUri, userCode),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.size(MusePaddings.contentGap))
-                    Surface(
-                        shape = MuseShapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = userCode,
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = MusePaddings.itemGap),
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                    Spacer(Modifier.size(MusePaddings.contentGap))
-                    MuseCapsuleButton(
-                        text = stringResource(R.string.oauth_device_open_page),
-                        onClick = {
-                            runCatching {
-                                context.startActivity(
-                                    android.content.Intent(
-                                        android.content.Intent.ACTION_VIEW,
-                                        android.net.Uri.parse(verificationUri),
-                                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                                )
-                            }.onFailure {
-                                io.zer0.muse.ui.common.feedback.MuseToast.show(
-                                    context.getString(R.string.oauth_device_open_failed),
-                                )
-                            }
-                        },
-                        leadingIcon = MuseIcons.externalLink,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-        )
-    }
-
-    // v1.38: 预设供应商选择全屏页面(替代 ModalBottomSheet,根治关闭后卡死)
-    if (showPresetPicker) {
-        PresetProviderPickerDialog(
-            onDismiss = { showPresetPicker = false },
-            onPickPreset = { preset ->
-                val newId = "provider-" + java.util.UUID.randomUUID()
-                val newConfig = preset.copy(
-                    id = newId,
-                    builtIn = false,
-                    apiKey = "",
-                    models = preset.models.map { it.copy(providerId = newId) },
-                )
-                // v2.6.0: OAuth 预设一键登录 —— 点预设直接跳授权，
-                // 验证完回来自动保存+激活，不进编辑页（同 ChatGPT 官方 App 体验）。
-                // Device Flow 预设（如 xAI）无需 Activity；Auth Code Flow 需要。
-                val oauth = preset.oauthConfig
-                if (oauth != null) {
-                    val isDeviceFlow = !oauth.deviceCodeUrl.isNullOrBlank()
-                    val activity = context.findActivity()
-                    if (!isDeviceFlow && activity == null) {
-                        io.zer0.muse.ui.common.feedback.MuseToast.show(
-                            context.getString(R.string.oauth_activity_context_unavailable),
-                        )
-                        showPresetPicker = false
-                    } else {
-                        showPresetPicker = false
-                        io.zer0.muse.ui.common.feedback.MuseToast.show(
-                            context.getString(R.string.oauth_quick_login_started),
-                        )
-                        scope.launch {
-                            // 先落盘配置（登录成功后 OAuthManager 按 providerId 写 token）
-                            settings.addProvider(newConfig)
-                            // v2.6.0: Device Flow 轮询期间监听状态,拿到 userCode 后弹窗展示
-                            // (与编辑页同一机制);否则用户看不到码、无从授权。
-                            val watcher = if (isDeviceFlow) {
-                                scope.launch {
-                                    OAuthManager.stateFlow.collect { s ->
-                                        if (s is OAuthManager.State.AWAITING_USER && s.userCode.isNotBlank()) {
-                                            quickLoginDeviceInfo = s.userCode to s.verificationUri
-                                        }
-                                    }
-                                }
-                            } else {
-                                null
-                            }
-                            val flow: kotlin.Result<String> = if (isDeviceFlow) {
-                                OAuthManager.launchDeviceFlow(oauth, newId)
-                            } else {
-                                OAuthManager.launchAuthorizationCodeFlow(activity!!, oauth, newId)
-                            }
-                            watcher?.cancel()
-                            quickLoginDeviceInfo = null
-                            flow.fold(
-                                onSuccess = {
-                                    settings.setActiveProvider(newId)
-                                    io.zer0.muse.ui.common.feedback.MuseToast.show(
-                                        context.getString(R.string.oauth_quick_login_success, preset.displayName),
-                                    )
-                                },
-                                onFailure = { err ->
-                                    // 登录失败删除刚加的空配置，避免留下一堆未完成的供应商
-                                    settings.deleteProvider(newId)
-                                    io.zer0.muse.ui.common.feedback.MuseToast.show(
-                                        context.getString(R.string.oauth_login_failed, err.message ?: ""),
-                                    )
-                                },
-                            )
-                        }
-                    }
+    ProviderEditorMotionHost(
+        provider = editingConfig,
+        editor = { config ->
+            key(config.id) {
+                if (config.toolPkg != null) {
+                    ToolPkgProviderEditor(config, isNewProvider, beginDefaultSelection, settings) { editingConfig = null }
                 } else {
-                    editingConfig = newConfig
-                    isNewProvider = true
-                    isFromPreset = true
-                    showPresetPicker = false
-                }
-            },
-            onPickCustom = {
-                editingConfig = io.zer0.ai.core.ProviderConfig(
-                    id = "provider-" + java.util.UUID.randomUUID(),
-                    displayName = "",
-                    type = io.zer0.ai.core.ProviderType.OPENAI,
-                    category = io.zer0.ai.core.ProviderCategory.CUSTOM,
-                )
-                isNewProvider = true
-                isFromPreset = false
-                showPresetPicker = false
-            },
-        )
-        return
-    }
-
-    SettingsSubPageScaffold(
-        title = stringResource(R.string.common_provider),
-        onBack = onBack,
-        headerActions = {
-            io.zer0.muse.ui.common.navigation.MuseTopBarIconButton(
-                icon = MuseIcons.qrcode,
-                contentDescription = stringResource(R.string.qr_scan_btn),
-                onClick = { showQrScanDialog = true },
-                solid = true,
-            )
-            io.zer0.muse.ui.common.navigation.MuseTopBarIconButton(
-                icon = MuseIcons.plus,
-                contentDescription = stringResource(R.string.settings_provider_add),
-                onClick = { showPresetPicker = true },
-                solid = true,
-            )
-        },
-    ) {
-        val providersList = visibleProviders
-        if (providersList == null) {
-            // v1.48: h13 首次加载显示居中加载指示器,避免 providers 列表闪空状态
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    MuseSpinner()
+                    ProviderEditPage(
+                        config = config,
+                        isNew = isNewProvider,
+                        isFromPreset = isFromPreset,
+                        isActive = !isNewProvider && config.id == activeProviderId,
+                        beginDefaultSelection = beginDefaultSelection,
+                        settings = settings,
+                        onDismiss = { editingConfig = null },
+                        onDelete = { editingConfig = null },
+                    )
                 }
             }
-        } else {
-            // Provider 列表(同包 internal LazyListScope 扩展,直接调用)
-            providerListSection(
-                providers = providersList,
-                hasUsableProvider = usableProviderPresent(providers.orEmpty()),
-                activeProviderId = activeProviderId,
-                onActivate = { id -> scope.launch { settings.setActiveProvider(id) } },
-                onEdit = { config ->
-                    editingConfig = config
-                    isNewProvider = false
-                    isFromPreset = false
-                },
-                onDelete = { id ->
-                    scope.launch {
-                        settings.deleteProvider(id)
-                        assistantRepository.removeProviderBinding(id)
+        },
+    ) {
+        SettingsSubPageScaffold(
+            title = stringResource(R.string.common_provider),
+            onBack = onBack,
+            headerActions = {
+                io.zer0.muse.ui.common.navigation.MuseTopBarIconButton(
+                    icon = MuseIcons.qrcode,
+                    contentDescription = stringResource(R.string.qr_image_scan_action),
+                    onClick = { showQrScanDialog = true },
+                    solid = true,
+                )
+                io.zer0.muse.ui.common.navigation.MuseTopBarIconButton(
+                    icon = MuseIcons.plus,
+                    contentDescription = stringResource(R.string.settings_provider_add),
+                    onClick = onOpenProviderPicker,
+                    solid = true,
+                )
+            },
+        ) {
+            onOpenLocalModels?.let { open ->
+                item(key = "local_models") {
+                    CardGroup {
+                        navigationItem(
+                            key = "local_models",
+                            title = stringResource(R.string.settings_asr_local_model_entry_title),
+                            icon = MuseIcons.download,
+                            titleMaxLines = Int.MAX_VALUE,
+                            onClick = open,
+                        )
                     }
-                },
-                onAddProvider = { showPresetPicker = true },
-                onScanQr = { showQrScanDialog = true },
-                testStatuses = providerTestStatuses,
-                isTestingAll = isTestingAllProviders,
-                onTestAll = onTestAllProviders,
-            )
+                }
+            }
+            val providersList = visibleProviders
+            if (unreadable) {
+                item(key = "providers_unreadable") {
+                    io.zer0.muse.ui.common.state.MuseErrorStateBox(
+                        message = stringResource(R.string.provider_storage_unreadable),
+                    )
+                }
+            } else if (providersList == null) {
+                item(key = "providers_loading") { MuseLoadingState() }
+            } else {
+                providerListSection(
+                    providers = providersList,
+                    hasUsableProvider = usableProviderPresent(providers.orEmpty()),
+                    activeProviderId = activeProviderId,
+                    onActivate = { id ->
+                        editingConfig = providersList.firstOrNull { it.id == id }
+                        isNewProvider = false
+                        isFromPreset = false
+                        val selected = editingConfig
+                        beginDefaultSelection = selected?.enabled == true && selected.models.any {
+                            it.canCheckTextReply() && selected.hasProviderCredentials(it.id)
+                        }
+                        if (!beginDefaultSelection) {
+                            MuseToast.show(
+                                context.getString(
+                                    if (selected?.enabled == false) {
+                                        R.string.settings_speech_follow_reason_provider_disabled
+                                    } else {
+                                        R.string.settings_agent_no_models_hint
+                                    },
+                                ),
+                            )
+                        }
+                    },
+                    onEdit = { config ->
+                        editingConfig = config
+                        isNewProvider = false
+                        isFromPreset = false
+                        beginDefaultSelection = false
+                    },
+                    onDelete = { id ->
+                        scope.launch {
+                            resultOf {
+                                providersList.firstOrNull { it.id == id && it.toolPkg != null }?.let { toolPkgProviders.revoke(it) }
+                                settings.deleteProvider(id)
+                            }.onError { _, cause ->
+                                MuseToast.show(context.getString(providerWriteError(cause, R.string.provider_delete_failed)))
+                            }
+                        }
+                    },
+                    onAddProvider = onOpenProviderPicker,
+                    onScanQr = { showQrScanDialog = true },
+                    testStatuses = if (isTestingAllProviders) providerTestStatuses else savedStatuses,
+                    isTestingAll = isTestingAllProviders,
+                    onTestAll = onTestAllProviders,
+                )
+                item(key = "toolpkg-providers") {
+                    CardGroup {
+                        navigationItem(
+                            key = "toolpkg_provider_settings",
+                            title = stringResource(R.string.toolpkg_provider_settings),
+                            icon = MuseIcons.puzzle,
+                            titleMaxLines = Int.MAX_VALUE,
+                            onClick = { showToolPkgPicker = true },
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 /** 二级页：生图与生视频模型供应商配置（与创作台分离）。 */
 @Composable
-fun SettingsMediaGenPage(onBack: () -> Unit) {
+fun SettingsMediaGenPage(onBack: () -> Unit, onOpenProviders: (() -> Unit)? = null) {
     val settings: SettingsRepository = koinInject()
     val scope = rememberCoroutineScope()
     SettingsSubPageScaffold(
         title = stringResource(R.string.settings_media_gen_models_title),
         onBack = onBack,
     ) {
-        item(key = "media_gen_image") { ImageGenSection(settings = settings, scope = scope) }
-        item(key = "media_gen_video") { VideoGenSection(settings = settings, scope = scope) }
+        item(key = "media_gen_image") {
+            ImageGenSection(settings = settings, scope = scope, onOpenProviders = onOpenProviders)
+        }
+        item(key = "media_gen_video") {
+            VideoGenSection(settings = settings, scope = scope, onOpenProviders = onOpenProviders)
+        }
+        onOpenProviders?.let { open ->
+            item(key = "media_gen_providers") {
+                CardGroup {
+                    navigationItem(
+                        key = "media_gen_providers",
+                        title = stringResource(R.string.common_provider),
+                        icon = MuseIcons.server,
+                        titleMaxLines = Int.MAX_VALUE,
+                        onClick = open,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -655,12 +510,17 @@ fun SettingsMediaGenPage(onBack: () -> Unit) {
 fun SettingsWebSearchPage(onBack: () -> Unit, onOpenProviderList: () -> Unit = {}) {
     val settings: SettingsRepository = koinInject()
     val webSearchConfig by settings.webSearchConfigFlow.collectAsStateWithLifecycle(
-        initialValue = io.zer0.muse.web.WebSearchConfig(),
+        initialValue = null,
     )
     SettingsSubPageScaffold(title = stringResource(R.string.settings_web_search_section), onBack = onBack) {
-        item {
+        item(key = "web_search") {
+            val loaded = webSearchConfig
+            if (loaded == null) {
+                MuseLoadingState()
+                return@item
+            }
             WebSearchSection(
-                webSearchConfig = webSearchConfig,
+                webSearchConfig = loaded,
                 settings = settings,
                 onOpenProviderList = onOpenProviderList,
             )
@@ -683,6 +543,7 @@ fun SettingsAssistantResourcesPage(
     onOpenWorldbook: () -> Unit = {},
     onOpenQuickMessages: () -> Unit = {},
     onOpenPromptInjections: () -> Unit = {},
+    onOpenPromptTemplates: (() -> Unit)? = null,
     onOpenSkills: () -> Unit = {},
 ) {
     SettingsSubPageScaffold(title = stringResource(R.string.settings_assistant_resources_title), onBack = onBack) {
@@ -694,6 +555,7 @@ fun SettingsAssistantResourcesPage(
                 onOpenWorldbook = onOpenWorldbook,
                 onOpenQuickMessages = onOpenQuickMessages,
                 onOpenPromptInjections = onOpenPromptInjections,
+                onOpenPromptTemplates = onOpenPromptTemplates,
                 onOpenSkills = onOpenSkills,
             )
         }
@@ -706,13 +568,16 @@ fun SettingsAssistantResourcesPage(
 @Composable
 fun SettingsAsrPage(onBack: () -> Unit, onOpenProviderSettings: () -> Unit = {}, onOpenLocalModel: () -> Unit = {}) {
     val settings: SettingsRepository = koinInject()
-    val asrConfig by settings.asrConfigFlow.collectAsStateWithLifecycle(
-        initialValue = io.zer0.muse.asr.AsrConfig(),
-    )
+    val asrConfig by settings.asrConfigFlow.collectAsStateWithLifecycle(initialValue = null)
     SettingsSubPageScaffold(title = stringResource(R.string.section_asr), onBack = onBack) {
-        item {
+        item(key = "asr_settings") {
+            val config = asrConfig
+            if (config == null) {
+                MuseLoadingState()
+                return@item
+            }
             AsrSection(
-                asrConfig = asrConfig,
+                asrConfig = config,
                 settings = settings,
                 onOpenProviderSettings = onOpenProviderSettings,
                 onOpenLocalModel = onOpenLocalModel,
@@ -745,17 +610,19 @@ fun SettingsMcpPage(
             )
         },
     ) {
+        item(key = "mcp_section") {
+            McpSection(openAddTrigger, focusServerId, onOpenRuntime, onOpenChatDraft)
+        }
         item(key = "mcp_market") {
             CardGroup {
                 navigationItem(
                     key = "browse_mcp_market",
                     title = stringResource(R.string.mcp_market_title),
+                    icon = MuseIcons.globe,
+                    titleMaxLines = Int.MAX_VALUE,
                     onClick = onOpenMarket,
                 )
             }
-        }
-        item(key = "mcp_section") {
-            McpSection(openAddTrigger, focusServerId, onOpenRuntime, onOpenChatDraft)
         }
     }
 }
@@ -766,21 +633,43 @@ fun SettingsMcpPage(
  * 云备份配置通过独立的 CloudBackupPage 管理；本页保留状态、上传/恢复和自动同步快捷入口。
  */
 @Composable
-fun SettingsDataPage(
-    onBack: () -> Unit,
-    onOpenCloudBackup: (Boolean) -> Unit = {},
-) {
+fun SettingsDataPage(onBack: () -> Unit, onOpenCloudBackup: (Boolean) -> Unit = {}) {
     val settings: SettingsRepository = koinInject()
     val sessionRepository: io.zer0.muse.data.session.SessionRepository = koinInject()
     val backupService: io.zer0.muse.backup.BackupService = koinInject()
-    val sessionCount by sessionRepository.observeSessionCount().collectAsStateWithLifecycle(initialValue = 0)
-    val messageCount by sessionRepository.observeMessageCount().collectAsStateWithLifecycle(initialValue = 0)
+    val sessionCount by sessionRepository.observeSessionCount().collectAsStateWithLifecycle(initialValue = null)
+    val messageCount by sessionRepository.observeMessageCount().collectAsStateWithLifecycle(initialValue = null)
 
     SettingsSubPageScaffold(title = stringResource(R.string.settings_sub_data_backup), onBack = onBack) {
+        item(key = "backup_scope") {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
+                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+            ) {
+                Icon(
+                    imageVector = MuseIcons.archive,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(MuseIconSizes.iconMedium),
+                )
+                Text(
+                    text = stringResource(R.string.backup_portable_scope),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
         item(key = "data_backup") {
+            val sessions = sessionCount
+            val messages = messageCount
+            if (sessions == null || messages == null) {
+                MuseLoadingState()
+                return@item
+            }
             BackupSection(
-                sessionCount = sessionCount,
-                messageCount = messageCount,
+                sessionCount = sessions,
+                messageCount = messages,
                 backupService = backupService,
                 settings = settings,
                 sessionRepository = sessionRepository,
@@ -791,165 +680,24 @@ fun SettingsDataPage(
     }
 }
 
-/**
- * 二级页:外观(主题 + 字号)
- */
-@Composable
-fun SettingsAppearancePage(onBack: () -> Unit) {
-    val settings: SettingsRepository = koinInject()
-    val themeMode by settings.themeModeFlow.collectAsStateWithLifecycle(initialValue = "system")
-    val fontSizeScale by settings.fontSizeScaleFlow.collectAsStateWithLifecycle(initialValue = "medium")
-    val language by settings.languageFlow.collectAsStateWithLifecycle(initialValue = "system")
-    val homeLayoutMode by settings.homeLayoutModeFlow.collectAsStateWithLifecycle(initialValue = HomeLayoutMode.CLASSIC)
-    val chatPrefs by settings.chatPreferencesFlow.collectAsStateWithLifecycle(initialValue = ChatPreferences())
-    val scope = rememberCoroutineScope()
-    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
-    val previewDefaultDark = when (themeMode) {
-        "dark" -> true
-        "light" -> false
-        else -> systemDark
-    }
-    SettingsSubPageScaffold(title = stringResource(R.string.settings_theme_appearance), onBack = onBack) {
-        item(key = "appearance_home_layout") {
-            HomeLayoutSection(settings = settings, defaultDark = previewDefaultDark)
-        }
-        if (homeLayoutMode == HomeLayoutMode.CLASSIC) {
-            item(key = "appearance_default_home_page") {
-                DefaultHomePageSection(settings = settings)
-            }
-        }
-        item {
-            ThemeSection(
-                themeMode = themeMode,
-                fontSizeScale = fontSizeScale,
-                settings = settings,
-            )
-        }
-        item {
-            LanguageSection(
-                language = language,
-                settings = settings,
-            )
-        }
-        // ── 消息气泡 ──
-        item(key = "appearance_bubble") { BubbleStyleSection() }
-        // ── 正文排版与聊天背景（从聊天页归位外观页）──
-        item(key = "appearance_typography") {
-            ChatTypographySection(
-                prefs = chatPrefs,
-                update = { block -> scope.launch { settings.updateChatPreferences(block) } },
-            )
-        }
-        item(key = "appearance_chat_background") {
-            ChatBackgroundSection(settings = settings, scope = scope)
-        }
-    }
-}
-
-/**
- * 消息气泡外观：气泡宽度 / 用户头像 / 圆角档位。
- */
-@Composable
-private fun BubbleStyleSection() {
-    val settings: SettingsRepository = koinInject()
-    val prefs by settings.chatPreferencesFlow.collectAsStateWithLifecycle(initialValue = ChatPreferences())
-    val scope = rememberCoroutineScope()
-
-    fun update(block: (ChatPreferences) -> ChatPreferences) {
-        scope.launch { settings.updateChatPreferences(block) }
-    }
-
-    val radiusOptions =
-        listOf(
-            stringResource(R.string.settings_bubble_radius_none),
-            stringResource(R.string.settings_bubble_radius_small),
-            stringResource(R.string.settings_bubble_radius_large),
-            stringResource(R.string.settings_bubble_radius_pill),
-        )
-    val radiusValues = listOf(0, 8, 20, 28)
-    val selectedRadiusIndex =
-        radiusValues.indexOf(prefs.bubbleRadius)
-            .coerceIn(0, radiusValues.lastIndex)
-
-    CardGroup(title = { Text(stringResource(R.string.settings_screen_group_bubble)) }) {
-        switchItem(
-            key = "bubble_full_width",
-            title = stringResource(R.string.settings_chat_bubble_full_width),
-            checked = prefs.bubbleFullWidth,
-            onCheckedChange = { v -> update { it.copy(bubbleFullWidth = v) } },
-            leadingContent = {
-                Icon(
-                    imageVector = MuseIcons.layoutColumns,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(MuseIconSizes.iconMedium),
-                )
-            },
-        )
-        switchItem(
-            key = "bubble_user_avatar",
-            title = stringResource(R.string.settings_chat_show_user_avatar),
-            checked = prefs.showUserAvatar,
-            onCheckedChange = { v -> update { it.copy(showUserAvatar = v) } },
-            leadingContent = {
-                Icon(
-                    imageVector = MuseIcons.user,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(MuseIconSizes.iconMedium),
-                )
-            },
-        )
-        content(key = "bubble_radius") {
-            SettingsSegmentedRow(
-                icon = MuseIcons.square,
-                title = stringResource(R.string.settings_bubble_radius_title),
-                options = radiusOptions,
-                selectedIndex = selectedRadiusIndex,
-                onSelectedChange = { idx ->
-                    update { it.copy(bubbleRadius = radiusValues[idx]) }
-                },
-            )
-        }
-    }
-}
-
-/**
- * 二级页:关于
- * AboutSection 原为 private,此处内联重写(版本号 + 开源许可入口)。
- *
- * P3-14:新增"反馈"入口 — 调起邮件 Intent(预填收件地址/主题/设备信息),无邮件应用时
- *       fallback 到复制反馈内容到剪贴板 + Toast 提示。
- * P3-15:新增"检查更新"按钮 — 异步请求 GitHub Releases API,与本地 versionName 比较,
- *       有新版本用 MuseDialog 提示(确认后浏览器打开 release 页),最新用 MuseAlertDialog 提示,
- *       网络错误用 Toast 提示。
- */
 @Composable
 fun SettingsAboutPage(
     onBack: () -> Unit,
     onOpenLicenses: () -> Unit = {},
-    @Suppress("UNUSED_PARAMETER") onOpenCrashReport: () -> Unit = {},
+    onOpenAuthorSupport: () -> Unit = {},
+    onOpenCrashReport: () -> Unit = {},
+    onOpenTutorial: (() -> Unit)? = null,
+    onOpenFeedbackIssue: () -> Unit,
 ) {
     val context = LocalContext.current
     val settings: SettingsRepository = koinInject()
     val updateNotifier: UpdateNotifier = koinInject()
     val scope = rememberCoroutineScope()
-    val updateCheckEnabled by settings.updateCheckEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
-    val versionName = remember {
+    val persist = rememberSettingWrite()
+    val updateCheckEnabled by settings.updateCheckEnabledFlow.collectAsStateWithLifecycle(initialValue = null)
+    val packageInfo = remember(context) {
         runCatching {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getPackageInfo(
-                    context.packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0),
-                ).versionName
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName
-            }
-        }.getOrNull() ?: "0.26"
-    }
-    val versionCode = remember {
-        runCatching {
-            val packageInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                 context.packageManager.getPackageInfo(
                     context.packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0),
                 )
@@ -957,93 +705,101 @@ fun SettingsAboutPage(
                 @Suppress("DEPRECATION")
                 context.packageManager.getPackageInfo(context.packageName, 0)
             }
-            // 用 PackageInfoCompat.getLongVersionCode 替代 PackageInfo.longVersionCode
-            // (longVersionCode 字段需 API 28,但 minSdk=26;PackageInfoCompat 内部做版本兼容)
-            PackageInfoCompat.getLongVersionCode(packageInfo)
-        }.getOrNull() ?: 26L
+        }.onFailure { cause -> io.zer0.common.Logger.w("SettingsAbout", "Could not read package version", cause) }
+            .getOrNull()
     }
+    val versionName = packageInfo?.versionName ?: BuildConfig.VERSION_NAME
+    val versionCode = packageInfo?.let(PackageInfoCompat::getLongVersionCode) ?: BuildConfig.VERSION_CODE.toLong()
 
-    // 两个手动更新入口共用同一个 notifier，确保首页 Banner 缓存、通知与检查结果口径一致。
     var checking by remember { mutableStateOf(false) }
     var newVersion by remember { mutableStateOf<UpdateChecker.ReleaseInfo?>(null) }
-    var upToDate by remember { mutableStateOf(false) }
-
-    SettingsSubPageScaffold(title = stringResource(R.string.section_about), onBack = onBack) {
-        item(key = "about_app_info") {
-            CardGroup(title = { Text(stringResource(R.string.settings_about_app_info)) }) {
-                content(key = "app_info_body") {
-                    Column(
-                        modifier = Modifier.padding(MusePaddings.cardInner),
-                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
-                    ) {
-                        Text(
-                            text = "muse",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_about_version_full, versionName, versionCode),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = "Build: ${if (BuildConfig.DEBUG) "debug" else "release"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = stringResource(
-                                R.string.settings_about_memory_limit,
-                                MemoryBudget.heapMaxMb,
-                                if (MemoryBudget.isLowHeap) {
-                                    stringResource(R.string.settings_about_memory_low_heap)
-                                } else {
-                                    stringResource(R.string.settings_about_memory_normal_heap)
-                                },
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
+    val cachedRelease by settings.latestReleaseInfoFlow.collectAsStateWithLifecycle(initialValue = null)
+    val available = remember(cachedRelease, versionName) {
+        cachedRelease?.let { json ->
+            runCatching {
+                io.zer0.common.AppJson.decodeFromString(UpdateChecker.ReleaseInfo.serializer(), json)
+            }.getOrNull()?.takeIf { UpdateChecker.compareVersions(versionName, it.tagName) < 0 }
         }
-        item(key = "about_contributors") {
-            CardGroup(title = { Text(stringResource(R.string.settings_about_contributors)) }) {
-                item(
-                    key = "contributor_jose",
-                    headlineContent = { Text("joselofarias-byte") },
-                    supportingContent = {
-                        Text(
-                            stringResource(
-                                R.string.settings_about_contributors_subtitle,
-                                "José Luis Farías",
-                            ),
-                        )
-                    },
-                )
-            }
+    }
+    var upToDate by rememberSaveable { mutableStateOf(false) }
+    val focusItem = when (LocalSettingsSearchFocus.current) {
+        SettingsSearchFocus.Feedback, SettingsSearchFocus.Support -> 1
+        SettingsSearchFocus.AutoUpdate -> 2
+        else -> 0
+    }
+
+    SettingsSubPageScaffold(
+        title = stringResource(R.string.section_about),
+        onBack = onBack,
+        focusItemIndex = focusItem.takeIf { it != 0 },
+    ) {
+        item(key = "about_app_info") {
+            Ui106AboutIdentity(versionName, versionCode)
         }
         item(key = "about_feedback") {
-            CardGroup(title = { Text(stringResource(R.string.settings_about_feedback_section)) }) {
+            CardGroup(title = { Text(stringResource(R.string.ui106_about_help)) }) {
+                onOpenTutorial?.let { open ->
+                    navigationItem(
+                        key = "about_tutorial",
+                        title = stringResource(R.string.settings_screen_tutorial),
+                        icon = MuseIcons.bookOpen,
+                        titleMaxLines = Int.MAX_VALUE,
+                        onClick = open,
+                    )
+                }
                 navigationItem(
-                    key = "feedback_email",
+                    key = "feedback_issue",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Feedback),
                     title = stringResource(R.string.settings_about_feedback),
-                    onClick = { sendFeedback(context, versionName) },
+                    icon = MuseIcons.edit,
+                    titleMaxLines = Int.MAX_VALUE,
+                    onClick = onOpenFeedbackIssue,
+                )
+                navigationItem(
+                    key = "author_support",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Support),
+                    title = stringResource(R.string.author_support_title),
+                    icon = MuseIcons.heart,
+                    titleMaxLines = Int.MAX_VALUE,
+                    onClick = onOpenAuthorSupport,
                 )
                 navigationItem(
                     key = "feedback_qq",
                     title = stringResource(R.string.settings_about_join_qq_group),
+                    icon = MuseIcons.messages,
+                    titleMaxLines = Int.MAX_VALUE,
                     onClick = { openQQGroup(context) },
+                )
+                navigationItem(
+                    key = "oss_licenses",
+                    title = stringResource(R.string.about_oss_licenses),
+                    icon = MuseIcons.fileText,
+                    titleMaxLines = Int.MAX_VALUE,
+                    onClick = onOpenLicenses,
                 )
             }
         }
         item(key = "about_update") {
             CardGroup(title = { Text(stringResource(R.string.settings_about_update_section)) }) {
-                item(
+                available?.let { release ->
+                    navigationItem(
+                        key = "available_update",
+                        title = stringResource(R.string.ui106_about_update_available, release.tagName),
+                        icon = MuseIcons.externalLink,
+                        titleMaxLines = Int.MAX_VALUE,
+                        onClick = { newVersion = release },
+                    )
+                }
+                actionItem(
                     key = "check_update",
-                    onClick = if (!checking) {
-                        {
+                    title = stringResource(
+                        if (checking) R.string.runtime_checking_update else R.string.settings_about_check_update,
+                    ),
+                    icon = MuseIcons.refresh,
+                    loading = checking,
+                    titleMaxLines = Int.MAX_VALUE,
+                    onClick = {
+                        if (!checking) {
                             checking = true
                             scope.launch {
                                 val result = try {
@@ -1061,81 +817,56 @@ fun SettingsAboutPage(
                                 }
                             }
                         }
-                    } else {
-                        null
-                    },
-                    headlineContent = { Text(stringResource(R.string.settings_about_check_update)) },
-                    trailingContent = {
-                        if (checking) {
-                            MuseSpinner(size = MuseIconSizes.iconMedium)
-                        } else {
-                            ChevronRight()
-                        }
                     },
                 )
                 switchItem(
                     key = "auto_update",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.AutoUpdate),
                     title = stringResource(R.string.settings_about_auto_update),
-                    checked = updateCheckEnabled,
-                    onCheckedChange = { v -> scope.launch { settings.saveUpdateCheckEnabled(v) } },
+                    checked = updateCheckEnabled == true,
+                    enabled = updateCheckEnabled != null,
+                    onCheckedChange = { persist { settings.saveUpdateCheckEnabled(it) } },
                 )
-            }
-        }
-        item(key = "about_legal") {
-            CardGroup(title = { Text(stringResource(R.string.settings_about_legal_section)) }) {
                 navigationItem(
-                    key = "oss_licenses",
-                    title = stringResource(R.string.about_oss_licenses),
-                    onClick = onOpenLicenses,
+                    key = "crash_report",
+                    title = stringResource(R.string.settings_crash_page_title),
+                    icon = MuseIcons.bug,
+                    titleMaxLines = Int.MAX_VALUE,
+                    onClick = onOpenCrashReport,
                 )
             }
         }
         item(key = "about_repo") {
             CardGroup(title = { Text(stringResource(R.string.settings_about_repo_section)) }) {
                 navigationItem(
-                    key = "repo_home",
-                    title = stringResource(R.string.settings_about_repo_home),
-                    onClick = { openUrl(context, "https://github.com/Zer0Qing/Muse") },
+                    key = "release_history",
+                    title = stringResource(R.string.settings_about_release_history),
+                    icon = MuseIcons.externalLink,
+                    titleMaxLines = Int.MAX_VALUE,
+                    onClick = { openUrl(context, "https://github.com/Zer0Qing/Mulin/releases") },
                 )
                 navigationItem(
-                    key = "repo_star",
-                    title = stringResource(R.string.settings_about_star),
-                    onClick = { openUrl(context, "https://github.com/Zer0Qing/Muse") },
+                    key = "repo_home",
+                    title = stringResource(R.string.settings_about_repo_home),
+                    icon = MuseIcons.brandGithub,
+                    titleMaxLines = Int.MAX_VALUE,
+                    onClick = { openUrl(context, "https://github.com/Zer0Qing/Mulin") },
                 )
                 navigationItem(
                     key = "repo_issues",
                     title = stringResource(R.string.settings_about_issues),
-                    onClick = { openUrl(context, "https://github.com/Zer0Qing/Muse/issues") },
+                    icon = MuseIcons.externalLink,
+                    titleMaxLines = Int.MAX_VALUE,
+                    onClick = { openUrl(context, "https://github.com/Zer0Qing/Mulin/issues") },
                 )
             }
         }
+        item(key = "about_details") { Ui106AboutDetails() }
     }
 
-    // P3-15: 发现新版本弹窗 — 确认后用浏览器打开官网下载页
     newVersion?.let { version ->
-        MuseDialog(
-            onDismissRequest = { newVersion = null },
-            title = stringResource(R.string.settings_about_new_version_title),
-            content = {
-                Text(
-                    text = stringResource(R.string.settings_about_new_version_desc, version.tagName),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-            },
-            confirmText = stringResource(R.string.settings_about_download),
-            onConfirm = {
-                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(UpdateNotifier.OFFICIAL_DOWNLOAD_PAGE))
-                runCatching { context.startActivity(browserIntent) }
-                newVersion = null
-            },
-            dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { newVersion = null },
-        )
+        UpdateDownloadDialog(version) { newVersion = null }
     }
-
-    // P3-15: 已是最新版本提示
     if (upToDate) {
         MuseAlertDialog(
             onDismissRequest = { upToDate = false },
@@ -1154,16 +885,15 @@ private fun openUrl(context: Context, url: String) {
         if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     runCatching {
-        if (intent.resolveActivity(context.packageManager) == null) {
-            error("No activity can handle URL")
-        }
         context.startActivity(intent)
     }.onFailure {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        clipboard?.setPrimaryClip(
-            ClipData.newPlainText(context.getString(R.string.settings_about_repo_home), url),
-        )
-        MuseToast.show(context.getString(R.string.settings_about_url_copied))
+        val copied = runCatching {
+            val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+            clipboard.setPrimaryClip(
+                ClipData.newPlainText(context.getString(R.string.settings_about_repo_home), url),
+            )
+        }.isSuccess
+        MuseToast.show(context.getString(if (copied) R.string.settings_about_url_copied else R.string.chat_copy_failed))
     }
 }
 
@@ -1180,61 +910,108 @@ private fun openQQGroup(context: Context) {
         if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     runCatching {
-        if (intent.resolveActivity(context.packageManager) == null) {
-            error("QQ is not installed")
-        }
         context.startActivity(intent)
     }.onFailure {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        clipboard?.setPrimaryClip(
-            ClipData.newPlainText(
-                context.getString(R.string.settings_about_join_qq_group),
-                "905451314",
-            ),
-        )
-        MuseToast.show(context.getString(R.string.settings_about_qq_not_installed))
+        val copied = runCatching {
+            val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+            clipboard.setPrimaryClip(
+                ClipData.newPlainText(
+                    context.getString(R.string.settings_about_join_qq_group),
+                    "905451314",
+                ),
+            )
+        }.isSuccess
+        MuseToast.show(context.getString(if (copied) R.string.settings_about_qq_not_installed else R.string.chat_copy_failed))
     }
 }
 
-/**
- * P3-14: 发送反馈 — 调起邮件 Intent 预填收件地址/主题/设备信息,
- * 无邮件应用时 fallback 到复制反馈内容到剪贴板 + Toast 提示。
- */
-private fun sendFeedback(context: Context, versionName: String) {
-    val deviceInfo = buildString {
-        appendLine(
-            context.getString(
-                R.string.settings_feedback_android_version,
-                android.os.Build.VERSION.RELEASE,
-                android.os.Build.VERSION.SDK_INT,
-            ),
-        )
-        appendLine(context.getString(R.string.settings_feedback_device_model, android.os.Build.MANUFACTURER, android.os.Build.MODEL))
-        appendLine(context.getString(R.string.settings_feedback_app_version, versionName))
+internal fun openDownloadPage(context: Context, intent: Intent): Boolean = runCatching {
+    if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    context.startActivity(intent)
+}.isSuccess
+
+@Composable
+internal fun UpdateDownloadDialog(version: UpdateChecker.ReleaseInfo, dismiss: () -> Unit) {
+    val context = LocalContext.current
+    val downloadPage = UpdateNotifier.OFFICIAL_DOWNLOAD_PAGE
+    val downloadHost = remember(downloadPage) { Uri.parse(downloadPage).host ?: downloadPage }
+    MuseDialog(
+        onDismissRequest = { dismiss() },
+        title = stringResource(R.string.settings_about_new_version_title),
+        content = {
+            Text(
+                text = stringResource(R.string.ux91_identity_update_download_source, version.tagName, downloadHost),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+        },
+        confirmText = stringResource(R.string.ux91_identity_open_download_page),
+        onConfirm = {
+            val browserIntent = UpdateNotifier.buildOfficialDownloadIntent()
+            if (openDownloadPage(context, browserIntent)) {
+                dismiss()
+            } else {
+                MuseToast.show(context.getString(R.string.settings_fix_browser_failed))
+            }
+        },
+        dismissText = stringResource(R.string.common_cancel),
+        onDismiss = { dismiss() },
+    )
+}
+
+internal fun providerWriteError(cause: Throwable?, fallback: Int): Int =
+    if (cause is SettingsRepository.UnreadableProvidersException) R.string.provider_storage_unreadable else fallback
+
+internal fun ProviderConfig.asQrImport(): ProviderConfig {
+    val newId = "provider-" + java.util.UUID.randomUUID()
+    val source = if (oauthBinding != null || oauthConfig != null) forConfigurationShare() else this
+    return source.copy(
+        id = newId,
+        builtIn = false,
+        hiddenFromSettings = false,
+        allowImplicitChatSelection = false,
+        oauthBinding = null,
+        oauthConfig = null,
+        models = source.models.map { it.copy(providerId = newId) },
+    )
+}
+
+internal suspend fun runProviderListCheck(
+    config: ProviderConfig,
+    revision: Long,
+    probe: ProviderConnectionProbe = ProviderConnectionProbe(),
+    failureMessage: (io.zer0.muse.data.provider.ProviderProbeFailure) -> String,
+): ProviderTestStatus {
+    if (!config.enabled || !config.hasProviderCredentials() ||
+        revision != ModelCallHealthStore.revision(config.id)
+    ) {
+        return ProviderTestStatus.Skipped
     }
-    val intent = Intent(Intent.ACTION_SENDTO).apply {
-        data = Uri.parse("mailto:")
-        putExtra(Intent.EXTRA_EMAIL, arrayOf("2119280571@qq.com"))
-        putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.settings_feedback_subject))
-        putExtra(Intent.EXTRA_TEXT, deviceInfo)
-    }
-    // 崩溃修复: 非 Activity context 需 NEW_TASK,统一走安全方法
-    runCatching {
-        io.zer0.muse.util.ShareIntentHelper.startChooserSafely(
-            context,
-            intent,
-            context.getString(R.string.settings_feedback_chooser_title),
-        )
-    }.onFailure {
-        // 无邮件应用:fallback 到剪贴板
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val feedbackText = buildString {
-            appendLine(context.getString(R.string.settings_feedback_recipient))
-            appendLine(context.getString(R.string.settings_feedback_subject_label))
-            appendLine()
-            appendLine(deviceInfo)
+    val started = System.currentTimeMillis()
+    val result = kotlinx.coroutines.withContext(Dispatchers.IO) { probe.checkLight(config) }
+    val latency = System.currentTimeMillis() - started
+    val modelId = config.models.firstOrNull()?.id ?: "*"
+    var status: ProviderTestStatus = ProviderTestStatus.Skipped
+    ModelCallHealthStore.recordIfCurrent(config.id, revision) {
+        status = when (result) {
+            is ProviderProbeResult.Listed -> {
+                ModelCallHealthStore.recordSuccess(
+                    config.id, modelId, ModelCallRole.PROVIDER_TEST,
+                    latencyMs = latency, modelCount = result.count, checkKind = "LIST",
+                )
+                ProviderTestStatus.Success(latency, result.count)
+            }
+            is ProviderProbeResult.Failed -> {
+                val message = failureMessage(result.reason)
+                ModelCallHealthStore.recordFailure(
+                    config.id, modelId, ModelCallRole.PROVIDER_TEST,
+                    errorKind = result.reason.name, errorText = message, latencyMs = latency, checkKind = "LIST",
+                )
+                ProviderTestStatus.Failed(message)
+            }
+            is ProviderProbeResult.Replied, is ProviderProbeResult.Alternative -> ProviderTestStatus.Skipped
         }
-        clipboard.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.settings_feedback_subject), feedbackText))
-        MuseToast.show(context.getString(R.string.settings_feedback_no_email_app), 3500)
     }
+    return status
 }

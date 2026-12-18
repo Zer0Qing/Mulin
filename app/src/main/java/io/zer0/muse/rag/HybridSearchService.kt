@@ -95,7 +95,8 @@ class HybridSearchService(
         bm25CandidateK: Int = topK * 3,
     ): List<HybridResult> {
         val cleanQuery = sanitizeQueryForRag(query)
-        if (cleanQuery.isBlank()) return emptyList()
+        if (cleanQuery.isBlank() || scopeDocIds?.isEmpty() == true) return emptyList()
+        val ftsQuery = buildFtsQuery(cleanQuery)
 
         // 1. 并行检索（真正的协程并发）
         //
@@ -111,7 +112,13 @@ class HybridSearchService(
             // R1: BM25 召回支失败必须显式记录,不得静默吞成零结果(此前 bm25() SQL 在 FTS4
             // 表上必然抛错,被这里的 resultOf 静默清零,混合检索无声退化为纯向量)。
             val bm25Deferred = async {
-                resultOf { ftsDao.searchBm25(buildFtsQuery(cleanQuery), bm25CandidateK) }
+                resultOf {
+                    if (scopeDocIds == null) {
+                        ftsDao.searchBm25(ftsQuery, bm25CandidateK)
+                    } else {
+                        ftsDao.searchBm25Scoped(ftsQuery, scopeDocIds, bm25CandidateK)
+                    }
+                }
                     .onError { msg, e ->
                         Logger.w("HybridSearchService", "BM25 召回支失败,本路按零结果继续: $msg", e)
                     }
@@ -306,7 +313,7 @@ class HybridSearchService(
         private val RAG_STOPWORDS = setOf(
             "帮我", "一下", "一个", "我想", "想要", "测试", "请问", "可以", "这个", "那个",
             "什么", "怎么", "怎样", "如何", "好的", "谢谢", "看看", "试试", "生成", "卡片",
-            "时间", "当前", "状态", "自检", "一遍", "回报", "回来", "知道", "没有", "已经",
+            "时间", "当前", "状态", "自检", "一遍", "回报", "回来", "知道", "没有", "已经", "多久", "必须",
             "the", "and", "for", "this", "that", "with", "from", "have", "test", "card",
             "what", "when", "where", "which", "please", "help",
         )
@@ -367,7 +374,7 @@ class HybridSearchService(
          * 简单策略:按空格/中文字符切分单词,用空格连接(FTS4 默认 AND)。
          * 长查询(>10 词)用 OR 避免空命中。
          */
-        fun buildFtsQuery(query: String): String {
+        fun buildFtsQuery(query: String, matchAny: Boolean = false): String {
             val clean = sanitizeQueryForRag(query)
             val filtered = MessageFtsManager.toNgram(clean)
                 .split(' ')
@@ -382,7 +389,7 @@ class HybridSearchService(
                 if (token.any { it.code > 127 }) "\"$token\"" else token
             }
             // 多 token 用空格分隔(FTS4 默认 AND);若 token 太多降级为 OR。
-            return if (rendered.size <= 5) {
+            return if (!matchAny && rendered.size <= 5) {
                 rendered.joinToString(" ")
             } else {
                 rendered.joinToString(" OR ")

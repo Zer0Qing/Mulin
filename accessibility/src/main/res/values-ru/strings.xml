@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="device_automation_cloud_vision_disclosure">При использовании облачной модели для анализа экрана изображения экрана и описания интерфейса могут быть отправлены поставщику модели.</string>
+    <string name="standalone_accessibility_service_name">Служба специальных возможностей Mulin (отдельная версия)</string>
+</resources>

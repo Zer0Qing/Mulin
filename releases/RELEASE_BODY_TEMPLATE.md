@@ -1,4 +1,4 @@
-# Muse vX.Y.Z
+# Mulin vX.Y.Z
 
 > 给普通用户看：只写功能与修复，不写版本号、不写工程细节；补丁版不吹新功能。
 
@@ -18,7 +18,7 @@
 
 ---
 
-# Muse vX.Y.Z (English)
+# Mulin vX.Y.Z (English)
 
 > For end users: features and fixes only. Faithful translation of the Chinese section above — no extra information, no engineering details. English section stays in pure English.
 

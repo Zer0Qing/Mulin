@@ -40,26 +40,12 @@ class SystemToolsImpl(
      * app_settings 分类会附带本应用包名,直达应用详情页。无需运行时权限。
      */
     suspend fun execOpenSystemSetting(args: Map<String, String>): String {
+        if (kotlin.coroutines.coroutineContext[io.zer0.muse.data.plugin.ToolPkgToolApproval] != null) {
+            return io.zer0.muse.data.plugin.ToolPkgDeviceNavigation.openSettings(context, args)
+        }
         val category = args["category"] ?: "settings"
-        val intent = android.content.Intent().apply {
+        val intent = io.zer0.muse.data.plugin.ToolPkgDeviceNavigation.settingsIntent(context, category).apply {
             flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
-            action = android.provider.Settings.ACTION_SETTINGS
-            when (category) {
-                "wifi" -> action = android.provider.Settings.ACTION_WIFI_SETTINGS
-                "bluetooth" -> action = android.provider.Settings.ACTION_BLUETOOTH_SETTINGS
-                "display" -> action = android.provider.Settings.ACTION_DISPLAY_SETTINGS
-                "sound" -> action = android.provider.Settings.ACTION_SOUND_SETTINGS
-                "location" -> action = android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS
-                "app_settings" -> action = android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS
-                "battery" -> action = android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS
-                "storage" -> action = android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS
-                "security" -> action = android.provider.Settings.ACTION_SECURITY_SETTINGS
-                "date_time" -> action = android.provider.Settings.ACTION_DATE_SETTINGS
-                // 默认打开设置主页
-            }
-            if (category == "app_settings") {
-                data = android.net.Uri.fromParts("package", context.packageName, null)
-            }
         }
         return try {
             context.startActivity(intent)
@@ -121,42 +107,45 @@ class SystemToolsImpl(
     @SuppressLint("MissingPermission")
     suspend fun execToggleBluetooth(args: Map<String, String>): String {
         val action = resolveToggleAction(args)
-        val bluetoothManager = context.getSystemService(android.content.Context.BLUETOOTH_SERVICE)
-            as android.bluetooth.BluetoothManager
-        val adapter = bluetoothManager.adapter
-        return when (action) {
-            "status" -> {
-                val enabled = adapter?.isEnabled == true
-                if (enabled) context.getString(R.string.tool_bluetooth_status_on) else context.getString(R.string.tool_bluetooth_status_off)
-            }
-            "on" -> {
-                // Android 10+ 无法直接开启,跳设置页
-                val intent = android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS).apply {
-                    flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+        return bluetoothResult {
+            val adapter = context.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
+                ?: return@bluetoothResult context.getString(R.string.tool_bluetooth_unsupported)
+            if (action == "status" && !canReadBluetooth()) return@bluetoothResult context.getString(R.string.audio_bluetooth_permission)
+            when (action) {
+                "status" -> {
+                    val enabled = adapter.isEnabled
+                    if (enabled) {
+                        context.getString(
+                            R.string.tool_bluetooth_status_on,
+                        )
+                    } else {
+                        context.getString(R.string.tool_bluetooth_status_off)
+                    }
                 }
-                context.startActivity(intent)
-                context.getString(R.string.tool_bluetooth_on_redirect)
-            }
-            "off" -> {
-                // M-TR4: Android 10+ 的 disable() 静默失败,跳设置页让用户手动关闭
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                "on" -> {
+                    // Android 10+ 无法直接开启,跳设置页
                     val intent = android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS).apply {
                         flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
                     }
                     context.startActivity(intent)
-                    context.getString(R.string.tool_bluetooth_off_redirect)
-                } else {
-                    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S ||
-                        context.checkSelfPermission(
-                            android.Manifest.permission.BLUETOOTH_CONNECT,
-                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                    ) {
-                        adapter?.disable()
-                    }
-                    context.getString(R.string.tool_bluetooth_turning_off)
+                    context.getString(R.string.tool_bluetooth_on_redirect)
                 }
+                "off" -> {
+                    // M-TR4: Android 10+ 的 disable() 静默失败,跳设置页让用户手动关闭
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        val intent = android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS).apply {
+                            flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                        }
+                        context.startActivity(intent)
+                        context.getString(R.string.tool_bluetooth_off_redirect)
+                    } else {
+                        context.getString(
+                            if (adapter.disable()) R.string.tool_bluetooth_turning_off else R.string.audio_bluetooth_failed,
+                        )
+                    }
+                }
+                else -> context.getString(R.string.tool_error_invalid_action)
             }
-            else -> context.getString(R.string.tool_error_invalid_action)
         }
     }
 
@@ -216,7 +205,8 @@ class SystemToolsImpl(
         val query = args["query"]?.takeIf { it.isNotBlank() }
         val unreadOnly = args["unread_only"]?.trim()?.equals("true", ignoreCase = true) == true
         val activeOnly = args["active_only"]?.trim()?.equals("true", ignoreCase = true) == true
-        val records = MuseNotificationListenerService.getRecent(limit, pkg, query, unreadOnly, activeOnly)
+        val records = MuseNotificationListenerService.getRecent(context, limit, pkg, query, unreadOnly, activeOnly)
+            ?: return context.getString(R.string.tool_notification_not_connected)
         return if (records.isEmpty()) {
             if (MuseNotificationListenerService.isConnected()) {
                 context.getString(R.string.tool_no_notifications)
@@ -252,27 +242,33 @@ class SystemToolsImpl(
     }
 
     /** 列出已安装应用,支持过滤、限制数量、是否包含系统应用。 */
-    suspend fun execListInstalledApps(args: Map<String, String>): String {
+    suspend fun execListInstalledApps(args: Map<String, String>): ToolOutcome {
         val filter = args["filter"]?.takeIf { it.isNotBlank() }?.lowercase()
         val limit = args["limit"]?.toIntOrNull()?.takeIf { it > 0 } ?: 20
         val includeSystem = args["include_system"]?.toBoolean() ?: false
         val pm = context.packageManager
         return resultOf {
             val apps = pm.getInstalledApplications(android.content.pm.PackageManager.GET_META_DATA)
-            val sb = StringBuilder(context.getString(R.string.tool_installed_apps_header, apps.size))
-            var count = 0
+            val visible = mutableListOf<String>()
+            var matched = 0
             for (app in apps) {
                 if (!includeSystem && (app.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0) continue
                 val label = pm.getApplicationLabel(app).toString()
                 val pkg = app.packageName
                 if (filter != null && !label.lowercase().contains(filter) && !pkg.lowercase().contains(filter)) continue
-                sb.appendLine(context.getString(R.string.tool_installed_apps_item, label, pkg))
-                count++
-                if (count >= limit) break
+                matched++
+                if (visible.size < limit) {
+                    visible.add(context.getString(R.string.tool_installed_apps_item, label, pkg))
+                }
             }
-            if (count == 0) context.getString(R.string.tool_installed_apps_empty) else sb.toString().trimEnd()
+            val summary = if (matched == 0) {
+                context.getString(R.string.tool_installed_apps_empty)
+            } else {
+                context.getString(R.string.tool_installed_apps_header, matched) + visible.joinToString("\n")
+            }
+            ToolOutcome.ok(summary, mapOf("count" to visible.size, "matched" to matched, "truncated" to (matched > limit)))
         }.onError { msg, _ -> Logger.w("ToolRegistry", "列出已安装应用失败: $msg") }
-            .getOrNull() ?: context.getString(R.string.tool_installed_apps_failed)
+            .getOrNull() ?: ToolOutcome.error(context.getString(R.string.tool_installed_apps_failed))
     }
 
     /** 获取当前网络连接信息。 */
@@ -377,8 +373,12 @@ class SystemToolsImpl(
 
     suspend fun execSetBrightness(args: Map<String, String>): ToolOutcome = controls.withLock {
         val auto = args["auto"]?.let { it.trim().lowercase().toBooleanStrictOrNull() ?: return@withLock invalidControl("auto") }
-        val value = if (auto == true) null else args["value"]?.let {
-            it.trim().toIntOrNull()?.takeIf { level -> level in 0..255 } ?: return@withLock invalidControl("value")
+        val value = if (auto == true) {
+            null
+        } else {
+            args["value"]?.let {
+                it.trim().toIntOrNull()?.takeIf { level -> level in 0..255 } ?: return@withLock invalidControl("value")
+            }
         }
         if (auto == null && value == null) {
             return@withLock controlError(R.string.tool_brightness_missing, "invalid_arguments")
@@ -461,21 +461,20 @@ class SystemToolsImpl(
         )
     }
 
-    suspend fun execGetVolume(args: Map<String, String>): ToolOutcome =
-        controlResult("volume read", R.string.tool_volume_read_failed) {
-            val stream = resolveAudioStream(args["stream"]) ?: return@controlResult invalidControl("stream")
-            val am = context.getSystemService(AudioManager::class.java)
-                ?: return@controlResult controlError(R.string.tool_volume_read_failed, "audio_unavailable")
-            val (type, label) = stream
-            val min = streamMinVolume(am, type)
-            val max = am.getStreamMaxVolume(type)
-            if (min > max) return@controlResult controlError(R.string.tool_volume_read_failed, "audio_unavailable")
-            val current = am.getStreamVolume(type)
-            ToolOutcome.ok(
-                context.getString(R.string.tool_volume_info, label, current, max),
-                mapOf("index" to current, "min" to min, "max" to max, "fixed" to am.isVolumeFixed),
-            )
-        }
+    suspend fun execGetVolume(args: Map<String, String>): ToolOutcome = controlResult("volume read", R.string.tool_volume_read_failed) {
+        val stream = resolveAudioStream(args["stream"]) ?: return@controlResult invalidControl("stream")
+        val am = context.getSystemService(AudioManager::class.java)
+            ?: return@controlResult controlError(R.string.tool_volume_read_failed, "audio_unavailable")
+        val (type, label) = stream
+        val min = streamMinVolume(am, type)
+        val max = am.getStreamMaxVolume(type)
+        if (min > max) return@controlResult controlError(R.string.tool_volume_read_failed, "audio_unavailable")
+        val current = am.getStreamVolume(type)
+        ToolOutcome.ok(
+            context.getString(R.string.tool_volume_info, label, current, max),
+            mapOf("index" to current, "min" to min, "max" to max, "fixed" to am.isVolumeFixed),
+        )
+    }
 
     suspend fun execSetVolume(args: Map<String, String>): ToolOutcome = controls.withLock {
         val stream = resolveAudioStream(args["stream"]) ?: return@withLock invalidControl("stream")
@@ -673,15 +672,16 @@ class SystemToolsImpl(
     /** 获取已配对蓝牙设备列表。 */
     @Suppress("DEPRECATION")
     suspend fun execGetBluetoothDevices(_args: Map<String, String>): String {
-        return resultOf {
-            val adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
-                ?: return@resultOf context.getString(R.string.tool_bluetooth_unsupported)
+        return bluetoothResult {
+            val adapter = context.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter
+                ?: return@bluetoothResult context.getString(R.string.tool_bluetooth_unsupported)
+            if (!canReadBluetooth()) return@bluetoothResult context.getString(R.string.audio_bluetooth_permission)
             val stateLabel = if (adapter.isEnabled) {
                 context.getString(R.string.tool_bluetooth_enabled)
             } else {
                 context.getString(R.string.tool_bluetooth_disabled)
             }
-            val devices = adapter.bondedDevices ?: emptySet()
+            val devices = adapter.bondedDevices ?: return@bluetoothResult context.getString(R.string.audio_bluetooth_failed)
             if (devices.isEmpty()) {
                 "$stateLabel\n${context.getString(R.string.tool_bluetooth_empty)}"
             } else {
@@ -693,8 +693,19 @@ class SystemToolsImpl(
                 }
                 sb.toString().trimEnd()
             }
-        }.onError { msg, _ -> Logger.w("ToolRegistry", "获取蓝牙设备失败: $msg") }
-            .getOrNull() ?: context.getString(R.string.tool_bluetooth_unsupported)
+        }
+    }
+
+    private fun canReadBluetooth() = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S ||
+        context.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    private inline fun bluetoothResult(read: () -> String): String = try {
+        read()
+    } catch (denied: SecurityException) {
+        context.getString(R.string.audio_bluetooth_permission)
+    } catch (failure: RuntimeException) {
+        Logger.w("ToolRegistry", "Bluetooth unavailable (${failure.javaClass.simpleName})")
+        context.getString(R.string.audio_bluetooth_failed)
     }
 
     /** 打开拨号界面并预填手机号。 */

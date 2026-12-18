@@ -157,6 +157,12 @@ interface ProactiveBacklogDao {
     )
     suspend fun expireForThought(thoughtId: String, now: Long): Int
 
+    @Query(
+        "UPDATE proactive_backlog_dispatch SET state = 'EXPIRED', claimToken = NULL, claimUntil = NULL, " +
+            "updatedAt = :now WHERE thoughtId = :thoughtId AND state IN ('READY', 'CLAIMED')",
+    )
+    suspend fun retireForThought(thoughtId: String, now: Long): Int
+
     @Query("SELECT * FROM proactive_backlog_dispatch")
     suspend fun getAll(): List<ProactiveBacklogDispatchEntity>
 

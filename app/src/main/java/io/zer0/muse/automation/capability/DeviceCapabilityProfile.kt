@@ -74,7 +74,7 @@ data class DeviceCapabilityProfile(
         appendLine("## 设备能力档案（当前真实可用性）")
         appendLine(
             "- 无障碍(读屏/手势/输入): " +
-                if (accessibility) "可用" else "不可用（未开启 Muse 无障碍服务）",
+                if (accessibility) "可用" else "不可用（未开启沐聆无障碍服务）",
         )
         appendLine(
             "- Shell 通道(Shizuku/adb: input/screencap/pm/am/settings): " +

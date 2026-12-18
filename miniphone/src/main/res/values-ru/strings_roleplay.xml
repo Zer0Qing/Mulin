@@ -25,4 +25,31 @@
     <string name="mp_rp_conclude">Завершить</string>
     <string name="mp_rp_delete_save">Удалить сохранение</string>
     <string name="mp_rp_state_unreadable">Снимок состояния не читается</string>
+    <string name="mp_rp_library">Библиотека сценариев</string>
+    <string name="mp_rp_scripts_tab">Сценарии</string>
+    <string name="mp_rp_script_actions">Действия со сценарием «%1$s»</string>
+    <string name="mp_rp_edit_script_action">Изменить сценарий</string>
+    <string name="mp_rp_launch_script">Начать игру</string>
+    <string name="mp_rp_continue_save">Продолжить</string>
+    <string name="mp_rp_no_saved_runs">Нет сохранённых игр</string>
+    <string name="mp_rp_delete_target">Удалить «%1$s»?</string>
+    <string name="mp_rp_delete_script_scope">Все сохранения и финалы этого сценария тоже будут удалены. Отменить удаление нельзя.</string>
+    <string name="mp_rp_delete_save_scope">Прогресс и финал этой игры будут удалены. Отменить удаление нельзя.</string>
+    <string name="mp_rp_delete_failed">Не удалось удалить. Попробуйте ещё раз.</string>
+    <string name="mp_rp_delete_stale">Этот объект изменён или удалён. Закройте окно и выберите его заново.</string>
+    <string name="mp_rp_close">Закрыть</string>
+    <string name="mp_rp_save_context">%1$s · %2$s</string>
+    <string name="mp_rp_count_summary">%1$s · %2$s</string>
+    <plurals name="mp_rp_save_count">
+        <item quantity="one">%1$d сохранение</item>
+        <item quantity="few">%1$d сохранения</item>
+        <item quantity="many">%1$d сохранений</item>
+        <item quantity="other">%1$d сохранения</item>
+    </plurals>
+    <plurals name="mp_rp_ending_count">
+        <item quantity="one">%1$d финал</item>
+        <item quantity="few">%1$d финала</item>
+        <item quantity="many">%1$d финалов</item>
+        <item quantity="other">%1$d финала</item>
+    </plurals>
 </resources>

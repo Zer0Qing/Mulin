@@ -10,6 +10,16 @@ import org.junit.Test
  * 覆盖:空文本、短文本、长文本分块、段落分割、句子分割、字符硬切、overlap 重叠。
  */
 class TextChunkerTest {
+    @Test
+    fun splitAndOverlapKeepSupplementaryCharactersIntact() {
+        for (markdown in listOf(true, false)) {
+            val chunks = TextChunker(4, 1, markdown).split("abc🌱de🌱fg🌱")
+            assertTrue(chunks.isNotEmpty())
+            chunks.forEach { chunk ->
+                assertEquals(chunk.content, chunk.content.toByteArray().toString(Charsets.UTF_8))
+            }
+        }
+    }
 
     @Test
     fun `空文本返回空列表`() {

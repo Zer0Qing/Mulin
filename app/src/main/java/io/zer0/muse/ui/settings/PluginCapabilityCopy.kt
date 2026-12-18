@@ -3,6 +3,15 @@ package io.zer0.muse.ui.settings
 import android.content.Context
 import io.zer0.muse.R
 import io.zer0.muse.data.plugin.PluginCapabilityGateway
+import io.zer0.muse.data.plugin.SETTINGS_READ
+import io.zer0.muse.data.plugin.SETTINGS_TEST
+import io.zer0.muse.data.plugin.SETTINGS_WRITE
+import io.zer0.muse.data.plugin.ToolPkgBluetoothBridge
+import io.zer0.muse.data.plugin.ToolPkgChatBridge
+import io.zer0.muse.data.plugin.ToolPkgDeviceAccess
+import io.zer0.muse.data.plugin.ToolPkgFeatures
+import io.zer0.muse.data.plugin.ToolPkgMemoryPolicy
+import io.zer0.muse.data.plugin.ToolPkgTerminal
 
 /**
  * 能力的**人话表述**：权限面板、安装确认页共用这一份表。
@@ -19,6 +28,28 @@ object PluginCapabilityCopy {
 
     /** 能力 → 一句后果说明。缺项会回落显示原始标识符（不显示空白，也不说"未知"）。 */
     private val RES: Map<String, Int> = mapOf(
+        SETTINGS_READ to R.string.toolpkg_cap_settings_read,
+        SETTINGS_WRITE to R.string.toolpkg_cap_settings_write,
+        SETTINGS_TEST to R.string.toolpkg_cap_settings_test,
+        ToolPkgFeatures.OVERLAY to R.string.toolpkg_cap_overlay,
+        ToolPkgBluetoothBridge.CAPABILITY to R.string.toolpkg_cap_bluetooth,
+        ToolPkgFeatures.SESSION to R.string.toolpkg_cap_context,
+        ToolPkgChatBridge.MANAGE to R.string.toolpkg_chat_cap_manage,
+        ToolPkgChatBridge.SEND to R.string.toolpkg_chat_cap_send,
+        ToolPkgFeatures.LIFECYCLE to R.string.toolpkg_cap_lifecycle,
+        ToolPkgFeatures.MESSAGE_MENU to R.string.toolpkg_cap_message_menu,
+        ToolPkgFeatures.CHAT_EVENTS to R.string.toolpkg_cap_chat_events,
+        ToolPkgFeatures.INPUT to R.string.toolpkg_cap_input,
+        ToolPkgFeatures.PROMPT to R.string.toolpkg_cap_prompt,
+        ToolPkgFeatures.TOGGLE to R.string.toolpkg_cap_toggle,
+        ToolPkgFeatures.PROVIDER to R.string.toolpkg_cap_provider,
+        ToolPkgFeatures.RENDER to R.string.toolpkg_cap_render,
+        ToolPkgFeatures.SUMMARY to R.string.toolpkg_cap_summary,
+        ToolPkgDeviceAccess.MEDIA to R.string.toolpkg_cap_private_media,
+        ToolPkgDeviceAccess.TASKER to R.string.toolpkg_cap_tasker_event,
+        ToolPkgMemoryPolicy.READ to R.string.toolpkg_cap_memory_read,
+        ToolPkgMemoryPolicy.WRITE to R.string.toolpkg_cap_memory_write,
+        ToolPkgTerminal.CAPABILITY to R.string.toolpkg_cap_terminal,
         "resource.read" to R.string.plugin_cap_resource_read,
         "resource.write" to R.string.plugin_cap_resource_write,
         "network" to R.string.plugin_cap_network,
@@ -58,6 +89,26 @@ object PluginCapabilityCopy {
      * 签下两件完全不同的事 —— 这不是节省空间，是把授权变成橡皮图章。
      */
     val SENSITIVE: Set<String> = setOf(
+        SETTINGS_READ, SETTINGS_WRITE, SETTINGS_TEST,
+        ToolPkgFeatures.OVERLAY,
+        ToolPkgBluetoothBridge.CAPABILITY,
+        ToolPkgFeatures.SESSION,
+        ToolPkgChatBridge.MANAGE,
+        ToolPkgChatBridge.SEND,
+        ToolPkgFeatures.LIFECYCLE,
+        ToolPkgFeatures.MESSAGE_MENU,
+        ToolPkgFeatures.CHAT_EVENTS,
+        ToolPkgFeatures.INPUT,
+        ToolPkgFeatures.PROMPT,
+        ToolPkgFeatures.TOGGLE,
+        ToolPkgFeatures.PROVIDER,
+        ToolPkgFeatures.RENDER,
+        ToolPkgFeatures.SUMMARY,
+        ToolPkgDeviceAccess.MEDIA,
+        ToolPkgDeviceAccess.TASKER,
+        ToolPkgMemoryPolicy.READ,
+        ToolPkgMemoryPolicy.WRITE,
+        ToolPkgTerminal.CAPABILITY,
         "chat.read",
         "host.model.call",
         PluginCapabilityGateway.UI_INTERACTIVE,

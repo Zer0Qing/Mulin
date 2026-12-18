@@ -20,6 +20,8 @@ internal object AutomationWorkflowBindings {
             val action = step.action.trim().lowercase()
             when {
                 action !in supportedActions -> return "第 ${index + 1} 步的动作不受支持。"
+                step.outputSchema != null && (action != "node_script" || AutomationOutputSchema.compile(step.outputSchema).isFailure) ->
+                    return "第 ${index + 1} 步的 outputSchema 无效，仅 node_script 支持已定义的对象约束。"
                 step.textFrom != null && (action !in textActions || step.text != null || step.textFrom !in 1..index) ->
                     return "第 ${index + 1} 步的 textFrom 必须引用本次运行中更早的步骤，且不能与 text 同时设置。"
                 step.verifyTextFrom != null && (action !in verifyActions || step.verifyText != null || step.verifyTextFrom !in 1..index) ->

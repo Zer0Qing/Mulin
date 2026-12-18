@@ -22,7 +22,6 @@ import org.junit.Test
  *
  * 覆盖范围(可见性已放宽为 internal 以便测试):
  *  - [ToolOrchestrator.extractWebSearchUrls] — 从 web_search 结果中提取 URL
- *  - [ToolOrchestrator.toolCallSignature] — 卡死检测签名(顺序无关)
  *  - [ToolOrchestrator.mergeToolArguments] — 审批阶段参数覆盖合并
  *  - [ToolOrchestrator.parseTaskPlanStepCount] — task_plan arguments 解析容错
  *  - [ToolOrchestrator.countTaskPlanSteps] — 多源(AgentPlan 缓存 / 历史消息)汇总
@@ -127,59 +126,6 @@ class ToolOrchestratorPureFunctionsTest {
         val result = "URL: https://example.com/path?q=hello&lang=en#section"
         val urls = orchestrator.extractWebSearchUrls(result)
         assertEquals(listOf("https://example.com/path?q=hello&lang=en#section"), urls)
-    }
-
-    // ── toolCallSignature ───────────────────────────────────────────────
-
-    @Test
-    fun `toolCallSignature returns empty string for empty list`() {
-        assertEquals("", orchestrator.toolCallSignature(emptyList()))
-    }
-
-    @Test
-    fun `toolCallSignature returns single call signature`() {
-        val tc = ToolCall(id = "call_1", name = "web_search", arguments = """{"q":"kotlin"}""")
-        assertEquals(
-            """web_search({"q":"kotlin"})""",
-            orchestrator.toolCallSignature(listOf(tc)),
-        )
-    }
-
-    @Test
-    fun `toolCallSignature sorts by id ascending`() {
-        val tc1 = ToolCall(id = "call_3", name = "c", arguments = "{}")
-        val tc2 = ToolCall(id = "call_1", name = "a", arguments = "{}")
-        val tc3 = ToolCall(id = "call_2", name = "b", arguments = "{}")
-        val sig = orchestrator.toolCallSignature(listOf(tc1, tc2, tc3))
-        // 应按 id 排序: call_1 → call_2 → call_3, 即 a|b|c
-        assertEquals("""a({})|b({})|c({})""", sig)
-    }
-
-    @Test
-    fun `toolCallSignature is order-independent for same set`() {
-        val tc1 = ToolCall(id = "call_1", name = "a", arguments = "{}")
-        val tc2 = ToolCall(id = "call_2", name = "b", arguments = "{}")
-        val sigOrder1 = orchestrator.toolCallSignature(listOf(tc1, tc2))
-        val sigOrder2 = orchestrator.toolCallSignature(listOf(tc2, tc1))
-        // 同集合不同顺序应得相同签名(用于卡死检测,避免并行工具顺序抖动误判)
-        assertEquals(
-            "同集合不同顺序应得相同签名(避免并行工具顺序抖动误判卡死)",
-            sigOrder1,
-            sigOrder2,
-        )
-    }
-
-    @Test
-    fun `toolCallSignature distinguishes different arguments`() {
-        val tc1 = ToolCall(id = "c1", name = "search", arguments = """{"q":"a"}""")
-        val tc2 = ToolCall(id = "c1", name = "search", arguments = """{"q":"b"}""")
-        // 注: id 相同虽非正常场景,但用于验证 arguments 不同则签名不同
-        val sig1 = orchestrator.toolCallSignature(listOf(tc1))
-        val sig2 = orchestrator.toolCallSignature(listOf(tc2))
-        assertTrue(
-            "参数不同时签名应不同(用于判定是否卡死)",
-            sig1 != sig2,
-        )
     }
 
     // ── mergeToolArguments ──────────────────────────────────────────────

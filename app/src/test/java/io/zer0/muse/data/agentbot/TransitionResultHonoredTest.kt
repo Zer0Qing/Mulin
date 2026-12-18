@@ -27,13 +27,33 @@ class TransitionResultHonoredTest {
             "执行成功不能拆成 run 完成与任务状态转移",
             scheduler.contains("repository.closeRun(run.runId, TaskRunStatus.COMPLETED)"),
         )
+        val normalized = scheduler.filterNot(Char::isWhitespace)
+        val guard = "if(!finishExecutionAtBoundary(task,run,payload,restoreGeneration,liveControl)){"
+        assertTrue("完成事务必须先于审核", normalized.contains(guard))
+        val refused = normalized.substringAfter(guard).substringBefore("onReviewStarted()")
+        assertTrue(refused.contains("throwBotLiveYield("))
+        assertTrue(refused.contains("returnfalse}"))
+        val boundary = normalized.substringAfter("privatesuspendfunfinishExecutionAtBoundary(")
+            .substringBefore("suspendfuncancel(")
         assertTrue(
-            "执行结果应通过仓储事务写入审核队列",
-            scheduler.contains(
-                "repository.finishExecution(task.taskId, run.runId, run.taskRevision, payload, restoreGeneration)",
+            "普通执行必须以当前版本和控制许可结算",
+            boundary.contains(
+                "if(!task.isGoalPlanTask){returnrepository.finishExecution(" +
+                    "task.taskId,run.runId,run.taskRevision,payload,generation,control?.permit?.stateVersion)}",
             ),
         )
-        assertTrue(repository.contains("db.withTransaction { operation() }"))
+        assertTrue(
+            "计划内的执行必须取得许可且完成事务成功才能进入审核",
+            boundary.contains(
+                "while(repository.awaitGoalPlanPermit(task,run,generation)){" +
+                    "if(repository.finishExecution(task.taskId,run.runId,run.taskRevision,payload,generation))returntrue",
+            ),
+        )
+        assertTrue(boundary.contains("returnfalse}"))
+        val transaction = repository.substringAfter("suspend fun finishExecution(").substringBefore("suspend fun commitReview(")
+        assertTrue(transaction.contains("db.withTransaction { operation() }"))
+        assertTrue(transaction.contains("BotTaskStatusMachine.Event.EXECUTE_DONE"))
+        assertTrue(transaction.contains("kind = BotEventKind.TASK_RESULT_READY"))
     }
 
     @Test

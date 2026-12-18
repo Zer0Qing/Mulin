@@ -3,6 +3,7 @@ package io.zer0.muse.tools
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import io.zer0.common.Logger
 import io.zer0.muse.automation.core.AutomationManager
 
 internal fun formatSettingsPutResult(tier: String, namespace: String, name: String): String = "[$tier] Setting '$namespace:$name' updated"
@@ -232,10 +233,15 @@ class RootToolsRegistrar(
             } else {
                 // 兜底:写入剪贴板 + PASTE 按键(部分 ROM 的 input text 对特殊字符不可靠)
                 val pasteResult = runCatching {
+                    io.zer0.muse.automation.core.checkDeviceAutomationDispatch()
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("muse-inject", text))
                     manager.execTiered("input keyevent 279")
-                }.getOrNull()
+                }.getOrElse {
+                    if (it is kotlinx.coroutines.CancellationException || it is io.zer0.muse.automation.core.DeviceDispatchDenied) throw it
+                    Logger.w("RootTools", "Clipboard fallback failed: ${it.javaClass.simpleName}")
+                    null
+                }
                 if (pasteResult != null && pasteResult.second.exitCode == 0) {
                     formatInputInjectResult(tier, text.length, viaClipboard = true)
                 } else {

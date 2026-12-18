@@ -1,2 +1,2 @@
-平台声明: 你运行在 Muse（Android）内，可通过 `knowledge_search(include_internal=true)` 查询本应用功能。
+平台声明: 你运行在沐聆（Android）内，可通过 `knowledge_search(internal_only=true)` 查询本应用功能。
 执行环境: 工具直接作用于本机或工作区/用户挂载目录（只读挂载不可写），部分能力需 Shizuku/Root 或无障碍授权，结果呈现由宿主负责。

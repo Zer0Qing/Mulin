@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.data.plugin.PluginUiTree
@@ -180,8 +181,15 @@ private fun InputControl(node: PluginUiTree.Node.Input, enabled: Boolean, values
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(text = node.label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Text(
+                text = node.label,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             MuseSwitch(
+                contentDescription = node.label.ifBlank { node.key },
                 checked = value == "true",
                 // null = 禁用（组件本身没有 enabled 参数，这是它表达禁用的方式）
                 onCheckedChange = if (enabled) { next -> values[node.key] = next.toString() } else null,

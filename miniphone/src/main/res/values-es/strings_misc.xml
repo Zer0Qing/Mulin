@@ -49,4 +49,11 @@
     <string name="mp_ringtone_name_hint">Nombre del tono</string>
     <string name="mp_ringtone_uri_hint">URL de audio o vídeo</string>
     <string name="mp_ringtone_add">Añadir</string>
+    <string name="mp_holiday_name_label">Nombre</string>
+    <string name="mp_holiday_date_label">Fecha</string>
+    <string name="mp_holiday_select_date">Elegir fecha</string>
+    <string name="mp_holiday_picker_year">Año</string>
+    <string name="mp_holiday_picker_month">Mes</string>
+    <string name="mp_holiday_picker_confirm">Aceptar</string>
+    <string name="mp_holiday_picker_other_years">Otros años</string>
 </resources>

@@ -10,7 +10,6 @@ import android.net.Uri
 import android.widget.RemoteViews
 import io.zer0.muse.MainActivity
 import io.zer0.muse.R
-import io.zer0.muse.ui.theme.MuseDateFormats
 
 /**
  * F-25: 桌面启动小部件(最小可用版)。
@@ -27,9 +26,7 @@ class MuseLauncherWidget : AppWidgetProvider() {
     }
 
     private fun buildViews(context: Context, appWidgetId: Int): RemoteViews {
-        val time = MuseDateFormats.formatNow(MuseDateFormats.TIME_SHORT)
         return RemoteViews(context.packageName, R.layout.widget_muse_launcher).apply {
-            setTextViewText(R.id.widget_muse_time, time)
             val openIntent = Intent(Intent.ACTION_VIEW, Uri.parse("muse://chat"))
                 .setComponent(ComponentName(context, MainActivity::class.java))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)

@@ -1,8 +1,17 @@
 package io.zer0.muse.ui.settings
 
+import io.zer0.muse.data.plugin.PluginManager
+import io.zer0.muse.data.plugin.market.CatalogSnapshot
+import io.zer0.muse.data.plugin.market.CatalogSource
+import io.zer0.muse.data.plugin.market.PluginCatalog
+import io.zer0.muse.data.plugin.market.PluginCatalogEntry
+import io.zer0.muse.data.plugin.market.SignedPluginCatalog
 import io.zer0.muse.data.skill.SkillEntity
 import io.zer0.muse.tools.SkillImporter
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -12,6 +21,45 @@ import org.junit.Test
  * 把内置技能算成用户资产、或者技能包数不出来，用户看到的就是一个不可信的徽标。
  */
 class ConnectionCenterCountsTest {
+
+    @Test
+    fun updateFilterIsAvailableOnlyWhenTheDirectoryHasBeenVerified() {
+        val installed = listOf(PluginManager.InstalledPlugin("calendar", "Calendar", "1.0.0"))
+        val unavailable = CatalogSnapshot(signedCatalog = null, entries = emptyList(), error = "Signature rejected")
+        val sameVersion = PluginCatalogEntry(id = "calendar", version = "1.0.0")
+        val newerVersion = sameVersion.copy(version = "2.0.0")
+        val newPlugin = PluginCatalogEntry(id = "weather", version = "2.0.0")
+
+        for (snapshot in listOf(null, unavailable)) {
+            val count = connectionPluginUpdateCount(snapshot, installed)
+            assertNull(count)
+            assertFalse(ConnectionFilter.UPDATES in ConnectionFilter.available(count))
+            assertTrue(ConnectionFilter.ISSUES in ConnectionFilter.available(count))
+        }
+
+        val zero = connectionPluginUpdateCount(cachedCatalog(sameVersion, newPlugin), installed)
+        assertEquals(0, zero)
+        assertTrue(ConnectionFilter.UPDATES in ConnectionFilter.available(zero))
+
+        val one = connectionPluginUpdateCount(cachedCatalog(newerVersion, newPlugin), installed)
+        assertEquals(1, one)
+        assertTrue(ConnectionFilter.UPDATES in ConnectionFilter.available(one))
+    }
+
+    private fun cachedCatalog(vararg entries: PluginCatalogEntry): CatalogSnapshot {
+        val payload = PluginCatalog(
+            catalogId = "test",
+            sequence = 1,
+            generatedAtEpochMs = 1,
+            expiresAtEpochMs = 2,
+            entries = entries.toList(),
+        )
+        return CatalogSnapshot(
+            signedCatalog = SignedPluginCatalog(payload, "test", ""),
+            entries = entries.toList(),
+            source = CatalogSource.CACHE,
+        )
+    }
 
     private fun skill(id: String, implementation: String) =
         SkillEntity(id = id, name = id, description = "d", implementationKotlin = implementation)

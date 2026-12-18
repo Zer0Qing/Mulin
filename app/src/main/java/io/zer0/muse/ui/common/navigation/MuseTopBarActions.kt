@@ -1,11 +1,7 @@
 package io.zer0.muse.ui.common.navigation
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -25,7 +21,6 @@ import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MusePaddings
 
 /**
  * 聊天类页面顶栏的统一图标按钮：**裸图标**（无容器底色）+ 48dp 触控区 + 24dp 图标。
@@ -34,8 +29,6 @@ import io.zer0.muse.ui.theme.MusePaddings
  * 聊天页原先的三颗灰色圆块既与全局语言不一致，又让返回/标题/更多看起来同样重、没有层级。
  * 顶栏是对齐到系统设置页的极简语言，不做悬浮岛。
  *
- * 裸图标压在滚动内容上时的可读性由调用方的顶栏渐变底保证（见 `ChatTopBarScrim`），
- * 不要在按钮自己身上加阴影或毛玻璃。
  */
 @Suppress("FunctionNaming", "LongParameterList")
 @Composable
@@ -60,15 +53,11 @@ internal fun MuseTopBarIconButton(
     glassConfig: io.zer0.muse.ui.theme.LiquidGlassConfig = io.zer0.muse.ui.theme.LiquidGlassConfig(),
 ) {
     val useGlass = glassActive && glassConfig.enabled && solid
-    // v2.6: 未显式指定 tint 时跟随当前内容色(LocalContentColor),
-    // 使玻璃岛内的图标自动适配背景明暗(GlassIsland 已注入对比色)。
-    val resolvedTint = if (tint == Color.Unspecified) androidx.compose.material3.LocalContentColor.current else tint
     if (useGlass) {
-        // 玻璃模式:外壳交给 GlassIsland(圆形岛),图标居中,不画实色容器。
         io.zer0.muse.ui.theme.GlassIsland(
             config = glassConfig,
             shape = androidx.compose.foundation.shape.CircleShape,
-            solidColor = MuseActionColors.tonalContainer,
+            solidColor = MaterialTheme.colorScheme.surfaceContainer,
             modifier = modifier.size(MuseIconSizes.touchTarget),
         ) {
             MuseTactileButton(
@@ -77,7 +66,7 @@ internal fun MuseTopBarIconButton(
                 contentDescription = contentDescription,
                 enabled = enabled,
                 container = MuseIconContainer.None,
-                tint = resolvedTint,
+                tint = if (tint == Color.Unspecified) androidx.compose.material3.LocalContentColor.current else tint,
                 iconSize = MuseIconSizes.iconMedium,
                 visualSize = MuseIconSizes.topBarSolid,
             )
@@ -146,48 +135,4 @@ internal fun MuseTopBarMenu(
             )
         }
     }
-}
-
-/**
- * 聊天页顶栏的渐变底：内容会从顶栏下面滚过，裸图标需要一个极浅的从上到下淡出来保证可读性。
- *
- * 只用背景色到透明的三段渐变，不加阴影、不做毛玻璃——符合「层次靠背景色差」的规范。
- */
-@Suppress("FunctionNaming")
-@Composable
-internal fun ChatTopBarScrim(
-    modifier: Modifier = Modifier,
-    glassActive: Boolean = false,
-    glassConfig: io.zer0.muse.ui.theme.LiquidGlassConfig = io.zer0.muse.ui.theme.LiquidGlassConfig(),
-) {
-    val background = MaterialTheme.colorScheme.background
-    // v2.6.4: 顶栏「大岛」形状统一 —— 不论玻璃开关，都是同一条居中大岛胶囊；
-    // 只有填充材质随开关变（开启=玻璃引擎，关闭=实色）。
-    // 原逻辑关闭时画全宽渐变条，形状与玻璃态不一致（用户反馈“不统一”）。
-    // v2.6.10: 保留 statusBarsPadding 避开状态栏，但去掉那层 4dp vertical padding。
-    // 父 Box 的高度已由内容行（同样带 statusBarsPadding）决定，垂直 padding 再缩一圈
-    // 会让玻璃比按钮行上下各少 4dp，左右按钮露出遮罩外；
-    // 而完全去掉 insets 又会让玻璃吞掉状态栏，顶栏胶囊异常变高。
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = MusePaddings.screen)
-            .then(
-                if (glassActive && glassConfig.enabled) {
-                    io.zer0.muse.ui.theme.glassSurfaceModifier(
-                        shape = CircleShape,
-                        surfaceColor = background,
-                        config = glassConfig,
-                        backdrop = io.zer0.muse.ui.theme.LocalLayerBackdrop.current,
-                        waterState = io.zer0.muse.ui.theme.LocalWaterGlassState.current,
-                    )
-                } else {
-                    // 玻璃关闭：同形实色大岛（比中岛胶囊略深一档，让中岛能嵌出来）。
-                    Modifier
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                },
-            ),
-    )
 }

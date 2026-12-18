@@ -26,6 +26,20 @@ import java.net.URL
  *  - parse_link 仅 HTTP/HTTPS,超时 15s;大响应完整保存并可分段读取
  */
 object FileTools {
+    // Stable tool receipt fields shared by the writer and the chat renderer.
+    private const val DOWNLOAD_HEADER = "[成功] 文件已保存到 Download 目录"
+    private const val DOWNLOAD_NAME = "文件名: "
+    private const val DOWNLOAD_URI = "下载项: "
+
+    internal fun parseDownloadReceipt(result: String): Pair<String, String>? {
+        val lines = result.lines()
+        if (lines.firstOrNull() != DOWNLOAD_HEADER) return null
+        val name = lines.getOrNull(1)?.takeIf { it.startsWith(DOWNLOAD_NAME) }?.removePrefix(DOWNLOAD_NAME) ?: return null
+        if (name.isBlank() || name.any { it.isISOControl() || it == '/' || it == '\\' }) return null
+        val uri = lines.last().takeIf { it.startsWith(DOWNLOAD_URI) }?.removePrefix(DOWNLOAD_URI) ?: return null
+        if (!uri.matches(Regex("content://media/external/downloads/[0-9]+"))) return null
+        return name to uri
+    }
 
     const val NAME_READ_FILE = "read_file"
     const val NAME_CREATE_DOWNLOAD = "create_download"
@@ -220,19 +234,22 @@ object FileTools {
                 } else {
                     android.os.Environment.DIRECTORY_DOWNLOADS
                 }
-                val values = android.content.ContentValues().apply {
-                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, safeFilename)
-                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
-                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-                }
-                val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: return "[错误] 无法在 Download 目录创建文件"
-                resolver.openOutputStream(uri)?.use { it.write(content.toByteArray()) }
-                    ?: return "[错误] 无法打开输出流"
+                val uri = io.zer0.muse.util.writePendingDownload(
+                    resolver,
+                    safeFilename,
+                    "text/plain",
+                    relativePath,
+                    content.toByteArray(),
+                )
+                val savedName = runCatching {
+                    resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { row ->
+                        if (row.moveToFirst()) row.getString(0) else safeFilename
+                    }
+                }.getOrNull() ?: safeFilename
                 Logger.i("FileTools", "create_download 成功(MediaStore): $safeFilename (${content.length} chars)")
-                "[成功] 文件已保存到 Download 目录\n文件名: $safeFilename" +
+                "$DOWNLOAD_HEADER\n$DOWNLOAD_NAME$savedName" +
                     (if (safeSubdir.isNotBlank()) "\n子目录: $safeSubdir" else "") +
-                    "\n大小: ${content.length} 字符"
+                    "\n大小: ${content.length} 字符\n$DOWNLOAD_URI$uri"
             } else {
                 // Android 9 以下:直接写公共目录(需 WRITE_EXTERNAL_STORAGE)
                 val hasWritePerm = androidx.core.content.ContextCompat.checkSelfPermission(
@@ -241,24 +258,18 @@ object FileTools {
                 if (!hasWritePerm) return "[错误] 缺少写存储权限(WRITE_EXTERNAL_STORAGE)"
                 val downloadDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
                 val targetDir = if (safeSubdir.isNotBlank()) File(downloadDir, safeSubdir) else downloadDir
-                if (!targetDir.exists()) targetDir.mkdirs()
-                // 同名文件自动追加序号
-                var target = File(targetDir, safeFilename)
-                var idx = 1
-                val dotIdx = safeFilename.lastIndexOf('.')
-                val baseName = if (dotIdx > 0) safeFilename.substring(0, dotIdx) else safeFilename
-                val ext = if (dotIdx > 0) safeFilename.substring(dotIdx) else ""
-                while (target.exists()) {
-                    target = File(targetDir, "$baseName($idx)$ext")
-                    idx++
-                }
-                target.writeText(content)
+                check(targetDir.canonicalFile.toPath().startsWith(downloadDir.canonicalFile.toPath()))
+                val target = io.zer0.muse.util.writeUniqueDownload(targetDir, safeFilename, content.toByteArray())
                 Logger.i("FileTools", "create_download 成功: ${target.absolutePath} (${content.length} chars)")
-                "[成功] 文件已保存到 Download 目录\n路径: ${target.absolutePath}\n大小: ${content.length} 字符"
+                "$DOWNLOAD_HEADER\n路径: ${target.absolutePath}\n大小: ${content.length} 字符"
             }
         }.getOrElse {
             Logger.w("FileTools", "create_download 失败: ${it.message}", it)
-            "[错误] 写入失败: ${it.message}"
+            if (it is io.zer0.muse.util.IncompleteDownload) {
+                "[错误] 写入失败，下载目录可能留有不完整的文件"
+            } else {
+                "[错误] 写入失败: ${it.message}"
+            }
         }
     }
 

@@ -77,14 +77,15 @@ class ArtifactCapabilitiesTest {
     @Test
     fun `data-uri 图片解码出字节而非把地址当图`() {
         // "MQ==" 是字符 '1' 的 base64
-        val bytes = artifactImageBytes("data:image/png;base64,MQ==")
+        val bytes = artifactImageStream("data:image/png;base64,MQ==")?.use { it.readBytes() }
         assertEquals(listOf<Byte>(0x31), bytes?.toList())
     }
 
     @Test
     fun `非 data-uri 返回 null 交给 URL 或文件加载`() {
-        assertEquals(null, artifactImageBytes("https://example.com/a.png"))
-        assertEquals(null, artifactImageBytes("/sdcard/a.png"))
-        assertEquals(null, artifactImageBytes(""))
+        assertEquals(null, artifactImageStream("https://example.com/a.png"))
+        assertEquals(null, artifactImageStream("/sdcard/a.png"))
+        assertEquals(null, artifactImageStream(""))
+        assertEquals(null, artifactImageStream("data:image/png;base64,MQ==QQ=="))
     }
 }

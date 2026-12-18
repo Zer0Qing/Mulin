@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * 运行环境安装状态的进程内单一事实源。
@@ -14,15 +15,27 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 object RuntimeInstallStatus {
 
+    private val _serviceActive = MutableStateFlow(false)
+
+    /** Includes a foreground-service request that has been accepted but has not reported progress yet. */
+    val serviceActive: StateFlow<Boolean> = _serviceActive.asStateFlow()
+
     private val _progress = MutableStateFlow<RuntimeInstaller.Progress?>(null)
 
-    /** 当前安装进度；null 表示没有安装任务在跑。 */
+    /** The latest installer stage. A pending service request may precede the first stage. */
     val progress: StateFlow<RuntimeInstaller.Progress?> = _progress.asStateFlow()
 
     private val _state = MutableStateFlow<RuntimeState>(RuntimeState.NotInstalled)
 
     /** 最近一次刷新得到的安装状态。 */
     val state: StateFlow<RuntimeState> = _state.asStateFlow()
+
+    private val completed = MutableStateFlow<String?>(null)
+    internal val completedRequest = completed.asStateFlow()
+
+    internal fun markCompleted(requestId: String?) {
+        completed.value = requestId
+    }
 
     private val _lastError = MutableStateFlow<String?>(null)
 
@@ -38,7 +51,9 @@ object RuntimeInstallStatus {
         val current = RuntimeStore(context).state(RuntimeId.UBUNTU_NODE)
         _state.value = current
         // 已就绪时以磁盘指针为准：指针才是"这台机器现在装的是哪一版"的真源。
-        (current as? RuntimeState.Ready)?.revision?.let { _revision.value = it }
+        if (!_serviceActive.value || current is RuntimeState.Ready) {
+            _revision.value = (current as? RuntimeState.Ready)?.revision.orEmpty()
+        }
     }
 
     fun setRevision(revision: String) {
@@ -46,11 +61,25 @@ object RuntimeInstallStatus {
     }
 
     fun updateProgress(progress: RuntimeInstaller.Progress?) {
-        _progress.value = progress
+        _progress.update { previous ->
+            if (progress == null && _serviceActive.value && previous == RuntimeInstaller.Progress.Done) previous else progress
+        }
     }
 
     fun begin() {
         _lastError.value = null
+    }
+
+    internal fun tryBeginService(): Boolean {
+        if (!_serviceActive.compareAndSet(false, true)) return false
+        completed.value = null
+        begin()
+        return true
+    }
+
+    internal fun endService() {
+        _serviceActive.value = false
+        _progress.compareAndSet(RuntimeInstaller.Progress.Done, null)
     }
 
     fun fail(message: String?) {

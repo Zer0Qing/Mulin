@@ -37,10 +37,11 @@ internal object ContextTokenUsage {
      * 只认 assistant —— provider 的 usage 只挂在助手消息的生成元数据上；正在流式生成、还没回填
      * usage 的占位消息会被跳过，其内容留在尾段按估算计。
      */
-    fun lastMeasuredIndex(messages: List<UIMessage>): Int {
+    fun lastMeasuredIndex(messages: List<UIMessage>, modelId: String? = null): Int {
         for (index in messages.indices.reversed()) {
             val message = messages[index]
             if (message.role != MessageRole.ASSISTANT) continue
+            if (modelId != null && message.modelId != modelId) continue
             if ((message.promptTokens ?: 0) > 0) return index
         }
         return -1
@@ -53,7 +54,9 @@ internal object ContextTokenUsage {
      * 字段定义也写明它"仅用于信息展示，不计入 total"。Anthropic 侧因此会偏低，由
      * [blend] 的估算下限兜住。
      */
-    fun measuredTokens(message: UIMessage): Int = (message.promptTokens ?: 0) + (message.completionTokens ?: 0)
+    fun measuredTokens(message: UIMessage): Int = (
+        (message.promptTokens ?: 0).coerceAtLeast(0).toLong() + (message.completionTokens ?: 0).coerceAtLeast(0)
+        ).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
     /**
      * 把实测与估算合成最终占用量（纯算术，便于单测锁定口径）。
@@ -64,8 +67,8 @@ internal object ContextTokenUsage {
      */
     fun blend(measured: Int, tailEstimate: Int, fullEstimate: Int): Int {
         if (measured <= 0) return fullEstimate
-        val merged = measured + tailEstimate
-        return if (merged * MIN_TRUST_RATIO < fullEstimate) fullEstimate else merged
+        val merged = measured.toLong() + tailEstimate.coerceAtLeast(0)
+        return if (merged * MIN_TRUST_RATIO < fullEstimate) fullEstimate else merged.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
     /**
@@ -87,28 +90,24 @@ internal object ContextTokenUsage {
 
     /** 上一次算过的系统提示与其 token 数（同一实例直接复用）。 */
     @Volatile
-    private var cachedPrompt: String? = null
-
-    @Volatile
-    private var cachedPromptTokens: Int = 0
+    private var cachedPrompt: Pair<String, Int>? = null
 
     private fun promptTokens(systemPrompt: String): Int {
         if (systemPrompt.isEmpty()) return 0
-        if (systemPrompt === cachedPrompt) return cachedPromptTokens
+        cachedPrompt?.let { (prompt, count) -> if (systemPrompt === prompt) return count }
         val tokens = TokenEstimator.estimate(systemPrompt)
-        cachedPrompt = systemPrompt
-        cachedPromptTokens = tokens
+        cachedPrompt = systemPrompt to tokens
         return tokens
     }
 
     /** Estimates raw message list tokens sharing [tokenCache] across pipeline stages. */
     fun estimateMessages(messages: List<UIMessage>): Int = TokenEstimator.estimate(messages, cache = tokenCache)
 
-    fun estimate(messages: List<UIMessage>, systemPrompt: String = ""): Int {
+    fun estimate(messages: List<UIMessage>, systemPrompt: String = "", modelId: String? = null): Int {
         // 系统提示每轮都一样，却每次都要重新 BPE 一遍（实测占剩余开销的大头）。
         // 单条缓存即可：它是同一个字符串实例，比较用 === 而不是 equals，命中时零成本。
-        val fullEstimate = promptTokens(systemPrompt) + TokenEstimator.estimate(messages, cache = tokenCache)
-        val measuredIndex = lastMeasuredIndex(messages)
+        val fullEstimate = estimateLocally(messages, systemPrompt)
+        val measuredIndex = lastMeasuredIndex(messages, modelId)
         if (measuredIndex < 0) return fullEstimate
         val measured = measuredTokens(messages[measuredIndex])
         if (measured <= 0) return fullEstimate
@@ -119,4 +118,7 @@ internal object ContextTokenUsage {
         )
         return blend(measured, tailEstimate, fullEstimate)
     }
+
+    fun estimateLocally(messages: List<UIMessage>, systemPrompt: String): Int =
+        (promptTokens(systemPrompt).toLong() + estimateMessages(messages)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 }

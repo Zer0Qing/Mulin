@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_draft_actions">暫存與拆分</string>
+    <string name="chat_draft_store">暫存</string>
+    <string name="chat_draft_split_title">拆分預覽</string>
+    <string name="chat_draft_split_unavailable">這段文字無法拆成多則訊息</string>
+    <string name="chat_draft_split_changed">內容已變更，請重新預覽</string>
+    <string name="chat_draft_unsent">未傳送</string>
+    <string name="chat_draft_send_together">一起傳送</string>
+    <string name="chat_draft_item_actions">暫存訊息選項</string>
+    <string name="chat_draft_edit">編輯暫存訊息</string>
+    <string name="chat_draft_message">訊息</string>
+    <string name="chat_draft_quote">引用「%1$s」</string>
+    <string name="chat_draft_image_count">%1$d 張圖片</string>
+    <string name="chat_draft_clear">全部刪除</string>
+    <string name="chat_draft_clear_title">刪除全部暫存訊息？</string>
+    <string name="chat_draft_delete_title">刪除這則暫存訊息？</string>
+    <string name="chat_draft_full">最多暫存 %1$d 則。請先傳送或刪除幾則。</string>
+    <string name="chat_draft_text_only">暫存只支援一般文字。目前的內容可直接傳送。</string>
+    <string name="chat_table_save_csv">儲存 CSV</string>
+    <string name="chat_table_csv_source_changed">原始訊息已變更，表格未儲存。</string>
+    <string name="chat_fork_source_unavailable">找不到這則訊息的分支。請返回對話後重試。</string>
+    <string name="chat_attachment_send_unavailable">無法開啟附件。請重試或重新選擇檔案。</string>
+    <string name="chat_images_omitted">部分圖片未能傳給模型。</string>
+    <string name="chat_images_unavailable">圖片無法傳給模型，已保留在對話中。</string>
+
+    <string name="composer_gallery_image_position">相簿照片 %1$d</string>
+    <string name="composer_gallery_selection_order">已選取，加入順序第 %1$d 位</string>
+    <string name="chat_show_process">顯示過程</string>
+    <string name="composer_remove_attachment_named">移除 %1$s</string>
+    <string name="model_probe_local">本機服務</string>
+    <string name="model_probe_lan">區域網路服務</string>
+    <string name="model_probe_cloud">雲端服務</string>
+    <string name="model_probe_catalog">模型清單</string>
+    <string name="model_probe_reply">文字回覆</string>
+    <string name="model_probe_stream">串流回覆</string>
+    <string name="model_probe_audio">音訊輸入</string>
+    <string name="model_probe_not_checked">未檢查</string>
+    <string name="model_probe_declared">已宣告支援</string>
+    <string name="model_probe_verified">已驗證</string>
+    <string name="model_probe_absent">清單中沒有此模型</string>
+    <string name="model_probe_unsupported">不支援</string>
+    <string name="model_probe_running">檢查中</string>
+    <string name="model_probe_axis_status">%1$s：%2$s</string>
+    <string name="model_probe_stream_unconfirmed">串流回覆未完成</string>
+    <string name="model_probe_image_refused">模型拒絕處理圖片</string>
+    <string name="model_probe_failed">上次檢查失敗</string>
+    <string name="model_switch_next_turn">下一則訊息使用 %1$s（%2$s）</string>
+    <string name="model_switch_next_thinking">思考層級調整為 %1$s</string>
+    <string name="composer_text_draft">文字草稿</string>
+    <string name="composer_pending_attachments">待傳附件</string>
+    <string name="favorite_retained">已保留的原件</string>
+    <string name="favorite_retained_empty">沒有已取消收藏的原件</string>
+    <string name="favorite_legacy_copy">這是小手機收藏原件。原私訊對話已下線。</string>
+</resources>

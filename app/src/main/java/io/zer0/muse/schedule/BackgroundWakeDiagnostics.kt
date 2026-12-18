@@ -118,7 +118,7 @@ data class WakeWorkEntry(
 data class WakeDiagnostics(
     val entries: List<WakeWorkEntry>,
     val backgroundWorkEnabled: Boolean?,
-    val batteryOptimizationExempt: Boolean,
+    val batteryOptimizationExempt: Boolean?,
     val exportedAtMillis: Long,
     val appVersion: String,
     val androidVersion: String,
@@ -341,11 +341,10 @@ object BackgroundWakeDiagnostics {
         null
     }
 
-    private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
-        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
-        // 读取失败不做区分:这个字段只是辅助信息,拿不到就当未豁免
-        return resultOf { power.isIgnoringBatteryOptimizations(context.packageName) }.getOrNull() ?: false
-    }
+    internal fun isIgnoringBatteryOptimizations(context: Context): Boolean? = resultOf {
+        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        power?.isIgnoringBatteryOptimizations(context.packageName)
+    }.onError { _, cause -> Logger.w(TAG, "读取电池策略失败", cause) }.getOrNull()
 
     /** 时间戳 → 本地时间文本(快照是给人读的,固定格式便于对齐)。 */
     internal fun formatTime(millis: Long?): String {
@@ -365,7 +364,7 @@ object BackgroundWakeDiagnostics {
     internal fun formatSnapshot(diagnostics: WakeDiagnostics?): String {
         val builder = StringBuilder()
         val entries = diagnostics?.entries.orEmpty()
-        builder.appendLine("# Muse 后台唤醒快照")
+        builder.appendLine("# 沐聆后台唤醒快照")
         builder.appendLine("exported_at=${formatTime(diagnostics?.exportedAtMillis)}")
         builder.appendLine("background_work_enabled=${diagnostics?.backgroundWorkEnabled ?: "unknown"}")
         builder.appendLine("battery_optimization_exempt=${diagnostics?.batteryOptimizationExempt ?: "unknown"}")

@@ -67,11 +67,17 @@ public final class Main {
         }
     }
 
+    private static volatile boolean logcatAvailable = true;
+
     static void log(String message) {
+        if (!logcatAvailable) {
+            return;
+        }
         try {
             Log.i(TAG, message);
         } catch (Throwable ignored) {
-            // logcat 不可用时保持静默
+            // logcat 不可用时保持静默：停用后续写入，且不回调 log() 以免递归。
+            logcatAvailable = false;
         }
     }
 }

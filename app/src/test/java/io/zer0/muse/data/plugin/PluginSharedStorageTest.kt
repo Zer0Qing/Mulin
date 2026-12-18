@@ -24,6 +24,26 @@ class PluginSharedStorageTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
 
     @Test
+    fun routerHonorsEachNamespaceAfterRevocation() = kotlinx.coroutines.runBlocking {
+        PluginCapabilityLedgers.resetForTests()
+        val capabilities = listOf("storage.shared:public", "storage.shared:private")
+        val manifest = PluginManifest("sample", "Sample", capabilities = capabilities)
+        val router = PluginBridgeRouter(context, { _, _, _ -> })
+        val gw = PluginCapabilityLedgers.shared(context)
+        gw.seedFromDeclaration(manifest.id, capabilities)
+        gw.grant(manifest.id, "storage.shared:private", false, capabilities)
+        suspend fun list(namespace: String) = router.handle(
+            """{"__bridge__":true,"action":"storage_shared_list","params":{"namespace":"$namespace"}}""",
+            manifest.id,
+            manifest,
+        )
+        assertTrue(list("public") is io.zer0.muse.tools.script.SkillBridge.HandleResult.Output)
+        assertTrue(list("private") is io.zer0.muse.tools.script.SkillBridge.HandleResult.Failure)
+        assertTrue(list("undeclared") is io.zer0.muse.tools.script.SkillBridge.HandleResult.Failure)
+        PluginCapabilityLedgers.resetForTests()
+    }
+
+    @Test
     fun `declared namespaces are extracted from capabilities`() {
         val declared = PluginSharedStorage.declaredNamespaces(
             listOf("storage", "network", "storage.shared:notes", "storage.shared: 任务清单 ", "storage.shared:notes"),

@@ -130,7 +130,7 @@ class PromptInvariantTest {
             "knowledge_search",
             "knowledge_list_docs",
             "knowledge_read_doc",
-            "include_internal=true",
+            "internal_only=true",
             "web_search",
             "web_fetch",
             "browser_*",

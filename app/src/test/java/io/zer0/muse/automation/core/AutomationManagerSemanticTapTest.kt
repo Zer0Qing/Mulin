@@ -7,6 +7,9 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import io.mockk.spyk
 import io.zer0.muse.automation.executors.RootExecutor
+import io.zer0.muse.automation.executors.ShellExecutor
+import io.zer0.muse.tools.ToolRegistry
+import io.zer0.muse.tools.ToolRiskLevel
 import io.zer0.muse.tools.system.ShizukuAuthorizer
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
@@ -46,6 +49,32 @@ class AutomationManagerSemanticTapTest {
         screenWidth = 10,
         screenHeight = 10,
     )
+
+    @Test
+    fun `switch withdrawal between the two shell taps prevents the second dispatch`() = runTest {
+        var enabled = true
+        val shell = mockk<ShellExecutor>()
+        coEvery { shell.isAvailable() } returns true
+        coEvery { shell.tap(5, 5) } coAnswers {
+            enabled = false
+            true
+        }
+        val manager = AutomationManager(
+            context = context,
+            shizukuAuthorizer = mockk(relaxed = true),
+            rootExecutor = mockk(relaxed = true),
+            shellExecutor = shell,
+        )
+        val registry = ToolRegistry(context, screenAutomationEnabled = { enabled })
+        registry.register(ToolRegistry.ToolDef("screen_tap", "Fixture", emptyMap(), riskLevel = ToolRiskLevel.HIGH)) {
+            manager.doubleTap(5, 5).toString()
+        }
+
+        val outcome = registry.execute("screen_tap", emptyMap())
+        assertTrue(outcome.isError)
+        assertEquals("stopped", outcome.details["dispatchState"])
+        coVerify(exactly = 1) { shell.tap(5, 5) }
+    }
 
     @Test
     fun `screenshot falls back from shell and root to accessibility`() = runTest {

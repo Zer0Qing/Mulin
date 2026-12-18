@@ -114,7 +114,7 @@ data class ParsedLink(
 /**
  * 对已有事实的更新指令。
  *
- * 按 matchTitle 模糊匹配已有事实,用 newContent 替换正文,
+ * 按 matchTitle 中的编号定位已有事实,用 newContent 替换正文,
  * 并可选更新 importance/category/tags。
  */
 @Serializable
@@ -129,7 +129,7 @@ data class ParsedUpdate(
 /**
  * 相似记忆合并指令。
  *
- * 将 sourceTitles 列出的事实合并为一条,正文取 mergedContent,
+ * 将 sourceTitles 中的编号对应的事实合并为一条,正文取 mergedContent,
  * 保留 mergedTitle 作为新标题,源事实标记为已合并(软删除或硬删除)。
  */
 @Serializable

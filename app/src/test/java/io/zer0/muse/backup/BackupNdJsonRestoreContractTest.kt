@@ -29,13 +29,17 @@ class BackupNdJsonRestoreContractTest {
     fun `internal ndjson recovery accepts an empty pre-restore snapshot`() {
         val source = File("src/main/java/io/zer0/muse/backup/BackupService.kt").readText()
 
+        val start = source.indexOf("private suspend fun restoreNdJsonRecoveryPoint(")
+        val end = source.indexOf("\n    private ", start + 1)
+        require(start >= 0 && end > start) { "无法定位 NDJSON 恢复点方法边界" }
+        val recovery = source.substring(start, end)
         assertTrue(
-            "恢复点导入必须有 allowEmptyBackup 入口",
-            source.contains("allowEmptyBackup"),
+            "NDJSON 恢复点的归档校验必须接受空表",
+            recovery.contains("withValidatedPortableBackup(firstLine, iterator.asSequence(), allowEmpty = true)"),
         )
         assertTrue(
             "NDJSON 失败回滚必须显式允许空恢复点",
-            source.contains("applyNdJsonStreaming(recoveryLines, allowEmptyBackup = true)"),
+            recovery.contains("applyNdJsonStreaming(file, LegacyMiniFavoriteRestore(imageTransfer), allowEmptyBackup = true)"),
         )
     }
 }

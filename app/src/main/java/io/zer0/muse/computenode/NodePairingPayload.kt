@@ -13,6 +13,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
+import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
 
@@ -30,6 +32,10 @@ data class NodePairingPayload(
     val token: String,
     val fp: String,
     val name: String = "",
+    /** 电脑发起配对的时间；旧版配对串没有该字段时为 0。 */
+    val requestedAt: Long = 0L,
+    /** 一次配对申请的稳定标识；同名设备重新申请会得到新的值。 */
+    val requestId: String = "",
 ) {
 
     init {
@@ -68,6 +74,27 @@ data class NodePairingPayload(
         status = ComputeNodeStatus.UNINITIALIZED.wireValue,
         createdAt = now,
         updatedAt = now,
+    )
+
+    /**
+     * 本机可读的短校验码，由证书指纹与 Token 派生，需与电脑端显示的一致。
+     * 仅用于人工核对，不作为身份已验证的凭据。
+     */
+    fun shortVerificationCode(): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest((fingerprintHex() + "\u0000" + token).toByteArray(Charsets.UTF_8))
+        val code = digest.take(3).joinToString("") { "%02X".format(it) }
+        return code.substring(0, 3) + "-" + code.substring(3, 6)
+    }
+
+    /** 配对前展示的设备身份摘要；[verifiedOnDevice] 始终为 false，除非用户在本机核对过。 */
+    fun identityReview(verifiedOnDevice: Boolean = false): PairingIdentityReview = PairingIdentityReview(
+        requestId = requestId.ifBlank { fingerprintHex().take(12) },
+        name = name,
+        shortCode = shortVerificationCode(),
+        requestedAt = requestedAt,
+        accessibleScope = "authorized tasks and files",
+        verifiedOnDevice = verifiedOnDevice,
     )
 
     /** 不允许把 Token 带进日志、崩溃报告或异常消息。 */
@@ -127,6 +154,8 @@ data class NodePairingPayload(
             val validFingerprint = checkNotNull(fingerprint)
             val name = obj.stringField("name")?.trim().orEmpty()
             if (name.length > MAX_NAME_LENGTH) return NodePairingResult.Failure("pairing name is too long")
+            val requestedAt = obj.longField("at")?.takeIf { it > 0L } ?: 0L
+            val requestId = obj.stringField("rid")?.trim().orEmpty().take(64)
             return NodePairingResult.Success(
                 NodePairingPayload(
                     v = validVersion,
@@ -135,6 +164,8 @@ data class NodePairingPayload(
                     token = token.lowercase(Locale.US),
                     fp = FORMATTED_FINGERPRINT_PREFIX + validFingerprint,
                     name = name,
+                    requestedAt = requestedAt,
+                    requestId = requestId,
                 ),
             )
         }
@@ -190,6 +221,8 @@ data class NodePairingPayload(
 
         private fun JsonObject.intField(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
 
+        private fun JsonObject.longField(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
+
         private fun isValidHost(host: String): Boolean {
             if (host.isBlank() || host.length > 253) return false
             if (host.contains("://") || host.contains('/')) return false
@@ -204,3 +237,14 @@ sealed interface NodePairingResult {
 
     data class Failure(val reason: String) : NodePairingResult
 }
+
+/** 新设备配对申请的可核对摘要；短码由手机按配对串生成，不证明电脑已核实身份。 */
+data class PairingIdentityReview(
+    val requestId: String,
+    val name: String,
+    val shortCode: String,
+    val requestedAt: Long,
+    val accessibleScope: String,
+    val verifiedOnDevice: Boolean,
+)
+

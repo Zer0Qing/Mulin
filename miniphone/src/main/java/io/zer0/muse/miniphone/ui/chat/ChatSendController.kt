@@ -10,10 +10,14 @@ import io.zer0.muse.miniphone.data.db.MpMessageType
 import io.zer0.muse.miniphone.data.db.dao.MpThreadDao
 import io.zer0.muse.miniphone.data.db.entity.MpThreadEntity
 import io.zer0.muse.miniphone.ui.launchGuarded
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlin.random.Random
 
@@ -63,6 +67,7 @@ internal class ChatSendController(
      * 刚进会话就发第一句时首屏可能还没落地，这一层直接空掉，补位变成随机，
      * 用户看到的是「刚在说话的人反而不接话」。规则不该取决于渲染快慢。
      */
+    private val segment: ChatSegment? = null,
     private val groupContext: suspend () -> GroupResponderContext = { GroupResponderContext() },
 ) {
 
@@ -73,7 +78,11 @@ internal class ChatSendController(
     private var pendingReplies: Int = 0
 
     /** 已经认领过应答的用户消息 id:同一条消息不会因为重发或多处调用跑出两轮。 */
-    private val claimedRounds: MutableSet<String> = mutableSetOf()
+    private val claimedRounds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    init {
+        writer.attach(checkNotNull(scope.coroutineContext[kotlinx.coroutines.Job]))
+    }
 
     /** 开始消费应答队列;ViewModel 接好状态之后调一次。 */
     fun start() {
@@ -91,10 +100,11 @@ internal class ChatSendController(
      * 先落库再问角色:用户消息不依赖网络结果。空白输入不产生任何动作,
      * 界面上的置灰只是视觉提示。
      */
-    fun send(text: String) {
+    fun send(text: String, onStored: (Boolean) -> Unit = {}) {
         val content = text.trim()
         if (content.isEmpty()) return
-        scope.launchGuarded(TAG, "发一条消息") {
+        var stored = false
+        scope.launchGuarded(TAG, "发一条消息", onError = { if (!stored) onStored(false) }) {
             val thread = currentThread()
             val messageId = writer.append(
                 ChatOutgoingMessage(
@@ -106,18 +116,18 @@ internal class ChatSendController(
                     status = MpMessageStatus.SENDING,
                 ),
             )
-            // 上一轮还没结束又提交了一模一样的一句:当成重复提交,不再起一轮
-            if (isDuplicateSubmission(content, messageId)) {
-                writer.updateStatus(messageId, MpMessageStatus.SENT)
-                return@launchGuarded
-            }
-            val started = startRound(messageId, respondersFor(content, messageId))
-            when (started) {
-                // 页面正在销毁:队列已关,那一条在 startRound 里已标成发送失败
-                RoundStart.STARTED, RoundStart.QUEUE_CLOSED -> Unit
-                // 重复提交或没人可接:这一条已经落库,不必挂着「发送中」
-                RoundStart.ALREADY_STARTED, RoundStart.NO_RESPONDER ->
-                    writer.updateStatus(messageId, MpMessageStatus.SENT)
+            val round = writer.submittedRound(messageId)
+            var queued = false
+            try {
+                stored = true
+                onStored(true)
+                if (round == null) return@launchGuarded
+                val result = startRound(messageId, respondersFor(content, messageId))
+                queued = result == RoundStart.STARTED
+                if (queued || result == RoundStart.QUEUE_CLOSED) return@launchGuarded
+                writer.finish(round, MpMessageStatus.SENT)
+            } finally {
+                if (!queued && round != null) writer.release(round)
             }
         }
     }
@@ -127,14 +137,13 @@ internal class ChatSendController(
      *
      * 同一行原处回到「发送中」再走一遍应答,成功后改回「已发出」—— 列表里不会多出
      * 一条一模一样的气泡。只接受自己发的文本,其余消息(角色的、图片、语音)直接忽略。
-     * 已经答过一轮的消息不会被重发再跑一次:认领挡在前面,状态也不会停在「发送中」。
+     * 仍在应答的轮次不能再次认领；已结清的原文可以由用户明确再问一次。
      */
     fun resend(messageId: String) {
         val message = state.value.messages.firstOrNull { it.id == messageId } ?: return
         if (!message.canResend) return
         scope.launchGuarded(TAG, "重发一条消息") {
-            if (startRound(messageId, respondersFor(message.content, messageId)) != RoundStart.STARTED) return@launchGuarded
-            writer.updateStatus(messageId, MpMessageStatus.SENDING)
+            startRound(messageId, respondersFor(message.content, messageId), retry = true)
         }
     }
 
@@ -144,9 +153,21 @@ internal class ChatSendController(
      * 发图**不**请求角色回复:当前链路里模型还看不见图,硬答一句只会是无关的话,
      * 等接上多模态再打开这一步。存不下的那张由 [ChatMediaWriter] 跳过,不影响其余几张。
      */
-    fun sendImages(uris: List<Uri>) {
+    fun sendImages(uris: List<Uri>, allowLookup: Boolean = false) {
         if (uris.isEmpty()) return
-        scope.launchGuarded(TAG, "发若干张图") { media.storePickedImages(uris, storedCharacterIdOf(currentThread())) }
+        scope.launchGuarded(TAG, "发若干张图") {
+            try {
+                val thread = currentThread() ?: return@launchGuarded
+                val owner = storedCharacterIdOf(thread)
+                val direct = !thread.isGroup && owner.isNotBlank() && state.value.characterId == owner
+                val marker = io.zer0.muse.miniphone.data.chat.imageMarker(allowLookup, direct, MpSentinel.IMAGE)
+                media.storePickedImages(uris, owner, marker)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w(TAG, "图片未能保存，保留已存图片")
+            }
+        }
     }
 
     /** 库里的会话行:发言人与群标记都以它为准,状态还没填上也拿得到。 */
@@ -178,32 +199,43 @@ internal class ChatSendController(
         )
     }
 
-    /** 是否是一次重复提交:同一句话已经有一条还在等回复。 */
-    private fun isDuplicateSubmission(content: String, messageId: String): Boolean = state.value.messages.any { message ->
-        message.isMine && message.id != messageId && message.content == content && message.status == MpMessageStatus.SENDING
-    }
-
     /**
      * 认领一条消息的应答并排进队列。
      *
      * @return 认领成功并已入队;[RoundStart.ALREADY_STARTED] 表示这条消息已经有一轮;
      *   [RoundStart.QUEUE_CLOSED] 表示页面正在销毁,那一条已经标成「发送失败」
      */
-    private suspend fun startRound(messageId: String, responders: List<String>): RoundStart {
+    private suspend fun startRound(messageId: String, responders: List<String>, retry: Boolean = false): RoundStart {
         if (!claimedRounds.add(messageId)) return RoundStart.ALREADY_STARTED
         if (responders.isEmpty()) {
             claimedRounds.remove(messageId)
             return RoundStart.NO_RESPONDER
         }
+        if (retry) {
+            try {
+                if (!writer.claimRetry(messageId)) {
+                    claimedRounds.remove(messageId)
+                    return RoundStart.ALREADY_STARTED
+                }
+            } catch (error: Exception) {
+                claimedRounds.remove(messageId)
+                throw error
+            }
+        }
         pendingReplies += 1
         state.update { it.copy(isGenerating = true) }
-        if (replyQueue.trySend(PendingReply(messageId = messageId, responders = responders)).isSuccess) {
+        val round = writer.round(messageId)
+        if (replyQueue.trySend(PendingReply(round, responders, retry)).isSuccess) {
             return RoundStart.STARTED
         }
         // 队列已关(页面在销毁):这一条既拿不到回复也等不到下一轮,直接标失败
         claimedRounds.remove(messageId)
-        writer.updateStatus(messageId, MpMessageStatus.FAILED)
-        settleReply()
+        try {
+            writer.finish(round, round.previous)
+        } finally {
+            writer.release(round)
+            settleReply()
+        }
         return RoundStart.QUEUE_CLOSED
     }
 
@@ -211,7 +243,21 @@ internal class ChatSendController(
         for (reply in replyQueue) {
             try {
                 deliverRound(reply)
+                settleRound(reply, showNoReply = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w(TAG, "本轮应答处理失败，继续处理待答队列")
+                try {
+                    settleRound(reply, showNoReply = false)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (settlementError: Exception) {
+                    Logger.w(TAG, "本轮应答状态暂未落库，交由会话恢复处理")
+                }
             } finally {
+                writer.release(reply.round)
+                claimedRounds.remove(reply.messageId)
                 settleReply()
             }
         }
@@ -231,41 +277,33 @@ internal class ChatSendController(
      * 谁在打字由 [showTyping] 写进状态,界面据此换掉「正在输入」那一行的名字与头像。
      */
     private suspend fun deliverRound(reply: PendingReply) {
-        var delivered = 0
         reply.responders.forEachIndexed { index, characterId ->
+            currentCoroutineContext().ensureActive()
             if (index > 0) pauseBetweenResponders()
+            currentCoroutineContext().ensureActive()
             showTyping(characterId)
-            // 宿主约定失败发 Failed;再兜一层,免得某个实现抛异常把整条队列带停
-            delivered += runCatching { collectReply(characterId) }
-                .onFailure { e ->
-                    // 原来这里只把「正在输入」那行文案收掉，异常本身被丢掉：
-                    // 用户看到的是「没人回我」，日志里连一句都没有。降级照旧
-                    // （这一轮跳过、由条数决定要不要补系统提示），但要留下是哪个角色、为什么没落进来。
-                    Logger.w(TAG, "角色 $characterId 这一轮生成失败（本轮跳过）: ${e.message ?: e.javaClass.simpleName}", e)
-                    state.update { current -> current.copy(activity = null) }
-                }
-                .getOrDefault(0)
-        }
-        state.update { it.copy(typingName = null, typingAvatarUri = null) }
-        if (delivered == 0) {
-            // 这一轮再试还有意义:退回认领,重发能从原处再来一次
-            claimedRounds.remove(reply.messageId)
-            writer.updateStatus(reply.messageId, MpMessageStatus.FAILED)
-            writer.append(
-                ChatOutgoingMessage(
-                    threadId = threadId,
-                    characterId = reply.responders.firstOrNull().orEmpty(),
-                    sender = MpActorType.SYSTEM,
-                    type = MpMessageType.SYSTEM,
-                    content = MpSentinel.NO_REPLY,
-                ),
-            )
-        } else {
-            writer.updateStatus(reply.messageId, MpMessageStatus.SENT)
+            collectReply(reply, characterId)
         }
     }
 
-    /** 该谁说下一句:名字与头像从成员表里取,私信退化成对方。 */
+    private suspend fun settleRound(reply: PendingReply, showNoReply: Boolean) {
+        currentCoroutineContext().ensureActive()
+        if (reply.settled) return
+        val notice = if (showNoReply) {
+            ChatOutgoingMessage(
+                threadId = threadId,
+                characterId = reply.responders.first(),
+                sender = MpActorType.SYSTEM,
+                type = MpMessageType.SYSTEM,
+                content = MpSentinel.NO_REPLY,
+            )
+        } else {
+            null
+        }
+        writer.finish(reply.round, reply.round.previous, notice)
+        reply.settled = true
+    }
+
     private fun showTyping(characterId: String) {
         val member = state.value.members.firstOrNull { it.characterId == characterId }
         state.update { current ->
@@ -276,67 +314,73 @@ internal class ChatSendController(
         }
     }
 
-    /**
-     * 收完一个角色的一轮生成,返回这次落了几条消息。
-     *
-     * 中途的 Activity 只换界面那一行文案,不进消息列表;结束后无论成败都收起,
-     * 免得失败时那一行卡在界面上。历史在**每次请求前**现取:上一个人刚落的库就在里面。
-     */
-    private suspend fun collectReply(characterId: String): Int {
-        var stored = 0
+    private suspend fun collectReply(reply: PendingReply, characterId: String) {
         try {
-            host.respond(characterId, chatHistoryOf(state.value)).collect { event ->
+            val responses = try {
+                if (!reply.settled) writer.requireCurrent(reply.round)
+                if (segment == null || reply.round.group) {
+                    host.respond(characterId, chatHistoryOf(state.value))
+                } else {
+                    segment.reply(host, threadId, characterId, reply.messageId, reply.retry) {
+                        writer.requireCurrent(reply.round)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w(TAG, "角色未能启动本次应答")
+                return
+            }
+            responses.catch { error ->
+                if (error is CancellationException || error !is Exception) throw error
+                Logger.w(TAG, "角色应答流中断，保留已存回复")
+            }.collect { event ->
+                currentCoroutineContext().ensureActive()
                 when (event) {
                     is MpReplyEvent.Activity -> state.update { it.copy(activity = event.kind) }
-                    is MpReplyEvent.Text -> if (storeText(characterId, event.content)) stored += 1
-                    is MpReplyEvent.Voice -> {
-                        storeVoice(characterId, event)
-                        stored += 1
+                    is MpReplyEvent.Text -> {
+                        val text = event.content.trim()
+                        if (text.isNotEmpty()) appendReply(reply, characterId, MpMessageType.TEXT, text)
                     }
-                    // 失败这一轮什么都不落,由条数判断要不要补系统提示
+                    is MpReplyEvent.Voice -> appendReply(
+                        reply,
+                        characterId,
+                        MpMessageType.VOICE,
+                        MpSentinel.VOICE,
+                        event,
+                    )
                     MpReplyEvent.Failed -> Unit
                 }
             }
         } finally {
-            // 成功、失败、取消三条路径都收起那一行,不给界面上留半截提示
             state.update { it.copy(activity = null) }
         }
-        return stored
     }
 
-    /** 落一条角色文本;空白段不落(模型偶尔只给一个换行,没必要占一行)。 */
-    private suspend fun storeText(characterId: String, content: String): Boolean {
-        val text = content.trim()
-        if (text.isEmpty()) return false
-        writer.append(
-            ChatOutgoingMessage(
+    private suspend fun appendReply(
+        reply: PendingReply,
+        characterId: String,
+        type: MpMessageType,
+        content: String,
+        voice: MpReplyEvent.Voice? = null,
+    ) {
+        val stored = writer.finish(
+            round = reply.round,
+            status = MpMessageStatus.SENT,
+            message = ChatOutgoingMessage(
                 threadId = threadId,
                 characterId = characterId,
                 sender = MpActorType.CHARACTER,
-                type = MpMessageType.TEXT,
-                content = text,
+                type = type,
+                content = content,
+                mediaUri = voice?.uri,
+                voiceDurationMs = voice?.durationMs,
             ),
+            first = !reply.settled,
+            retry = reply.retry,
         )
-        return true
-    }
-
-    /**
-     * 落一条角色语音:正文只存预览文案,音频引用与时长进各自字段。
-     *
-     * 用户侧发语音(录音 + 转写)还没接,接上后走同一条写入,只换 sender 与音频来源。
-     */
-    private suspend fun storeVoice(characterId: String, voice: MpReplyEvent.Voice) {
-        writer.append(
-            ChatOutgoingMessage(
-                threadId = threadId,
-                characterId = characterId,
-                sender = MpActorType.CHARACTER,
-                type = MpMessageType.VOICE,
-                content = MpSentinel.VOICE,
-                mediaUri = voice.uri,
-                voiceDurationMs = voice.durationMs,
-            ),
-        )
+        check(stored)
+        reply.settled = true
     }
 
     /** 一条消息的应答认领结果。 */
@@ -355,10 +399,14 @@ internal class ChatSendController(
     }
 
     /** 排队里的一条待生成应答;[messageId] 跟着它走,回复回来时靠它写回发送状态。 */
-    private data class PendingReply(
-        val messageId: String,
+    private class PendingReply(
+        val round: ChatRound,
         val responders: List<String>,
-    )
+        val retry: Boolean,
+    ) {
+        val messageId: String get() = round.user.id
+        var settled = false
+    }
 }
 
 /** 两个角色之间的停顿下限与上限(毫秒)。 */

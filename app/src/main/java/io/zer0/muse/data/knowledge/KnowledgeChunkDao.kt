@@ -17,6 +17,9 @@ import androidx.room.Transaction
  */
 @Dao
 interface KnowledgeChunkDao {
+    @Query("SELECT id FROM knowledge_chunks WHERE doc_id = :docId")
+    suspend fun getIdsByDoc(docId: String): List<String>
+
     /**
      * P3-3: chunk 元数据轻量投影（不含 embedding）。
      *
@@ -29,6 +32,34 @@ interface KnowledgeChunkDao {
         val content: String,
         @androidx.room.ColumnInfo(name = "chunk_index") val chunkIndex: Int,
     )
+
+    data class StudyChunk(val id: String, val excerpt: String, val position: Int, val metadata: String)
+
+    data class CitationChunk(
+        val id: String,
+        val docId: String,
+        val text: String,
+        val position: Int,
+        val metadata: String,
+        val createdAt: Long,
+    )
+
+    @Query(
+        """SELECT id, doc_id AS docId, content AS text, chunk_index AS position, metadata_json AS metadata, created_at AS createdAt
+            FROM knowledge_chunks WHERE id IN (:ids)""",
+    )
+    suspend fun getCitationChunks(ids: List<String>): List<CitationChunk>
+
+    @Query("SELECT COUNT(*) FROM knowledge_chunks WHERE doc_id = :docId")
+    suspend fun studyChunkCount(docId: String): Int
+
+    @Query(
+        """
+        SELECT id, substr(content, 1, 1200) AS excerpt, chunk_index AS position, metadata_json AS metadata
+        FROM knowledge_chunks WHERE doc_id = :docId ORDER BY chunk_index LIMIT 1 OFFSET :offset
+        """,
+    )
+    suspend fun studyChunk(docId: String, offset: Int): StudyChunk?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(chunks: List<KnowledgeChunkEntity>)

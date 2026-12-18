@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.computenode.ComputeNodeSnapshot
+import io.zer0.muse.computenode.ConnectionFailureStep
 import io.zer0.muse.data.computenode.ComputeNodeMode
 import io.zer0.muse.data.computenode.ComputeNodeStatus
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
@@ -80,13 +81,26 @@ fun ComputeNodeCard(
     onOpenTerminal: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenBrowser: () -> Unit,
+    onOpenAgent: (() -> Unit)?,
     onDelete: () -> Unit,
+    onOpenCollaborationRoom: (() -> Unit)? = null,
 ) {
     val status = snapshot?.status ?: ComputeNodeStatus.fromWire(node.status) ?: ComputeNodeStatus.UNINITIALIZED
     val health = snapshot?.health
     val packs = health?.packs?.takeIf { it.isNotEmpty() } ?: parsePacks(node.installedPacksJson)
     val online = status == ComputeNodeStatus.ONLINE
     val busy = status == ComputeNodeStatus.BOOTSTRAPPING
+    var confirmingRemoval by remember(node.nodeId) { mutableStateOf(false) }
+    if (confirmingRemoval) {
+        ConfirmNodeRemoval(
+            node = node,
+            onConfirm = {
+                confirmingRemoval = false
+                onDelete()
+            },
+            onDismiss = { confirmingRemoval = false },
+        )
+    }
     val hasBrowserPack = packs.contains(PACK_BROWSER)
     val isBrowserOnly = health?.browserProfilesEnabled == true
     val sshTunnel = ComputeNodeMode.fromWire(node.connectionMode) == ComputeNodeMode.SSH_TUNNEL
@@ -173,6 +187,15 @@ fun ComputeNodeCard(
                 }
             }
 
+            if (snapshot != null && snapshot.failureStep != ConnectionFailureStep.NONE) {
+                failureStepHint(snapshot.failureStep)?.let { stepHint ->
+                    Text(
+                        text = stepHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.statusColors.error,
+                    )
+                }
+            }
             if (snapshot?.lastError?.isNotBlank() == true) {
                 Text(
                     text = stringResource(R.string.compute_node_last_error, snapshot.lastError),
@@ -181,10 +204,35 @@ fun ComputeNodeCard(
                 )
             }
 
+            Text(
+                stringResource(R.string.tool_access_computer_scope),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
                 verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
             ) {
+                if (!isBrowserOnly && onOpenAgent != null) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.acp_console_title),
+                        onClick = onOpenAgent,
+                        variant = IosCapsuleButtonVariant.Secondary,
+                        fillWidth = false,
+                        size = MuseButtonSize.Compact,
+                    )
+                }
+                if (!isBrowserOnly && onOpenCollaborationRoom != null) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.collaboration_room_open),
+                        onClick = onOpenCollaborationRoom,
+                        enabled = online,
+                        variant = IosCapsuleButtonVariant.Secondary,
+                        fillWidth = false,
+                        size = MuseButtonSize.Compact,
+                        leadingIcon = MuseIcons.share,
+                    )
+                }
                 MuseCapsuleButton(
                     text = stringResource(R.string.compute_node_open_terminal),
                     onClick = onOpenTerminal,
@@ -242,7 +290,7 @@ fun ComputeNodeCard(
                 }
                 MuseCapsuleButton(
                     text = stringResource(R.string.compute_node_delete),
-                    onClick = onDelete,
+                    onClick = { confirmingRemoval = true },
                     variant = IosCapsuleButtonVariant.Text,
                     fillWidth = false,
                     size = MuseButtonSize.Compact,
@@ -484,7 +532,10 @@ fun ComputeNodeFilesSheet(
     onPreview: (String) -> Unit,
     onClosePreview: () -> Unit,
 ) {
-    var pathInput by remember(state.path) { mutableStateOf(state.path) }
+    var pathInput by remember(state.nodeId, state.path) { mutableStateOf(state.path) }
+    LaunchedEffect(state.loading, state.error) {
+        if (!state.loading && state.error.isNotBlank()) pathInput = state.path
+    }
 
     MuseBottomSheet(
         onDismissRequest = onDismiss,
@@ -499,6 +550,7 @@ fun ComputeNodeFilesSheet(
         Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
             MuseTextField(
                 value = pathInput,
+                enabled = !state.loading,
                 onValueChange = { pathInput = it },
                 label = { Text(stringResource(R.string.compute_node_files_path)) },
                 placeholder = { Text(stringResource(R.string.compute_node_files_path_placeholder)) },
@@ -554,8 +606,11 @@ fun ComputeNodeFilesSheet(
                             )
                         }
                         Text(
-                            text = state.previewText.ifBlank {
-                                stringResource(R.string.compute_node_files_loading)
+                            text = when {
+                                state.loading -> stringResource(R.string.compute_node_files_loading)
+                                state.previewText.isEmpty() -> stringResource(R.string.remote_file_empty)
+                                state.previewText.isBlank() -> stringResource(R.string.remote_file_whitespace)
+                                else -> state.previewText
                             },
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                             modifier = Modifier
@@ -579,7 +634,9 @@ fun ComputeNodeFilesSheet(
                             .padding(MusePaddings.cardInner),
                         verticalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap),
                     ) {
-                        if (state.entries.isEmpty()) {
+                        if (state.loading) {
+                            Text(stringResource(R.string.compute_node_files_loading), style = MaterialTheme.typography.bodySmall)
+                        } else if (state.entries.isEmpty() && state.error.isBlank()) {
                             Text(
                                 text = stringResource(R.string.compute_node_files_empty),
                                 style = MaterialTheme.typography.bodySmall,
@@ -590,7 +647,7 @@ fun ComputeNodeFilesSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable {
+                                        .clickable(enabled = !state.loading) {
                                             if (entry.isDirectory) {
                                                 onOpenDirectory(joinRemotePath(state.path, entry.name))
                                             } else {

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_rp_fork">Criar ramificação</string>
+    <string name="mp_rp_fork_opening">Abertura</string>
+    <string name="mp_rp_branch_origin">Ramificação de %1$s · %2$s</string>
+    <string name="mp_rp_branch_title">%1$s · Ramificação em %2$s</string>
+</resources>

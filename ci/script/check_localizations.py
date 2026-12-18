@@ -10,7 +10,7 @@ check_localizations.py — Android 字符串资源完整性校验。
 
 退出码:
     0 — strict locales(默认 en)无缺失 key 且所有 locale 资源类型匹配
-    1 — 存在缺失 key 或资源类型不匹配(CI 失败)
+    1 — 已发布语言声明不一致、缺失 key 或资源类型不匹配(CI 失败)
 
 说明:
     v1.0.56: 新增 --strict-locales — 只有列出的 locale 缺失 key 才算失败;
@@ -22,6 +22,7 @@ import argparse
 import os
 import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 # Windows 中文控制台默认 GBK,而本脚本会打印 ✓/✗(不在 GBK 字符集内),
@@ -132,6 +133,82 @@ def normalize_locale_name(name: str) -> str:
     return name[len(LOCALE_DIR_PREFIX):] if name.startswith(LOCALE_DIR_PREFIX) else name
 
 
+ANDROID_NAME = "{http://schemas.android.com/apk/res/android}name"
+LOCALE_TAG = re.compile(
+    r"[a-zA-Z]{2,3}(?:-[a-zA-Z]{4})?(?:-(?:[a-zA-Z]{2}|[0-9]{3}))?"
+    r"(?:-(?:[a-zA-Z0-9]{5,8}|[0-9][a-zA-Z0-9]{3}))*"
+)
+ANDROID_REGION = re.compile(r"-r([a-zA-Z]{2}|[0-9]{3})$")
+APP_LANGUAGE_ENUM = re.compile(r"\benum\s+class\s+Language\s*\([^)]*\)\s*\{([^}]*)\}", re.DOTALL)
+APP_LANGUAGE_ENTRY = re.compile(
+    r'[A-Z][A-Z0-9_]*\s*\(\s*"([^"]+)"\s*,\s*"[^"]+"\s*,\s*R\.string\.\w+\s*,?\s*\)\s*[,;]?'
+)
+KOTLIN_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
+
+
+def published_locale_key(code: str) -> str | None:
+    if code.startswith("b+"):
+        code = code[2:].replace("+", "-")
+    code = ANDROID_REGION.sub(r"-\1", code)
+    return code.lower() if LOCALE_TAG.fullmatch(code) else None
+
+
+def read_app_language_codes(app_locales: Path) -> list[str]:
+    source = KOTLIN_COMMENT.sub("", app_locales.read_text(encoding="utf-8"))
+    match = APP_LANGUAGE_ENUM.search(source)
+    if match is None:
+        raise ValueError("未找到 AppLocales.Language")
+    body = match.group(1)
+    codes = APP_LANGUAGE_ENTRY.findall(body)
+    if not codes or APP_LANGUAGE_ENTRY.sub("", body).strip():
+        raise ValueError("无法完整读取 AppLocales.Language 的语言码")
+    return codes
+
+
+def check_published_locales(res_dir: Path, app_locales: Path) -> int:
+    """Ensure both language selectors expose the same backed locale tags."""
+    config = res_dir / "xml" / "locales_config.xml"
+    try:
+        root = ET.parse(config).getroot()
+        if root.tag != "locale-config":
+            raise ValueError(f"{config} 的根元素应为 locale-config")
+        sources = (
+            (config, [entry.get(ANDROID_NAME, "") for entry in root.findall("locale")]),
+            (app_locales, read_app_language_codes(app_locales)),
+        )
+        declared = []
+        has_error = False
+        for path, codes in sources:
+            keys = set()
+            for code in codes:
+                key = published_locale_key(code)
+                if key is None or key in keys:
+                    print(f"ERROR: {path}: 无效或重复语言码 {code!r}", file=sys.stderr)
+                    has_error = True
+                else:
+                    keys.add(key)
+            declared.append(keys)
+
+        xml_codes, app_codes = declared
+        for path, missing in ((config, app_codes - xml_codes), (app_locales, xml_codes - app_codes)):
+            for key in sorted(missing):
+                print(f"ERROR: {path}: 缺少已发布语言 {key}", file=sys.stderr)
+                has_error = True
+
+        resource_codes = {
+            published_locale_key(normalize_locale_name(directory.name))
+            for directory in find_locale_dirs(res_dir)
+            if extract_resource_kinds(directory)
+        }
+        for key in sorted((xml_codes | app_codes) - resource_codes):
+            print(f"ERROR: {res_dir}: 已发布语言 {key} 缺少字符串资源包", file=sys.stderr)
+            has_error = True
+    except (ET.ParseError, OSError, ValueError) as error:
+        print(f"ERROR: 无法校验 {config} 与 {app_locales}: {error}", file=sys.stderr)
+        return 1
+    return int(has_error)
+
+
 def check_locale(res_dir: Path, verbose: bool = False, strict_locales: set = None) -> int:
     """
     校验所有 locale 的 key 完整性。
@@ -230,8 +307,12 @@ def main():
     parser = argparse.ArgumentParser(description="Android 字符串资源完整性校验")
     parser.add_argument(
         "--res-dir",
-        default="app/src/main/res",
-        help="Android res 目录路径(默认: app/src/main/res)",
+        help="Android res 目录路径(默认: app/src/main/res；自定义时只检查资源，除非指定 --app-locales)",
+    )
+    parser.add_argument(
+        "--app-locales",
+        type=Path,
+        help="与 XML 一起核对的 AppLocales.kt 路径",
     )
     parser.add_argument(
         "--verbose",
@@ -250,13 +331,17 @@ def main():
         if locale.strip()
     }
 
-    res_dir = Path(args.res_dir).resolve()
+    res_dir = Path(args.res_dir or 'app/src/main/res').resolve()
     if not res_dir.exists():
         print(f"ERROR: res 目录不存在: {res_dir}", file=sys.stderr)
         sys.exit(2)
 
-    exit_code = check_locale(res_dir, verbose=args.verbose, strict_locales=strict_locales)
-    sys.exit(exit_code)
+    app_locales = args.app_locales
+    if args.res_dir is None and app_locales is None:
+        app_locales = res_dir.parent / "java/io/zer0/muse/util/AppLocales.kt"
+    if app_locales is not None and check_published_locales(res_dir, app_locales) != 0:
+        sys.exit(1)
+    sys.exit(check_locale(res_dir, verbose=args.verbose, strict_locales=strict_locales))
 
 
 if __name__ == "__main__":

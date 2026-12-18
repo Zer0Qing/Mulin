@@ -2,7 +2,9 @@ package io.zer0.muse.knowledge.ingest
 
 import android.content.Context
 import android.net.Uri
+import io.zer0.common.Result
 import io.zer0.muse.doc.DocumentParser
+import io.zer0.muse.rag.RagConfig
 
 /**
  * R3 步骤 3/6:旧解析链适配 — 把 [DocumentParser] 的 Result<String> 世界映射到
@@ -111,6 +113,13 @@ class DocumentParserAdapter(
             )
         }
 
+        if ((ext == "pdf" || mimeType == "application/pdf") && parserType == RagConfig.ParserType.LOCAL) {
+            return when (val result = parser.parsePdfPages(uri, context)) {
+                is Result.Success -> pdfOutcome(result.data)
+                is Result.Error -> ParseOutcome(ParseCoverage.FAILED, emptyList(), error = result.message)
+            }
+        }
+
         return when (
             val result = parser.parseResult(
                 uri,
@@ -150,13 +159,13 @@ class DocumentParserAdapter(
                                     .joinToString("\n")
                                 ParseOutcome(
                                     coverage = ParseCoverage.PARTIAL,
-                                    blocks = listOf(ParsedBlock(text = cleaned, page = 1, section = 1)),
+                                    blocks = listOf(ParsedBlock(text = cleaned, section = 1)),
                                     coverageNote = "原文超出解析上限被截断(${marker.removePrefix("[").removeSuffix("]")})",
                                 )
                             } else {
                                 ParseOutcome(
                                     coverage = ParseCoverage.COMPLETE,
-                                    blocks = listOf(ParsedBlock(text = text, page = 1, section = 1)),
+                                    blocks = listOf(ParsedBlock(text = text, section = 1)),
                                 )
                             }
                         }
@@ -169,6 +178,28 @@ class DocumentParserAdapter(
                 error = result.message,
             )
         }
+    }
+
+    internal fun pdfOutcome(pdf: DocumentParser.PdfImportText): ParseOutcome {
+        val notes = buildList {
+            if (pdf.failedPages.isNotEmpty()) {
+                add("第 ${pdf.failedPages.joinToString("、")} 页读取失败")
+            }
+            if (pdf.truncatedByLimit || pdf.truncatedByPages) add("超出解析上限")
+        }
+        val note = notes.joinToString("，")
+        if (pdf.pages.isEmpty()) {
+            return if (pdf.failedPages.isNotEmpty()) {
+                ParseOutcome(ParseCoverage.FAILED, emptyList(), error = note)
+            } else {
+                ParseOutcome(ParseCoverage.NO_TEXT, emptyList(), OcrRequirement.REQUIRED_PENDING_POLICY, note)
+            }
+        }
+        return ParseOutcome(
+            coverage = if (note.isEmpty()) ParseCoverage.COMPLETE else ParseCoverage.PARTIAL,
+            blocks = pdf.pages.map { ParsedBlock(text = it.text, page = it.number, section = 1) },
+            coverageNote = note,
+        )
     }
 
     companion object {

@@ -12,7 +12,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
@@ -37,7 +35,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
@@ -59,19 +56,19 @@ import io.zer0.muse.computenode.PrivateBrowserMode
 import io.zer0.muse.computenode.newBrowserSessionAccess
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
 import io.zer0.muse.ui.common.feedback.MuseDialog
-import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.ui.theme.statusColors
 import kotlinx.coroutines.CancellationException
@@ -95,7 +92,6 @@ import kotlin.math.min
  */
 data class RemoteBrowserLiveState(
     val nodeId: String = "",
-    val taskId: String = "",
     val sid: String = "",
     val url: String = "",
     val title: String = "",
@@ -135,18 +131,17 @@ class RemoteBrowserLiveController(
     private var privateSessionAccess: String? = null
     private var generation: Long = 0
     private val keys = context?.let(::BrowserProfileKeyStore)
+    private val requestFailed = context?.getString(R.string.remote_request_failed)
 
     /** 打开一个新会话；已有会话会先关闭，避免两个 WS 同时推帧。 */
-    fun open(node: RemoteComputeNodeEntity, taskId: String, url: String = DEFAULT_BROWSER_URL) =
-        openSession(node, taskId, url, mode = null)
+    fun open(node: RemoteComputeNodeEntity, url: String = DEFAULT_BROWSER_URL) = openSession(node, url, mode = null)
 
-    private fun openSession(node: RemoteComputeNodeEntity, taskId: String, url: String, mode: PrivateBrowserMode?) {
+    private fun openSession(node: RemoteComputeNodeEntity, url: String, mode: PrivateBrowserMode?) {
         close()
         val currentGeneration = generation
         this.node = node
         _state.value = RemoteBrowserLiveState(
             nodeId = node.nodeId,
-            taskId = taskId,
             url = url,
             loading = true,
             browserProfilesEnabled = mode != null,
@@ -154,22 +149,32 @@ class RemoteBrowserLiveController(
         )
         openJob = scope.launch {
             try {
+                var profileAccess: String? = null
                 val opened = if (mode == null) {
                     if (keys != null && client.health(node).browserProfilesEnabled) {
-                        _state.update { it?.copy(loading = false, browserProfilesEnabled = true) }
+                        if (generation == currentGeneration) {
+                            _state.update { it?.copy(loading = false, browserProfilesEnabled = true) }
+                        }
                         return@launch
                     }
                     client.openBrowser(node = node, url = url)
                 } else {
                     val key = keys?.keyFor(node.nodeId, create = mode == PrivateBrowserMode.FRESH)
+                    if (generation != currentGeneration) return@launch
                     if (key == null) {
                         _state.update { it?.copy(loading = false, profileNotice = R.string.remote_browser_profile_missing) }
                         return@launch
                     }
                     val access = newBrowserSessionAccess()
-                    client.openPrivateBrowser(node, url, mode, key, access).also { privateSessionAccess = access }
+                    profileAccess = access
+                    client.openPrivateBrowser(node, url, mode, key, access)
+                }
+                if (generation != currentGeneration) {
+                    opened.close()
+                    return@launch
                 }
                 session = opened
+                privateSessionAccess = profileAccess
                 _state.update { current ->
                     current?.copy(
                         sid = opened.sid,
@@ -183,18 +188,25 @@ class RemoteBrowserLiveController(
                         browserProfilesEnabled = opened.info.browserProfilesEnabled && keys != null,
                     )
                 }
-                opened.frames.collect { frame -> applyFrame(opened.sid, frame) }
+                opened.frames.collect { frame ->
+                    if (generation == currentGeneration) applyFrame(opened.sid, frame)
+                }
+                if (generation != currentGeneration) return@launch
                 _state.update { current ->
-                    if (current?.sid != opened.sid) current else current.copy(
-                        connected = false,
-                        loading = false,
-                        takeover = false,
-                        frame = if (mode == null) current.frame else null,
-                    )
+                    if (current?.sid != opened.sid) {
+                        current
+                    } else {
+                        current.copy(
+                            connected = false,
+                            loading = false,
+                            takeover = false,
+                            frame = if (mode == null) current.frame else null,
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: java.io.IOException) {
+            } catch (e: Exception) {
                 Logger.w(TAG, "remote browser open failed: " + e.javaClass.simpleName)
                 if (generation != currentGeneration) return@launch
                 _state.update { current ->
@@ -203,13 +215,9 @@ class RemoteBrowserLiveController(
                         connected = false,
                         takeover = false,
                         frame = if (mode == null) current.frame else null,
-                        error = if (mode == null) e.message.orEmpty().ifBlank { e.javaClass.simpleName } else "",
-                        profileError = if (mode != null) e.message.orEmpty() else "",
+                        error = if (mode == null) requestFailed ?: e.javaClass.simpleName else "",
+                        profileNotice = if (mode == null) null else profileFailureNotice(e),
                     )
-                }
-            } catch (e: java.security.KeyStoreException) {
-                if (generation == currentGeneration) {
-                    _state.update { it?.copy(loading = false, profileNotice = R.string.remote_browser_profile_key_error) }
                 }
             }
         }
@@ -223,7 +231,7 @@ class RemoteBrowserLiveController(
             _state.update { it?.copy(profileNotice = R.string.remote_browser_profile_https, profileError = "") }
             return
         }
-        openSession(target, current.taskId, url.trim(), if (restore) PrivateBrowserMode.RESTORE else PrivateBrowserMode.FRESH)
+        openSession(target, url.trim(), if (restore) PrivateBrowserMode.RESTORE else PrivateBrowserMode.FRESH)
     }
 
     fun saveProfile() {
@@ -232,9 +240,10 @@ class RemoteBrowserLiveController(
         val access = privateSessionAccess ?: return
         val url = current.privateProfileUrl
         if (!current.connected || !current.takeover || url.isBlank()) return
-        runProfileAction(R.string.remote_browser_profile_saved) {
-            val key = keys?.keyFor(target.nodeId, create = false) ?: throw java.io.IOException("Missing private profile key")
+        runProfileAction {
+            val key = requireBrowserProfileKey(keys?.keyFor(target.nodeId, create = false))
             client.saveBrowserProfile(target, url, key, current.sid, access)
+            R.string.remote_browser_profile_saved
         }
     }
 
@@ -246,49 +255,64 @@ class RemoteBrowserLiveController(
             _state.update { it?.copy(profileNotice = R.string.remote_browser_profile_https, profileError = "") }
             return
         }
-        runProfileAction(R.string.remote_browser_profile_forgotten) {
+        val currentGeneration = generation
+        runProfileAction {
             val key = keys?.keyFor(target.nodeId, create = false)
-            if (key != null) client.forgetBrowserProfile(target, browserProfileSite(url).orEmpty(), key)
-            if (browserProfileSite(current.privateProfileUrl) == browserProfileSite(url)) {
-                session?.close()
-                _state.update { it?.copy(frame = null, takeover = false, connected = false) }
+            forgetProfileWithKey(key) { profileKey ->
+                client.forgetBrowserProfile(target, browserProfileSite(url).orEmpty(), profileKey)
+                if (generation == currentGeneration && browserProfileSite(current.privateProfileUrl) == browserProfileSite(url)) {
+                    session?.close()
+                    _state.update { it?.copy(frame = null, takeover = false, connected = false) }
+                }
             }
         }
     }
 
-    private fun runProfileAction(success: Int, action: suspend () -> Unit) {
+    private fun profileFailureNotice(error: Exception): Int = if (error is java.security.KeyStoreException) {
+        R.string.remote_browser_profile_key_error
+    } else {
+        R.string.remote_profile_failed
+    }
+
+    private fun runProfileAction(action: suspend () -> Int) {
         if (_state.value?.profileBusy != false) return
+        val currentGeneration = generation
         _state.update { it?.copy(profileBusy = true, profileNotice = null, profileError = "") }
         profileJob = scope.launch {
             try {
-                action()
-                _state.update { it?.copy(profileBusy = false, profileNotice = success) }
-            } catch (e: java.io.IOException) {
-                _state.update { it?.copy(profileBusy = false, profileError = e.message.orEmpty()) }
-            } catch (e: java.security.KeyStoreException) {
-                _state.update { it?.copy(profileBusy = false, profileNotice = R.string.remote_browser_profile_key_error) }
+                val notice = action()
+                if (generation == currentGeneration) _state.update { it?.copy(profileNotice = notice) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Logger.w(TAG, "remote profile operation failed: " + e.javaClass.simpleName)
+                if (generation == currentGeneration) _state.update { it?.copy(profileNotice = profileFailureNotice(e)) }
+            } finally {
+                if (generation == currentGeneration) _state.update { it?.copy(profileBusy = false) }
             }
         }
     }
 
-    /** 没有可用节点或服务时也保留一张错误态，让面板说清楚原因。 */
-    fun showError(taskId: String, message: String) {
+    fun showLoading(nodeId: String) {
         close()
-        _state.value = RemoteBrowserLiveState(taskId = taskId, error = message)
+        _state.value = RemoteBrowserLiveState(nodeId = nodeId, loading = true)
+    }
+
+    fun showError(nodeId: String, message: String) {
+        close()
+        _state.value = RemoteBrowserLiveState(nodeId = nodeId, error = message)
     }
 
     fun tap(x: Float, y: Float) {
-        if (_state.value?.takeover == true) session?.tap(x, y)
+        if (_state.value?.canSendInput == true) session?.tap(x, y)
     }
 
-    fun type(text: String) {
-        if (_state.value?.takeover == true) session?.type(text)
-    }
+    fun type(text: String): Boolean = text.isNotEmpty() && _state.value?.canSendInput == true && session?.type(text) == true
 
     /** 切换人工接管；交回时发送 handoff_done 让助手继续操作。 */
     fun setTakeover(takeover: Boolean) {
         val current = _state.value ?: return
-        if (current.takeover == takeover) return
+        if (current.takeover == takeover || (takeover && !current.connected)) return
         _state.value = current.copy(takeover = takeover)
         if (!takeover && current.privateProfileUrl.isBlank()) session?.handoffDone()
     }
@@ -329,13 +353,17 @@ class RemoteBrowserLiveController(
                 }
             }
             is BrowserFrame.Closed -> _state.update { current ->
-                if (current?.sid != sid) current else current.copy(
-                    connected = false,
-                    loading = false,
-                    takeover = false,
-                    frame = null,
-                    error = if (frame.reason == "profile_revoked") "" else frame.reason,
-                )
+                if (current?.sid != sid) {
+                    current
+                } else {
+                    current.copy(
+                        connected = false,
+                        loading = false,
+                        takeover = false,
+                        frame = null,
+                        error = if (frame.reason == "profile_revoked") "" else frame.reason,
+                    )
+                }
             }
             is BrowserFrame.Error -> _state.update { current ->
                 if (current?.sid != sid) current else current.copy(connected = false, loading = false, error = frame.message)
@@ -348,7 +376,7 @@ class RemoteBrowserLiveController(
         try {
             val bytes = Base64.decode(base64, Base64.DEFAULT)
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        } catch (e: java.io.IOException) {
+        } catch (e: IllegalArgumentException) {
             Logger.w(TAG, "remote browser frame decode failed: " + e.javaClass.simpleName)
             null
         }
@@ -358,6 +386,14 @@ class RemoteBrowserLiveController(
         private const val TAG = "RemoteBrowserLive"
         private const val DEFAULT_BROWSER_URL = "about:blank"
     }
+}
+
+internal val RemoteBrowserLiveState.canSendInput: Boolean get() = connected && takeover
+
+internal suspend fun forgetProfileWithKey(key: String?, forget: suspend (String) -> Unit): Int {
+    if (key.isNullOrBlank()) return R.string.remote_profile_no_key
+    forget(key)
+    return R.string.remote_browser_profile_forgotten
 }
 
 internal fun browserProfileSite(value: String): String? {
@@ -376,7 +412,7 @@ internal fun browserProfileSite(value: String): String? {
 fun RemoteBrowserLivePanel(
     state: RemoteBrowserLiveState,
     onTap: (Float, Float) -> Unit,
-    onType: (String) -> Unit,
+    onType: (String) -> Boolean,
     onTakeoverChange: (Boolean) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -385,8 +421,9 @@ fun RemoteBrowserLivePanel(
     onForgetProfile: (String) -> Unit = {},
 ) {
     // Manual input can contain passwords. Never put it in Android's saved-state Bundle.
-    var textOpen by remember(state.sid) { mutableStateOf(false) }
-    var textDraft by remember(state.sid) { mutableStateOf("") }
+    val sendFailed = stringResource(R.string.voice_conversation_send_failed)
+    var textOpen by remember(state.nodeId, state.sid) { mutableStateOf(false) }
+    var textDraft by remember(state.nodeId, state.sid) { mutableStateOf("") }
     if (state.browserProfilesEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
         val view = LocalView.current
         DisposableEffect(view) {
@@ -423,9 +460,9 @@ fun RemoteBrowserLivePanel(
             )
         }
 
-        if (state.error.isNotBlank()) {
+        if (state.error.isNotBlank() && state.frame != null) {
             Text(
-                text = stringResource(R.string.compute_node_error_generic, state.error),
+                text = state.error,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.statusColors.error,
             )
@@ -439,8 +476,7 @@ fun RemoteBrowserLivePanel(
             onToggleText = { textOpen = !textOpen },
             onTextDraftChange = { textDraft = it },
             onType = {
-                onType(it)
-                textDraft = ""
+                if (onType(it)) textDraft = "" else MuseToast.show(sendFailed)
             },
         )
         if (state.browserProfilesEnabled) {
@@ -471,6 +507,7 @@ private fun RemoteBrowserProfileControls(
     val requireDeviceCredential: (() -> Unit) -> Unit = { action ->
         val keyguard = context.getSystemService(KeyguardManager::class.java)
         // This OS dialog supports the user's configured PIN/pattern/password on all supported Android versions.
+
         @Suppress("DEPRECATION")
         val intent = keyguard?.takeIf { it.isDeviceSecure }?.createConfirmDeviceCredentialIntent(authorizationTitle, null)
         authorizationError = intent == null
@@ -509,8 +546,11 @@ private fun RemoteBrowserProfileControls(
                 text = stringResource(R.string.remote_browser_profile_restore),
                 onClick = {
                     val target = site
-                    if (browserProfileSite(target) == null) onOpenPrivate(target, true)
-                    else requireDeviceCredential { onOpenPrivate(target, true) }
+                    if (browserProfileSite(target) == null) {
+                        onOpenPrivate(target, true)
+                    } else {
+                        requireDeviceCredential { onOpenPrivate(target, true) }
+                    }
                 },
                 enabled = enabled && site.isNotBlank(),
                 fillWidth = false,
@@ -639,8 +679,11 @@ private fun RemoteBrowserPanelControls(
         MuseCapsuleButton(
             text = if (state.takeover) {
                 stringResource(
-                    if (state.privateProfileUrl.isBlank()) R.string.agent_bot_continue
-                    else R.string.remote_browser_profile_stop_control,
+                    if (state.privateProfileUrl.isBlank()) {
+                        R.string.agent_bot_continue
+                    } else {
+                        R.string.remote_browser_profile_stop_control
+                    },
                 )
             } else {
                 stringResource(R.string.agent_hub_computer_vdisplay_takeover)
@@ -679,8 +722,8 @@ private fun RemoteBrowserPanelControls(
             )
             MuseCapsuleButton(
                 text = stringResource(R.string.agent_hub_mission_steer_send),
-                onClick = { if (textDraft.isNotEmpty()) onType(textDraft) },
-                enabled = textDraft.isNotEmpty(),
+                onClick = { if (state.canSendInput && textDraft.isNotEmpty()) onType(textDraft) },
+                enabled = state.canSendInput && textDraft.isNotEmpty(),
                 fillWidth = false,
                 size = MuseButtonSize.Compact,
             )
@@ -706,14 +749,14 @@ private fun BrowserViewport(state: RemoteBrowserLiveState, onTap: (Float, Float)
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(state.sid, state.takeover, bitmap) {
-                        if (state.takeover) {
+                    .pointerInput(state.sid, state.canSendInput, bitmap) {
+                        if (state.canSendInput) {
                             detectTapGestures { offset ->
                                 val (x, y) = mapRemoteBrowserTap(
                                     tap = offset,
                                     viewSize = Size(size.width.toFloat(), size.height.toFloat()),
                                     frameSize = Size(bitmap.width.toFloat(), bitmap.height.toFloat()),
-                                )
+                                ) ?: return@detectTapGestures
                                 onTap(x, y)
                             }
                         }
@@ -732,7 +775,7 @@ private fun BrowserViewport(state: RemoteBrowserLiveState, onTap: (Float, Float)
                 )
                 Text(
                     text = if (state.error.isNotBlank()) {
-                        stringResource(R.string.compute_node_error_generic, state.error)
+                        state.error
                     } else if (state.browserProfilesEnabled && !state.loading) {
                         stringResource(R.string.remote_browser_profile_ready)
                     } else {
@@ -746,89 +789,32 @@ private fun BrowserViewport(state: RemoteBrowserLiveState, onTap: (Float, Float)
     }
 }
 
-/** 远程浏览器任务卡里的紧凑缩略窗；点一下进入完整观战面板。 */
-@Composable
-fun RemoteBrowserThumbnailStrip(state: RemoteBrowserLiveState, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    // A private browser must never leak to a thumbnail in the non-secure Agent conversation window.
-    if (state.browserProfilesEnabled || state.privateProfileUrl.isNotBlank()) return
-    Surface(
-        shape = MuseShapes.pill,
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = MuseAlpha.statusTint),
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(MuseShapes.pill)
-            .clickable(onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier.padding(
-                horizontal = MusePaddings.contentGap,
-                vertical = MusePaddings.tightGap,
-            ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-        ) {
-            val bitmap = state.frame
-            if (bitmap != null) {
-                val image = remember(bitmap) { bitmap.asImageBitmap() }
-                Image(
-                    bitmap = image,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(MusePaddings.previewThumb)
-                        .clip(MuseShapes.small),
-                )
-            } else {
-                Icon(
-                    imageVector = MuseIcons.browser,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(MuseIconSizes.iconLarge),
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = state.title.ifBlank { stringResource(R.string.settings_screen_browser) },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = state.url.ifBlank { "about:blank" },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Icon(
-                imageVector = MuseIcons.chevronRight,
-                contentDescription = stringResource(R.string.agent_hub_mission_vdisplay_open_cd),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(MuseIconSizes.iconTiny),
-            )
-        }
-    }
-}
-
 /**
  * 把预览上的点按换算成远程页面坐标。
  *
  * ContentScale.Fit 会等比缩放并居中，两侧可能留黑边；直接拿点击坐标当页面坐标
- * 会点偏，越靠边缘偏得越多。这里按实际渲染矩形反算并夹到页面范围内。
+ * 会点偏，越靠边缘偏得越多。只转发渲染矩形内的点按。
  */
-internal fun mapRemoteBrowserTap(tap: Offset, viewSize: Size, frameSize: Size): Pair<Float, Float> {
+internal fun mapRemoteBrowserTap(tap: Offset, viewSize: Size, frameSize: Size): Pair<Float, Float>? {
     if (viewSize.width <= 0f || viewSize.height <= 0f || frameSize.width <= 0f || frameSize.height <= 0f) {
-        return 0f to 0f
+        return null
     }
     val scale = min(viewSize.width / frameSize.width, viewSize.height / frameSize.height)
-    if (scale <= 0f) return 0f to 0f
+    if (scale <= 0f) return null
     val renderedWidth = frameSize.width * scale
     val renderedHeight = frameSize.height * scale
     val offsetX = (viewSize.width - renderedWidth) / 2f
     val offsetY = (viewSize.height - renderedHeight) / 2f
-    val x = ((tap.x - offsetX) / scale).coerceIn(0f, frameSize.width)
-    val y = ((tap.y - offsetY) / scale).coerceIn(0f, frameSize.height)
-    return x to y
+    if (!(
+            tap.x >= offsetX && tap.x < offsetX + renderedWidth &&
+                tap.y >= offsetY && tap.y < offsetY + renderedHeight
+            )
+    ) {
+        return null
+    }
+    return (tap.x - offsetX) / scale to (tap.y - offsetY) / scale
 }
+
+private class MissingBrowserProfileKey : java.security.KeyStoreException("Missing profile key")
+
+internal fun requireBrowserProfileKey(key: String?): String = key?.takeIf { it.isNotBlank() } ?: throw MissingBrowserProfileKey()

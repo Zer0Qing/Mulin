@@ -7,6 +7,7 @@ import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.skill.SkillEntity
 import io.zer0.muse.data.skill.SkillRepository
+import io.zer0.muse.data.skill.pluginOwned
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
@@ -35,7 +36,8 @@ class SkillManagementToolsImpl(
                 if (result.skill.id in SkillImporter.RESERVED_IDS) {
                     return context.getString(R.string.skill_install_conflict, result.skill.id)
                 }
-                resultOf { repo.upsert(result.skill) }
+                resultOf { repo.importNew(listOf(result.skill)) }
+                    .onSuccess { conflict -> if (conflict != null) return context.getString(R.string.skill_id_conflict, conflict) }
                     .onError { msg, _ -> return context.getString(R.string.skill_install_db_failed, msg) }
                 return context.getString(R.string.skill_installed, result.skill.name, result.skill.id, result.skill.implementationKotlin)
             }
@@ -122,17 +124,19 @@ class SkillManagementToolsImpl(
         if (id == null && name == null) return context.getString(R.string.skill_missing_param_id_or_name)
         val targetId =
             id ?: run {
-                val matched = repo.observeAll.first().find { it.name == name }
-                matched?.id ?: return context.getString(R.string.skill_skill_not_found_by_name, name)
+                val matched = repo.observeAll.first().filter { it.name == name }
+                if (matched.size > 1) return context.getString(R.string.skill_name_ambiguous)
+                matched.singleOrNull()?.id ?: return context.getString(R.string.skill_skill_not_found_by_name, name)
             }
         if (targetId in SkillImporter.RESERVED_IDS) {
             return context.getString(R.string.skill_uninstall_reserved_rejected, targetId)
         }
         val existing = repo.getById(targetId) ?: return context.getString(R.string.skill_skill_not_found, targetId)
-        if (existing.implementationKotlin.startsWith(PLUGIN_IMPLEMENTATION_PREFIX) || existing.category == "plugin") {
+        if (existing.pluginOwned) {
             return context.getString(R.string.skill_uninstall_plugin_rejected, existing.name, targetId)
         }
-        io.zer0.muse.data.skill.SkillPackageImporter(context, repo).uninstall(existing)
+        resultOf { io.zer0.muse.data.skill.SkillPackageImporter(context, repo).uninstall(existing) }
+            .onError { _, _ -> return context.getString(R.string.skill_remove_failed) }
         return context.getString(R.string.skill_uninstalled, existing.name, targetId)
     }
 
@@ -147,10 +151,10 @@ class SkillManagementToolsImpl(
         val repo = skillRepository ?: return context.getString(R.string.skill_disable_not_configured)
         val id = args["id"]?.takeIf { it.isNotBlank() } ?: return context.getString(R.string.skill_missing_param_id)
         val existing = repo.getById(id) ?: return context.getString(R.string.skill_skill_not_found, id)
-        if (existing.implementationKotlin.startsWith(PLUGIN_IMPLEMENTATION_PREFIX) || existing.category == "plugin") {
+        if (existing.pluginOwned) {
             return context.getString(R.string.skill_disable_plugin_rejected, existing.name, id)
         }
-        repo.setEnabled(id, enabled = false)
+        if (!repo.setManagedEnabled(existing, enabled = false)) return context.getString(R.string.skill_changed)
         return context.getString(R.string.skill_disabled_result, existing.name, id)
     }
 
@@ -167,10 +171,10 @@ class SkillManagementToolsImpl(
         val repo = skillRepository ?: return context.getString(R.string.skill_enable_not_configured)
         val id = args["id"]?.takeIf { it.isNotBlank() } ?: return context.getString(R.string.skill_missing_param_id)
         val existing = repo.getById(id) ?: return context.getString(R.string.skill_skill_not_found, id)
-        if (existing.implementationKotlin.startsWith(PLUGIN_IMPLEMENTATION_PREFIX) || existing.category == "plugin") {
+        if (existing.pluginOwned) {
             return context.getString(R.string.skill_enable_plugin_rejected, existing.name, id)
         }
-        repo.setEnabled(id, enabled = true)
+        if (!repo.setManagedEnabled(existing, enabled = true)) return context.getString(R.string.skill_changed)
         return context.getString(R.string.skill_enabled_result, existing.name, id)
     }
 
@@ -195,7 +199,7 @@ class SkillManagementToolsImpl(
         if (id in SkillImporter.RESERVED_IDS) {
             return context.getString(R.string.skill_update_reserved_rejected, id)
         }
-        if (existing.implementationKotlin.startsWith(PLUGIN_IMPLEMENTATION_PREFIX) || existing.category == "plugin") {
+        if (existing.pluginOwned) {
             return context.getString(R.string.skill_update_plugin_rejected, existing.name, id)
         }
 
@@ -268,15 +272,14 @@ class SkillManagementToolsImpl(
                 else -> text + "\n\n输入:\n" + input
             }
         val instructions = io.zer0.muse.data.agentbot.TeachSkillCompatibility.annotate(
-            skill, rendered, io.zer0.muse.data.agentbot.TeachAppVersionReader.installed(context),
+            skill,
+            rendered,
+            io.zer0.muse.data.agentbot.TeachAppVersionReader.installed(context),
         )
         return context.getString(R.string.skill_prompt_instruction_result, skill.name, skill.id, instructions)
     }
 
     private companion object {
-        /** 插件技能的 implementationKotlin 前缀(与 PluginManager 的 "plugin:<pluginId>:<fn>" 约定一致)。 */
-        const val PLUGIN_IMPLEMENTATION_PREFIX = "plugin:"
-
         /** v2.x: 提示词技能输入占位符。 */
         const val PROMPT_INPUT_PLACEHOLDER = "{{input}}"
 

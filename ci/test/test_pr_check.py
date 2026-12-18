@@ -6,15 +6,20 @@ test_pr_check.py — pr_check.py 的单元测试。
 运行: py -3 ci/test/test_pr_check.py
 """
 
+import io
+import json
+import subprocess
 import sys
-import os
+import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 # 将 ci/script 加入 path
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / "script"
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from pr_check import classify_file, compute_lanes
+import pr_check
+from pr_check import capture_worktree, classify_file, compute_lanes, worktree_git
 
 
 def test_classify_kotlin_file():
@@ -126,6 +131,64 @@ def test_compute_lanes_script():
     assert lanes["android_jvm"] is False
 
 
+def test_worktree_routes_final_tracked_and_untracked_bytes():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        worktree_git(root, "init", "--quiet", "--template=")
+        tracked = root / "文档 with space.kt"
+        removed = root / "old.xml"
+        tracked.write_bytes(b"old")
+        removed.write_bytes(b"old")
+        worktree_git(root, "add", "--", tracked.name, removed.name)
+        base = worktree_git(root, "write-tree").decode("ascii").strip()
+        tracked.write_bytes(b"staged")
+        worktree_git(root, "add", "--", tracked.name)
+        tracked.write_bytes(b"actual")
+        removed.unlink()
+        local = root / "app/src/main/res/values-en/new.xml"
+        local.parent.mkdir(parents=True)
+        local.write_bytes(b"<resources/>")
+
+        snapshot = capture_worktree(root, base, read_sources=True)
+        actual = {change.path: change for change in snapshot.changes}
+        assert actual[tracked.name].source == b"actual"
+        assert actual[removed.name].status == "D"
+        assert actual[local.relative_to(root).as_posix()].status == "?"
+        assert snapshot.summary()["statuses"] == {"M": 1, "D": 1, "?": 1}
+        assert capture_worktree(root, base).fingerprint == snapshot.fingerprint
+
+        output = io.StringIO()
+        with patch.object(pr_check, "PROJECT_ROOT", root), patch.object(sys, "stdout", output):
+            with patch.object(sys, "argv", ["pr_check", "--worktree", "--base", base, "--output", "json"]):
+                assert pr_check.main() == 0
+        data = json.loads(output.getvalue())
+        assert data["base"] == base
+        assert data["scopes"] == ["android_jvm", "localization", "other"]
+        assert data["fingerprint"] == snapshot.fingerprint
+
+        tracked.write_bytes(b"change")
+        try:
+            capture_worktree(root, base).require_fingerprint(snapshot.fingerprint)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("changed bytes accepted under the previous fingerprint")
+        try:
+            capture_worktree(root, "missing-base")
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            raise AssertionError("missing base accepted")
+
+
+def test_commit_json_retains_existing_shape():
+    output = io.StringIO()
+    with patch.object(sys, "stdout", output), patch.object(pr_check, "get_changed_files", return_value=[]):
+        with patch.object(sys, "argv", ["pr_check", "--output", "json"]):
+            assert pr_check.main() == 0
+    assert set(json.loads(output.getvalue())) == {"scopes", "lanes", "changed_files", "classification"}
+
+
 def run_all_tests():
     """运行所有测试并报告结果。"""
     tests = [
@@ -144,6 +207,8 @@ def run_all_tests():
         test_compute_lanes_android_full,
         test_compute_lanes_mixed,
         test_compute_lanes_script,
+        test_worktree_routes_final_tracked_and_untracked_bytes,
+        test_commit_json_retains_existing_shape,
     ]
 
     passed = 0

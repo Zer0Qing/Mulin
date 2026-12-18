@@ -1,0 +1,5 @@
+<resources>
+    <string name="mp_chat_entries_failed">Chat settings could not be read. Chats are temporarily hidden.</string>
+    <string name="mp_chat_entries_retry">Retry</string>
+    <string name="mp_chat_schedule_off">Proactive messages and automatic posts are unavailable.</string>
+</resources>

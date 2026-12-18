@@ -64,6 +64,61 @@ class MiniPhoneShellViewModelTest {
     }
 
     @Test
+    fun hidingOneChatPreservesUnreadAndGroupAcrossReopen() = runTest(dispatcher) {
+        val store = FakeAutoStore()
+        val threads = FakeThreadDao(
+            listOf(
+                thread("one", "a", 3L, 5),
+                thread("two", "b", 2L, 7),
+                thread("group", "a", 1L, 9).copy(isGroup = true),
+            ),
+        )
+        fun open() = track(
+            MiniPhoneShellViewModel(
+                threadDao = threads,
+                host = FakeHost(listOf(MpCharacter("a", "A"), MpCharacter("b", "B")), MpProfile("Me"), primary = "a"),
+                settings = store,
+                store = FakeConversationActions(),
+                groupStore = FakeGroupActions(),
+            ),
+        )
+        val vm = open()
+        assertEquals(listOf(5, 9), vm.uiState.first { it.entriesReady }.threads.map { it.unreadCount })
+        vm.setChatEntry("a", false)
+        vm.setChatEntry("b", true)
+        val reopened = open()
+        assertEquals(listOf(7, 9), reopened.uiState.first { it.entriesReady }.threads.map { it.unreadCount })
+        assertNull(reopened.openOrCreateThread("a"))
+        assertEquals(5, threads.unreadCount("one"))
+        assertFalse(store.isChatProactiveEnabled())
+        reopened.setChatEntry("a", true)
+        assertEquals("one", open().uiState.first { it.entriesReady }.threads.first().id)
+    }
+
+    @Test
+    fun settingsFailureHidesThreadsUntilRetry() = runTest(dispatcher) {
+        val store = FakeAutoStore()
+        store.failEntries = true
+        val vm = track(
+            MiniPhoneShellViewModel(
+                threadDao = FakeThreadDao(listOf(thread("one", "a", 3L, 5))),
+                host = FakeHost(listOf(MpCharacter("a", "A")), MpProfile("Me"), primary = "a"),
+                settings = store,
+                store = FakeConversationActions(),
+                groupStore = FakeGroupActions(),
+            ),
+        )
+        val hidden = vm.uiState.first { it.entriesFailed }
+        assertTrue(hidden.threads.isEmpty() && hidden.contactSections.isEmpty())
+        assertNull(vm.openOrCreateThread("a"))
+        store.failEntries = false
+        vm.retryEntries()
+        val recovered = vm.uiState.first { it.entriesReady }
+        assertEquals(5, recovered.threads.single().unreadCount)
+        assertFalse(recovered.schedulingEnabled)
+    }
+
+    @Test
     fun uiStateMergesThreadsWithCharacterNamesAndProfile() = runTest(dispatcher) {
         val viewModel = track(
             MiniPhoneShellViewModel(
@@ -377,6 +432,14 @@ private class FakeAutoStore(
 ) : MpMomentAutoStore {
 
     private val enabledState = MutableStateFlow(enabled)
+    private val visibility = MutableStateFlow(emptyMap<String, Boolean>())
+    var failEntries = false
+    override val chatEntries: Flow<Map<String, Boolean>?>
+        get() = if (failEntries) flowOf(null) else visibility
+
+    override suspend fun setChatEntry(id: String, visible: Boolean) {
+        visibility.value += id to visible
+    }
 
     var lastGeneratedAtMillis: Long? = lastGeneratedAt
         private set
@@ -411,7 +474,10 @@ private class FakeHost(
     private val characters: List<MpCharacter>,
     private val profile: MpProfile,
     private val appVersion: String = "",
+    private val primary: String? = null,
 ) : MiniPhoneHost {
+
+    override fun primaryCharacterId(): Flow<String?> = flowOf(primary)
 
     override fun observeCharacters(): Flow<List<MpCharacter>> = flowOf(characters)
 

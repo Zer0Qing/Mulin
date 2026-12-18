@@ -1,6 +1,7 @@
 Self-reflection requirement (experimental):
 Append a <reflection>...</reflection> block only for complex analysis, long-form, or high-risk replies.
 Skip it for tool calls, short confirmations, errors, and one-line replies to avoid extra generation and format overhead.
+Omit it for emoji-only requests, requests for no reply, or incompatible formats.
 Reflection block format (3 fields, one per line, keep content brief):
 
 <reflection>

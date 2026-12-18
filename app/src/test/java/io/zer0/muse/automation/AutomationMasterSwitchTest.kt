@@ -6,12 +6,22 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
 import io.zer0.muse.automation.core.AutomationManager
+import io.zer0.muse.automation.core.AutonomousAccessibilityAuthorization
+import io.zer0.muse.automation.core.ScreenAutomationAuthorization
 import io.zer0.muse.automation.core.ScreenInfo
+import io.zer0.muse.automation.core.beforeDeviceAutomationAction
 import io.zer0.muse.automation.tools.AutomationTools
 import io.zer0.muse.automation.tools.AutomationWorkflowResumeTest.TestWorkflowResultCipher
 import io.zer0.muse.automation.tools.DeviceWorkflowRecovery
 import io.zer0.muse.automation.tools.DeviceWorkflowResolution
+import io.zer0.muse.tools.ToolExecutionContext
 import io.zer0.muse.tools.ToolRegistry
+import io.zer0.muse.tools.ToolRiskLevel
+import io.zer0.muse.tools.ToolRouteExecutionGuard
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -32,6 +42,153 @@ import org.robolectric.annotation.Config
 @Config(sdk = [33])
 class AutomationMasterSwitchTest {
     @Test
+    fun sharedRegistryRefusesCompatibleToolsAndPreflightWhenSwitchIsOff() = runBlocking {
+        val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>(), screenAutomationEnabled = { false })
+        val names = listOf("screen_back", "ui_click", "ui_agent", "virtual_screen_input", "screen_muse_local_debug", "automation_workflow")
+        val context = ToolExecutionContext("fixture", "fixture")
+        names.forEach { name ->
+            registry.register(ToolRegistry.ToolDef(name, "fixture", emptyMap(), riskLevel = ToolRiskLevel.HIGH)) {
+                error("A disabled tool must have no dispatch")
+            }
+            assertTrue(registry.screenAutomationBlock(name) != null)
+            assertEquals("not_dispatched", registry.execute(name, emptyMap(), context).details["dispatchState"])
+            assertTrue(ToolRouteExecutionGuard(registry).executeFromJson(name, "{}", executionContext = context).startsWith("Error:"))
+        }
+    }
+
+    @Test
+    fun queuedSecondActionChecksSwitchAndAuthorizationWhileManualControlRemainsAvailable() = runBlocking {
+        var enabled = true
+        var authorized = true
+        var dispatched = 0
+        val first = CompletableDeferred<Unit>()
+        val continueRun = CompletableDeferred<Unit>()
+        val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>(), screenAutomationEnabled = { enabled })
+        val fakeAction: suspend () -> Unit = {
+            beforeDeviceAutomationAction()
+            dispatched++
+        }
+        registry.register(ToolRegistry.ToolDef("ui_agent", "fixture", emptyMap(), riskLevel = ToolRiskLevel.HIGH)) {
+            fakeAction()
+            first.complete(Unit)
+            continueRun.await()
+            fakeAction()
+            "ok"
+        }
+
+        val call = async {
+            registry.execute("ui_agent", emptyMap(), ToolExecutionContext("fixture", "fixture", mayExecute = { authorized }))
+        }
+        first.await()
+        enabled = false
+        authorized = false
+        continueRun.complete(Unit)
+        assertEquals("stopped", call.await().details["dispatchState"])
+        assertEquals(1, dispatched)
+        fakeAction()
+        assertEquals(2, dispatched)
+    }
+
+    @Test
+    fun nextWorkflowStepIsNotDispatchedAfterTheFirstStepSwitchesAutomationOff() = runBlocking {
+        var enabled = true
+        val directory = java.nio.file.Files.createTempDirectory("workflow-withdrawal").toFile()
+        try {
+            val journal = io.zer0.muse.tools.WorkflowJournal(directory, TestWorkflowResultCipher())
+            val recovery = DeviceWorkflowRecovery(journal)
+            val manager = mockk<AutomationManager>()
+            coEvery { manager.home() } coAnswers {
+                enabled = false
+                true
+            }
+            coEvery { manager.back() } returns true
+            val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>(), screenAutomationEnabled = { enabled })
+            AutomationTools(manager, workflowJournal = journal, workflowRecovery = recovery).register(registry)
+            val owner = ToolExecutionContext("main", "fixture", "assistant", "session")
+            val initial = registry.execute("automation_workflow", mapOf("steps" to """[{"action":"home"},{"action":"back"}]"""), owner)
+            assertTrue(initial.isError)
+            val runId = requireNotNull(initial.details["runId"] as? String)
+            assertEquals(
+                listOf("done", "not_dispatched"),
+                journal.loadForDeviceResume(runId).values.sortedBy { it.nodeSeq }.map { it.status },
+            )
+            coVerify(exactly = 0) { manager.back() }
+
+            enabled = true
+            assertTrue(recovery.checkpoint(runId) == io.zer0.muse.automation.tools.DeviceWorkflowCheckpointState.Ready)
+            assertFalse(registry.execute("automation_workflow", mapOf("run_id" to runId), owner).isError)
+            coVerify(exactly = 1) { manager.home() }
+            coVerify(exactly = 1) { manager.back() }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun concurrentAutonomousCallsRecheckQuotaBeforeEachDeviceDispatch() = runBlocking {
+        var committed = 0
+        var actions = 0
+        val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>())
+        registry.register(ToolRegistry.ToolDef("screen_back", "fixture", emptyMap(), riskLevel = ToolRiskLevel.HIGH)) {
+            beforeDeviceAutomationAction()
+            actions++
+            "ok"
+        }
+        val context = ToolExecutionContext(
+            "fixture",
+            "fixture",
+            autonomousAccessibility = AutonomousAccessibilityAuthorization(
+                isCurrent = { committed < 1 },
+                recordSuccess = { committed++ },
+            ),
+        )
+        val results = List(2) { async { registry.execute("screen_back", emptyMap(), context) } }.awaitAll()
+        assertEquals(1, results.count { !it.isError })
+        assertEquals(1, actions)
+        assertEquals(1, committed)
+    }
+
+    @Test
+    fun turningAutomationBackOnDoesNotReviveAnAdmittedRun() = runBlocking {
+        var authorization = ScreenAutomationAuthorization(enabled = true, revocation = 0L)
+        var actions = 0
+        val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>(), screenAutomationAuthorization = { authorization })
+        registry.register(ToolRegistry.ToolDef("ui_agent", "fixture", emptyMap(), riskLevel = ToolRiskLevel.HIGH)) {
+            beforeDeviceAutomationAction()
+            actions++
+            authorization = ScreenAutomationAuthorization(enabled = true, revocation = 1L)
+            beforeDeviceAutomationAction()
+            actions++
+            "ok"
+        }
+        val result = registry.execute("ui_agent", emptyMap())
+        assertEquals("automation_authorization_withdrawn", result.details["errorType"])
+        assertEquals("stopped", result.details["dispatchState"])
+        assertEquals(1, actions)
+    }
+
+    @Test
+    fun turningAutomationBackOnDoesNotReviveAnAlreadyQueuedCall() = runBlocking {
+        var authorization = ScreenAutomationAuthorization(enabled = true, revocation = 0L)
+        val release = CompletableDeferred<Unit>()
+        val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>(), screenAutomationAuthorization = { authorization })
+        registry.register(ToolRegistry.ToolDef("screen_back", "Fixture", emptyMap(), riskLevel = ToolRiskLevel.HIGH)) {
+            beforeDeviceAutomationAction()
+            release.await()
+            "ok"
+        }
+        registry.register(ToolRegistry.ToolDef("screen_home", "Fixture", emptyMap(), riskLevel = ToolRiskLevel.HIGH)) {
+            error("A queued call from the revoked generation must never dispatch")
+        }
+        val inFlight = async(start = CoroutineStart.UNDISPATCHED) { registry.execute("screen_back", emptyMap()) }
+        val queued = async(start = CoroutineStart.UNDISPATCHED) { registry.execute("screen_home", emptyMap()) }
+        authorization = ScreenAutomationAuthorization(enabled = true, revocation = 1L)
+        release.complete(Unit)
+        assertFalse(inFlight.await().isError)
+        assertEquals("not_dispatched", queued.await().details["dispatchState"])
+    }
+
+    @Test
     fun workflowToolRequiresASeparatePhoneDecisionForEachUnknownAttempt() = runBlocking {
         val directory = java.nio.file.Files.createTempDirectory("workflow-approval-tool").toFile()
         try {
@@ -48,7 +205,10 @@ class AutomationMasterSwitchTest {
             coEvery { manager.home() } returns true
             AutomationTools(manager, workflowJournal = journal, workflowRecovery = recovery).register(registry)
             val host = io.zer0.muse.tools.ToolExecutionContext(
-                "main", "space", "assistant", "session",
+                "main",
+                "space",
+                "assistant",
+                "session",
                 onDeviceWorkflowStarted = { started += it },
                 onDeviceWorkflowCompleted = { completed += it },
             )
@@ -80,6 +240,7 @@ class AutomationMasterSwitchTest {
             directory.deleteRecursively()
         }
     }
+
     @Test
     fun optInOcrReturnsMatchingTextWithoutCoordinatesWhenTheTreeHasNoLabels() = runBlocking {
         val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>())
@@ -110,17 +271,16 @@ class AutomationMasterSwitchTest {
         coVerify(exactly = 0) { manager.screenshot() }
     }
 
-
     private fun registry(enabled: Boolean): ToolRegistry {
-        val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>())
+        val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>(), screenAutomationEnabled = { enabled })
         val manager = mockk<AutomationManager>(relaxed = true)
-        AutomationTools(manager, automationEnabled = { enabled }).register(registry)
+        AutomationTools(manager).register(registry)
         return registry
     }
 
     @Test
     fun `screen action refuses to run when the master switch is off`() = runBlocking {
-        val result = registry(enabled = false).executeFromJson("screen_tap", """{"x":10,"y":20}""")
+        val result = registry(enabled = false).executeFromJson("screen_tap", """{"x":10,"y":20,"observation_id":"unused"}""")
         assertTrue("应提示总闸已关闭，实际: $result", result.contains("自动化总闸已关闭"))
         assertTrue("应告诉用户去哪儿打开", result.contains("设置"))
     }
@@ -140,9 +300,22 @@ class AutomationMasterSwitchTest {
     @Test
     fun `permission status stays callable when the master switch is off`() = runBlocking {
         // 总闸关着时，用户更需要知道「缺哪层、该怎么开」—— 状态查询必须始终可用。
-        val result = registry(enabled = false).executeFromJson("screen_permission_status", "{}")
+        val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>(), screenAutomationEnabled = { false })
+        val manager = mockk<AutomationManager>(relaxed = true)
+        coEvery { manager.refreshPermissions() } returns AutomationManager.PermissionState(
+            accessibilityEnabled = false,
+            shellEnabled = true,
+            rootEnabled = false,
+        )
+        AutomationTools(manager).register(registry)
+
+        val result = registry.executeFromJson("screen_permission_status", "{}")
+
         assertFalse("状态查询不该被总闸拦，实际: $result", result.contains("自动化总闸已关闭"))
-        assertTrue("应返回权限状态正文", result.contains("UI 自动化权限状态"))
+        assertTrue("应报告无障碍未开启", result.contains("- 无障碍: 未开启"))
+        assertTrue("应报告 Shell 已就绪", result.contains("- Shell: 已就绪"))
+        assertTrue("应报告 Root 未获取", result.contains("- Root: 未获取"))
+        coVerify(exactly = 1) { manager.refreshPermissions() }
     }
 
     @Test
@@ -154,7 +327,7 @@ class AutomationMasterSwitchTest {
 
     @Test
     fun `off message tells the model which tool to call next`() = runBlocking {
-        val result = registry(enabled = false).executeFromJson("screen_tap", """{"x":10,"y":20}""")
+        val result = registry(enabled = false).executeFromJson("screen_tap", """{"x":10,"y":20,"observation_id":"unused"}""")
         assertTrue("应指名 screen_open_settings", result.contains("screen_open_settings"))
         assertTrue("应指出该工具不受总闸限制", result.contains("不受总闸"))
     }

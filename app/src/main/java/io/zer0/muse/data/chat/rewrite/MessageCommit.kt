@@ -14,6 +14,9 @@ data class MessageCommitRequest(
     val message: UIMessage,
     val parts: List<MessagePartEntity> = emptyList(),
     val toolRounds: List<ToolRoundEntity> = emptyList(),
+    val regeneratedReplyId: String? = null,
+    val editedQuestionId: String? = null,
+    val expectedWriteGeneration: Long? = null,
 )
 
 sealed interface MessageCommitResult {

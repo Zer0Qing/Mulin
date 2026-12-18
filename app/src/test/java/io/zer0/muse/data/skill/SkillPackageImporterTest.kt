@@ -8,6 +8,7 @@ import io.mockk.mockk
 import io.mockk.slot
 import io.zer0.muse.tools.SkillImporter
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -62,9 +63,89 @@ class SkillPackageImporterTest {
     }
 
     @Test
+    fun sharedManagementIncludesEveryRowAndImportDoesNotPartiallyReplace() = runBlocking {
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, io.zer0.muse.data.session.MuseDb::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            val repo = SkillRepository(db.skillDao())
+            val rows = List(201) { index ->
+                SkillEntity("item_$index", "same", "example", implementationKotlin = "prompt:notes", enabled = index != 0)
+            }
+            db.skillDao().insertPackageSkills(rows.take(199))
+            assertEquals(199, repo.observeAll.first().size)
+            for (index in 199..200) {
+                db.skillDao().upsert(rows[index])
+                assertEquals(index + 1, repo.observeAll.first().size)
+            }
+            assertEquals(rows.map { it.id }.sorted(), repo.observeAll.first().map { it.id })
+            assertEquals(200, repo.listEnabled().size)
+            val collision = rows.first().copy(enabled = true)
+            val fresh = collision.copy(id = "fresh")
+            assertEquals(collision.id, repo.importNew(listOf(fresh, collision)))
+            assertNull(repo.getById("fresh"))
+            assertEquals(rows.first(), repo.getById(collision.id))
+            val result = runCatching { db.skillDao().insertPackageSkills(listOf(fresh, collision)) }
+            assertTrue(result.isFailure)
+            assertNull(repo.getById("fresh"))
+            val recipe = SkillImporter.exportRecipe(repo.observeAll.first())
+            val decoded = requireNotNull(SkillImporter.parseRecipe(recipe) as? SkillImporter.RecipeParseResult.Ok)
+            assertEquals(201, decoded.skills.size)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun linkRequiresConsentAndExactReviewedBytes() = runBlocking {
+        val source = bundle()
+        val url = "https://github.com/example/sample"
+        lateinit var staged: File
+        val downloader = SkillPackageImporter.ArchiveDownloader { _, target ->
+            staged = target
+            source.copyTo(target)
+            null
+        }
+        assertNull(importer.importReviewedUrl(url, downloader) { preview ->
+            assertEquals(setOf("会议纪要", "行动清单"), preview.names.toSet())
+            false
+        })
+        assertFalse(staged.exists())
+        val drift = importer.importReviewedUrl(url, downloader) { staged.appendText("change"); true }
+        assertTrue(drift is SkillPackageImporter.Outcome.Failed)
+        assertFalse(staged.exists())
+        val id = store.deriveSkillId("会议纪要")
+        coEvery { dao.getById(id) } returns SkillEntity(id, "会议纪要", "existing", enabled = false)
+        assertTrue(importer.importReviewedUrl(url, downloader) { error("collision") } is SkillPackageImporter.Outcome.Failed)
+        coEvery { dao.getById(id) } returns null
+        val failed = importer.importReviewedUrl(url, { _, _ -> "offline" }) { error("unexpected review") }
+        assertTrue(failed is SkillPackageImporter.Outcome.Failed)
+        coVerify(exactly = 0) { dao.insertPackageSkills(any()) }
+        val installed = requireNotNull(
+            importer.importReviewedUrl(url, downloader) { true } as? SkillPackageImporter.Outcome.InstalledGroup,
+        )
+        assertEquals(setOf("会议纪要", "行动清单"), installed.skills.map { it.name }.toSet())
+        assertTrue(installed.skills.all { it.enabled })
+        assertTrue(importer.importReviewedUrl(url, downloader) { true } is SkillPackageImporter.Outcome.Failed)
+        coVerify(exactly = 1) { dao.insertPackageSkills(any()) }
+        assertFalse(staged.exists())
+    }
+
+    @Test
+    fun failedDeleteRestoresPackageForRetry() = runBlocking {
+        val installed = requireNotNull(importer.importManifestText(manifest) as? SkillPackageImporter.Outcome.Installed)
+        coEvery { dao.getById(installed.skill.id) } returns installed.skill
+        coEvery { dao.delete(installed.skill.id) } throws IllegalStateException("write failed")
+        assertTrue(runCatching { importer.uninstall(installed.skill) }.isFailure)
+        assertNotNull(store.instructionBody(installed.skill.id))
+        coEvery { dao.delete(installed.skill.id) } returns Unit
+        importer.uninstall(installed.skill)
+        assertFalse(installed.packageDir.exists())
+    }
+
+    @Test
     fun `package uninstall cleans files and permits reinstall`() = runBlocking {
         val first = requireNotNull(importer.importManifestText(manifest) as? SkillPackageImporter.Outcome.Installed)
-        coEvery { dao.getById(first.skill.id) } returns first.skill andThen null
+        coEvery { dao.getById(first.skill.id) } returns first.skill andThen first.skill andThen null
         io.zer0.muse.tools.SkillManagementToolsImpl(context, SkillRepository(dao))
             .uninstallSkill(mapOf("id" to first.skill.id))
         assertFalse(first.packageDir.exists())

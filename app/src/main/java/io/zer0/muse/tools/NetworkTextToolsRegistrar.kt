@@ -4,6 +4,7 @@ import android.content.Context
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -106,7 +107,12 @@ class NetworkTextToolsRegistrar(
                             if (!ip.isNullOrBlank()) {
                                 return@withContext context.getString(R.string.tool_public_ip_result, ip)
                             }
-                        } catch (_: Exception) { /* try next */ }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // 端点不可用时试下一个；只记异常类型
+                            Logger.d("NetworkTools", "公网 IP 端点请求失败,试下一个 (${e.javaClass.simpleName})")
+                        }
                     }
                     context.getString(R.string.tool_public_ip_failed)
                 }

@@ -96,13 +96,12 @@ internal const val MARKDOWN_CACHE_MAX_CHARS = 20_000
 /**
  * 非流式 Markdown 的进程级解析缓存。
  *
- * key = 消息 id + 内容 hash([MessagePaginator.contentCacheKey]),
- * 拿不到消息 id 时退化为纯内容 hash(key 里带 `content#` 前缀做区分)。
- * 解析结果只由 content 决定,消息 id 只用来避免不同消息间无谓的互相淘汰,
- * 因此 id 缺失或重复都不会返回错误结果,最坏情况是命中率下降。
+ * 正文参与相等判断，哈希冲突不会复用其他正文的解析块。
  */
 internal object MarkdownParseCache {
-    private val cache = BoundedLruCache<String, List<MarkdownBlock>>(MARKDOWN_CACHE_MAX_ENTRIES) { 1 }
+    data class Key(val messageId: String?, val content: String)
+
+    private val cache = BoundedLruCache<Key, List<MarkdownBlock>>(MARKDOWN_CACHE_MAX_ENTRIES) { 1 }
 
     /**
      * 取缓存,未命中则用 [parse] 解析并写回。
@@ -119,20 +118,10 @@ internal object MarkdownParseCache {
         return parsed
     }
 
-    /** Seeds the cache from incremental streaming output so stream completion stays O(1). */
-    fun put(messageId: String?, content: String, blocks: List<MarkdownBlock>) {
-        if (content.isEmpty() || content.length > MARKDOWN_CACHE_MAX_CHARS) return
-        cache.put(keyOf(messageId, content), blocks)
-    }
-
     /** 计算缓存 key;测试与调用方共用同一套算法,避免两边漂移。 */
-    fun keyOf(messageId: String?, content: String): String = if (messageId.isNullOrBlank()) {
-        "content#${content.hashCode()}"
-    } else {
-        MessagePaginator.contentCacheKey(messageId, content)
-    }
+    fun keyOf(messageId: String?, content: String) = Key(messageId?.takeUnless { it.isBlank() }, content)
 
-    fun containsKey(key: String): Boolean = cache.containsKey(key)
+    fun containsKey(key: Key): Boolean = cache.containsKey(key)
 
     fun size(): Int = cache.size()
 

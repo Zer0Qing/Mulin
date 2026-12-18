@@ -3,6 +3,7 @@ package io.zer0.muse.ui.navigation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -10,9 +11,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable
+import androidx.navigation.toRoute
 import io.zer0.muse.R
 import io.zer0.muse.ui.assistant.AssistantAdvancedPage
 import io.zer0.muse.ui.assistant.AssistantBasicPage
@@ -21,6 +25,7 @@ import io.zer0.muse.ui.assistant.AssistantExtensionsPage
 import io.zer0.muse.ui.assistant.AssistantMemoryPage
 import io.zer0.muse.ui.assistant.AssistantPromptPage
 import io.zer0.muse.ui.assistant.AssistantScreen
+import io.zer0.muse.ui.assistant.AssistantToolsPage
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.chat.QuickMessageScreen
 import io.zer0.muse.ui.common.animation.LocalMuseAnimatedVisibilityScope
@@ -33,26 +38,40 @@ import io.zer0.muse.ui.screen.FavoritesScreen
 import io.zer0.muse.ui.screen.LorebookScreen
 import io.zer0.muse.ui.screen.PromptInjectionScreen
 import io.zer0.muse.ui.screen.SkillScreen
+import io.zer0.muse.ui.settings.AssistantEntriesSection
+
+private const val SELECTED_PROMPT_TEMPLATE = "selectedPromptTemplate"
 
 /**
  * 助手域 NavGraph — 包含助手管理、助手详情及 5 个子页、收藏夹、世界书、
  * 快捷消息、Prompt 注入、Skills、记忆共 13 个 composable。
  *
  * 从 MainActivity 抽取以解决后者过载问题(原 1804 行 → 目标 ≤ 800 行)。
- * 所有 composable 统一使用 [MuseTransitions.horizontalPushEnter] / [horizontalPushPopExit] 过渡。
  * ASSISTANTS 页在 Expanded 模式下使用双列布局(左列表 + 右详情)。
  */
 fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedViewModel: ChatViewModel) {
-    composable<AssistantsRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    val openChannels: (String) -> Unit = { assistantId ->
+        navController.navigateSingleTop(AssistantChannelsRoute(assistantId))
+    }
+    val assistantResources: @Composable () -> Unit = {
+        AssistantEntriesSection(
+            onOpenFavorites = { navController.navigateSingleTop(FavoritesRoute) },
+            onOpenLorebooks = { navController.navigateSingleTop(LorebooksRoute) },
+            onOpenWorldbook = { navController.navigateSingleTop(WorldbookRoute) },
+            onOpenQuickMessages = { navController.navigateSingleTop(QuickMessagesRoute) },
+            onOpenPromptInjections = { navController.navigateSingleTop(PromptInjectionsRoute) },
+            onOpenPromptTemplates = { navController.navigateSingleTop(PromptTemplateManagerRoute) },
+            onOpenSkills = { navController.navigateSingleTop(SkillsRoute) },
+        )
+    }
+    composable<AssistantsRoute> {
         CompositionLocalProvider(LocalMuseAnimatedVisibilityScope provides this) {
             // P1-4 平板适配:Expanded 模式下双列布局(左 AssistantScreen 40% + 右 AssistantDetailPage 60%)
             val widthClass = rememberWindowWidthClass()
+            var selectedAssistantId by rememberAssistantSelection(widthClass) { id ->
+                navController.navigateSingleTop(AssistantDetailRoute(id))
+            }
             if (widthClass == WindowWidthClass.Expanded) {
-                // 跟踪当前选中的助手 ID(rememberSaveable 保证旋转/配置变更后保留)
-                var selectedAssistantId by rememberSaveable { mutableStateOf<String?>(null) }
                 Row(modifier = Modifier.fillMaxSize()) {
                     // 左列:助手列表(onBack 仍可返回上级;onOpenDetail 切换右栏)
                     Box(modifier = Modifier.weight(0.4f).fillMaxSize()) {
@@ -60,6 +79,7 @@ fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedVi
                             viewModel = sharedViewModel,
                             onBack = { navController.popBackStackSafe() },
                             onOpenDetail = { id -> selectedAssistantId = id },
+                            resourcesSection = assistantResources,
                         )
                     }
                     // 右列:助手详情页(无选中时显示空状态)
@@ -74,6 +94,7 @@ fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedVi
                                 onOpenExtensions = { navController.navigateSingleTop(AssistantExtensionsRoute(currentId)) },
                                 onOpenMemory = { navController.navigateSingleTop(AssistantMemoryRoute(currentId)) },
                                 onOpenAdvanced = { navController.navigateSingleTop(AssistantAdvancedRoute(currentId)) },
+                                onOpenChannels = openChannels,
                             )
                         } else {
                             // P1-4: 未选中助手时的占位空状态(右侧详情区空提示)
@@ -90,15 +111,13 @@ fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedVi
                     viewModel = sharedViewModel,
                     onBack = { navController.popBackStackSafe() },
                     onOpenDetail = { id -> navController.navigateSingleTop(AssistantDetailRoute(id)) },
+                    resourcesSection = assistantResources,
                 )
             }
         } // 关闭共享元素作用域注入
     }
     // v0.37: 助手详情聚合页(头部 + 5 个子页入口)
-    composable<AssistantDetailRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) { backStackEntry ->
+    composable<AssistantDetailRoute> { backStackEntry ->
         val assistantId = backStackEntry.arguments?.getString("assistantId").orEmpty()
         CompositionLocalProvider(LocalMuseAnimatedVisibilityScope provides this) {
             AssistantDetailPage(
@@ -109,14 +128,12 @@ fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedVi
                 onOpenExtensions = { navController.navigateSingleTop(AssistantExtensionsRoute(assistantId)) },
                 onOpenMemory = { navController.navigateSingleTop(AssistantMemoryRoute(assistantId)) },
                 onOpenAdvanced = { navController.navigateSingleTop(AssistantAdvancedRoute(assistantId)) },
+                onOpenChannels = openChannels,
             )
         } // 关闭共享元素作用域注入
     }
     // v0.37: 助手基础子页
-    composable<AssistantBasicRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) { backStackEntry ->
+    composable<AssistantBasicRoute> { backStackEntry ->
         val assistantId = backStackEntry.arguments?.getString("assistantId").orEmpty()
         AssistantBasicPage(
             assistantId = assistantId,
@@ -124,32 +141,55 @@ fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedVi
         )
     }
     // v0.37: 助手提示词子页
-    composable<AssistantPromptRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) { backStackEntry ->
-        val assistantId = backStackEntry.arguments?.getString("assistantId").orEmpty()
+    composable<AssistantPromptRoute> { backStackEntry ->
+        val assistantId = backStackEntry.toRoute<AssistantPromptRoute>().assistantId
+        val result = backStackEntry.savedStateHandle
+        val selectedTemplateId by result.getStateFlow<String?>(SELECTED_PROMPT_TEMPLATE, null)
+            .collectAsStateWithLifecycle()
         AssistantPromptPage(
             assistantId = assistantId,
             onBack = { navController.popBackStackSafe() },
+            onOpenTemplates = {
+                if (navController.currentBackStackEntry === backStackEntry) {
+                    navController.navigateSingleTop(AssistantPromptTemplatePickerRoute(assistantId))
+                }
+            },
+            selectedTemplateId = selectedTemplateId,
+            onTemplateSelectionConsumed = { result.set<String?>(SELECTED_PROMPT_TEMPLATE, null) },
+        )
+    }
+    composable<AssistantPromptTemplatePickerRoute> { entry ->
+        val assistantId = entry.toRoute<AssistantPromptTemplatePickerRoute>().assistantId
+        io.zer0.muse.ui.settings.PromptTemplateManagerPage(
+            onBack = { navController.popBackStackSafe() },
+            onApplyTemplate = apply@{ template ->
+                val editor = navController.previousBackStackEntry ?: return@apply
+                if (navController.currentBackStackEntry !== entry ||
+                    !editor.destination.hasRoute<AssistantPromptRoute>() ||
+                    editor.toRoute<AssistantPromptRoute>().assistantId != assistantId
+                ) return@apply
+                editor.savedStateHandle[SELECTED_PROMPT_TEMPLATE] = template.id
+                navController.popBackStackSafe()
+            },
         )
     }
     // v0.37: 助手扩展子页
-    composable<AssistantExtensionsRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) { backStackEntry ->
+    composable<AssistantExtensionsRoute> { backStackEntry ->
         val assistantId = backStackEntry.arguments?.getString("assistantId").orEmpty()
         AssistantExtensionsPage(
             assistantId = assistantId,
             onBack = { navController.popBackStackSafe() },
+            onOpenTools = { navController.navigateSingleTop(AssistantToolsRoute(assistantId)) },
+        )
+    }
+    composable<AssistantToolsRoute> { entry ->
+        AssistantToolsPage(
+            assistantId = entry.toRoute<AssistantToolsRoute>().assistantId,
+            onBack = { navController.popBackStackSafe() },
         )
     }
     // v0.37: 助手记忆子页
-    composable<AssistantMemoryRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) { backStackEntry ->
+    composable<AssistantMemoryRoute> { backStackEntry ->
         val assistantId = backStackEntry.arguments?.getString("assistantId").orEmpty()
         AssistantMemoryPage(
             assistantId = assistantId,
@@ -157,84 +197,86 @@ fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedVi
         )
     }
     // v0.37: 助手高级子页
-    composable<AssistantAdvancedRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) { backStackEntry ->
+    composable<AssistantAdvancedRoute> { backStackEntry ->
         val assistantId = backStackEntry.arguments?.getString("assistantId").orEmpty()
         AssistantAdvancedPage(
             assistantId = assistantId,
+            onOpenCollaboration = { navController.navigateSingleTop(SettingsMultiAgentRoute()) },
+            onOpenChannels = openChannels,
+            onOpenModelManagement = { navController.navigateSingleTop(SettingsModelRoute) },
             onBack = { navController.popBackStackSafe() },
         )
     }
-    composable<MemoryRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    composable<MemoryRoute> { entry ->
+        val openSource = navController.rememberOpenConversationSource(entry, sharedViewModel)
         MemoryScreen(
             onBack = { navController.popBackStackSafe() },
             onOpenSettings = { navController.navigateSingleTop(SettingsMemoryConfigRoute) },
-            onOpenSession = { sessionId ->
-                sharedViewModel.switchSession(sessionId)
-                navController.navigate(ChatDetailRoute) { launchSingleTop = true }
-            },
+            onOpenMessage = openSource,
+            onOpenSession = { sessionId -> openSource(sessionId, null) },
+            onEditProfile = { navController.navigateSingleTop(UserProfileEditRoute) },
+            onOpenPreferences = { navController.navigateSingleTop(SettingsPreferenceRoute) },
+            onOpenKnowledge = { id -> navController.navigateSingleTop(KnowledgeDocumentRoute(id)) },
         )
     }
-    composable<FavoritesRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    val favoritesPage: @Composable (String?) -> Unit = { favoriteId ->
         FavoritesScreen(
             viewModel = sharedViewModel,
             onBack = { navController.popBackStackSafe() },
-            onOpenSession = { sessionId ->
-                sharedViewModel.switchSession(sessionId)
-                navController.navigate(ChatDetailRoute) { launchSingleTop = true }
-            },
+            initialFavoriteId = favoriteId,
+            onSourceOpened = { navController.navigateSingleTop(ChatDetailRoute) },
         )
     }
-    composable<LorebooksRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    composable<FavoritesRoute> {
+        favoritesPage(null)
+    }
+    composable<FavoriteDetailRoute> { entry ->
+        favoritesPage(entry.toRoute<FavoriteDetailRoute>().favoriteId)
+    }
+    composable<LorebooksRoute> {
         LorebookScreen(
-            viewModel = sharedViewModel,
             onBack = { navController.popBackStackSafe() },
         )
     }
     // P1-2: Worldbook 动态世界书(独立 ViewModel,不依赖 ChatViewModel)
-    composable<WorldbookRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    composable<WorldbookRoute> {
         io.zer0.muse.ui.worldbook.WorldBookScreen(
             onBack = { navController.popBackStackSafe() },
         )
     }
-    composable<QuickMessagesRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    composable<QuickMessagesRoute> {
         QuickMessageScreen(
             viewModel = sharedViewModel,
             onBack = { navController.popBackStackSafe() },
         )
     }
-    composable<PromptInjectionsRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    composable<PromptInjectionsRoute> {
         PromptInjectionScreen(
-            viewModel = sharedViewModel,
             onBack = { navController.popBackStackSafe() },
         )
     }
-    composable<SkillsRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    composable<SkillsRoute> {
         SkillScreen(
             onBack = { navController.popBackStackSafe() },
         )
     }
+}
+
+@Composable
+internal fun rememberAssistantSelection(
+    widthClass: WindowWidthClass,
+    openDetail: (String) -> Unit,
+): androidx.compose.runtime.MutableState<String?> {
+    val selection = rememberSaveable { mutableStateOf<String?>(null) }
+    if (widthClass != WindowWidthClass.Expanded) {
+        // 先消费分栏选择，避免从详情返回时再次跳转。
+        androidx.lifecycle.compose.LifecycleResumeEffect(selection.value) {
+            selection.value?.let { id ->
+                selection.value = null
+                openDetail(id)
+            }
+            onPauseOrDispose {}
+        }
+    }
+    return selection
 }

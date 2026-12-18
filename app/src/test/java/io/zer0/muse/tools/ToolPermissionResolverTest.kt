@@ -16,6 +16,18 @@ import org.junit.Test
  */
 class ToolPermissionResolverTest {
 
+    @Test
+    fun explicitScriptPolicyWinsOverSessionAndTemporaryTrust() {
+        for (mode in SessionPermissionMode.entries) {
+            for (tool in listOf("execute_javascript", NodeScriptTool.TOOL_NAME, PythonScriptTool.TOOL_NAME)) {
+                val ask = effectivePerToolPolicy(ToolApprovalPolicy.ASK_EVERY_TIME, true)
+                assertEquals(ToolApprovalState.Pending, ToolPermissionResolver.resolve(tool, ToolRiskLevel.HIGH, mode, ask))
+                val deny = effectivePerToolPolicy(ToolApprovalPolicy.ALWAYS_DENY, true)
+                assertTrue(ToolPermissionResolver.resolve(tool, ToolRiskLevel.HIGH, mode, deny) is ToolApprovalState.Denied)
+            }
+        }
+    }
+
     @Before
     fun setUp() {
         // 参数化策略为进程级单例(ToolPermissionResolver init 已注册一次),此处幂等再注册,
@@ -293,6 +305,67 @@ class ToolPermissionResolverTest {
         )
     }
 
+    @Test
+    fun `revoking a temporary session grant returns the next call to approval`() {
+        val granted = effectivePerToolPolicy(null, allowedThisSession = true)
+        assertEquals(
+            ToolApprovalState.Auto,
+            ToolPermissionResolver.resolve(
+                "workspace_write",
+                ToolRiskLevel.HIGH,
+                SessionPermissionMode.ASK,
+                granted,
+            ),
+        )
+
+        val revoked = effectivePerToolPolicy(null, allowedThisSession = false)
+        assertEquals(
+            ToolApprovalState.Pending,
+            ToolPermissionResolver.resolve(
+                "workspace_write",
+                ToolRiskLevel.HIGH,
+                SessionPermissionMode.ASK,
+                revoked,
+            ),
+        )
+
+        val forced = effectivePerToolPolicy(ToolApprovalPolicy.ASK_EVERY_TIME, allowedThisSession = true)
+        assertEquals(
+            ToolApprovalState.Pending,
+            ToolPermissionResolver.resolve(
+                "workspace_write",
+                ToolRiskLevel.HIGH,
+                SessionPermissionMode.ASK,
+                forced,
+            ),
+        )
+    }
+
+    @Test
+    fun `changing the target under a session grant still hits the parameter boundary`() {
+        val granted = effectivePerToolPolicy(null, allowedThisSession = true)
+
+        assertEquals(
+            ToolApprovalState.Auto,
+            ToolPermissionResolver.resolve(
+                "open_url",
+                ToolRiskLevel.HIGH,
+                SessionPermissionMode.ASK,
+                granted,
+                mapOf("url" to "https://example.invalid"),
+            ),
+        )
+        assertTrue(
+            ToolPermissionResolver.resolve(
+                "open_url",
+                ToolRiskLevel.HIGH,
+                SessionPermissionMode.ASK,
+                granted,
+                mapOf("url" to "file:///blocked"),
+            ) is ToolApprovalState.Denied,
+        )
+    }
+
     // ── 参数化策略(ParamPolicies) ──
 
     @Test
@@ -419,5 +492,26 @@ class ToolPermissionResolverTest {
             assertTrue("execute_shell 仍应保持严:$command", ToolPermissionResolver.isUnsafeCommand(command))
             assertNull("terminal_exec 第一档不该拦它:$command", ShellCommandBoundary.forbidReason(command, null))
         }
+    }
+
+    @Test
+    fun explicitAskOutranksModeTemporaryGrantAndParameterAutoButCannotBypassDenial() {
+        val explicit = effectivePerToolPolicy(ToolApprovalPolicy.ASK_EVERY_TIME, allowedThisSession = true)
+        for (mode in SessionPermissionMode.entries) {
+            for (risk in ToolRiskLevel.entries) {
+                for (tool in listOf("calculator", "open_url", "session_delete")) {
+                    val args = mapOf("url" to "https://example.invalid")
+                    assertEquals(ToolApprovalState.Pending, ToolPermissionResolver.resolve(tool, risk, mode, explicit, args))
+                    assertTrue(
+                        ToolPermissionResolver.resolve(tool, risk, mode, ToolApprovalPolicy.ALWAYS_DENY, args) is ToolApprovalState.Denied,
+                    )
+                }
+            }
+            assertTrue(
+                ToolPermissionResolver.resolve("open_url", ToolRiskLevel.HIGH, mode, explicit, mapOf("url" to "file:///blocked"))
+                    is ToolApprovalState.Denied,
+            )
+        }
+        assertEquals(ToolRiskLevel.HIGH, ToolPermissionResolver.riskLevelFor("session_delete"))
     }
 }

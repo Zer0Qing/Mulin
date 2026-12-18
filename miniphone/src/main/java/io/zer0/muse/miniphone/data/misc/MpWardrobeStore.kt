@@ -1,5 +1,6 @@
 package io.zer0.muse.miniphone.data.misc
 
+import androidx.room.withTransaction
 import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.entity.MpWardrobeItemEntity
 import kotlinx.coroutines.flow.Flow
@@ -44,9 +45,9 @@ internal class MpWardrobeStore(
      * 穿上 [id] 这件衣服：先按它真实的 kind 把同类全部脱下，再穿上它。
      * 找不到这件衣服（不属于该角色或已删）就什么都不做，避免误脱别人的同类。
      */
-    suspend fun equip(characterId: String, id: String) {
+    suspend fun equip(characterId: String, id: String) = db.withTransaction {
         val item = db.wardrobeItemDao().observeByCharacter(characterId).first()
-            .firstOrNull { it.id == id } ?: return
+            .firstOrNull { it.id == id } ?: return@withTransaction
         db.wardrobeItemDao().unequipKind(characterId, item.kind)
         db.wardrobeItemDao().equip(id, now())
     }

@@ -20,6 +20,7 @@ internal class ChannelWorkflowNoticeDelivery(
     private val repository: AgentBotRepository,
     private val enabled: suspend () -> Boolean,
     private val now: () -> Long = System::currentTimeMillis,
+    private val hourOf: (Long) -> Int = ChannelReplyGate::hourOf,
 ) {
     private val drainLock = Mutex()
 
@@ -78,7 +79,15 @@ internal class ChannelWorkflowNoticeDelivery(
     }
 
     private fun replyOptions(origin: ChannelWorkflowOrigin): ChannelSendOptions? {
-        if (channels.channels.value.none(origin::allows) || ChannelContactMetaStore.isAiPaused(origin.replyScope, origin.from)) return null
+        val config = channels.channels.value.firstOrNull { origin.allows(it) && it.proactiveEnabled } ?: return null
+        if (!ChannelReplyGate.allowsAutomaticDelivery(
+                config = config,
+                aiPaused = ChannelContactMetaStore.isAiPaused(origin.replyScope, origin.from),
+                currentHour = hourOf(now()),
+            )
+        ) {
+            return null
+        }
         val contextToken = if (origin.platform == ChannelPlatform.WECLAW) {
             WeClawContextCache.get(origin.replyScope, origin.from) ?: return null
         } else {

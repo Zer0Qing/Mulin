@@ -111,7 +111,11 @@ class ProviderToolBlindTest {
         //
         // 所以文案不能说"不支持"，只能说"可能不支持" ——
         // 否则错误信息会把责任推给 Provider，用户换一圈供应商也解决不了。
-        val text = File("src/main/res/values/strings_ui_misc.xml").readText()
+        val text = File("src/main/res/values")
+            .listFiles { f -> f.isFile && f.name.startsWith("strings") && f.name.endsWith(".xml") }
+            ?.sortedBy(File::getName)
+            ?.joinToString("\n") { it.readText() }
+            .orEmpty()
         val m = Regex("<string name=\"agent_bot_error_tool_blind\">([^<]*)</string>").find(text)
         assertTrue("文案必须存在", m != null)
         val wording = m!!.groupValues[1]

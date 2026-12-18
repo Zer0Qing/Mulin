@@ -51,6 +51,9 @@ object MusePaddings {
     /** 搜索栏胶囊高度（对齐顶栏胶囊节奏）。 */
     val searchBarHeight = 42.dp
 
+    val compactSelectorMaxWidth = 240.dp
+    val supportCodeMaxWidth = 256.dp
+
     /** 列表项之间间距(LazyColumn spacedBy：12dp，与 sectionGap=16dp 拉开清晰层级)。 */
     val itemGap = MuseSpacing.md
 

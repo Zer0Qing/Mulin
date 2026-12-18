@@ -57,15 +57,19 @@ interface MpVoiceAudioPlayer {
 }
 
 /** 基于系统 [MediaPlayer] 的实现:小手机不引第三方播放器。 */
-class MediaPlayerMpVoiceAudioPlayer : MpVoiceAudioPlayer {
+class MediaPlayerMpVoiceAudioPlayer(
+    private val createPlayer: () -> MediaPlayer = { MediaPlayer() },
+) : MpVoiceAudioPlayer {
 
     private var player: MediaPlayer? = null
     private var prepared: Boolean = false
+    private var playWhenReady = false
 
     override fun load(file: File, onCompletion: () -> Unit, onError: (Throwable) -> Unit): Boolean = runCatching {
         release()
-        val created = MediaPlayer()
+        val created = createPlayer()
         player = created
+        playWhenReady = true
         created.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -74,7 +78,9 @@ class MediaPlayerMpVoiceAudioPlayer : MpVoiceAudioPlayer {
         )
         created.setDataSource(file.absolutePath)
         created.setOnPreparedListener { ready ->
+            if (player !== ready) return@setOnPreparedListener
             prepared = true
+            if (!playWhenReady) return@setOnPreparedListener
             runCatching { ready.start() }.onFailure { error ->
                 onError(error)
             }
@@ -93,15 +99,17 @@ class MediaPlayerMpVoiceAudioPlayer : MpVoiceAudioPlayer {
     }
 
     override fun start() {
+        playWhenReady = true
         val playing = player ?: return
         if (!prepared) return
-        runCatching { playing.start() }
+        playing.start()
     }
 
     override fun pause() {
+        playWhenReady = false
         val playing = player ?: return
         if (!prepared) return
-        runCatching { playing.pause() }
+        playing.pause()
     }
 
     override fun positionMs(): Long = runCatching {
@@ -113,6 +121,7 @@ class MediaPlayerMpVoiceAudioPlayer : MpVoiceAudioPlayer {
         val playing = player ?: return
         player = null
         prepared = false
+        playWhenReady = false
         runCatching { playing.release() }
     }
 }
@@ -175,8 +184,8 @@ class MiniPhoneVoicePlaybackController(
         val loaded = runCatching {
             engine.load(
                 file = file,
-                onCompletion = { stop() },
-                onError = { stop() },
+                onCompletion = { if (player === engine) stop() },
+                onError = { if (player === engine) stop() },
             )
         }.getOrElse { false }
         if (!loaded) {
@@ -192,7 +201,11 @@ class MiniPhoneVoicePlaybackController(
     private fun pause() {
         ticker?.cancel()
         ticker = null
-        player?.let { runCatching { it.pause() } }
+        val current = player ?: return
+        if (runCatching { current.pause() }.isFailure) {
+            stop()
+            return
+        }
         state = state.copy(isPlaying = false)
     }
 

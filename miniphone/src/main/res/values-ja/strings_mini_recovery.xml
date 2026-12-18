@@ -1,0 +1,14 @@
+<resources>
+    <string name="mp_write_failed">操作を完了できませんでした。もう一度お試しください。</string>
+    <string name="mp_generation_failed">回答を生成できませんでした。もう一度お試しください。</string>
+    <string name="mp_pick_failed">写真選択画面を開けませんでした。もう一度お試しください。</string>
+    <string name="mp_simulated_video">ビデオ通話のシミュレーション（カメラは使用しません）</string>
+    <string name="mp_case_delete_confirm">この事件ファイルとすべての証拠を削除しますか？</string>
+    <string name="mp_case_analyze">もう一度分析</string>
+    <string name="mp_replace_script">現在の下書きを破棄して、この脚本を編集しますか？</string>
+    <string name="mp_discard_draft">下書きを破棄</string>
+    <string name="mp_pick_limit">写真は9枚まで選べます。今回の写真は追加されませんでした。</string>
+    <string name="mp_publish_failed">投稿できませんでした。下書きは保存されています。写真を確認して、もう一度お試しください。</string>
+    <string name="mp_remove_photo">写真を削除</string>
+    <string name="mp_voice_permission">端末の設定でマイクの使用を許可し、もう一度「録音」をタップしてください。</string>
+</resources>

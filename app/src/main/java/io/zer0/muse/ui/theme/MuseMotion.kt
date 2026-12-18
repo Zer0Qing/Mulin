@@ -74,7 +74,12 @@ object MuseMotion {
             onDispose { context.contentResolver.unregisterContentObserver(observer) }
         }
 
-        CompositionLocalProvider(LocalAnimatorScale provides animatorScale) {
+        WithAnimatorScale(animatorScale, content)
+    }
+
+    @Composable
+    internal fun WithAnimatorScale(scale: Float, content: @Composable () -> Unit) {
+        CompositionLocalProvider(LocalAnimatorScale provides scale) {
             content()
         }
     }
@@ -83,13 +88,15 @@ object MuseMotion {
     @Composable
     fun isReducedMotion(): Boolean = animatorScale() <= 0f
 
+    internal fun isReducedMotionForTransition(): Boolean = staticAnimatorScale.get() <= 0f
+
     /** 根据系统动效缩放返回实际时长。 */
     @Composable
     fun duration(durationMillis: Int): Int = scaleDuration(durationMillis, animatorScale())
 
     /**
      * 创建遵循当前 Compose 动效缩放的 tween。
-     * 0ms 代表立即完成；循环动画不要仅依赖 0ms，而应由调用方改为静态内容。
+     * 系统关闭动画时有限过渡在 1ms 内完成，循环动画由调用方切换为静态内容。
      */
     @Composable
     fun <T> tween(durationMillis: Int, easing: Easing = MuseAnimation.Standard, delayMillis: Int = 0): DurationBasedAnimationSpec<T> =
@@ -223,7 +230,7 @@ object MuseMotion {
      * 水平滑入并淡入。
      *
      * v2.6.7: 默认位移从整屏（`it`）收到 1/12（约 8%）。
-     * 整屏横向滑动是 iOS 导航栈的语法；用在内容条/浮层上会显得很重。
+     * 内容条和浮层只需短位移，避免扫过整屏。
      * 流体化: 位移分量改 RESPONSIVE 弹簧。
      */
     fun horizontalSlideFadeEnter(
@@ -288,18 +295,15 @@ object MuseMotion {
         )
     }
 
-    private fun <T> tweenForScale(durationMillis: Int, easing: Easing, delayMillis: Int, scale: Float): DurationBasedAnimationSpec<T> {
-        val safeScale = sanitizeScale(scale)
-        val scaledDuration = scaleDuration(durationMillis, safeScale)
-        val scaledDelay = if (scaledDuration == 0 || delayMillis <= 0 || safeScale <= 0f) {
-            0
-        } else {
-            (delayMillis * safeScale).roundToInt().coerceAtLeast(0)
-        }
+    internal fun <T> tweenForScale(durationMillis: Int, easing: Easing, delayMillis: Int, scale: Float): DurationBasedAnimationSpec<T> {
+        // Compose advances both duration and start delay with its MotionDurationScale.
+        // Only wall-clock waits (duration) need explicit scaling.
+        val reduced = sanitizeScale(scale) <= 0f
+        val duration = if (reduced) scaleDuration(durationMillis, 0f) else durationMillis.coerceAtLeast(0)
         return composeTween(
-            durationMillis = scaledDuration,
+            durationMillis = duration,
             easing = easing,
-            delayMillis = scaledDelay,
+            delayMillis = if (reduced || duration == 0) 0 else delayMillis.coerceAtLeast(0),
         )
     }
 

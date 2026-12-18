@@ -11,11 +11,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -24,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.theme.MusePaddings
 
 /**
@@ -46,10 +48,18 @@ import io.zer0.muse.ui.theme.MusePaddings
  */
 @Composable
 fun ChatContextDivider(totalCovered: Int, expanded: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+    // H45: 压缩前后可见范围与恢复点（降级本地摘录时明示）。
+    val range by ContextCompressionDisplay.range.collectAsState()
     val title = if (totalCovered > 0) {
         stringResource(R.string.chat_context_divider_title_count, totalCovered)
     } else {
         stringResource(R.string.chat_context_divider_title)
+    }
+    val rangeSummary = range?.let { info ->
+        stringResource(R.string.audit07_compress_range, info.coveredCount, info.visibleAfterCount)
+    }
+    val degradedNote = range?.takeIf { it.degradedToLocalDigest }?.let {
+        stringResource(R.string.audit07_compress_degraded)
     }
     val hint = stringResource(
         if (expanded) {
@@ -66,7 +76,7 @@ fun ChatContextDivider(totalCovered: Int, expanded: Boolean, onToggle: () -> Uni
             .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.messageGap),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        MuseDivider(startIndent = 0.dp, color = MaterialTheme.colorScheme.outlineVariant)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap),
@@ -75,7 +85,7 @@ fun ChatContextDivider(totalCovered: Int, expanded: Boolean, onToggle: () -> Uni
             Icon(
                 imageVector = MuseIcons.gitMerge,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.outline,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(14.dp),
             )
             // 文案长度随语言与条数变化（德语/俄语明显更长），给足宽度并限行，
@@ -92,11 +102,41 @@ fun ChatContextDivider(totalCovered: Int, expanded: Boolean, onToggle: () -> Uni
         Text(
             text = hint,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        if (rangeSummary != null) {
+            Text(
+                text = rangeSummary,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (degradedNote != null) {
+            Text(
+                text = degradedNote,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.tertiary,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!expanded) {
+            Text(
+                text = stringResource(R.string.audit07_compress_restore_point),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        MuseDivider(startIndent = 0.dp, color = MaterialTheme.colorScheme.outlineVariant)
     }
 }

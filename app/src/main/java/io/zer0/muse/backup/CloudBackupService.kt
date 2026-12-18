@@ -5,10 +5,15 @@ import io.zer0.muse.backup.s3.S3Client
 import io.zer0.muse.backup.webdav.WebDavClient
 import io.zer0.muse.ui.theme.MuseDateFormats
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import java.io.File
+import java.net.ProtocolException
+import java.util.concurrent.TimeUnit
 
 /**
  * Phase 8.9: 云备份服务(统一 S3 / WebDAV 接口)。
@@ -24,6 +29,23 @@ import java.io.File
  * @param client OkHttpClient(复用 named("chat"))
  */
 class CloudBackupService(private val client: OkHttpClient) {
+    private val publicationClient by lazy {
+        client.newBuilder()
+            .retryOnConnectionFailure(false)
+            .followRedirects(false)
+            .cache(null)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                if (request.method != "GET") return@addInterceptor chain.proceed(request)
+                val response = chain.proceed(request.newBuilder().cacheControl(CacheControl.FORCE_NETWORK).build())
+                if (response.isSuccessful && response.code != 200) {
+                    response.close()
+                    throw ProtocolException("Backup read-back did not return a full object")
+                }
+                response
+            }
+            .build()
+    }
 
     companion object {
         /** M-004: 单次云端网络操作超时(毫秒)。 */
@@ -37,6 +59,10 @@ class CloudBackupService(private val client: OkHttpClient) {
 
         /** v1.132: listBackups 单次最多返回条数(防止远端目录爆炸)。 */
         private const val LIST_MAX_ITEMS = 100
+
+        internal fun isArchiveName(name: String): Boolean =
+            name.startsWith(BACKUP_FILE_PREFIX) && name.endsWith(".json") && name != LATEST_FILE_NAME &&
+                name.all { it.isLetterOrDigit() || it in "-_." }
     }
 
     /** 生成带时间戳的备份文件名。 */
@@ -90,7 +116,7 @@ class CloudBackupService(private val client: OkHttpClient) {
      */
     private sealed interface AsyncCloudClient {
         suspend fun list(prefix: String): List<RemoteFile>
-        suspend fun upload(localFile: File, path: String): Boolean
+        suspend fun upload(localFile: File, path: String): StandardCloudBackupWrite
         suspend fun download(path: String, localFile: File): Boolean
         suspend fun downloadBytes(path: String): ByteArray?
         suspend fun delete(path: String): Boolean
@@ -103,7 +129,7 @@ class CloudBackupService(private val client: OkHttpClient) {
     ) : AsyncCloudClient {
         override suspend fun list(prefix: String): List<RemoteFile> = s3.list(bucket, prefix)
 
-        override suspend fun upload(localFile: File, path: String): Boolean = s3.upload(localFile, bucket, path)
+        override suspend fun upload(localFile: File, path: String) = s3.upload(localFile, bucket, path)
 
         override suspend fun download(path: String, localFile: File): Boolean = s3.download(bucket, path, localFile)
 
@@ -119,7 +145,7 @@ class CloudBackupService(private val client: OkHttpClient) {
     ) : AsyncCloudClient {
         override suspend fun list(prefix: String): List<RemoteFile> = dav.list(prefix)
 
-        override suspend fun upload(localFile: File, path: String): Boolean = dav.upload(localFile, path)
+        override suspend fun upload(localFile: File, path: String) = dav.upload(localFile, path)
 
         override suspend fun download(path: String, localFile: File): Boolean = dav.download(path, localFile)
 
@@ -131,13 +157,13 @@ class CloudBackupService(private val client: OkHttpClient) {
     }
 
     /** v1.132: 按 config.type 构造协程化客户端;未配置/未知类型返回 null。 */
-    private fun createAsyncClient(config: CloudBackupConfig): AsyncCloudClient? = when (config.type) {
+    private fun createAsyncClient(config: CloudBackupConfig, transport: OkHttpClient = client): AsyncCloudClient? = when (config.type) {
         "s3" -> AsyncS3Client(
-            S3Client(config.s3Endpoint, config.s3Region, config.s3AccessKey, config.s3SecretKey, client),
+            S3Client(config.s3Endpoint, config.s3Region, config.s3AccessKey, config.s3SecretKey, transport),
             config.s3Bucket,
         )
         "webdav" -> AsyncWebDavClient(
-            WebDavClient(config.webdavUrl, config.webdavUsername, config.webdavPassword, client),
+            WebDavClient(config.webdavUrl, config.webdavUsername, config.webdavPassword, transport),
         )
         else -> null
     }
@@ -147,6 +173,73 @@ class CloudBackupService(private val client: OkHttpClient) {
         "s3" -> config.s3KeyPrefix.trimEnd('/') + "/" + fileName
         "webdav" -> config.webdavPath.trimEnd('/') + "/" + fileName
         else -> fileName
+    }
+
+    internal fun deviceBackupPublication(config: CloudBackupConfig): DeviceBackupPublication? =
+        deviceBackupStorage(config)?.let(::DeviceBackupPublication)
+
+    private fun deviceBackupStorage(config: CloudBackupConfig): DeviceBackupObjectStore? {
+        if (!config.isConfigured) return null
+        val connection = client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .cache(null)
+            .connectTimeout(NETWORK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(NETWORK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .writeTimeout(NETWORK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+        return when (config.type) {
+            "s3" -> S3DeviceBackupStore(
+                S3Client(config.s3Endpoint.trimEnd('/'), config.s3Region, config.s3AccessKey, config.s3SecretKey, connection),
+                config.s3Bucket,
+                config.s3KeyPrefix.trim('/'),
+            )
+            "webdav" -> DavDeviceBackupStore(
+                WebDavClient(config.webdavUrl, config.webdavUsername, config.webdavPassword, connection),
+                config.webdavPath.trim('/'),
+            )
+            else -> null
+        }
+    }
+
+    private class S3DeviceBackupStore(
+        private val client: S3Client,
+        private val bucket: String,
+        private val prefix: String,
+    ) : DeviceBackupObjectStore {
+        private fun path(name: String) = if (prefix.isEmpty()) name else "$prefix/$name"
+
+        override suspend fun readHead(name: String) = client.readBackupHead(bucket, path(name))
+
+        override suspend fun writeHead(name: String, body: ByteArray, expected: BackupObjectRevision) =
+            client.writeBackupHead(bucket, path(name), body, expected)
+
+        override suspend fun writeSnapshot(snapshot: DeviceBackupBlob, file: File) =
+            client.writeBackupSnapshot(bucket, path(snapshot.name), snapshot, file)
+
+        override suspend fun readSnapshot(snapshot: DeviceBackupBlob, target: File?) =
+            client.readBackupSnapshot(bucket, path(snapshot.name), snapshot, target)
+
+        override suspend fun deleteProbe(name: String) = client.delete(bucket, path(name))
+    }
+
+    private class DavDeviceBackupStore(
+        private val client: WebDavClient,
+        private val prefix: String,
+    ) : DeviceBackupObjectStore {
+        private fun path(name: String) = if (prefix.isEmpty()) name else "$prefix/$name"
+
+        override suspend fun readHead(name: String) = client.readBackupHead(path(name))
+
+        override suspend fun writeHead(name: String, body: ByteArray, expected: BackupObjectRevision) =
+            client.writeBackupHead(path(name), body, expected)
+
+        override suspend fun writeSnapshot(snapshot: DeviceBackupBlob, file: File) = client.writeBackupSnapshot(path(snapshot.name), file)
+
+        override suspend fun readSnapshot(snapshot: DeviceBackupBlob, target: File?) =
+            client.readBackupSnapshot(path(snapshot.name), snapshot, target)
+
+        override suspend fun deleteProbe(name: String) = client.delete(path(name))
     }
 
     /**
@@ -189,7 +282,7 @@ class CloudBackupService(private val client: OkHttpClient) {
         val cc = createClient(config) ?: return@withContext false
         val path = resolveRemotePath(config, LATEST_FILE_NAME)
         // M-004: 云端网络操作加 30s 超时
-        withTimeoutOrNull(NETWORK_TIMEOUT_MS) { cc.exists(path) } ?: false
+        withTimeoutOrNull(NETWORK_TIMEOUT_MS) { cc.exists(path) } ?: error("Cloud status timed out")
     }
 
     /**
@@ -208,11 +301,35 @@ class CloudBackupService(private val client: OkHttpClient) {
         archived || ok2
     }
 
-    internal suspend fun uploadBackupWithLatest(config: CloudBackupConfig, data: File): Boolean {
-        if (!config.isConfigured) return false
-        val client = createAsyncClient(config) ?: return false
-        if (!client.upload(data, resolveRemotePath(config, backupFileName()))) return false
+    internal suspend fun uploadBackupWithLatest(
+        config: CloudBackupConfig,
+        data: File,
+        isCurrent: suspend () -> Boolean,
+    ): StandardCloudBackupWrite {
+        if (!config.isConfigured || !isCurrent()) return StandardCloudBackupWrite.REJECTED
+        val client = createAsyncClient(config, publicationClient) ?: return StandardCloudBackupWrite.REJECTED
+        val archive = client.upload(data, resolveRemotePath(config, backupFileName()))
+        if (archive != StandardCloudBackupWrite.ACKNOWLEDGED || !isCurrent()) return StandardCloudBackupWrite.REJECTED
+        currentCoroutineContext().ensureActive()
         return client.upload(data, resolveRemotePath(config, LATEST_FILE_NAME))
+    }
+
+    internal suspend fun uploadSelectiveArchive(
+        config: CloudBackupConfig,
+        data: File,
+        isCurrent: suspend () -> Boolean,
+    ): String? {
+        if (!config.isConfigured || !isCurrent()) return null
+        val client = createAsyncClient(config, publicationClient) ?: return null
+        val archive = backupFileName().removeSuffix(".json") + "-selected-" + java.util.UUID.randomUUID() + ".json"
+        val receipt = client.upload(data, resolveRemotePath(config, archive))
+        return archive.takeUnless { receipt == StandardCloudBackupWrite.REJECTED }
+    }
+
+    internal suspend fun downloadPublishedLatest(config: CloudBackupConfig, target: File): Boolean {
+        if (!config.isConfigured) return false
+        val client = createAsyncClient(config, publicationClient) ?: return false
+        return client.download(resolveRemotePath(config, LATEST_FILE_NAME), target)
     }
 
     internal suspend fun downloadBackupTo(config: CloudBackupConfig, fileName: String?, target: File): Boolean {
@@ -230,21 +347,21 @@ class CloudBackupService(private val client: OkHttpClient) {
      * 最多返回 [LIST_MAX_ITEMS] 条防止远端目录爆炸。
      *
      * @param config 云备份配置
-     * @return 远端备份列表;config 未配置或请求失败时返回空列表
+     * @return 远端备份列表;config 未配置时返回空列表，请求失败由调用方提示
      */
     suspend fun listBackups(config: CloudBackupConfig): List<RemoteBackup> = withContext(Dispatchers.IO) {
         if (!config.isConfigured) return@withContext emptyList()
-        val acc = createAsyncClient(config) ?: return@withContext emptyList()
+        val acc = checkNotNull(createAsyncClient(config))
         // list 传入目录前缀(s3 用 s3KeyPrefix,webdav 用 webdavPath)
         val prefix = when (config.type) {
             "s3" -> config.s3KeyPrefix.trimEnd('/') + "/"
             "webdav" -> config.webdavPath.trimEnd('/') + "/"
             else -> return@withContext emptyList()
         }
-        val files = withTimeoutOrNull(NETWORK_TIMEOUT_MS) { acc.list(prefix) } ?: emptyList()
+        val files = withTimeoutOrNull(NETWORK_TIMEOUT_MS) { acc.list(prefix) } ?: error("Cloud listing timed out")
         files
             // 只保留 muse-backup-*.json 归档版本(排除 latest 指针)
-            .filter { it.name.startsWith(BACKUP_FILE_PREFIX) && it.name.endsWith(".json") && it.name != LATEST_FILE_NAME }
+            .filter { isArchiveName(it.name) && (config.type != "s3" || it.path == prefix + it.name) }
             // 按修改时间倒序(最新在前);时间戳为 0 时按文件名降序兜底
             .sortedWith(compareByDescending<RemoteFile> { it.lastModified }.thenByDescending { it.name })
             .take(LIST_MAX_ITEMS)
@@ -280,8 +397,8 @@ class CloudBackupService(private val client: OkHttpClient) {
      */
     suspend fun deleteBackup(config: CloudBackupConfig, fileName: String): Boolean = withContext(Dispatchers.IO) {
         if (!config.isConfigured) return@withContext false
-        if (fileName == LATEST_FILE_NAME) {
-            Logger.w("CloudBackupService", "拒绝删除 latest 指针文件: $fileName")
+        if (!isArchiveName(fileName)) {
+            Logger.w("CloudBackupService", "拒绝删除非归档文件")
             return@withContext false
         }
         val acc = createAsyncClient(config) ?: return@withContext false

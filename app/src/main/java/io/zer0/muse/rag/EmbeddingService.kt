@@ -85,7 +85,20 @@ class EmbeddingService(
     /** 获取当前 RagConfig 对应的 EmbeddingProvider。 */
     suspend fun getProvider(ragConfig: RagConfig): EmbeddingProvider = entryFor(ragConfig).provider
 
-    /** 解析（或复用）Provider 缓存项；[embedWithCache] 需要同时拿到指纹。 */
+    internal suspend fun testConfiguredBackend(config: RagConfig): Int? {
+        val entry = entryFor(config)
+        if (entry.state.degraded) return null
+        val vector = try {
+            entry.provider.embed("ping")
+        } catch (error: LinkageError) {
+            throw IllegalStateException("Embedding runtime unavailable", error)
+        }
+        check(vector.isNotEmpty() && vector.all { it.isFinite() } && vector.any { it != 0f })
+        check(cached === entry && fingerprintOf(config, resolveCloudTarget(config)) == entry.fingerprint)
+        return vector.size
+    }
+
+    /** 解析或复用知识库的 Provider 与缓存指纹。 */
     private suspend fun entryFor(ragConfig: RagConfig): CacheEntry {
         val target = resolveCloudTarget(ragConfig)
         val fingerprint = fingerprintOf(ragConfig, target)
@@ -115,25 +128,40 @@ class EmbeddingService(
 
     internal val vectorCacheMisses: Int get() = vectorStore.misses
 
+    private val memoryVectorStore = EmbeddingVectorStore()
+    private val memoryProviderMutex = Mutex()
+    private var memoryModel: Pair<String, OnnxEmbeddingProvider>? = null
+
     /**
-     * 带缓存的批量取向量。命中缓存的文本不会进请求，未命中的一次批量补齐。
-     *
-     * 记忆相关性重排每轮都要把「query + 全部候选事实」编码一次；候选事实在轮次之间
-     * 几乎不变，缓存后典型情况只对 query 发一次请求；同一句话重试时连 query 也命中。
-     *
-     * @return 与 [texts] 等长的向量列表；任一步失败返回 null（调用方据此回退）
+     * This path encodes private conversation text. Only an on-device model can receive these inputs.
+     * Use a separate provider and cache so memory never changes the knowledge base backend.
      */
-    suspend fun embedWithCache(ragConfig: RagConfig, texts: List<String>): List<FloatArray>? {
+    suspend fun embedWithCache(ragConfig: RagConfig, texts: List<String>): List<FloatArray>? =
+        embedMemoryLocally(ragConfig.localModelPath, texts)
+
+    internal suspend fun hasLocalMemoryEmbedding(localModelPath: String): Boolean = getLocalMemoryModel(localModelPath) != null
+
+    internal suspend fun embedMemoryLocally(localModelPath: String, texts: List<String>): List<FloatArray>? {
         if (texts.isEmpty()) return emptyList()
-        val entry = entryFor(ragConfig)
-        return vectorStore.embed(entry.provider, entry.fingerprint, texts)
+        val (fingerprint, provider) = getLocalMemoryModel(localModelPath) ?: return null
+        return memoryVectorStore.embed(provider, fingerprint, texts)
+    }
+
+    private suspend fun getLocalMemoryModel(localModelPath: String): Pair<String, OnnxEmbeddingProvider>? = memoryProviderMutex.withLock {
+        val path = resolveModelPath(localModelPath, DEFAULT_ONNX_MODEL) ?: return@withLock null
+        val file = File(path)
+        val fingerprint = "$path|${file.lastModified()}|${file.length()}"
+        memoryModel?.takeIf { it.first == fingerprint }?.let { return@withLock it }
+        val provider = OnnxEmbeddingProvider(path)
+        if (!provider.isAvailable()) return@withLock null
+        (fingerprint to provider).also { memoryModel = it }
     }
 
     /**
      * 只查向量缓存：不触发编码、不走进网络超时窗口。
      *
      * 给「失败要熔断」的调用方用（RAG 的 query embedding）—— 那边靠**异常**触发 5 分钟熔断，
-     * 而 [embedWithCache] 会把 Provider 异常吞成 null。命中直接返回；未命中由调用方
+     * 向量缓存命中直接返回；未命中由调用方
      * 自己 `withTimeout { provider.embed(...) }`，再调 [rememberVector] 写回。
      */
     suspend fun cachedVector(ragConfig: RagConfig, text: String): FloatArray? = vectorStore.peek(entryFor(ragConfig).fingerprint, text)
@@ -168,6 +196,7 @@ class EmbeddingService(
             RagConfig.EmbeddingSource.LOCAL_KEYWORD -> append("keyword")
             RagConfig.EmbeddingSource.LOCAL ->
                 append(resolveModelPath(ragConfig.localModelPath, DEFAULT_ONNX_MODEL) ?: "onnx-missing")
+                    .append('|').append(ragConfig.localModelDigest.trim())
             RagConfig.EmbeddingSource.CLOUD -> {
                 val provider = target.provider
                 if (provider == null) {
@@ -203,7 +232,7 @@ class EmbeddingService(
 
     private fun createLocalProvider(ragConfig: RagConfig): Pair<EmbeddingProvider, BackendState> {
         // v1.134: LOCAL 模式优先尝试 OnnxEmbeddingProvider,不可用时降级到关键词哈希
-        val onnxProvider = tryCreateOnnxProvider(ragConfig.localModelPath)
+        val onnxProvider = tryCreateOnnxProvider(ragConfig.localModelPath, ragConfig.localModelDigest)
             ?: return keywordProvider(degraded = true, reason = "本地 ONNX embedding 不可用(未配置模型或文件缺失)")
         Logger.i("EmbeddingService", "使用本地 ONNX embedding(${onnxProvider.modelName}, ${onnxProvider.dimension}d)")
         return onnxProvider to stateOf(onnxProvider, degraded = false)
@@ -287,16 +316,16 @@ class EmbeddingService(
      *
      * @return 可用的 OnnxEmbeddingProvider;若模型文件不存在则返回 null
      */
-    private fun tryCreateOnnxProvider(localModelPath: String): OnnxEmbeddingProvider? {
+    private fun tryCreateOnnxProvider(localModelPath: String, digest: String): OnnxEmbeddingProvider? {
         val resolvedPath = resolveModelPath(localModelPath, DEFAULT_ONNX_MODEL) ?: return null
-        val provider = OnnxEmbeddingProvider(modelPath = resolvedPath)
+        val provider = OnnxEmbeddingProvider(modelPath = resolvedPath, modelDigest = digest)
         return if (provider.isAvailable()) provider else null
     }
 
     /** 解析模型路径:绝对路径直接用,相对路径拼接 filesDir,空串用 defaultRelative。 */
     private fun resolveModelPath(configuredPath: String, defaultRelative: String): String? {
         val path = configuredPath.trim()
-        if (path.startsWith("/")) {
+        if (File(path).isAbsolute) {
             return if (File(path).exists()) path else null
         }
         val files = filesDir ?: return null

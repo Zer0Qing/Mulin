@@ -1,0 +1,36 @@
+{
+  "versionName": "2.9.0",
+  "versionCode": 321,
+  "dbVersion": 161,
+  "apkFile": "Muse_v2.9.0_arm64-v8a.apk",
+  "apkSizeBytes": 79885918,
+  "apkSha256": "37ee8b6099a523f18ed3d2e861d5fa180fdc4baa2fd012c34530dcaf14544381",
+  "apkArtifacts": [
+    {
+      "name": "Muse_v2.9.0_arm64-v8a.apk",
+      "sizeBytes": 79885918,
+      "sha256": "37ee8b6099a523f18ed3d2e861d5fa180fdc4baa2fd012c34530dcaf14544381"
+    },
+    {
+      "name": "Muse_v2.9.0_armeabi-v7a.apk",
+      "sizeBytes": 77206989,
+      "sha256": "54e1ac92e22affe128f1a3c3a2656c9e7512a1b50ed6278496da963bdd2a59fb"
+    },
+    {
+      "name": "Muse_v2.9.0_universal.apk",
+      "sizeBytes": 125329303,
+      "sha256": "58196f839ede36439086ed8e597b582b9db590fe42ce56d5c4867ef0fc86b425"
+    }
+  ],
+  "releaseNotesRef": "releases/v2.9.0/release_body.md",
+  "sourceCommit": "cd0bf4f72239377634077d043e646f7d9d362b96",
+  "sourceRef": "v2.9.0",
+  "generatedAt": "2026-12-14T13:06:21+00:00",
+  "buildProvenance": {
+    "type": "prebuilt-snapshot",
+    "sourceCommitRecordedAfterBuild": true,
+    "inputManifestSha256": "d5adc3d20cd5058514df6992ee23b4b3e3f79c952019f9230563c669bc306f40",
+    "builtAt": "2026-12-14T19:40:38.327226+08:00",
+    "gradleVersionCode": 321
+  }
+}

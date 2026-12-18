@@ -6,6 +6,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,20 +17,31 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
-import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseIconContainer
 import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseEmptyState
+import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.screen.favoriteStarTint
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseIconSizes
@@ -38,25 +50,18 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.pill
 import java.util.Date
 
-/**
- * 翻译历史区。
- *
- * [history] 已由调用方根据 [favoritesOnly] 取好（完整历史 / 仅收藏），
- * [totalHistoryCount] 传入未筛选的条数，仅用于决定收藏开关是否显示 ——
- * 否则收藏为空时开关也跟着消失，用户就卡在空列表回不去了。
- */
 @Suppress("LongParameterList")
 @Composable
 internal fun TranslateHistorySection(
-    history: List<TranslateViewModel.TranslateHistoryItem>,
-    totalHistoryCount: Int,
+    hasHistory: Boolean,
     favoritesOnly: Boolean,
     onFavoritesOnlyChange: (Boolean) -> Unit,
-    onItemClick: (TranslateViewModel.TranslateHistoryItem) -> Unit,
-    onClearClick: () -> Unit,
-    onToggleFavorite: (TranslateViewModel.TranslateHistoryItem) -> Unit,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    canPrepareDeletion: Boolean,
+    onDeleteRequest: (TranslateHistoryDeletionScope) -> Unit,
 ) {
-    val context = LocalContext.current
+    var showDeleteMenu by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -64,6 +69,7 @@ internal fun TranslateHistorySection(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
             ) {
@@ -84,18 +90,14 @@ internal fun TranslateHistorySection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
             ) {
-                // §11-6: 翻译收藏以前是完整断路 —— 星标能点、能落库、能进 state.favorites，
-                // 但 UI 从不渲染 favorites。这里加一个"仅看收藏"筛选，口径与朋友圈的
-                // favoritesOnly 同型（同一个开关决定列表源），不另开页面。
-                // 开关按「完整历史」而非当前列表判断是否显示，否则收藏为空时开关也会消失，
-                // 用户就卡在空列表里回不去了。
-                if (totalHistoryCount > 0) {
+                if (hasHistory || favoritesOnly) {
                     MuseTactileButton(
                         icon = MuseIcons.star,
                         onClick = { onFavoritesOnlyChange(!favoritesOnly) },
+                        modifier = Modifier.semantics { selected = favoritesOnly },
                         contentDescription = stringResource(
                             if (favoritesOnly) {
-                                R.string.translate_page_history_show_all
+                                R.string.ux89_trans_exit_favorites
                             } else {
                                 R.string.translate_page_history_favorites_only
                             },
@@ -103,54 +105,129 @@ internal fun TranslateHistorySection(
                         tint = favoriteStarTint(favoritesOnly),
                         container = if (favoritesOnly) MuseIconContainer.Tonal else MuseIconContainer.None,
                     )
-                    MuseTactileButton(
-                        icon = MuseIcons.trash,
-                        onClick = onClearClick,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                }
+                if (hasHistory) {
+                    Box {
+                        MuseTactileButton(
+                            icon = MuseIcons.trash,
+                            onClick = { showDeleteMenu = true },
+                            enabled = canPrepareDeletion,
+                            contentDescription = stringResource(R.string.ux89_trans_delete_menu),
+                        )
+                        MuseAnchoredMenu(
+                            expanded = showDeleteMenu,
+                            onDismissRequest = { showDeleteMenu = false },
+                        ) {
+                            TranslateHistoryDeletionScope.entries.forEach { scope ->
+                                MuseListItem(
+                                    onClick = {
+                                        showDeleteMenu = false
+                                        onDeleteRequest(scope)
+                                    },
+                                    headlineContent = { Text(stringResource(scope.actionLabel())) },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        if (history.isEmpty()) {
-            // ST-03: 空态统一 MuseEmptyState。收藏视图的空态要与"完全没有历史"区分。
-            MuseEmptyState(
-                title = stringResource(
-                    if (favoritesOnly) {
-                        R.string.translate_page_history_no_favorites
-                    } else {
-                        R.string.translate_page_history_empty
-                    },
-                ),
-                modifier = Modifier.padding(vertical = MusePaddings.itemGap),
-            )
-            return
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap)) {
-            history.forEach { item ->
-                TranslateHistoryItemCard(
-                    item = item,
-                    onClick = { onItemClick(item) },
-                    onToggleFavorite = { onToggleFavorite(item) },
-                    onLongPressCopy = {
-                        // v2.4.6: 长按复制"原文 + 译文"(两者都带上,便于直接黏贴使用)
-                        val ctx = context
-                        copyToClipboard(
-                            ctx,
-                            ctx.getString(
-                                R.string.translate_history_copy_format,
-                                item.sourceText,
-                                item.translatedText,
-                            ),
+        if (hasHistory || query.isNotEmpty()) {
+            MuseTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                label = { Text(stringResource(R.string.ux89_trans_search)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                leadingIcon = { Icon(MuseIcons.search, contentDescription = null) },
+                trailingIcon = if (query.isEmpty()) {
+                    null
+                } else {
+                    {
+                        MuseTactileButton(
+                            icon = MuseIcons.x,
+                            onClick = { onQueryChange("") },
+                            contentDescription = stringResource(R.string.ux89_trans_clear_search),
                         )
-                        MuseToast.show(ctx.getString(R.string.translate_history_copied))
-                    },
-                )
-            }
+                    }
+                },
+            )
         }
     }
+}
+
+@Composable
+internal fun TranslateHistoryEmpty(searching: Boolean, favoritesOnly: Boolean) {
+    MuseEmptyState(
+        title = stringResource(
+            when {
+                searching -> R.string.ux89_trans_no_matches
+                favoritesOnly -> R.string.translate_page_history_no_favorites
+                else -> R.string.translate_page_history_empty
+            },
+        ),
+        modifier = Modifier.padding(vertical = MusePaddings.itemGap),
+    )
+}
+
+private fun TranslateHistoryDeletionScope.actionLabel(): Int = when (this) {
+    TranslateHistoryDeletionScope.Unstarred -> R.string.ux89_trans_clear_unstarred
+    TranslateHistoryDeletionScope.All -> R.string.ux89_trans_delete_all
+}
+
+@Composable
+internal fun TranslateHistoryDeletionDialog(
+    deletion: TranslateHistoryDeletion,
+    onConfirm: (TranslateHistoryDeletion.Preview) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val preview = when (deletion) {
+        TranslateHistoryDeletion.Idle, TranslateHistoryDeletion.Loading -> return
+        is TranslateHistoryDeletion.Preview -> deletion
+        is TranslateHistoryDeletion.Submitting -> deletion.preview
+    }
+    val submitting = deletion is TranslateHistoryDeletion.Submitting
+    MuseDialog(
+        onDismissRequest = onDismiss,
+        title = stringResource(preview.scope.actionLabel()),
+        content = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+            ) {
+                if (preview.refreshed) {
+                    Text(
+                        text = stringResource(R.string.ux89_trans_delete_changed),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+                Text(
+                    text = stringResource(
+                        if (preview.scope.includesFavorites) {
+                            R.string.ux89_trans_delete_all_counts
+                        } else {
+                            R.string.ux89_trans_clear_unstarred_counts
+                        },
+                        preview.deletionCount,
+                        preview.favoriteCount,
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    text = stringResource(R.string.ux89_trans_delete_scope),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        },
+        confirmText = stringResource(R.string.common_delete),
+        onConfirm = { onConfirm(preview) },
+        confirmEnabled = !submitting && preview.deletionCount > 0,
+        dismissText = if (submitting) null else stringResource(R.string.common_cancel),
+        destructive = true,
+    )
 }
 
 /**
@@ -162,12 +239,15 @@ internal fun TranslateHistorySection(
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TranslateHistoryItemCard(
+internal fun TranslateHistoryItemCard(
     item: TranslateViewModel.TranslateHistoryItem,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onLongPressCopy: () -> Unit,
+    onReuseSource: () -> Unit,
+    onDelete: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val timeText = formatHistoryTime(item.timestamp)
 
     Surface(
@@ -179,7 +259,17 @@ private fun TranslateHistoryItemCard(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick,
-                onLongClick = onLongPressCopy,
+                onLongClick = {
+                    copyToClipboard(
+                        context,
+                        localizedResources.getString(
+                            R.string.translate_history_copy_format,
+                            item.sourceText,
+                            item.translatedText,
+                        ),
+                        R.string.translate_history_copied,
+                    )
+                },
             ),
     ) {
         Column(
@@ -211,7 +301,7 @@ private fun TranslateHistoryItemCard(
                         Icon(
                             imageVector = MuseIcons.swapHorizontal,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.outline,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(MuseIconSizes.iconTiny),
                         )
                         Text(
@@ -230,7 +320,7 @@ private fun TranslateHistoryItemCard(
                     Text(
                         text = timeText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )
                     MuseTactileButton(
@@ -262,11 +352,43 @@ private fun TranslateHistoryItemCard(
                 label = stringResource(R.string.translate_page_history_translated_short),
                 text = item.translatedText,
             )
+            Box(modifier = Modifier.align(Alignment.End)) {
+                Ui107TranslationHistoryActions(onReuseSource, onDelete)
+            }
         }
     }
 }
 
 /** 历史卡片内的"标签 + 内容"单行。 */
+@Composable
+private fun Ui107TranslationHistoryActions(onReuseSource: () -> Unit, onDelete: () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    MuseTactileButton(
+        icon = MuseIcons.moreVertical,
+        onClick = { expanded = true },
+        contentDescription = stringResource(R.string.ui107_notes_translation_actions),
+        size = MuseIconSizes.touchTarget,
+    )
+    MuseAnchoredMenu(expanded, { expanded = false }, alignEnd = true) {
+        MuseListItem(
+            headlineContent = { Text(stringResource(R.string.ui107_notes_translation_reuse)) },
+            onClick = {
+                expanded = false
+                onReuseSource()
+            },
+        )
+        MuseListItem(
+            headlineContent = {
+                Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error)
+            },
+            onClick = {
+                expanded = false
+                onDelete()
+            },
+        )
+    }
+}
+
 @Composable
 private fun HistoryTextLine(label: String, text: String) {
     Row(
@@ -277,7 +399,7 @@ private fun HistoryTextLine(label: String, text: String) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 2.dp),
             maxLines = 1,
         )

@@ -3,6 +3,11 @@ package io.zer0.muse.asr.local
 import android.content.Context
 import io.zer0.common.Logger
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 
 /**
  * 本地语音模型文件管理：位置、完整性检查、删除。
@@ -28,24 +33,76 @@ internal object LocalModelStore {
 
     fun tokensFile(context: Context): File = File(modelDir(context), TOKENS_FILE)
 
-    /** 识别可用：模型与词表都存在且非空。 */
-    fun isReady(context: Context): Boolean = modelFile(context).let { it.isFile && it.length() > 0 } &&
-        tokensFile(context).let { it.isFile && it.length() > 0 }
+    private data class Stamp(val path: String, val size: Long, val modified: FileTime, val key: String)
+
+    private fun stamp(file: File, size: Long): Stamp? {
+        if (file.length() != size) return null
+        val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        if (!attrs.isRegularFile || attrs.size() != size) return null
+        return Stamp(file.absolutePath, size, attrs.lastModifiedTime(), attrs.fileKey().toString())
+    }
+
+    @Volatile private var verifiedModel: Stamp? = null
+
+    @Volatile private var verifiedTokens: Stamp? = null
+
+    // Opening a model page verifies the bytes. Microphone controls only check the verified file identities.
+    private fun valid(file: File, model: Boolean, verify: Boolean): Boolean {
+        val size = if (model) LocalModelDownloader.MODEL_BYTES else LocalModelDownloader.TOKENS_BYTES
+        val hash = if (model) LocalModelDownloader.MODEL_SHA256 else LocalModelDownloader.TOKENS_SHA256
+        return try {
+            val before = stamp(file, size)
+            if (!verify) return before != null && before == (if (model) verifiedModel else verifiedTokens)
+            val ok = before != null && matchesSpeechArtifact(file, size, hash) && before == stamp(file, size)
+            if (model) verifiedModel = before.takeIf { ok } else verifiedTokens = before.takeIf { ok }
+            ok
+        } catch (error: IOException) {
+            Logger.w(TAG, "无法核对语音模型文件", error)
+            false
+        }
+    }
+
+    fun isReady(context: Context): Boolean = valid(modelFile(context), model = true, verify = false) &&
+        valid(tokensFile(context), model = false, verify = false)
+
+    fun verifyFiles(context: Context): Boolean {
+        val model = valid(modelFile(context), model = true, verify = true)
+        val tokens = valid(tokensFile(context), model = false, verify = true)
+        return model && tokens && isReady(context)
+    }
 
     /**
      * 下载/导入前的落位校验：模型文件存在但词表缺失时提示重新获取完整包。
      * 用于设置页区分「未下载」和「下载不完整」。
      */
     fun status(context: Context): ModelStatus = when {
-        !modelFile(context).isFile && !tokensFile(context).isFile -> ModelStatus.NOT_DOWNLOADED
-        modelFile(context).isFile && tokensFile(context).isFile -> ModelStatus.READY
+        isReady(context) -> ModelStatus.READY
+        modelDir(context).listFiles().isNullOrEmpty() -> ModelStatus.NOT_DOWNLOADED
         else -> ModelStatus.INCOMPLETE
     }
 
     enum class ModelStatus { NOT_DOWNLOADED, READY, INCOMPLETE }
 
-    /** 已下载占用字节数（两个文件之和；不存在按 0）。 */
-    fun totalBytes(context: Context): Long = listOf(modelFile(context), tokensFile(context)).sumOf { if (it.isFile) it.length() else 0L }
+    internal data class Snapshot(val status: ModelStatus, val bytes: Long, val remaining: Long)
+
+    fun snapshot(context: Context): Snapshot {
+        verifyFiles(context)
+        return Snapshot(
+            status(context),
+            modelDir(context).listFiles().orEmpty().filter(File::isFile).sumOf(File::length),
+            remainingBytes(context),
+        )
+    }
+
+    fun remainingBytes(context: Context): Long = remainingBytes(modelFile(context), LocalModelDownloader.MODEL_BYTES) +
+        remainingBytes(tokensFile(context), LocalModelDownloader.TOKENS_BYTES)
+
+    private fun remainingBytes(file: File, size: Long): Long {
+        val part = File(file.parentFile, "${file.name}.part")
+        if (valid(file, model = file.name == MODEL_FILE, verify = false)) return 0L
+        val bytes = part.takeIf(File::isFile)?.length() ?: 0L
+        return size - (bytes.takeIf { it in 1L..size } ?: 0L)
+    }
 
     /**
      * 删除模型文件（设置页「删除」入口）。返回是否全部清除成功。
@@ -53,16 +110,19 @@ internal object LocalModelStore {
      */
     fun delete(context: Context): Boolean {
         val dir = modelDir(context)
-        var ok = true
-        dir.listFiles()?.forEach { file ->
-            if (!file.delete()) {
-                Logger.w(TAG, "删除模型文件失败: ${file.name}")
-                ok = false
+        try {
+            val files = dir.listFiles() ?: return !dir.exists()
+            // If a leftover download cannot be removed, keep the completed model and vocabulary together.
+            for (file in files.sortedBy { it.name == MODEL_FILE || it.name == TOKENS_FILE }) {
+                if (!file.delete() && file.exists()) {
+                    Logger.w(TAG, "删除模型文件失败: ${file.name}")
+                    return false
+                }
             }
+            return true
+        } finally {
+            LocalModelStoreBridge.refresh()
         }
-        // 删除改变可用性：输入栏的语音键要随之消失
-        LocalModelStoreBridge.refresh()
-        return ok
     }
 
     /** 读入词表（[SenseVoiceTokens.parse]）。文件缺失抛异常，调用方转用户可见错误。 */
@@ -80,11 +140,13 @@ internal object LocalModelStore {
      * @return 导入后的完整校验结果
      */
     fun importModel(context: Context, modelSource: File, tokensSource: File): Result<Unit> = runCatching {
+        check(matchesSpeechArtifact(modelSource, LocalModelDownloader.MODEL_BYTES, LocalModelDownloader.MODEL_SHA256))
+        check(matchesSpeechArtifact(tokensSource, LocalModelDownloader.TOKENS_BYTES, LocalModelDownloader.TOKENS_SHA256))
         val dir = modelDir(context)
         if (!dir.isDirectory) dir.mkdirs()
         modelSource.copyTo(modelFile(context), overwrite = true)
         tokensSource.copyTo(tokensFile(context), overwrite = true)
-        check(isReady(context)) { "导入后完整性检查未通过" }
+        check(verifyFiles(context)) { "导入后完整性检查未通过" }
     }.onFailure { Logger.w(TAG, "手动导入模型失败: ${it.message}") }
         .onSuccess {
             // 导入成功同样改变可用性

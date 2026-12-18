@@ -4,9 +4,16 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.mockk
+import io.zer0.ai.core.MessageRole
+import io.zer0.common.ProcessWriteGate
+import io.zer0.muse.data.agentdm.recordLocalUserDelivery
+import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.session.MessageEntity
 import io.zer0.muse.data.session.MuseDb
+import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.proactive.ProactiveCandidateFilter
 import io.zer0.muse.proactive.ProactiveCycleRunner
+import io.zer0.muse.proactive.ProactiveNotificationSources
 import io.zer0.muse.proactive.ProactiveScheduler
 import io.zer0.muse.proactive.ProactiveStores
 import kotlinx.coroutines.CoroutineScope
@@ -72,6 +79,20 @@ class ProactiveOutcomeFeedbackTest {
             cycle = mockk<ProactiveCycleRunner>(relaxed = true),
             appScope = CoroutineScope(Dispatchers.Unconfined),
         )
+    }
+
+    @Test
+    fun ledgerPreservesFullTextWhenOnlyTimeChangesAndRejectsBlankEdits() = runTest {
+        val repo = ProactiveThoughtRepository(database.pendingThoughtDao(), database.pendingThoughtWriteDao(), database)
+        val seed = "甲".repeat(199) + "🌙结尾"
+        val thought = PendingThoughtEntity("long", ASSISTANT, seed = seed)
+        assertTrue(repo.note(thought))
+        assertTrue(!repo.edit(thought.id, "   ", ThoughtKind.REMINDER, now + HOUR, now))
+        assertEquals(thought, repo.getOpen(ASSISTANT).single())
+        assertTrue(repo.edit(thought.id, seed, thought.kindEnum(), now + HOUR, now))
+        val replacement = repo.getOpen(ASSISTANT).single()
+        assertEquals(seed, replacement.seed)
+        assertEquals(now + HOUR, replacement.triggerAt)
     }
 
     @After
@@ -152,13 +173,80 @@ class ProactiveOutcomeFeedbackTest {
 
     @Test
     fun `通知精确 id 不会误标同会话更新的一条`() = runTest {
-        val older = outcomes.recordSent(thought = null, sessionId = SESSION, now = now - HOUR, assistantId = ASSISTANT)
-        val newer = outcomes.recordSent(thought = null, sessionId = SESSION, now = now, assistantId = ASSISTANT)
+        seedConversation(ASSISTANT, SESSION)
+        val older = seedConversationOutcome("older", ASSISTANT, SESSION, "message-older", now - HOUR)
+        val newer = seedConversationOutcome("newer", ASSISTANT, SESSION, "message-newer", now)
+        val sources = ProactiveNotificationSources(database)
+        val source = requireNotNull(sources.findConversation(SESSION, older, ProcessWriteGate.generation))
 
-        scheduler.onProactiveOpened(older)
+        assertTrue(sources.markOpened(source, ProcessWriteGate.generation) { true })
 
         assertEquals(OutcomeState.OPENED, outcome(older).stateEnum())
         assertEquals("点击旧通知不能顺手标记新消息", OutcomeState.PENDING, outcome(newer).stateEnum())
+    }
+
+    @Test
+    fun `主动通知来源变更后不会误标结果账`() = runTest {
+        seedConversation(ASSISTANT, SESSION)
+        database.assistantDao().upsert(AssistantEntity(id = "a2", name = "Second"))
+        val id = seedConversationOutcome("cross", ASSISTANT, SESSION, "message-cross", now - HOUR)
+        val sources = ProactiveNotificationSources(database)
+        val generation = ProcessWriteGate.generation
+        val source = requireNotNull(sources.findConversation(SESSION, id, generation))
+
+        assertNull(sources.findConversation("other-session", id, generation))
+        assertNull(sources.findConversation(SESSION, "missing-outcome", generation))
+        val original = requireNotNull(database.sessionDao().getById(SESSION))
+        database.sessionDao().update(original.copy(assistantId = "a2"))
+
+        assertFalse(sources.markOpened(source, generation) { true })
+        assertEquals(OutcomeState.PENDING, outcome(id).stateEnum())
+    }
+
+    @Test
+    fun `通知引用的消息删除后不会误标结果账`() = runTest {
+        seedConversation(ASSISTANT, SESSION)
+        val id = seedConversationOutcome("deleted", ASSISTANT, SESSION, "message-deleted", now - HOUR)
+        val sources = ProactiveNotificationSources(database)
+        val generation = ProcessWriteGate.generation
+        val source = requireNotNull(sources.findConversation(SESSION, id, generation))
+
+        database.messageDao().deleteById("message-deleted")
+
+        assertFalse(sources.markOpened(source, generation) { true })
+        assertEquals(OutcomeState.PENDING, outcome(id).stateEnum())
+    }
+
+    @Test
+    fun `收件箱通知按具体消息定位并只标记对应结果账`() = runTest {
+        seedConversation(ASSISTANT, SESSION)
+        val firstMessage = "proactive-inbox:first"
+        val secondMessage = "proactive-inbox:second"
+        database.recordLocalUserDelivery(
+            assistantId = ASSISTANT,
+            originSessionId = SESSION,
+            messageId = firstMessage,
+            content = "First",
+            createdAt = now - HOUR,
+        )
+        database.recordLocalUserDelivery(
+            assistantId = ASSISTANT,
+            originSessionId = SESSION,
+            messageId = secondMessage,
+            content = "Second",
+            createdAt = now,
+        )
+        val first = seedInboxOutcome("inbox-first", ASSISTANT, SESSION, firstMessage, now - HOUR)
+        val second = seedInboxOutcome("inbox-second", ASSISTANT, SESSION, secondMessage, now)
+        val sources = ProactiveNotificationSources(database)
+        val generation = ProcessWriteGate.generation
+
+        val source = requireNotNull(sources.findInbox(first, generation))
+        assertEquals("local-user:$firstMessage", source.inboxMessageId)
+        assertTrue(sources.markOpened(source, generation) { true })
+
+        assertEquals(OutcomeState.OPENED, outcome(first).stateEnum())
+        assertEquals("另一条收件箱通知必须保持独立", OutcomeState.PENDING, outcome(second).stateEnum())
     }
 
     @Test
@@ -276,6 +364,111 @@ class ProactiveOutcomeFeedbackTest {
                 state = state.name,
             ),
         )
+    }
+
+    @Test
+    fun restoreAndSourceDeletionRejectOldClicks() = runTest {
+        seedConversation(ASSISTANT, SESSION)
+        val id = seedConversationOutcome("stale", ASSISTANT, SESSION, "old", now)
+        val sources = ProactiveNotificationSources(database)
+        val generation = ProcessWriteGate.generation
+        val source = requireNotNull(sources.findConversation(SESSION, id, generation))
+        assertTrue(ProcessWriteGate.begin())
+        try {
+            assertNull(sources.findConversation(SESSION, id, ProcessWriteGate.generation))
+        } finally {
+            ProcessWriteGate.end()
+        }
+        assertFalse(sources.markOpened(source, generation) { true })
+        val row = requireNotNull(database.sessionDao().getById(SESSION))
+        database.sessionDao().update(row.copy(deletedAt = now))
+        assertNull(sources.findConversation(SESSION, id, ProcessWriteGate.generation))
+        assertFalse(sources.markOpened(source, ProcessWriteGate.generation) { true })
+        assertEquals(OutcomeState.PENDING, outcome(id).stateEnum())
+    }
+
+    @Test
+    fun inboxTransactionRollsBackWhenFocusIsLost() = runTest {
+        seedConversation(ASSISTANT, SESSION)
+        val message = "proactive-inbox:rollback"
+        database.recordLocalUserDelivery(ASSISTANT, SESSION, message, "Synthetic", now)
+        val id = seedInboxOutcome("rollback", ASSISTANT, SESSION, message, now)
+        val sources = ProactiveNotificationSources(database)
+        val generation = ProcessWriteGate.generation
+        val source = requireNotNull(sources.findInbox(id, generation))
+        val before = relations.get(ASSISTANT)
+        var checks = 0
+        val failure = runCatching { sources.markOpened(source, generation) { ++checks < 3 } }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException)
+        assertEquals(3, checks)
+        assertEquals(before, relations.get(ASSISTANT))
+        assertEquals(OutcomeState.PENDING, outcome(id).stateEnum())
+        val entry = database.agentMessageDao().getAll().single()
+        database.agentMessageDao().upsert(entry.copy(createdAt = now + 1))
+        assertFalse(sources.markOpened(source, generation) { true })
+        database.agentMessageDao().deleteAll()
+        assertNull(sources.findInbox(id, generation))
+        assertEquals(OutcomeState.PENDING, outcome(id).stateEnum())
+    }
+
+    private suspend fun seedConversation(assistantId: String, sessionId: String) {
+        database.assistantDao().upsert(AssistantEntity(id = assistantId, name = "Synthetic"))
+        database.sessionDao().insert(
+            SessionEntity(
+                id = sessionId,
+                title = "Synthetic session",
+                createdAt = now - HOUR,
+                updatedAt = now,
+                assistantId = assistantId,
+            ),
+        )
+    }
+
+    private suspend fun seedConversationOutcome(
+        id: String,
+        assistantId: String,
+        sessionId: String,
+        messageId: String,
+        sentAt: Long,
+    ): String {
+        database.messageDao().upsert(
+            MessageEntity(
+                id = messageId,
+                sessionId = sessionId,
+                role = MessageRole.ASSISTANT.name,
+                content = "Synthetic proactive message",
+                createdAt = sentAt,
+            ),
+        )
+        database.proactiveOutcomeDao().upsert(
+            ProactiveOutcomeEntity(
+                id = id,
+                messageId = messageId,
+                assistantId = assistantId,
+                sessionId = sessionId,
+                sentAt = sentAt,
+            ),
+        )
+        return id
+    }
+
+    private suspend fun seedInboxOutcome(
+        id: String,
+        assistantId: String,
+        sessionId: String,
+        messageId: String,
+        sentAt: Long,
+    ): String {
+        database.proactiveOutcomeDao().upsert(
+            ProactiveOutcomeEntity(
+                id = id,
+                messageId = messageId,
+                assistantId = assistantId,
+                sessionId = sessionId,
+                sentAt = sentAt,
+            ),
+        )
+        return id
     }
 
     private fun thought(id: String, kind: ThoughtKind, weight: Float) = PendingThoughtEntity(

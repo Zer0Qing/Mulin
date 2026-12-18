@@ -84,7 +84,7 @@ class DiagnosticsExportTest {
         val parsed = kotlinx.serialization.json.Json.parseToJsonElement(json)
             .let { it as kotlinx.serialization.json.JsonObject }
         assertEqualsKeys(
-            setOf("collectedAt", "app", "databases", "logBytes", "jank", "web", "background", "memory", "migration"),
+            setOf("collectedAt", "app", "databases", "logBytes", "jank", "web", "background", "memory", "migration", "workflow"),
             parsed.keys.toSet(),
         )
     }

@@ -7,9 +7,12 @@ import io.zer0.muse.channel.ChannelWorkflowNoticeDelivery
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.notification.MuseNotificationTarget
+import io.zer0.muse.notification.NotificationPostReceipts
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -38,9 +41,11 @@ internal class AgentBotBackgroundDriver(
     private val settings: SettingsRepository,
     private val workflowDelivery: RoutineWorkflowDelivery? = null,
     private val channelWorkflowNotices: ChannelWorkflowNoticeDelivery? = null,
+    private val liveProgress: BotLiveProgressDelivery? = null,
 ) {
 
     private var job: Job? = null
+    private var progressJob: Job? = null
 
     /** 启动后台消费循环。幂等：重复调用不会起第二个循环。 */
     fun start(scope: CoroutineScope, intervalMs: Long = DEFAULT_INTERVAL_MS) {
@@ -52,11 +57,18 @@ internal class AgentBotBackgroundDriver(
                 delay(intervalMs)
             }
         }
+        progressJob = liveProgress?.let { delivery ->
+            scope.launch {
+                delivery.observeWakeups().collect { drainLiveProgress(delivery) }
+            }
+        }
     }
 
     fun stop() {
         job?.cancel()
         job = null
+        progressJob?.cancel()
+        progressJob = null
     }
 
     internal suspend fun tick() {
@@ -65,36 +77,14 @@ internal class AgentBotBackgroundDriver(
         resultOf { channelWorkflowNotices?.tick() }
             .onError { _, error -> Logger.w(LOG_TAG, "Channel workflow notice failed: ${error?.javaClass?.simpleName}") }
         val bindings = repository.enabledBindings()
-        if (bindings.isEmpty()) return
         for (binding in bindings) {
-            var landed: String? = null
             inbox.runTurn(binding.botId) { event ->
                 when (event.kind) {
                     // 审核允许之后才存在的事实：正文来自审核结论。
                     BotEventKind.TASK_PUBLICATION_READY,
                     BotEventKind.TASK_FAILED,
                     BotEventKind.REVIEW_READY,
-                    -> when (
-                        results.dispatch(
-                            event = event,
-                            fallbackBotId = binding.botId,
-                            fallbackSessionId = binding.canonicalAgentSessionId,
-                        )
-                    ) {
-                        // 只有真的产生了一条消息才补通知。
-                        // "被拒绝"也是有结论的处理结果，但用户不该收到一条
-                        // 声称完成、实际没发的通知。
-                        AgentBotResultPublisher.Outcome.PUBLISHED -> {
-                            if (event.kind != BotEventKind.REVIEW_READY && repository.getTask(event.taskId)?.isRoutineWorkflowStep != true) {
-                                landed = results.textOf(event)
-                            }
-                            true
-                        }
-                        AgentBotResultPublisher.Outcome.HANDLED,
-                        AgentBotResultPublisher.Outcome.REFUSED,
-                        -> true
-                        AgentBotResultPublisher.Outcome.RETRY -> false
-                    }
+                    -> publishTaskEvent(event, binding.botId, binding.canonicalAgentSessionId)
                     // 未审核运行输出和已持久化的用户决定只确认消费，不进入公共会话。
                     BotEventKind.TASK_RESULT_READY,
                     BotEventKind.TASK_USER_DECISION,
@@ -103,9 +93,47 @@ internal class AgentBotBackgroundDriver(
                     else -> false
                 }
             }
-            landed?.let { text -> notifyIfBackground(binding, text) }
+        }
+        for (event in repository.pendingUnboundExplicitPublications()) {
+            if (publishTaskEvent(event, event.botId, event.originSessionId)) repository.markConsumed(event.eventId)
+        }
+        repository.liveLedger?.let { ledger ->
+            deliverBotLiveWakeReceipts(ledger, io.zer0.common.ProcessWriteGate.generation) { receipt, work ->
+                botLiveReceiptText(context, receipt, work)
+            }
+        }
+        liveProgress?.let { drainLiveProgress(it) }
+    }
+
+    private suspend fun drainLiveProgress(delivery: BotLiveProgressDelivery) {
+        try {
+            delivery.drain()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.w(LOG_TAG, "Live task updates remain queued for retry", error)
         }
     }
+
+    private suspend fun publishTaskEvent(event: BotEventEntity, botId: String, sessionId: String): Boolean =
+        when (results.dispatch(event, botId, sessionId)) {
+            AgentBotResultPublisher.Outcome.PUBLISHED -> {
+                val task = repository.getTask(event.taskId)
+                if (event.kind != BotEventKind.REVIEW_READY && task != null && !task.nativeLive && !task.isRoutineWorkflowStep &&
+                    task.botId == botId && task.originSessionId == event.originSessionId &&
+                    event.originSessionId.isNotBlank() && event.runId.isNotBlank()
+                ) {
+                    notifyIfBackground(
+                        MuseNotificationTarget.AgentTaskCompletion(task.originSessionId, task.taskId, event.runId),
+                        context.getString(io.zer0.muse.R.string.bot_live_progress_notice_result),
+                        BotTaskReceiptIdentity(task.botId, task.originSessionId, task.taskId, event.runId),
+                    )
+                }
+                true
+            }
+            AgentBotResultPublisher.Outcome.HANDLED, AgentBotResultPublisher.Outcome.REFUSED -> true
+            AgentBotResultPublisher.Outcome.RETRY -> false
+        }
 
     /**
      * 应用不在前台时补一条通知。
@@ -113,18 +141,24 @@ internal class AgentBotBackgroundDriver(
      * 走用户的「回复完成」通知策略：设成"从不"的用户在这里就不会被打扰。
      * 前台时不发——用户正看着对话，通知只会多一条要划掉的东西。
      */
-    private suspend fun notifyIfBackground(binding: BotBindingEntity, text: String) {
+    private suspend fun notifyIfBackground(
+        target: MuseNotificationTarget.AgentTaskCompletion,
+        text: String,
+        identity: BotTaskReceiptIdentity,
+    ) {
         val policy = runCatching { settings.notificationPolicyFlow.first() }
             .onFailure { Logger.w(LOG_TAG, "读取通知策略失败，按 when_unfocused 处理: ${it.message}") }
             .getOrDefault("when_unfocused")
-        MuseNotificationManager(context).notifyChatCompletedWithPolicy(
-            policy = policy,
-            sessionTitle = context.getString(io.zer0.muse.R.string.agent_bot_notification_title),
-            preview = text,
-            target = binding.canonicalAgentSessionId.takeIf { it.isNotBlank() }
-                ?.let { MuseNotificationTarget.Session(it) }
-                ?: MuseNotificationTarget.Chat,
-        )
+        val manager = MuseNotificationManager(context)
+        NotificationPostReceipts.post(context, identity.noticeKey()) {
+            manager.notifyChatCompletedWithPolicy(
+                policy = policy,
+                sessionTitle = context.getString(io.zer0.muse.R.string.agent_bot_notification_title),
+                preview = text,
+                target = target,
+            )
+            true
+        }
     }
 
     private companion object {
@@ -132,5 +166,19 @@ internal class AgentBotBackgroundDriver(
 
         /** 轮询间隔。与调度器同量级：结果晚几秒出现用户感知不到，空转开销要低。 */
         const val DEFAULT_INTERVAL_MS = 5_000L
+    }
+}
+
+internal suspend fun deliverBotLiveWakeReceipts(
+    ledger: BotLiveLedger,
+    generation: Long,
+    format: (BotLiveReceipt, BotLiveWakeWork?) -> String,
+) {
+    for (receipt in ledger.pendingWakeReceipts(generation)) {
+        if (receipt.stage in setOf(BotLiveReceiptStage.CONSUMED, BotLiveReceiptStage.REVIEW) &&
+            !BotLiveForegroundReceipts.isBusy(receipt.binding.botId) && ledger.deliverWakeReceipt(receipt, format)
+        ) {
+            BotLiveTerminalObservations.remove(receipt)
+        }
     }
 }

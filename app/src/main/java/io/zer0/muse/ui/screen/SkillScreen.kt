@@ -1,40 +1,47 @@
 package io.zer0.muse.ui.screen
 
 import android.content.Context
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -43,11 +50,21 @@ import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.skill.SkillEntity
 import io.zer0.muse.data.skill.SkillPackageImporter
+import io.zer0.muse.data.skill.SkillPackageResources
+import io.zer0.muse.data.skill.SkillPackageStore
 import io.zer0.muse.data.skill.SkillRepository
+import io.zer0.muse.data.skill.SkillSourceUrl
+import io.zer0.muse.data.skill.pluginOwned
+import io.zer0.muse.data.skill.runHistoryOwner
+import io.zer0.muse.data.skill.runHistoryVersion
+import io.zer0.muse.extension.ExtensionRunHistory
 import io.zer0.muse.tools.SkillExecutor
 import io.zer0.muse.tools.SkillImporter
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.MuseActionSheetRow
+import io.zer0.muse.ui.common.form.MusePageTabs
+import io.zer0.muse.ui.common.form.MuseSearchField
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
@@ -56,9 +73,13 @@ import io.zer0.muse.ui.common.navigation.MuseTopBar
 import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.common.surface.switchItem
+import io.zer0.muse.ui.settings.ExtensionRunHistorySection
 import io.zer0.muse.ui.theme.MuseMonoFontFamily
+import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,10 +111,24 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
     val skills by skillRepository.observeAll.collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
+    val unnamedText = stringResource(R.string.skill_unnamed)
+    val nameCounts = remember(skills) { skills.orEmpty().groupingBy { it.name.trim().lowercase() }.eachCount() }
+    fun displayTitle(skill: SkillEntity): String {
+        val name = skill.name.ifBlank { unnamedText }
+        val sameNameCount = nameCounts[skill.name.trim().lowercase()] ?: 0
+        return if (skill.name.isBlank() || sameNameCount > 1) {
+            localizedResources.getString(R.string.skill_list_name_with_id, name, skill.id)
+        } else {
+            name
+        }
+    }
     var detailTarget by remember { mutableStateOf<SkillEntity?>(null) }
     var deleteConfirmTarget by remember { mutableStateOf<SkillEntity?>(null) }
     var importMessage by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
+    var reviewUrl by remember { mutableStateOf<String?>(null) }
+    var exportReview by remember { mutableStateOf<SkillExportReview?>(null) }
     var importDialogVisible by remember { mutableStateOf(false) }
     // P1-09：从 GitHub 仓库地址安装（能力在 SkillPackageImporter.importUrl，这里只做入口）
     var urlDialogVisible by remember { mutableStateOf(false) }
@@ -137,7 +172,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                                 total += read
                                 if (total > maxReadBytes) {
                                     error(
-                                        context.getString(
+                                        localizedResources.getString(
                                             R.string.code_gap_skill_file_too_large,
                                             maxReadBytes / 1024 / 1024,
                                         ),
@@ -155,34 +190,51 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                     importMessage = packageImporter.importManifestText(text).toSkillImportMessage(context)
                     return@launch
                 }
-                val recipeResult = SkillImporter.parseRecipe(text)
-                if (recipeResult is SkillImporter.RecipeParseResult.Ok) {
-                    var count = 0
-                    recipeResult.skills.forEach { skill ->
-                        resultOf { skillRepository.upsert(skill) }
-                            .onSuccess { count++ }
-                            .onError { msg, _ -> MuseToast.show(context.getString(R.string.skill_operation_failed, msg)) }
-                    }
-                    importMessage = context.getString(R.string.skill_recipe_imported, count)
-                } else {
-                    when (val result = SkillImporter.parse(text)) {
-                        is SkillImporter.Result.Ok -> {
-                            // M-SKUI1: 用 resultOf 替代 runCatching,避免吞 CancellationException
-                            resultOf { skillRepository.upsert(result.skill) }
-                                .onSuccess { importMessage = context.getString(R.string.skill_imported, result.skill.name) }
-                                .onError { msg, _ -> importMessage = context.getString(R.string.skill_import_failed, msg) }
+                when (val result = withContext(Dispatchers.Default) { SkillImporter.parseFile(text) }) {
+                    is SkillImporter.RecipeParseResult.Err -> importMessage = result.reason
+                    is SkillImporter.RecipeParseResult.Ok -> {
+                        val conflict = skillRepository.importNew(result.skills)
+                        importMessage = when {
+                            conflict != null -> localizedResources.getString(R.string.skill_id_conflict, conflict)
+                            result.skills.size == 1 -> localizedResources.getString(R.string.skill_imported, result.skills.single().name)
+                            else -> localizedResources.getString(R.string.skill_recipe_imported, result.skills.size)
                         }
-                        is SkillImporter.Result.Err -> importMessage = result.reason
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // H-SKUI1: 捕获导入流程异常,设置错误提示避免崩溃
-                importMessage = context.getString(R.string.skill_import_error, e.message?.take(80))
+                importMessage = localizedResources.getString(R.string.skill_import_error, e.message?.take(80))
             } finally {
                 importing = false
                 importDialogVisible = false
+            }
+        }
+    }
+
+    var search by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableIntStateOf(0) }
+    var showManagement by rememberSaveable { mutableStateOf(false) }
+    var bulkBusy by remember { mutableStateOf(false) }
+    val pendingSkills = remember { mutableStateMapOf<String, Boolean>() }
+    suspend fun persistEnabled(skill: SkillEntity, enabled: Boolean) {
+        resultOf {
+            check(skillRepository.setManagedEnabled(skill, enabled)) {
+                localizedResources.getString(R.string.skill_changed)
+            }
+        }.onError { message, _ ->
+            MuseToast.show(localizedResources.getString(R.string.skill_operation_failed, message))
+        }
+    }
+    fun updateEnabled(skill: SkillEntity, enabled: Boolean) {
+        if (bulkBusy || skill.id in pendingSkills) return
+        pendingSkills[skill.id] = true
+        scope.launch {
+            try {
+                persistEnabled(skill, enabled)
+            } finally {
+                pendingSkills.remove(skill.id)
             }
         }
     }
@@ -194,52 +246,9 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                 onBack = onBack,
                 actions = {
                     MuseTactileButton(
-                        icon = MuseIcons.share,
-                        onClick = {
-                            scope.launch {
-                                val list = (skills ?: emptyList()).filterNot { it.id in builtInIds }
-                                if (list.isEmpty()) {
-                                    MuseToast.show(context.getString(R.string.skill_recipe_empty))
-                                    return@launch
-                                }
-                                val json = resultOf { SkillImporter.exportRecipe(list) }.getOrNull()
-                                if (json != null) {
-                                    val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                        type = "application/json"
-                                        putExtra(android.content.Intent.EXTRA_TEXT, json)
-                                        putExtra(android.content.Intent.EXTRA_SUBJECT, "Muse Skills")
-                                    }
-                                    // 2026-11-20(P2-5):此前这里只 runCatching 不处理失败 ——
-                                    // 设备上没有能接收 application/json 的应用时,点分享完全没反应。
-                                    runCatching { context.startActivity(android.content.Intent.createChooser(sendIntent, null)) }
-                                        .onFailure {
-                                            MuseToast.show(
-                                                context.getString(R.string.skill_share_no_target),
-                                            )
-                                        }
-                                }
-                            }
-                        },
-                        contentDescription = stringResource(R.string.skill_recipe_export_cd),
-                        enabled = !importing,
-                    )
-                    MuseTactileButton(
-                        icon = MuseIcons.upload,
-                        onClick = {
-                            runCatching {
-                                importLauncher.launch(
-                                    arrayOf("application/json", "text/plain", "application/zip", "application/x-zip-compressed"),
-                                )
-                            }
-                                .onFailure { importMessage = context.getString(R.string.skill_open_picker_failed, it.message) }
-                        },
-                        contentDescription = stringResource(R.string.skill_import_cd),
-                        enabled = !importing,
-                    )
-                    MuseTactileButton(
-                        icon = MuseIcons.link,
-                        onClick = { urlDialogVisible = true },
-                        contentDescription = stringResource(R.string.skill_url_dialog_title),
+                        icon = MuseIcons.moreVertical,
+                        onClick = { showManagement = true },
+                        contentDescription = stringResource(R.string.ui106_extension_skill_actions),
                         enabled = !importing,
                     )
                 },
@@ -260,83 +269,54 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .imePadding()
+                        .padding(horizontal = MusePaddings.pageMargin),
+                    contentPadding = PaddingValues(top = MusePaddings.sectionGap, bottom = MusePaddings.contentGap),
+                    verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
                 ) {
-                    // v2.6.13: 自定义技能的一键启停。
-                    // 只作用于非内置、非插件技能：内置工具是这个应用的手脚，插件技能随插件启停。
-                    bulkToggleTargets(skillList, builtInIds).takeIf { it.isNotEmpty() }?.let { targets ->
-                        item {
-                            val enabledCount = targets.count { it.enabled }
-                            val allEnabled = enabledCount == targets.size
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.skill_bulk_summary,
-                                        targets.size,
-                                        enabledCount,
-                                    ),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = stringResource(
-                                        if (allEnabled) {
-                                            R.string.skill_bulk_disable_all
-                                        } else {
-                                            R.string.skill_bulk_enable_all
-                                        },
-                                    ),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable {
-                                            scope.launch {
-                                                val target = !allEnabled
-                                                targets.forEach { skill ->
-                                                    resultOf { skillRepository.setEnabled(skill.id, target) }
-                                                        .onError { msg, _ ->
-                                                            MuseToast.show(
-                                                                context.getString(R.string.skill_operation_failed, msg),
-                                                            )
-                                                        }
-                                                }
-                                            }
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                )
-                            }
+                    item(key = "skill_search") {
+                        Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                            MuseSearchField(
+                                query = search,
+                                onQueryChange = { search = it },
+                                placeholder = stringResource(R.string.ui106_extension_skill_search),
+                            )
+                            MusePageTabs(
+                                tabs = listOf(
+                                    stringResource(R.string.common_all),
+                                    stringResource(R.string.common_state_enabled),
+                                    stringResource(R.string.common_state_disabled),
+                                ),
+                                selectedIndex = filter,
+                                onSelect = { filter = it },
+                            )
                         }
                     }
-                    items(skillList, key = { it.id }) { skill ->
+                    val query = search.trim()
+                    val visible = skillList.filter { skill ->
+                        val matchesState = filter == 0 || skill.enabled == (filter == 1)
+                        matchesState && skill.matchesListQuery(query, localizedResources)
+                    }.sortedBy { it.id in builtInIds }
+                    items(visible, key = { it.id }) { skill ->
                         SkillRow(
                             skill = skill,
-                            isBuiltIn = skill.id in builtInIds,
-                            onToggleEnabled = { enabled ->
-                                scope.launch {
-                                    // M-SKUI1: 用 resultOf 替代 runCatching,避免吞 CancellationException
-                                    resultOf { skillRepository.setEnabled(skill.id, enabled) }
-                                        .onError { msg, _ -> MuseToast.show(context.getString(R.string.skill_operation_failed, msg)) }
-                                }
-                            },
+                            title = displayTitle(skill),
+                            onToggleEnabled = if (bulkBusy || skill.id in pendingSkills) null else ({ updateEnabled(skill, it) }),
                             onShowDetail = { detailTarget = skill },
                         )
                     }
-                    if (skillList.isEmpty()) {
-                        item {
+                    if (visible.isEmpty()) {
+                        item(key = "skills_empty") {
                             MuseEmptyState(
                                 icon = MuseIcons.puzzle,
-                                title = stringResource(R.string.skill_no_skill_title),
-                                subtitle = stringResource(R.string.skill_no_skill_subtitle),
+                                title = stringResource(
+                                    if (skillList.isEmpty()) R.string.skill_no_skill_title else R.string.ui106_extension_skill_no_matches,
+                                ),
+                                actionText = if (skillList.isEmpty()) null else stringResource(R.string.common_all),
+                                onAction = if (skillList.isEmpty()) null else ({
+                                    search = ""
+                                    filter = 0
+                                }),
                             )
                         }
                     }
@@ -345,12 +325,84 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
         }
     }
 
-    detailTarget?.let { skill ->
+    if (showManagement) {
+        val targets = bulkToggleTargets(skills.orEmpty(), builtInIds)
+        val allEnabled = targets.isNotEmpty() && targets.all { it.enabled }
+        MuseDialog(
+            title = stringResource(R.string.ui106_extension_skill_actions),
+            onDismissRequest = { showManagement = false },
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                    MuseActionSheetRow(text = stringResource(R.string.skill_import_cd), enabled = !importing) {
+                        showManagement = false
+                        runCatching {
+                            importLauncher.launch(
+                                arrayOf("application/json", "text/plain", "application/zip", "application/x-zip-compressed"),
+                            )
+                        }
+                            .onFailure { importMessage = localizedResources.getString(R.string.skill_open_picker_failed, it.message) }
+                    }
+                    MuseActionSheetRow(text = stringResource(R.string.skill_url_dialog_title), enabled = !importing) {
+                        showManagement = false
+                        urlDialogVisible = true
+                    }
+                    MuseActionSheetRow(text = stringResource(R.string.skill_recipe_export_cd), enabled = !importing) {
+                        showManagement = false
+                        scope.launch {
+                            val list = (skills ?: emptyList()).filterNot { it.id in builtInIds }
+                            if (list.isEmpty()) {
+                                MuseToast.show(localizedResources.getString(R.string.skill_recipe_empty))
+                                return@launch
+                            }
+                            val review = withContext(Dispatchers.Default) {
+                                val skipped = list.mapNotNull { skill -> SkillImporter.exportIssue(skill)?.let { skill to it } }
+                                val excluded = skipped.mapTo(mutableSetOf()) { it.first.id }
+                                val supported = list.filterNot { it.id in excluded }
+                                SkillExportReview(
+                                    supported.takeIf { it.isNotEmpty() }?.let { SkillImporter.exportRecipe(it) },
+                                    skipped,
+                                )
+                            }
+                            if (review.skipped.isEmpty()) review.share(context) else exportReview = review
+                        }
+                    }
+                    if (targets.isNotEmpty()) {
+                        Text(
+                            stringResource(R.string.skill_bulk_summary, targets.size, targets.count { it.enabled }),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = MuseSpacing.md),
+                        )
+                        MuseActionSheetRow(
+                            text = stringResource(
+                                if (allEnabled) R.string.skill_bulk_disable_all else R.string.skill_bulk_enable_all,
+                            ),
+                            enabled = !bulkBusy && pendingSkills.isEmpty(),
+                        ) {
+                            bulkBusy = true
+                            scope.launch {
+                                try {
+                                    targets.forEach { skill -> persistEnabled(skill, !allEnabled) }
+                                } finally {
+                                    bulkBusy = false
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    detailTarget?.let { target ->
+        val skill = skills?.firstOrNull { it.id == target.id } ?: target
         SkillDetailDialog(
+            onToggleEnabled = { updateEnabled(skill, it) },
+            toggleEnabled = !bulkBusy && skill.id !in pendingSkills,
             skill = skill,
+            title = displayTitle(skill),
             isBuiltIn = skill.id in builtInIds,
             onDismiss = { detailTarget = null },
-            onDelete = if (skill.id in builtInIds) {
+            onDelete = if (skill.id in SkillImporter.RESERVED_IDS || skill.pluginOwned) {
                 null
             } else {
                 {
@@ -359,9 +411,13 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                 }
             },
             // v1.0.92: 导出/分享 skill 为 .skill.json(可再次导入)
-            onExport = {
+            onExport = export@{
+                SkillImporter.exportIssue(skill)?.let {
+                    MuseToast.show(localizedResources.getString(it.reason()))
+                    return@export
+                }
                 val json = resultOf { SkillImporter.exportToJson(skill) }
-                    .onError { msg, _ -> MuseToast.show(context.getString(R.string.skill_operation_failed, msg)) }
+                    .onError { msg, _ -> MuseToast.show(localizedResources.getString(R.string.skill_operation_failed, msg)) }
                     .getOrNull()
                 if (json != null) {
                     io.zer0.muse.util.ShareIntentHelper.shareTextOrFileSafely(
@@ -369,7 +425,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                         mime = "application/json",
                         content = json,
                         subject = skill.name,
-                        filePrefix = "muse-skill",
+                        filePrefix = "Mulin-skill",
                         fileExtension = "json",
                     )
                 }
@@ -383,11 +439,11 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                             resultOf { skillRepository.upsert(template) }
                                 .onSuccess {
                                     MuseToast.show(
-                                        context.getString(R.string.skill_restored, skill.name.ifBlank { skill.id }),
+                                        localizedResources.getString(R.string.skill_restored, skill.name.ifBlank { skill.id }),
                                     )
                                 }
                                 .onError { msg, _ ->
-                                    MuseToast.show(context.getString(R.string.skill_operation_failed, msg))
+                                    MuseToast.show(localizedResources.getString(R.string.skill_operation_failed, msg))
                                 }
                         }
                     }
@@ -414,7 +470,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                 deleteConfirmTarget = null
                 scope.launch {
                     resultOf { packageImporter.uninstall(skill) }
-                        .onError { msg, _ -> MuseToast.show(context.getString(R.string.skill_delete_failed_ui, msg)) }
+                        .onError { msg, _ -> MuseToast.show(localizedResources.getString(R.string.skill_delete_failed_ui, msg)) }
                 }
             },
             dismissText = stringResource(R.string.common_close),
@@ -432,42 +488,43 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
         }
     }
 
-    if (urlDialogVisible) {
+    exportReview?.let { review ->
         MuseDialog(
-            onDismissRequest = { urlDialogVisible = false },
-            title = stringResource(R.string.skill_url_dialog_title),
+            title = stringResource(R.string.skill_export_skipped),
             content = {
-                Column {
-                    MuseTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
-                        label = { Text(stringResource(R.string.skill_url_hint)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = stringResource(R.string.skill_url_help),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Text(
+                    review.skipped.joinToString("\n") { (skill, issue) ->
+                        skill.name + " · " + localizedResources.getString(issue.reason())
+                    },
+                )
+            },
+            onDismissRequest = { exportReview = null },
+            confirmText = stringResource(R.string.skill_export_remaining),
+            onConfirm = if (review.json == null) {
+                null
+            } else {
+                {
+                    exportReview = null
+                    review.share(context)
                 }
             },
-            confirmText = stringResource(R.string.common_confirm),
-            confirmEnabled = urlInput.isNotBlank() && !importing,
-            onConfirm = {
-                val url = urlInput.trim()
-                urlDialogVisible = false
-                scope.launch {
-                    importing = true
-                    importDialogVisible = true
-                    importMessage = packageImporter.importUrl(url).toSkillImportMessage(context)
-                    importing = false
-                    importDialogVisible = false
-                    urlInput = ""
-                }
-            },
+            dismissText = stringResource(if (review.json == null) R.string.common_close else R.string.common_cancel),
+        )
+    }
+    reviewUrl?.let { url ->
+        SkillLinkReview(url, { reviewUrl = null }, skillRepository, readImmediately = true)
+    }
+    if (urlDialogVisible) {
+        SkillGitHubImportDialog(
+            url = urlInput,
+            onUrlChange = { urlInput = it },
+            allowRead = !importing,
             onDismiss = { urlDialogVisible = false },
+            onRead = { url ->
+                urlDialogVisible = false
+                reviewUrl = url
+                urlInput = ""
+            },
         )
     }
 
@@ -485,101 +542,121 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
                     Text(stringResource(R.string.skill_importing_detail), style = MaterialTheme.typography.bodySmall)
                 }
             },
-            confirmText = "",
-            onConfirm = {},
-            onDismiss = {},
+            dismissText = stringResource(R.string.skill_import_background),
+            onDismiss = { importDialogVisible = false },
         )
     }
 }
 
 @Composable
-private fun SkillRow(skill: SkillEntity, isBuiltIn: Boolean, onToggleEnabled: (Boolean) -> Unit, onShowDetail: () -> Unit) {
-    val unnamedText = stringResource(R.string.skill_unnamed)
-    val stateLabel = if (skill.enabled) stringResource(R.string.common_state_enabled) else stringResource(R.string.common_state_disabled)
-    // 预提取 semantics contentDescription(semantics lambda 非 @Composable,不能直接调用 stringResource)
-    val rowCd = stringResource(R.string.skill_row_cd, skill.name.ifBlank { unnamedText }, stateLabel)
-    CardGroup {
-        content(key = "skill_${skill.id}") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onShowDetail() }
-                    .semantics {
-                        contentDescription = rowCd
-                    }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Icon(
-                    imageVector = MuseIcons.puzzle,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(24.dp),
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+internal fun SkillGitHubImportDialog(
+    url: String,
+    onUrlChange: (String) -> Unit,
+    allowRead: Boolean,
+    onDismiss: () -> Unit,
+    onRead: (String) -> Unit,
+) {
+    var showInvalidAddress by rememberSaveable(url) { mutableStateOf(false) }
+    val addressLabel = stringResource(R.string.skill_github_repository_address)
+    MuseDialog(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.skill_url_dialog_title),
+        content = {
+            MuseTextField(
+                value = url,
+                onValueChange = onUrlChange,
+                label = { Text(addressLabel) },
+                fieldContentDescription = addressLabel,
+                placeholder = { Text(stringResource(R.string.skill_url_hint)) },
+                supportingText = {
+                    if (showInvalidAddress) {
                         Text(
-                            text = skill.name.ifBlank { unnamedText },
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
-                            color = if (skill.enabled) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.outline
-                            },
+                            text = stringResource(R.string.skill_github_repository_invalid),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         )
-                        if (!skill.enabled) {
-                            Spacer(Modifier.size(6.dp))
-                            Text(
-                                text = stringResource(R.string.common_state_disabled),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.outline,
-                            )
-                        }
-                        if (isBuiltIn) {
-                            Spacer(Modifier.size(6.dp))
-                            Text(
-                                text = stringResource(R.string.skill_built_in),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
+                    } else {
+                        Text(stringResource(R.string.skill_url_help))
                     }
-                    if (skill.description.isNotEmpty()) {
-                        Text(
-                            text = skill.description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                }
-                MuseSwitch(
-                    checked = skill.enabled,
-                    onCheckedChange = onToggleEnabled,
-                    modifier = Modifier.semantics {
-                        stateDescription = stateLabel
-                    },
+                },
+                isError = showInvalidAddress,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmText = stringResource(R.string.skill_link_read),
+        confirmEnabled = url.isNotBlank() && allowRead,
+        onConfirm = {
+            when (SkillSourceUrl.parse(url)) {
+                is SkillSourceUrl.Parsed.GitHub -> onRead(url.trim())
+                is SkillSourceUrl.Parsed.Invalid -> showInvalidAddress = true
+            }
+        },
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun SkillRow(skill: SkillEntity, title: String, onToggleEnabled: ((Boolean) -> Unit)?, onShowDetail: () -> Unit) {
+    val stateLabel = stringResource(if (skill.enabled) R.string.common_state_enabled else R.string.common_state_disabled)
+    val managedLabel = stringResource(R.string.skill_list_plugin_managed)
+    val switchState = if (skill.pluginOwned) {
+        stringResource(R.string.skill_list_managed_switch_state, stateLabel, managedLabel)
+    } else {
+        stateLabel
+    }
+    val detailLabel = stringResource(R.string.skill_detail_cd)
+    val summary = rememberSkillListPurpose(skill)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MuseShapes.small)
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(horizontal = MuseSpacing.md, vertical = MuseSpacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f)
+                .heightIn(min = MusePaddings.touchTarget)
+                .clickable(role = Role.Button, onClickLabel = detailLabel, onClick = onShowDetail)
+                .padding(vertical = MuseSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs, Alignment.CenterVertically),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            if (skill.pluginOwned) {
+                Text(
+                    managedLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                MuseTactileButton(
-                    icon = MuseIcons.info,
-                    onClick = onShowDetail,
-                    contentDescription = stringResource(R.string.skill_detail_cd),
-                    size = MuseIconSizes.touchTarget,
-                    iconSize = 20.dp,
+            }
+            if (summary.isNotBlank()) {
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
+        MuseSwitch(
+            contentDescription = title,
+            checked = skill.enabled,
+            onCheckedChange = if (skill.pluginOwned) null else onToggleEnabled,
+            modifier = Modifier.semantics { stateDescription = switchState },
+        )
     }
 }
 
 @Composable
 private fun SkillDetailDialog(
     skill: SkillEntity,
+    title: String,
     isBuiltIn: Boolean,
+    onToggleEnabled: (Boolean) -> Unit,
+    toggleEnabled: Boolean,
     onDismiss: () -> Unit,
     onDelete: (() -> Unit)?,
     /** v1.0.92: 导出/分享回调(.skill.json 文本,可再次导入)。 */
@@ -587,18 +664,34 @@ private fun SkillDetailDialog(
     /** v1.0.92: 恢复默认回调(仅内置 skill 提供;null 时不显示入口)。 */
     onRestore: (() -> Unit)? = null,
 ) {
-    val unnamedText = stringResource(R.string.skill_unnamed)
-    val builtInSeedText = stringResource(R.string.skill_built_in_seed)
-    val customText = stringResource(R.string.skill_custom)
+    val sourceLabel = stringResource(
+        when {
+            skill.pluginOwned -> R.string.skill_detail_plugin_source
+            isBuiltIn -> R.string.skill_built_in
+            else -> R.string.skill_custom
+        },
+    )
+    var showTechnical by rememberSaveable(skill.id) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val runHistory = remember(context) { ExtensionRunHistory.get(context, ExtensionRunHistory.Domain.SKILL) }
+    val packageStore = remember(context) { SkillPackageStore(context) }
+    val packagePath = SkillImporter.promptFilePath(skill.implementationKotlin)
+    var resources by remember(skill.id, skill.updatedAt) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(skill.id, skill.updatedAt, packagePath, packageStore) {
+        if (packagePath == packageStore.relativeManifestPath(skill.id)) {
+            resources = withContext(Dispatchers.IO) { SkillPackageResources(packageStore.root).list(skill.id) }
+        }
+    }
     MuseDialog(
         onDismissRequest = onDismiss,
-        title = skill.name.ifBlank { unnamedText },
+        title = title,
         content = {
             // v1.0.7 修复崩溃:MuseDialog 的 content 区已自带 verticalScroll,嵌套会崩溃
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                DetailLine(label = stringResource(R.string.skill_label_source), value = sourceLabel)
                 if (skill.description.isNotEmpty()) {
                     Text(
                         text = skill.description,
@@ -606,36 +699,28 @@ private fun SkillDetailDialog(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
-                HorizontalDivider()
-                Text(
-                    text = stringResource(R.string.skill_parameters_schema),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                // v1.???: 把原始 JSON Schema 解析成可读参数列表
-                ParameterSchemaView(
-                    parametersJson = skill.parametersJson,
-                    requiredSet = skill.requiredJson
-                        .takeIf { it.isNotBlank() }
-                        ?.let { json ->
-                            resultOf {
-                                AppJson.decodeFromString(kotlinx.serialization.json.JsonArray.serializer(), json)
-                                    .mapNotNull { it.jsonPrimitive.contentOrNull }
-                                    .toSet()
-                            }.getOrNull()
-                        } ?: emptySet(),
-                )
-                HorizontalDivider()
-                DetailLine(label = "ID", value = skill.id)
-                DetailLine(label = stringResource(R.string.skill_label_category), value = skill.category)
-                DetailLine(label = stringResource(R.string.skill_label_implementation), value = skill.implementationKotlin)
-                DetailLine(
-                    label = stringResource(R.string.skill_label_source),
-                    value = if (isBuiltIn) builtInSeedText else customText,
-                )
+                CardGroup {
+                    if (skill.pluginOwned) {
+                        content(key = "managed") {
+                            Text(
+                                stringResource(R.string.skill_plugin_managed),
+                                modifier = Modifier.padding(MusePaddings.cardInner),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    } else {
+                        switchItem(
+                            key = "skill_enabled",
+                            title = stringResource(R.string.ui106_extension_skill_enable),
+                            checked = skill.enabled,
+                            enabled = toggleEnabled,
+                            onCheckedChange = onToggleEnabled,
+                        )
+                    }
+                }
                 // v0.29 P1-5: 能力使用场景示例(帮助用户理解何时触发)
                 rememberSkillUseCases()[skill.id]?.let { useCase ->
-                    HorizontalDivider()
+                    MuseDivider(startIndent = 0.dp)
                     Text(
                         text = stringResource(R.string.skill_use_cases),
                         style = MaterialTheme.typography.labelLarge,
@@ -647,55 +732,50 @@ private fun SkillDetailDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                // v1.0.92: 导出/分享该 skill(.skill.json,可再次导入)
-                if (onExport != null) {
-                    HorizontalDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MuseShapes.medium)
-                            .clickable(onClick = onExport)
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = MuseIcons.share,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(MuseIconSizes.iconSmall),
-                        )
-                        Text(
-                            text = stringResource(R.string.common_share),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                if (resources.isNotEmpty()) {
+                    Text(stringResource(R.string.ui107_mcp_skill_resources), style = MaterialTheme.typography.titleSmall)
+                    resources.forEach { resource ->
+                        Text(resource, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                // v1.0.92: 恢复默认(仅内置 skill;重置为出厂定义并重新启用)
-                if (onRestore != null) {
-                    HorizontalDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MuseShapes.medium)
-                            .clickable(onClick = onRestore)
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = MuseIcons.refresh,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(MuseIconSizes.iconSmall),
-                        )
+                ExtensionRunHistorySection(runHistory, skill.runHistoryOwner(), skill.runHistoryVersion())
+                val toggleTechnical = { showTechnical = !showTechnical }
+                MuseActionSheetRow(
+                    text = stringResource(R.string.ui106_extension_skill_technical),
+                    modifier = Modifier.catalogDisclosure(showTechnical, toggleTechnical),
+                    icon = if (showTechnical) MuseIcons.chevronUp else MuseIcons.chevronDown,
+                    onClick = toggleTechnical,
+                )
+                ResourceDetails(showTechnical) {
+                    Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                         Text(
-                            text = stringResource(R.string.skill_restore_default),
+                            text = stringResource(R.string.skill_parameters_schema),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                         )
+                        ParameterSchemaView(
+                            parametersJson = skill.parametersJson,
+                            requiredSet = skill.requiredJson
+                                .takeIf { it.isNotBlank() }
+                                ?.let { json ->
+                                    resultOf {
+                                        AppJson.decodeFromString(kotlinx.serialization.json.JsonArray.serializer(), json)
+                                            .mapNotNull { it.jsonPrimitive.contentOrNull }
+                                            .toSet()
+                                    }.getOrNull()
+                                } ?: emptySet(),
+                        )
+                        MuseDivider()
+                        DetailLine(label = "ID", value = skill.id)
+                        DetailLine(label = stringResource(R.string.skill_label_category), value = skill.category)
+                        DetailLine(label = stringResource(R.string.skill_label_implementation), value = skill.implementationKotlin)
                     }
+                }
+                if (onExport != null) {
+                    MuseActionSheetRow(text = stringResource(R.string.common_share), icon = MuseIcons.share, onClick = onExport)
+                }
+                if (onRestore != null) {
+                    MuseActionSheetRow(text = stringResource(R.string.skill_restore_default), icon = MuseIcons.refresh, onClick = onRestore)
                 }
             }
         },
@@ -742,7 +822,6 @@ private fun ParameterSchemaView(parametersJson: String, requiredSet: Set<String>
                         text = name,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Medium,
                     )
                     Spacer(Modifier.size(6.dp))
                     Text(
@@ -792,7 +871,7 @@ private fun DetailLine(label: String, value: String) {
         Text(
             text = "$label: ",
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
         // LAYOUT-01: 取值是主文本，取剩余宽度；内容可能较长（如实现说明），保留多行换行能力
@@ -816,5 +895,33 @@ private fun DetailLine(label: String, value: String) {
  * 抽成纯函数是因为这段判据决定「一键」到底影响什么，值得单独测。
  */
 internal fun bulkToggleTargets(skills: List<SkillEntity>, builtInIds: Set<String>): List<SkillEntity> = skills.filterNot { skill ->
-    skill.id in builtInIds || skill.implementationKotlin.startsWith("plugin:")
+    skill.id in builtInIds || skill.pluginOwned
+}
+
+private data class SkillExportReview(
+    val json: String?,
+    val skipped: List<Pair<SkillEntity, SkillImporter.ExportIssue>>,
+) {
+    fun share(context: Context) {
+        val content = json ?: return
+        if (content.length > 10 * 1024 * 1024) {
+            MuseToast.show(context.getString(R.string.skill_export_oversize))
+            return
+        }
+        io.zer0.muse.util.ShareIntentHelper.shareTextOrFileSafely(
+            context = context,
+            mime = "application/json",
+            content = content,
+            subject = "Mulin Skills",
+            filePrefix = "Mulin-skills",
+            fileExtension = "json",
+        )
+    }
+}
+
+private fun SkillImporter.ExportIssue.reason(): Int = when (this) {
+    SkillImporter.ExportIssue.BUILT_IN -> R.string.skill_export_builtin
+    SkillImporter.ExportIssue.PLUGIN -> R.string.skill_export_plugin
+    SkillImporter.ExportIssue.PACKAGE -> R.string.skill_export_package
+    SkillImporter.ExportIssue.INVALID -> R.string.skill_export_invalid
 }

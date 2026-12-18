@@ -1,5 +1,6 @@
 package io.zer0.ai.core
 
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
@@ -14,6 +15,61 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
 class FirstEventWatchdogTest {
+    @Test
+    fun `a single attempt times out without a fallback request`() = runTest {
+        val terminal = flow<ChatStreamEvent> { awaitCancellation() }
+            .withFirstEventWatchdog(timeoutMs = 100, fallback = null)
+            .toList().single()
+        assertTrue(terminal is ChatStreamEvent.Error)
+    }
+
+    @Test
+    fun `visible output followed by EOF terminates as one interruption`() = runTest {
+        val events = withTimeout(1_000) {
+            flowOf(ChatStreamEvent.ContentDelta("partial"))
+                .withIdleWatchdog()
+                .withFirstEventWatchdog(fallback = { error("Partial replies must not be replaced") })
+                .toList()
+        }
+        assertEquals(ChatStreamEvent.ContentDelta("partial"), events.first())
+        assertTrue(events.last() is ChatStreamEvent.StreamInterrupted)
+        assertEquals(2, events.size)
+    }
+
+    @Test
+    fun `usage only EOF falls back and preserves reasoning metadata`() = runTest {
+        val origin = ReasoningReplayIdentity("provider", ProviderType.OPENAI_RESPONSES, "model")
+        val fallback = ChatCompletion(
+            text = "reply",
+            thinkingSignature = "signature",
+            thinkingEncryptedContent = "encrypted",
+            reasoningOrigin = origin,
+            usageTokens = UsageTokens(promptTokens = 42),
+        )
+        val events = flowOf(ChatStreamEvent.UsageDelta(UsageTokens(promptTokens = 5)))
+            .withFirstEventWatchdog(fallback = { fallback })
+            .toList()
+        assertEquals(fallback.toEventSequence(), events.drop(2))
+    }
+
+    @Test
+    fun `length terminal is forwarded even without displayable content`() = runTest {
+        val terminal = ChatStreamEvent.Done("length")
+        assertEquals(
+            listOf(terminal),
+            flowOf(terminal).withFirstEventWatchdog(fallback = { error("Length is an explicit terminal reason") }).toList(),
+        )
+    }
+
+    @Test
+    fun `abort at EOF propagates cancellation`() = runTest {
+        val failure = runCatching {
+            emptyFlow<ChatStreamEvent>()
+                .withFirstEventWatchdog(fallback = { error("Cancelled requests cannot fall back") }, abortCheck = { true })
+                .toList()
+        }.exceptionOrNull()
+        assertTrue(failure is kotlinx.coroutines.CancellationException)
+    }
 
     @Test
     fun `no first event triggers non-streaming fallback`() = runTest {
@@ -56,20 +112,23 @@ class FirstEventWatchdogTest {
     }
 
     @Test
-    fun `empty done triggers non-streaming fallback`() = runTest {
-        val events = flowOf(
-            ChatStreamEvent.Done("stop"),
-        ).withFirstEventWatchdog(timeoutMs = 1_000, fallback = {
-            ChatCompletion(text = "fallback after empty stream", finishReason = "stop")
+    fun `empty done passes through without resending the request`() = runTest {
+        val terminal = ChatStreamEvent.Done("stop")
+        val events = flowOf(terminal).withFirstEventWatchdog(timeoutMs = 1_000, fallback = {
+            error("Completed responses must not consume the transport fallback")
         }).toList()
+        assertEquals(listOf(terminal), events)
+    }
 
-        assertTrue(events.any { it is ChatStreamEvent.FallbackNotice })
-        assertTrue(
-            events.any {
-                it is ChatStreamEvent.ContentDelta && it.delta == "fallback after empty stream"
-            },
-        )
-        assertTrue(events.last() is ChatStreamEvent.Done)
+    @Test
+    fun `provider fallback notice spends the recovery allowance even if the stream closes empty`() = runTest {
+        val notice = ChatStreamEvent.FallbackNotice("fixture")
+        val events = flowOf(notice).withFirstEventWatchdog(fallback = {
+            error("A second fallback would resend the prompt again")
+        }).toList()
+        assertEquals(notice, events.first())
+        assertTrue(events.last() is ChatStreamEvent.StreamInterrupted)
+        assertEquals(2, events.size)
     }
 
     @Test

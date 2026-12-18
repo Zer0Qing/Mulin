@@ -75,7 +75,7 @@ class McpClientSseGuardTest {
                 if (request["method"]?.jsonPrimitive?.content == "initialize") {
                     initializeCount.incrementAndGet()
                     val id = request["id"]?.jsonPrimitive?.content
-                    val body = """{"jsonrpc":"2.0","id":$id,"result":{"capabilities":{}}}""".toByteArray()
+                    val body = """{"jsonrpc":"2.0","id":$id,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"fixture","version":"1"}}}""".toByteArray()
                     exchange.responseHeaders.add("Content-Type", "application/json")
                     exchange.sendResponseHeaders(200, body.size.toLong())
                     exchange.responseBody.write(body)
@@ -101,6 +101,7 @@ class McpClientSseGuardTest {
             delay(350)
             assertEquals(2, streamCount.get())
             assertEquals(1, initializeCount.get())
+            assertEquals("2024-11-05", client.negotiatedProtocolVersion)
 
             dropFirstConnection.countDown()
             withTimeout(5_000) { recovered.receive() }

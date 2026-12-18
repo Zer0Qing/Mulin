@@ -135,13 +135,13 @@ interface UsageRecordDao {
     /** 按来源拆分。 */
     @Query(
         """
-        SELECT source AS source,
+        SELECT substr(source, 1, instr(source || '|', '|') - 1) AS source,
                COUNT(*) AS requests,
                COALESCE(SUM(prompt_tokens), 0) AS promptTokens,
                COALESCE(SUM(completion_tokens), 0) AS completionTokens
         FROM usage_records
         WHERE created_at >= :sinceMs
-        GROUP BY source
+        GROUP BY substr(source, 1, instr(source || '|', '|') - 1)
         ORDER BY requests DESC
         """,
     )
@@ -180,6 +180,10 @@ interface UsageRecordDao {
         """,
     )
     suspend fun byDaySince(sinceMs: Long): List<UsageByDay>
+
+    /** 最近的后台任务用量流水（不含前台对话）。 */
+    @Query("SELECT * FROM usage_records WHERE substr(source, 1, instr(source || '|', '|') - 1) != 'chat' ORDER BY created_at DESC LIMIT :limit")
+    suspend fun recentBackground(limit: Int): List<UsageRecordEntity>
 
     /** 清理早于指定时间的记录（长期运行避免表无限增长）。 */
     @Query("DELETE FROM usage_records WHERE created_at < :beforeMs")

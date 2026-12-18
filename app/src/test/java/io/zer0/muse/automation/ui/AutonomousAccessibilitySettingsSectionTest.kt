@@ -19,25 +19,33 @@ class AutonomousAccessibilitySettingsSectionTest {
     }
 
     @Test
-    fun `默认四个自主动作全开`() {
+    fun newDraftExcludesInputAndCannotEnableIt() {
         val initial = AutonomousAccessibilityDraftState()
-        assertEquals(AutomationAction.entries.toSet(), initial.allowedActions)
+        assertEquals(setOf(AutomationAction.READ_SCREEN, AutomationAction.CLICK, AutomationAction.SCROLL), initial.allowedActions)
+        assertEquals(initial, initial.toggleAction(AutomationAction.INPUT))
+        assertFalse(AutomationAction.CLICK in initial.toggleAction(AutomationAction.CLICK).allowedActions)
     }
 
     @Test
-    fun `输入可以单独关掉而不是被硬挡且可再开`() {
-        val off = AutonomousAccessibilityDraftState().toggleAction(AutomationAction.INPUT)
-        assertFalse(AutomationAction.INPUT in off.allowedActions)
-        val on = off.toggleAction(AutomationAction.INPUT)
-        assertTrue(AutomationAction.INPUT in on.allowedActions)
+    fun legacyInputBitSurvivesPlanEditingWithoutGrantingInput() {
+        val window = AutonomousAccessibilityDraftState(allowedActions = AutomationAction.entries.toSet()).toWindow()
+        val draft = AutonomousAccessibilityDraftState.fromWindow(window)
+        assertEquals(window, draft.toWindow())
+        assertTrue(AutomationAction.INPUT in draft.toggleAction(AutomationAction.CLICK).toWindow().allowedActions)
     }
 
     @Test
-    fun `输入动作能存进窗口并原样读回`() {
-        val window = AutonomousAccessibilityDraftState().toWindow()
-        assertTrue("全开默认应含输入，不再被 toWindow 剥掉", AutomationAction.INPUT in window.allowedActions)
-        val back = AutonomousAccessibilityDraftState.fromWindow(window)
-        assertTrue("读回也不剥输入", AutomationAction.INPUT in back.allowedActions)
+    fun emptyListAndZeroSurviveReloadAndMatchingIsIndependentOfOrder() {
+        val empty = io.zer0.muse.automation.core.AutonomousAccessibilityWindow()
+        assertEquals(empty, AutonomousAccessibilityDraftState.fromWindow(empty).toWindow())
+        val task = "打开 com.example.second"
+        assertTrue(matchingTaskPackages("", task).isEmpty())
+        assertTrue(matchingTaskPackages("com.example.first", task).isEmpty())
+        for (list in listOf("com.example.first\ncom.example.second", "com.example.second\ncom.example.first")) {
+            assertEquals(listOf("com.example.second"), matchingTaskPackages(list, task))
+        }
+        assertEquals(null, buildAutonomousGrant("session", task, "com.example.first", 1L))
+        assertEquals("com.example.second", buildAutonomousGrant("session", task, "com.example.second", 1L)?.packageName)
     }
 
     @Test

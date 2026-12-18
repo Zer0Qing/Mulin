@@ -4,6 +4,7 @@ import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.data.AtomicFileStore
 import io.zer0.muse.data.SecureKeyStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -17,25 +18,48 @@ import java.io.File
 class ChannelStore(private val file: File) {
 
     @Serializable
-    private data class Payload(val channels: List<ChannelConfig> = emptyList())
+    private data class Payload(val channels: List<ChannelConfig>)
+
+    @Volatile private var writable = !file.exists()
+    private var loadedContent: String? = null
 
     suspend fun load(): List<ChannelConfig> = withContext(Dispatchers.IO) {
-        if (!file.exists()) return@withContext emptyList()
-        runCatching {
-            val payload = AppJson.decodeFromString(Payload.serializer(), file.readText())
-            payload.channels.map { decrypt(it) }
-        }.onFailure { e ->
-            Logger.w(TAG, "渠道配置读取失败: ${e.message}")
-        }.getOrDefault(emptyList())
+        try {
+            val raw = if (file.exists()) file.readText() else null
+            val channels = raw?.let { storageJson.decodeFromString(Payload.serializer(), it).channels }.orEmpty()
+            val decoded = channels.map { decrypt(it) }
+            loadedContent = raw
+            writable = true
+            decoded
+        } catch (error: CancellationException) {
+            writable = false
+            throw error
+        } catch (error: Exception) {
+            writable = false
+            Logger.w(TAG, "Cannot read channel settings (${error.javaClass.simpleName})")
+            emptyList()
+        }
     }
 
+    internal val readFailed: Boolean get() = !writable
+
     suspend fun save(channels: List<ChannelConfig>) = withContext(Dispatchers.IO) {
+        check(writable)
         val payload = Payload(channels.map { encrypt(it) })
-        AtomicFileStore.writeText(file, AppJson.encodeToString(Payload.serializer(), payload))
+        val encoded = AppJson.encodeToString(Payload.serializer(), payload)
+        // A second manager or a restore may have replaced the file since refresh.
+        check(loadedContent == if (file.exists()) file.readText() else null)
+        AtomicFileStore.writeText(file, encoded)
+        loadedContent = encoded
     }
+
+    private suspend fun decodeSecret(stored: String): String =
+        checkNotNull(SecureKeyStore.decryptOrNull(stored)?.takeIf(String::isNotBlank))
 
     private suspend fun encrypt(config: ChannelConfig): ChannelConfig = config.copy(
         appSecret = if (config.appSecret.isBlank()) "" else SecureKeyStore.encrypt(config.appSecret),
+        feishuWebhookEncryptKey = config.feishuWebhookEncryptKey.takeIf(String::isNotBlank)
+            ?.let { SecureKeyStore.encrypt(it) }.orEmpty(),
         webhookVerificationToken =
         if (config.webhookVerificationToken.isBlank()) {
             ""
@@ -45,16 +69,19 @@ class ChannelStore(private val file: File) {
     )
 
     private suspend fun decrypt(config: ChannelConfig): ChannelConfig = config.copy(
-        appSecret = if (config.appSecret.isBlank()) "" else SecureKeyStore.decrypt(config.appSecret),
+        appSecret = if (config.appSecret.isBlank()) "" else decodeSecret(config.appSecret),
+        feishuWebhookEncryptKey = config.feishuWebhookEncryptKey.takeIf(String::isNotBlank)
+            ?.let { decodeSecret(it) }.orEmpty(),
         webhookVerificationToken =
         if (config.webhookVerificationToken.isBlank()) {
             ""
         } else {
-            SecureKeyStore.decrypt(config.webhookVerificationToken)
+            decodeSecret(config.webhookVerificationToken)
         },
     )
 
     companion object {
         private const val TAG = "ChannelStore"
+        private val storageJson = kotlinx.serialization.json.Json(AppJson) { coerceInputValues = false }
     }
 }

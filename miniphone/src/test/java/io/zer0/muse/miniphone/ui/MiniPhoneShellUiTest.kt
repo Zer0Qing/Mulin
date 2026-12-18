@@ -7,14 +7,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollToKeyAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
 import io.zer0.muse.miniphone.R
 import io.zer0.muse.miniphone.api.MpCharacter
@@ -116,12 +121,26 @@ class MiniPhoneShellUiTest {
     }
 
     @Test
+    fun stoppedSchedulerShowsNoSwitchesAndKeepsPersonalMoments() {
+        compose.setContent {
+            MiniPhoneTheme(darkTheme = false) {
+                MiniPhoneShell(state = ShellUiState(profile = MeProfile, schedulingEnabled = false))
+            }
+        }
+        compose.onNodeWithTag(MiniPhoneTags.tab(MiniPhoneTab.ME)).performClick()
+        compose.onNodeWithTag("mp-schedule-unavailable").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag(MiniPhoneTags.CHAT_PROACTIVE_SWITCH).assertDoesNotExist()
+        compose.onNodeWithTag(MiniPhoneTags.AUTO_MOMENT_SWITCH).assertDoesNotExist()
+        compose.onNodeWithTag(MiniPhoneTags.MY_MOMENTS_ROW).assertExists()
+    }
+
+    @Test
     fun autoMomentSwitchIsOnMePageAndReportsToggling() {
         var toggled: Boolean? = null
         compose.setContent {
             MiniPhoneTheme(darkTheme = false) {
                 MiniPhoneShell(
-                    state = ShellUiState(profile = MeProfile, autoMomentEnabled = true),
+                    state = ShellUiState(profile = MeProfile, autoMomentEnabled = true, schedulingEnabled = true),
                     actions = MiniPhoneShellActions(onToggleAutoMoment = { toggled = it }),
                 )
             }
@@ -141,7 +160,7 @@ class MiniPhoneShellUiTest {
         compose.setContent {
             MiniPhoneTheme(darkTheme = false) {
                 MiniPhoneShell(
-                    state = ShellUiState(profile = MeProfile, chatProactiveEnabled = false),
+                    state = ShellUiState(profile = MeProfile, chatProactiveEnabled = false, schedulingEnabled = true),
                     actions = MiniPhoneShellActions(onToggleChatProactive = { toggled = it }),
                 )
             }
@@ -267,17 +286,23 @@ class MiniPhoneShellUiTest {
         }
         compose.onNodeWithTag(MiniPhoneTags.tab(MiniPhoneTab.CONTACTS)).performClick()
 
-        val tops = listOf("B", "C", "Z", "#").map { key ->
-            compose.onNodeWithTag(MiniPhoneTags.contactHeader(key)).getBoundsInRoot().top
-        }
-        assertEquals("分组标题必须按 B→C→Z→# 依次向下", tops.sorted(), tops)
-        compose.onNodeWithTag(MiniPhoneTags.CONTACT_INDEX).assertExists()
-        compose.onNodeWithText("Cara").assertExists()
+        val indexForKey = compose.onNode(
+            hasScrollToKeyAction() and hasAnyDescendant(hasTestTag(MiniPhoneTags.contactHeader("B"))),
+        ).fetchSemanticsNode().config[SemanticsProperties.IndexForKey]
+        val headerPositions = listOf("B", "C", "Z", "#").map { indexForKey("header-$it") }
+        assertEquals("分组标题必须按 B→C→Z→# 依次向下", listOf(0, 2, 4, 6), headerPositions)
+        compose.onNodeWithText("Cara").assertIsDisplayed()
 
-        // 点右侧索引条跳到中文分组,验证索引条真的会带动列表
-        compose.onNodeWithTag(MiniPhoneTags.contactIndex("#")).performClick()
-        compose.waitForIdle()
-        compose.onNodeWithText("阿离").assertExists()
+        val index = compose.onNodeWithTag(MiniPhoneTags.CONTACT_INDEX).assertIsDisplayed()
+        index.performScrollToKey("#")
+        compose.onNodeWithTag(MiniPhoneTags.contactIndex("#")).assertIsDisplayed().performClick()
+        compose.onNodeWithTag(MiniPhoneTags.contactHeader("#")).assertIsDisplayed().assertTextEquals("#")
+        compose.onNodeWithTag(MiniPhoneTags.contact("c1")).assertIsDisplayed()
+        compose.onNodeWithText("阿离").assertIsDisplayed()
+
+        index.performScrollToKey("B")
+        compose.onNodeWithTag(MiniPhoneTags.contactIndex("B")).performClick()
+        compose.onNodeWithTag(MiniPhoneTags.contactHeader("B")).assertIsDisplayed()
     }
 
     @Test

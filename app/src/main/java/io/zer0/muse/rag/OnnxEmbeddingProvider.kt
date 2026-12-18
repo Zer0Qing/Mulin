@@ -43,6 +43,7 @@ class OnnxEmbeddingProvider(
     private val modelPath: String,
     private val vocabPath: String = "",
     private val seqLen: Int = MAX_SEQ_LEN,
+    internal val modelDigest: String = "",
 ) : EmbeddingProvider {
 
     override val id: String = "local-onnx"
@@ -153,14 +154,13 @@ class OnnxEmbeddingProvider(
         if (session != null && vocab != null) return
         mutex.withLock {
             if (session != null && vocab != null) return@withLock
-            val ortEnv = OrtEnvironment.getEnvironment()
-            val opts = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(2)
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            }
-            // 加载模型(可能耗时数百毫秒,但在 Dispatchers.Default 中安全)
-            val newSession = ortEnv.createSession(modelPath, opts)
             val newVocab = loadVocab(resolveVocabPath())
+            val ortEnv = OrtEnvironment.getEnvironment()
+            val newSession = OrtSession.SessionOptions().use { opts ->
+                opts.setIntraOpNumThreads(2)
+                opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                ortEnv.createSession(modelPath, opts)
+            }
 
             session = newSession
             env = ortEnv

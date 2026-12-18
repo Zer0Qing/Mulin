@@ -1,6 +1,7 @@
 package io.zer0.muse.knowledge
 
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
 import io.zer0.muse.data.knowledge.KnowledgeChunkFtsDao
 import io.zer0.muse.data.knowledge.KnowledgeChunkFtsHit
@@ -76,51 +77,35 @@ class KnowledgeScopeContractTest {
 
     // ---------- 3. hybrid_lexical_only_hit_stays_in_scope ----------
 
-    /**
-     * BM25-only 命中必须尊重 scope:向量侧已按 scope 过滤,FTS 词法路命中 scope 外文档时,
-     * 即便它是词法唯一命中也不得进入结果。现状缺陷:HybridSearchService 只把 scopeDocIds
-     * 传给向量侧,BM25 侧无 scope 概念,scope 外命中经 RRF 融合混入。
-     */
     @Test
-    fun `hybrid lexical only hit stays in scope`() = runBlocking {
-        val fixtures = KnowledgeRegressionFixtures
-        val vector = fixtures.vectorServiceLikeProduction()
-
-        val fts = mockk<KnowledgeChunkFtsDao>(relaxed = true)
-        coEvery { fts.searchBm25(any(), any()) } returns listOf(
-            KnowledgeChunkFtsHit(chunkId = "alpha-1", score = -10.0),
-            KnowledgeChunkFtsHit(chunkId = "beta-1", score = -11.0), // BM25-only 且 scope 外
-        )
+    fun scopedLexicalQueryDoesNotSpendItsCandidateLimitOnUnboundDocuments() = runBlocking {
+        val vector = mockk<VectorSearchService>()
+        coEvery { vector.search(any(), any(), any(), any(), any(), any()) } returns emptyList()
+        val fts = mockk<KnowledgeChunkFtsDao>()
+        coEvery { fts.searchBm25(any(), any()) } returns (1..15).map { KnowledgeChunkFtsHit("outside-$it", -1.0) }
+        coEvery { fts.searchBm25Scoped("harbor", listOf("bound"), 15) } returns listOf(KnowledgeChunkFtsHit("inside", -1.0))
         val hybrid = HybridSearchService(
             ftsDao = fts,
             vectorSearch = vector,
             bm25MetaResolver = { ids ->
                 ids.associateWith { id ->
-                    HybridSearchService.ChunkMeta(
-                        docId = if (id == "beta-1") fixtures.BETA_DOC else fixtures.ALPHA_DOC,
-                        docTitle = if (id == "beta-1") "Beta 库文档" else "Alpha 库文档",
-                        content = "content-$id",
-                        chunkIndex = 0,
-                        metadataJson = """{"tag":"legal"}""",
-                    )
+                    val docId = if (id == "inside") "bound" else "unbound"
+                    HybridSearchService.ChunkMeta(docId, docId, "Harbor departures", chunkIndex = 0)
                 }
             },
         )
 
         val hits = hybrid.hybridSearch(
-            query = "legal",
-            queryVector = fixtures.sharedVector,
-            topK = 10,
+            query = "harbor",
+            queryVector = KnowledgeRegressionFixtures.sharedVector,
+            topK = 5,
             threshold = 0f,
             mmrLambda = 1f,
-            scopeDocIds = listOf(fixtures.ALPHA_DOC),
+            scopeDocIds = listOf("bound"),
         )
 
-        assertTrue("混合检索在 scope 内不得为空(alpha-1 词法命中)", hits.isNotEmpty())
-        assertTrue(
-            "BM25 词法命中也必须落在 scope 内,越界命中=${hits.map { it.docId }}",
-            hits.all { it.docId == fixtures.ALPHA_DOC },
-        )
+        assertEquals(listOf("inside"), hits.map { it.chunkId })
+        coVerify(exactly = 0) { fts.searchBm25(any(), any()) }
     }
 
     // ---------- 4. invalid_binding_is_not_all ----------

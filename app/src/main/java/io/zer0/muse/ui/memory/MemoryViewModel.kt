@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.memory.compile.MemoryCompiler
+import io.zer0.memory.fact.FactInspection
 import io.zer0.memory.fact.FactStore
 import io.zer0.memory.runtime.FactPinResult
 import io.zer0.memory.runtime.MemoryScopeKey
@@ -15,6 +16,8 @@ import io.zer0.memory.space.MemorySpaceEntity
 import io.zer0.memory.space.MemorySpaceRepository
 import io.zer0.memory.summary.SessionSummaryManager
 import io.zer0.memory.ticker.MemoryTicker
+import io.zer0.muse.data.memory.RevisionRestoreSnapshot
+import io.zer0.muse.data.memory.selectLatestUndoableRevision
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantEntity
@@ -27,11 +30,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -137,6 +142,82 @@ class MemoryViewModel(
         else -> factDbProvider.getFactStore(scope)
     }
 
+    private val impressionReview = MemoryImpressionReview(
+        settings, assistantRepository, spaceRepository, sessionRepository, summaryManager, ::storeForScope,
+    )
+
+    internal val savedUserProfile = settings.userProfileEditorFlow
+
+    internal suspend fun loadImpressions(owner: MemoryScopeKey): MemoryImpressionPage? =
+        if (inSelection(owner.scope, owner.spaceId)) impressionReview.load(owner) else null
+
+    internal suspend fun impressionEvidenceIsCurrent(item: MemoryImpression): Boolean =
+        inSelection(item.owner.scope, item.owner.spaceId) && impressionReview.currentImpression(item) != null
+
+    internal suspend fun reviewImpression(item: MemoryImpression, review: ImpressionReview): Boolean {
+        val epoch = io.zer0.common.ProcessWriteGate.generation
+        val authorized = {
+            inSelection(item.owner.scope, item.owner.spaceId) && !io.zer0.common.ProcessWriteGate.restoring &&
+                io.zer0.common.ProcessWriteGate.generation == epoch
+        }
+        val saved = impressionReview.review(item, review, authorized)
+        if (saved) loadAll(silent = true)
+        return saved
+    }
+
+    internal suspend fun revokeImpression(target: RevisionTarget, expected: String): Boolean {
+        val epoch = io.zer0.common.ProcessWriteGate.generation
+        val authorized = {
+            inSelection(target.scope, target.spaceId) && !io.zer0.common.ProcessWriteGate.restoring &&
+                io.zer0.common.ProcessWriteGate.generation == epoch
+        }
+        if (!storeForScope(target.scope).revokeImpression(target.owner, target.id, expected, authorized)) return false
+        refreshAfterCorrection(target)
+        return true
+    }
+
+    internal suspend fun readRecentActions(
+        scope: String?,
+        spaceId: String,
+        facts: List<MemoryItem>,
+    ): List<Ui106MemoryChange> {
+        val owners = memoryScopesForMaintenance(scope, availableScopes.value)
+        return owners.flatMap { owner ->
+            val store = storeForScope(owner)
+            val factsById = facts.filter { it.scope == owner && it.spaceId == spaceId }.associateBy { it.id }
+            val revisions = store.recentScopedRevisions(owner, spaceId, 40).mapNotNull { revision ->
+                val item = factsById[revision.factId.toString()] ?: return@mapNotNull null
+                val date = ui106MemoryInstant(revision.changedAt) ?: return@mapNotNull null
+                val label = when (revision.reason) {
+                    "pinned" -> R.string.memory_card_pinned_badge
+                    "unpinned" -> R.string.ui107_memory_unpinned
+                    else -> R.string.ui107_memory_corrected
+                }
+                Ui106MemoryChange(item, date, label)
+            }
+            val decisions = store.reviewedImpressionMarkers(owner, spaceId).mapNotNull { marker ->
+                val date = ui106MemoryInstant(marker.deletedAt) ?: return@mapNotNull null
+                val label = if (marker.normalizedFact.startsWith(FactStore.IMPRESSION_DISMISS_PREFIX)) {
+                    R.string.ui107_memory_dismissed
+                } else {
+                    R.string.ui107_memory_revoked
+                }
+                Ui106MemoryChange(null, date, label)
+            }
+            revisions + decisions
+        }
+    }
+
+    internal suspend fun knowledgeExperienceIsCurrent(item: MemoryItem, spaceId: String): Boolean {
+        val scope = item.scope ?: return false
+        if (!inSelection(scope, spaceId) || spaceRepository.getSpace(spaceId) == null) return false
+        val owner = MemoryScopeKey(assistantIdForScope(scope), scope, spaceId)
+        val entry = experienceRepository.list(owner.assistantId).firstOrNull { it.id == item.id } ?: return false
+        val sessionId = entry.sessionId ?: return true
+        return impressionReview.canReadSession(owner, sessionId) &&
+            summaryManager.getSummary(sessionId)?.matchesConversationMemoryFilter(scope, spaceId) == true
+    }
+
     private fun memoryScopeKey(scope: String?): MemoryScopeKey? {
         val normalizedScope = scope?.takeIf { it.isNotBlank() } ?: return null
         val assistantId = if (normalizedScope == "main") "default" else normalizedScope
@@ -162,27 +243,17 @@ class MemoryViewModel(
 
     /** P0-4: "全部"视图 — 默认库 + 各子助手分库并集(按空间过滤)。 */
     private suspend fun loadFactsForAllScopes(spaceId: String): List<FactStore.Fact> {
-        val main = resultOf { factStore.getBySpace(spaceId) }.getOrNull() ?: emptyList()
-        val scoped = subAssistantStores().flatMap { (id, store) ->
-            resultOf { store.getBySpace(spaceId) }
-                .onError { msg, t -> Logger.w("MemoryViewModel", "读取子助手记忆分库失败($id): $msg", t) }
-                .getOrNull() ?: emptyList()
-        }
+        val main = factStore.getByScopeAndSpace("main", spaceId)
+        val scoped = subAssistantStores().flatMap { (id, store) -> store.getByScopeAndSpace(id, spaceId) }
         return (main + scoped).distinctBy { it.scope to it.id }
     }
 
-    /** P0-4: "全部"视图 — 跨分库全文搜索(按空间过滤)。 */
     private suspend fun searchAllScopes(query: String, spaceId: String): List<FactStore.Fact> {
-        val main = resultOf { factStore.searchFullTextBySpace(query, spaceId) }.getOrNull() ?: emptyList()
-        val scoped = subAssistantStores().flatMap { (id, store) ->
-            resultOf { store.searchFullTextBySpace(query, spaceId) }
-                .onError { msg, t -> Logger.w("MemoryViewModel", "搜索子助手记忆分库失败($id): $msg", t) }
-                .getOrNull() ?: emptyList()
-        }
+        val main = factStore.searchFullTextScoped(query, "main", spaceId)
+        val scoped = subAssistantStores().flatMap { (id, store) -> store.searchFullTextScoped(query, id, spaceId) }
         return (main + scoped).distinctBy { it.scope to it.id }
     }
 
-    /** P0-4: 子助手 store 列表(scope id → store),仅非主助手。 */
     private fun subAssistantStores(): List<Pair<String, FactStore>> = _availableScopes.value
         .mapNotNull { option ->
             val id = option.id
@@ -248,13 +319,15 @@ class MemoryViewModel(
         if (_organizeRunning.value) return
         _organizeRunning.value = true
         _organizeStage.value = "prepare"
+        val scopes = memoryScopesForMaintenance(_selectedScope.value, _availableScopes.value)
+        val spaceId = _selectedSpaceId.value.ifBlank { "default" }
         viewModelScope.launch {
             try {
                 _organizeStage.value = "compile"
                 val compileOk = withContext(Dispatchers.IO) {
-                    resultOf { memoryTicker.forceCompileNow() }
+                    resultOf { compileTargets(scopes, spaceId) }
                         .onError { msg, t -> Logger.w("MemoryViewModel", "整理记忆编译失败: ${t?.message ?: msg}") }
-                        .getOrNull() != null
+                        .getOrNull() == true
                 }
                 if (!compileOk) {
                     _organizeResult.value = "failed:compile"
@@ -262,8 +335,6 @@ class MemoryViewModel(
                 }
                 _organizeStage.value = "dedup"
                 val merged = withContext(Dispatchers.IO) {
-                    val scopes = memoryScopesForMaintenance(_selectedScope.value, _availableScopes.value)
-                    val spaceId = _selectedSpaceId.value.ifBlank { "default" }
                     resultOf {
                         var total = 0
                         for (scope in scopes) {
@@ -280,10 +351,14 @@ class MemoryViewModel(
                     // v1.0.92: 规则去重完成后追加 LLM 语义整合(与每日自动路径同一实现)。
                     // 失败静默跳过,不影响规则去重结果。
                     val llmMerged = withContext(Dispatchers.IO) {
-                        resultOf { llmMergeDuplicates() }
+                        resultOf { llmMergeDuplicates(scopes, spaceId) }
                             .onError { msg, t -> Logger.w("MemoryViewModel", "整理:LLM 整合失败: ${t?.message ?: msg}") }
-                            .getOrNull() ?: 0
+                            .getOrNull() ?: run {
+                            _organizeResult.value = "failed:dedup"
+                            return@withContext null
+                        }
                     }
+                    if (llmMerged == null) return@launch
                     _organizeStage.value = "complete"
                     _organizeResult.value = "done:${merged + llmMerged}"
                     loadAll(silent = true)
@@ -326,7 +401,8 @@ class MemoryViewModel(
         val service = dreamService ?: return
         val scope = dreamScopeKey()
         viewModelScope.launch {
-            _dreamStatus.value = resultOf { service.status(scope) }.getOrNull()
+            val status = resultOf { service.status(scope) }.getOrNull()
+            if (dreamScopeKey() == scope) _dreamStatus.value = status
         }
     }
 
@@ -345,17 +421,14 @@ class MemoryViewModel(
             try {
                 var current = resultOf { service.currentSections(scope) }.getOrNull().orEmpty()
                 if (current.isEmpty()) {
-                    // 若当前作用域尚未产出编译分段，先触发一次即时编译再重读，避免因未编译直接判空无反应。
-                    withContext(Dispatchers.IO) {
-                        runCatching { memoryTicker.forceCompileNow() }
+                    val compiled = resultOf { compileTargets(listOf(scope.scope), scope.spaceId) }.getOrNull()
+                    if (compiled != true || scope != dreamScopeKey()) {
+                        _dreamResult.value = "rejected:compile"
+                        return@launch
                     }
                     current = resultOf { service.currentSections(scope) }.getOrNull().orEmpty()
                 }
-                if (current.isEmpty()) {
-                    current = _state.value.compileItems
-                        .filter { it.id.isNotBlank() && it.content.isNotBlank() }
-                        .associate { it.id to it.content }
-                }
+                if (scope != dreamScopeKey()) return@launch
                 val result = service.start(scope, io.zer0.memory.dream.DreamTrigger.MANUAL, current)
                 _dreamResult.value = when (result) {
                     is io.zer0.memory.dream.DreamStartResult.Started -> "done"
@@ -374,9 +447,11 @@ class MemoryViewModel(
 
     /** 回滚到指定 revision。 */
     fun restoreDream(revisionId: String) {
+        if (_dreamStatus.value?.lastRevisionId != revisionId) return
         val service = dreamService ?: return
         val scope = dreamScopeKey()
         viewModelScope.launch {
+            if (scope != dreamScopeKey() || _dreamStatus.value?.lastRevisionId != revisionId) return@launch
             val result = service.restore(scope, revisionId)
             _dreamResult.value = when (result) {
                 is io.zer0.memory.dream.DreamRestoreResult.Restored -> "restored"
@@ -440,6 +515,7 @@ class MemoryViewModel(
                         .onError { msg, t -> Logger.w("MemoryViewModel", "手动合并生成失败: ${t?.message ?: msg}") }
                         .getOrNull()
                 }
+                if (!inSelection(scopes.single(), spaces.single())) return@launch
                 if (merged.isNullOrBlank()) {
                     _mergeError.value = getApplication<Application>().getString(R.string.memory_merge_error_generate_failed)
                 } else {
@@ -526,8 +602,7 @@ class MemoryViewModel(
     fun selectImportanceFilter(importance: Int?) {
         if (_importanceFilter.value == importance) return
         _importanceFilter.value = importance
-        loadAll()
-        refreshDreamStatus()
+        resetSelection()
     }
 
     /**
@@ -536,8 +611,7 @@ class MemoryViewModel(
     fun selectTimeRangeFilter(range: MemoryTimeRange?) {
         if (_timeRangeFilter.value == range) return
         _timeRangeFilter.value = range
-        loadAll()
-        refreshDreamStatus()
+        resetSelection()
     }
 
     /**
@@ -625,7 +699,10 @@ class MemoryViewModel(
         // 默认包含"全部" + "主助手",其余项按 AssistantEntity.id/name 渲染。
         viewModelScope.launch {
             assistantRepository.observeAll.collect { assistants ->
-                _availableScopes.value = buildScopes(assistants)
+                val updated = buildScopes(assistants)
+                val changed = updated != _availableScopes.value
+                _availableScopes.value = updated
+                if (changed && _selectedScope.value == null) loadAll(silent = true)
             }
         }
         // v1.0.52 P2-2: 订阅 currentSpaceIdFlow,用户在记忆页或设置页切换 Space 后实时同步。
@@ -634,7 +711,7 @@ class MemoryViewModel(
             settings.currentSpaceIdFlow.collect { spaceId ->
                 val changed = _selectedSpaceId.value != spaceId
                 _selectedSpaceId.value = spaceId
-                if (changed) loadAll(silent = true)
+                if (changed) resetSelection()
             }
         }
         // v1.0.52 P2-2: 订阅 Space 列表,用户在 Space 管理页 CRUD 后自动同步切换器下拉。
@@ -678,8 +755,7 @@ class MemoryViewModel(
      */
     fun selectScope(scope: String?) {
         _selectedScope.value = scope
-        loadAll()
-        refreshDreamStatus()
+        resetSelection()
     }
 
     /**
@@ -690,7 +766,10 @@ class MemoryViewModel(
     fun selectSpace(spaceId: String) {
         viewModelScope.launch {
             resultOf { settings.saveCurrentSpaceId(spaceId) }
-                .onError { msg, t -> Logger.w("MemoryViewModel", "saveCurrentSpaceId 失败: $msg", t) }
+                .onError { _, t ->
+                    Logger.w("MemoryViewModel", "Space selection failed", t)
+                    MuseToast.show(auditMemoryString(R.string.memory_settings_retry))
+                }
         }
     }
 
@@ -702,45 +781,34 @@ class MemoryViewModel(
         if (compileInFlight) return
         compileInFlight = true
         _compilingState.value = true
+        val targets = memoryScopesForMaintenance(_selectedScope.value, _availableScopes.value)
+        val spaceId = _selectedSpaceId.value.ifBlank { "default" }
         viewModelScope.launch {
-            val success = withContext(Dispatchers.IO) {
-                // v1.78 (H6): 包装 suspend 调用必须用 resultOf,避免吞 CancellationException
-                resultOf { memoryTicker.forceCompileNow() }
-                    .onError { msg, t -> Logger.w("MemoryViewModel", "forceCompileNow 失败: $msg", t) }
-                    .isSuccess
+            try {
+                val result = resultOf {
+                    check(compileTargets(targets, spaceId))
+                    llmMergeDuplicates(targets, spaceId)
+                }
+                _compileResult.value = if (result.isSuccess) "done" else "failed"
+                loadAll(silent = true)
+            } finally {
+                compileInFlight = false
+                _compilingState.value = false
             }
-            // v1.0.72: 编译完成后立即执行 LLM 合并去重(重复记忆合并成一条,
-            //   不同事实不动;失败不影响编译结果)
-            if (success) {
-                llmMergeDuplicates()
-            }
-            compileInFlight = false
-            _compilingState.value = false
-            // v1.x: 编译结果反馈(成功/失败),避免"点了没反应"
-            _compileResult.value = if (success) "done" else "failed"
-            // 编译完成后静默刷新:不触发 isLoading,避免替换当前视图(时间轴/列表)导致闪屏
-            loadAll(silent = true)
         }
     }
 
-    /**
-     * v1.0.72 / v1.0.92: LLM 合并重复记忆 — 把相似簇(≥2 条)交给大模型合并成一条,
-     * 保留所有关键信息;不同的事实不受影响。失败时静默跳过(规则去重仍由每日任务兜底)。
-     *
-     * v1.0.92: 实现委托给 [io.zer0.memory.fact.LlmFactConsolidator] — 与每日自动整合
-     * 共用同一实现;返回实际合并的簇数,供"整理记忆"结果文案统计。
-     */
-    private suspend fun llmMergeDuplicates(scope: String? = _selectedScope.value): Int {
+    private suspend fun compileTargets(scopes: List<String>, spaceId: String): Boolean = scopes.isNotEmpty() && scopes.all { scope ->
+        memoryTicker.forceCompileNow(
+            targetOverride = io.zer0.memory.compile.MemoryCompileTarget(assistantIdForScope(scope), scope, spaceId),
+        )
+    }
+
+    private suspend fun llmMergeDuplicates(targets: List<String>, spaceId: String): Int {
         val consolidator = factConsolidator ?: return 0
-        val targets = memoryScopesForMaintenance(scope, _availableScopes.value)
-        val spaceId = _selectedSpaceId.value.ifBlank { "default" }
         var merged = 0
         for (target in targets) {
-            merged += resultOf {
-                consolidator.consolidate(storeForScope(target), target, spaceId)
-            }
-                .onError { msg, t -> Logger.w("MemoryViewModel", "LLM 合并重复记忆失败($target): $msg", t) }
-                .getOrNull() ?: 0
+            merged += consolidator.consolidate(storeForScope(target), target, spaceId, strict = true)
         }
         return merged
     }
@@ -815,7 +883,20 @@ class MemoryViewModel(
         _state.update { it.copy(errorTrace = null) }
     }
 
+    private fun inSelection(scope: String, spaceId: String): Boolean =
+        (_selectedScope.value == null || _selectedScope.value == scope) && _selectedSpaceId.value == spaceId
+
+    private fun resetSelection() {
+        cancelMerge()
+        _dreamStatus.value = null
+        loadFactRevisions(null)
+        _state.update { it.withoutPreviousSelection() }
+        loadAll()
+        refreshDreamStatus()
+    }
+
     fun loadAll(silent: Boolean = false) {
+        if (_state.value.query.isNotBlank()) search(_state.value.query)
         // 审计修复 (3.2): 取消上一次加载协程,快速切换 scope 时旧协程不再覆盖新状态
         loadJob?.cancel()
         // silent=true 时不触发 isLoading,避免编译完成后替换当前视图导致闪屏
@@ -827,23 +908,19 @@ class MemoryViewModel(
                 val scope = _selectedScope.value
                 val spaceId = _selectedSpaceId.value
                 val sectionScope = scope ?: "main"
-                val (
-                    facts,
-                    summaries,
-                    compiledRows,
-                    compiledMarkdown,
-                    pendingConflicts,
-                ) = coroutineScope {
+                val bundle = coroutineScope {
                     val factsDeferred = async(Dispatchers.IO) {
                         withTimeoutOrNull(LOAD_SECTION_TIMEOUT_MS) {
-                            when {
-                                scope == null -> loadFactsForAllScopes(spaceId)
-                                scope == "main" -> factStore.getByScopeAndSpace("main", spaceId)
-                                else -> factDbProvider.getFactStore(scope).getByScopeAndSpace(scope, spaceId)
-                            }
+                            resultOf {
+                                when {
+                                    scope == null -> loadFactsForAllScopes(spaceId)
+                                    scope == "main" -> factStore.getByScopeAndSpace("main", spaceId)
+                                    else -> factDbProvider.getFactStore(scope).getByScopeAndSpace(scope, spaceId)
+                                }
+                            }.onError { msg, t -> Logger.w("MemoryViewModel", "读取事实列表失败: $msg", t) }.getOrNull()
                         } ?: run {
                             Logger.w("MemoryViewModel", "读取事实列表超时(${LOAD_SECTION_TIMEOUT_MS}ms)")
-                            emptyList()
+                            null
                         }
                     }
                     val summariesDeferred = async(Dispatchers.IO) {
@@ -853,7 +930,7 @@ class MemoryViewModel(
                             }
                         } ?: run {
                             Logger.w("MemoryViewModel", "读取会话摘要超时(${LOAD_SECTION_TIMEOUT_MS}ms)")
-                            emptyList()
+                            error(getApplication<Application>().getString(R.string.memory_graph_load_failed))
                         }
                     }
                     val compiledRowsDeferred = async(Dispatchers.IO) {
@@ -893,6 +970,13 @@ class MemoryViewModel(
                         pendingConflicts = pendingConflictsDeferred.await(),
                     )
                 }
+                // 置顶/事实读取失败时保留上次列表，不用空白覆盖；其余层照常刷新并可打开。
+                val factsReadFailed = bundle.facts == null
+                val facts = bundle.facts.orEmpty()
+                val summaries = bundle.summaries
+                val compiledRows = bundle.compiledRows
+                val compiledMarkdown = bundle.compiledMarkdown
+                val pendingConflicts = bundle.pendingConflicts
                 // F-7: 客户端过滤(重要程度 + 时间范围);统计仍基于全量 facts
                 val visibleFacts = filterFacts(facts)
                 val sessionsById = withContext(Dispatchers.IO) {
@@ -908,8 +992,10 @@ class MemoryViewModel(
                 val contradictions = pendingConflicts.mapNotNull { row ->
                     val otherId = row.conflictWithId ?: return@mapNotNull null
                     if (row.id >= otherId) return@mapNotNull null
-                    val other = pendingConflicts.firstOrNull { it.id == otherId } ?: return@mapNotNull null
-                    MemoryConflictUi(row.id, otherId, row.fact, other.fact, row.scope)
+                    val other = pendingConflicts.firstOrNull {
+                        it.id == otherId && it.scope == row.scope && it.spaceId == row.spaceId && it.conflictWithId == row.id
+                    } ?: return@mapNotNull null
+                    MemoryConflictUi(row.id, otherId, row.fact, other.fact, row.scope, row.spaceId)
                 }
 
                 // 状态徽章: 「被取代」= 本行被别的行的 supersedes_id 指向,需要反查一次。
@@ -938,6 +1024,8 @@ class MemoryViewModel(
                         sessionId = fact.sessionId,
 
                         confidence = fact.confidence,
+                        impressionConfirmedAt = fact.lastConfirmedAt
+                            ?.takeIf { fact.entityKey?.startsWith(FactStore.IMPRESSION_KEY_PREFIX) == true },
                         lastHitAt = fact.lastHitAt,
                         hitCount = fact.hitCount,
                         createdAt = fact.createdAt,
@@ -950,11 +1038,12 @@ class MemoryViewModel(
                         // v9: 透传 category,供新 UI 按分类筛选与展示
                         category = fact.category,
                         // 状态徽章: 已合并/已出场读本行字段,被取代看反查集合
+                        originSource = fact.source,
                         mergedIntoId = fact.mergedIntoId,
                         suppressed = status.suppressed,
-                        superseded = status.superseded,
+                        superseded = status.superseded || fact.resolvedById != null,
                         // v2.6.23(M1/M2): 证据与未裁决矛盾透传给卡片
-                        evidenceQuote = fact.evidenceQuote,
+                        evidenceQuote = fact.evidenceQuote.takeUnless { fact.source == "user_corrected" },
                         evidenceMessageId = fact.evidenceMessageId,
                         pendingConflictWith = fact.conflictWithId.takeIf { fact.conflictStatus == "pending" },
                     )
@@ -1026,14 +1115,16 @@ class MemoryViewModel(
                     .takeLast(30)
                     .map { it.key to it.value }
 
+                if (scope != _selectedScope.value || spaceId != _selectedSpaceId.value) return@launch
                 _state.update {
                     it.copy(
                         isLoading = false,
-                        factItems = factItems,
+                        factsReadFailed = factsReadFailed,
+                        factItems = if (factsReadFailed) it.factItems else factItems,
                         summaryItems = summaryItems,
                         compileItems = compileItems,
                         contradictions = contradictions,
-                        factCount = visibleFacts.size,
+                        factCount = if (factsReadFailed) it.factCount else visibleFacts.size,
                         summaryCount = summaries.size,
                         lastUpdatedAt = facts.maxByOrNull { it.createdAt }?.createdAt,
                         compiledMarkdown = compiledMarkdown,
@@ -1085,25 +1176,19 @@ class MemoryViewModel(
      * 空查询清空搜索结果,非空走 LIKE 搜索。
      */
     fun search(query: String) {
-        _state.update { it.copy(query = query) }
-        if (query.isBlank()) {
-            _state.update { it.copy(searchResults = emptyList(), isSearching = false) }
-            return
-        }
-        _state.update { it.copy(isSearching = true) }
-        // 审计修复 (3.3): 取消上一次搜索协程,避免旧搜索结果覆盖新结果
         searchJob?.cancel()
+        _state.update { it.copy(query = query, searchResults = emptyList(), isSearching = query.isNotBlank()) }
+        if (query.isBlank()) return
+        val scope = _selectedScope.value
+        val spaceId = _selectedSpaceId.value
+        val owner = memoryScopeKey(scope)
         searchJob = viewModelScope.launch {
-            // 审查修复 (B-19): 搜索按当前 scope/space 过滤,与 loadAll 口径一致 —
-            // scope 非 null 走 searchFullTextScoped(scope+space 双重),scope=null(全部)
-            // 走 searchFullTextBySpace(仅按 space 隔离),spaceId 恒过滤,避免跨 space/scope 泄漏。
-            val scope = _selectedScope.value
-            val spaceId = _selectedSpaceId.value
+            kotlinx.coroutines.delay(300)
             val results = withContext(Dispatchers.IO) {
                 // v1.78 (H6): 包装 suspend 调用必须用 resultOf,避免吞 CancellationException
                 resultOf {
                     val unified = memoryUseCases
-                    val unifiedScope = memoryScopeKey(scope)
+                    val unifiedScope = owner
                     if (unified != null && unifiedScope != null) {
                         when (
                             val result = unified.search(
@@ -1112,6 +1197,7 @@ class MemoryViewModel(
                                     query = query,
                                     limit = 50,
                                     includeSuppressed = true,
+                                    includeArchivedVersions = true,
                                 ),
                             )
                         ) {
@@ -1124,11 +1210,15 @@ class MemoryViewModel(
                     } else {
                         storeForScope(scope).searchFullTextScoped(query, scope, spaceId)
                     }
-                }.onError { msg, t -> Logger.w("MemoryViewModel", "searchFullTextScoped 失败: $msg", t) }
+                }.onError { _, t ->
+                    Logger.w("MemoryViewModel", "Memory search failed", t)
+                    MuseToast.show(auditMemoryString(R.string.memory_graph_load_failed))
+                }
                     .getOrNull() ?: emptyList()
             }
             // F-7: 搜索结果同样应用重要程度/时间范围筛选,与列表口径一致
-            val filteredResults = filterFacts(results)
+            if (scope != _selectedScope.value || spaceId != _selectedSpaceId.value || query != _state.value.query) return@launch
+            val filteredResults = filterFacts(results).filter { inSelection(it.scope, it.spaceId) }
             val items = filteredResults.map { fact ->
                 MemoryItem(
                     id = fact.id.toString(),
@@ -1146,10 +1236,14 @@ class MemoryViewModel(
                     createdAt = fact.createdAt,
                     // v8: 透传 scope,搜索结果与列表项徽章一致
                     scope = fact.scope,
+                    spaceId = fact.spaceId,
+                    evidenceQuote = fact.evidenceQuote.takeUnless { fact.source == "user_corrected" },
+                    evidenceMessageId = fact.evidenceMessageId,
                     // B4-05: 透传置顶时间
                     pinnedAt = fact.pinnedAt,
                     // v9: 透传 category,搜索结果也按分类展示
                     category = fact.category,
+                    originSource = fact.source,
                 )
             }
             _state.update { it.copy(searchResults = items, isSearching = false) }
@@ -1171,17 +1265,22 @@ class MemoryViewModel(
      */
     fun deleteFacts(items: List<MemoryItem>) {
         val targets = items.filter { it.source == "Fact" && it.id.toLongOrNull() != null }
-        if (targets.isEmpty()) return
+        if (targets.isEmpty() || targets.any { !inSelection(mergeScopeOf(it), mergeSpaceOf(it)) }) return
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
+                var failed = false
                 val purgeTargets = mutableSetOf<io.zer0.memory.compile.MemoryCompileTarget>()
                 targets.forEach { item ->
                     val id = item.id.toLongOrNull() ?: return@forEach
                     // 批删也不能绕开统一入口:直接调 store.delete 会跳过置顶残留清理。
                     resultOf { deleteFactScoped(id, item.scope) }
-                        .onSuccess { target -> target?.let { purgeTargets += it } }
-                        .onError { msg, _ -> Logger.w("MemoryVM", "批量删除事实失败: $msg") }
+                        .onSuccess { target -> if (target != null) purgeTargets += target else failed = true }
+                        .onError { msg, _ ->
+                            failed = true
+                            Logger.w("MemoryVM", "批量删除事实失败: $msg")
+                        }
                 }
+                if (failed) MuseToast.show(auditMemoryString(R.string.memory_remove_retry))
                 purgeTargets.forEach { target ->
                     resultOf { memoryCompiler.purgeTombstonedFacts(target) }
                         .onError { msg, t -> Logger.w("MemoryVM", "purgeTombstonedFacts 失败: $msg", t) }
@@ -1201,6 +1300,7 @@ class MemoryViewModel(
     private suspend fun deleteFactScoped(id: Long, scope: String?): io.zer0.memory.compile.MemoryCompileTarget? {
         val store = storeForFact(id, scope)
         val fact = store.getById(id) ?: return null
+        if (fact.scope != (scope ?: "main") || !inSelection(fact.scope, fact.spaceId)) return null
         val key = scopeKeyOf(fact)
         val unified = memoryUseCases
         val deleted = if (unified != null) {
@@ -1227,13 +1327,13 @@ class MemoryViewModel(
                 if (id != null) {
                     // v1.78 (H6): 包装 suspend 调用必须用 resultOf,避免吞 CancellationException
                     // P0-4: 按 factId 定位实际所在 store("全部"视图下子助手事实也能删)
-                    resultOf { deleteFactScoped(id, scope) }
+                    resultOf { checkNotNull(deleteFactScoped(id, scope)) { auditMemoryString(R.string.memory_remove_retry) } }
                         .onError { msg, t ->
                             MuseToast.show(getApplication<Application>().getString(R.string.memory_delete_failed, msg))
                         }
                         .onSuccess { target ->
                             // S-04: 剔除编译产物中已删事实,防止"删除后仍注入/从摘要复活"
-                            target?.let {
+                            target.let {
                                 resultOf { memoryCompiler.purgeTombstonedFacts(it) }
                                     .onError { msg, t -> Logger.w("MemoryVM", "purgeTombstonedFacts 失败: $msg", t) }
                             }
@@ -1245,8 +1345,22 @@ class MemoryViewModel(
     }
 
     /** 修订历史（“来龙去脉”面板展示当前查看的那条事实）。 */
-    private val _factRevisions = MutableStateFlow<List<io.zer0.memory.fact.FactRevisionEntity>>(emptyList())
-    val factRevisions: StateFlow<List<io.zer0.memory.fact.FactRevisionEntity>> = _factRevisions.asStateFlow()
+    internal data class RevisionTarget(val id: Long, val scope: String, val spaceId: String) {
+        val owner: MemoryScopeKey get() = MemoryScopeKey(if (scope == "main") "default" else scope, scope, spaceId)
+    }
+
+    internal data class RevisionSource(val session: String, val message: String?)
+
+    internal data class RevisionHistory(
+        val target: RevisionTarget,
+        val inspection: FactInspection?,
+        val source: RevisionSource? = null,
+    )
+
+    private val _factRevisions = MutableStateFlow<RevisionHistory?>(null)
+    internal val factRevisions = _factRevisions.asStateFlow()
+    private var revisionRead: Job? = null
+    private var requestedRevision: RevisionTarget? = null
 
     /**
      * 加载某条事实的修订历史。
@@ -1254,11 +1368,33 @@ class MemoryViewModel(
      * 事实被编辑/合并时会留下修订记录（旧值/新值/时间/原因），这里只是把它读出来给用户看 ——
      * “这条记忆被改过什么”从此可审计。
      */
-    fun loadFactRevisions(factId: String, scope: String? = null) {
-        viewModelScope.launch {
-            val id = factId.toLongOrNull() ?: return@launch
-            _factRevisions.value = runCatching { storeForFact(id, scope).getRevisions(id) }
-                .getOrDefault(emptyList())
+    internal fun loadFactRevisions(target: RevisionTarget?) {
+        requestedRevision = target
+        revisionRead?.cancel()
+        _factRevisions.value = null
+        if (target == null) return
+        val generation = io.zer0.common.ProcessWriteGate.generation
+        revisionRead = viewModelScope.launch {
+            val inspection = resultOf { storeForScope(target.scope).inspectFact(target.id, target.owner) }
+                .onError { _, error -> Logger.w("MemoryViewModel", "Could not read revision history", error) }.getOrNull()
+            val source = inspection?.fact?.let { fact ->
+                resultOf {
+                    val session = fact.sessionId?.let { sessionRepository.getSessionById(it) }
+                        ?.takeIf {
+                            it.deletedAt == null && !it.ignoreMemory &&
+                                it.assistantId.ifBlank { "default" } == target.owner.assistantId
+                        }
+                        ?: return@resultOf null
+                    val message = fact.evidenceMessageId?.let { sessionRepository.getMessageById(it) }
+                        ?.takeIf { it.deletedAt == null && it.sessionId == session.id }
+                    RevisionSource(session.id, message?.id)
+                }.onError { _, error -> Logger.w("MemoryViewModel", "Could not locate the memory source", error) }.getOrNull()
+            }
+            if (requestedRevision == target && !io.zer0.common.ProcessWriteGate.restoring &&
+                io.zer0.common.ProcessWriteGate.generation == generation
+            ) {
+                _factRevisions.value = RevisionHistory(target, inspection, source)
+            }
         }
     }
 
@@ -1267,18 +1403,62 @@ class MemoryViewModel(
      *
      * 回滚本身会再记一条新修订（走 update 路径），所以回滚之后仍可再次回滚，不存在“退不回来”。
      */
-    fun revertFactToRevision(factId: String, revisionId: Long, scope: String? = null) {
+    internal fun revertFactToRevision(target: RevisionTarget, revisionId: Long) {
+        val visible = _factRevisions.value ?: return
+        val inspection = visible.inspection ?: return
+        if (!inSelection(target.scope, target.spaceId) || visible.target != target || inspection.revisions.none { it.id == revisionId }) return
+        // 恢复前校验版本：只有最近一次改动且其新值仍等于当前内容时才允许撤销，避免旧撤销覆盖后一次手改。
+        val undoableRevisionId = selectLatestUndoableRevision(
+            currentValue = inspection.fact.fact,
+            revisionsNewestFirst = inspection.revisions.map {
+                RevisionRestoreSnapshot(it.id, it.oldContent, it.newContent)
+            },
+        )
+        if (undoableRevisionId != revisionId) {
+            MuseToast.show(getApplication<Application>().getString(R.string.audit07_memory_restore_latest_only))
+            loadFactRevisions(target)
+            return
+        }
+        val generation = io.zer0.common.ProcessWriteGate.generation
         viewModelScope.launch {
-            val id = factId.toLongOrNull() ?: return@launch
-            val ok = runCatching { storeForFact(id, scope).revertToRevision(id, revisionId) }
-                .getOrDefault(false)
+            val ok = resultOf {
+                if (io.zer0.common.ProcessWriteGate.restoring || io.zer0.common.ProcessWriteGate.generation != generation) return@resultOf false
+                storeForScope(target.scope).restoreFact(target.id, target.owner, inspection.fact.fact, revisionId)
+            }.onError { _, error -> Logger.w("MemoryViewModel", "Could not revert the fact revision", error) }.getOrNull() == true
             MuseToast.show(
                 getApplication<Application>().getString(
                     if (ok) R.string.memory_revision_reverted else R.string.memory_revision_revert_failed,
                 ),
             )
-            if (ok) loadFactRevisions(factId, scope)
+            if (ok) refreshAfterCorrection(target)
         }
+    }
+
+    internal fun correctFact(target: RevisionTarget, original: String, newContent: String, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val ok = inSelection(target.scope, target.spaceId) && resultOf {
+                storeForScope(target.scope).correctFact(target.id, target.owner, original, newContent)
+            }
+                .onError { _, error -> Logger.w("MemoryViewModel", "Could not correct the fact", error) }.getOrNull() == true
+            if (ok) {
+                refreshAfterCorrection(target)
+            } else {
+                MuseToast.show(getApplication<Application>().getString(R.string.memory_audit_save_failed))
+            }
+            onResult(ok)
+        }
+    }
+
+    private suspend fun refreshAfterCorrection(target: RevisionTarget) {
+        val compileTarget = io.zer0.memory.compile.MemoryCompileTarget(target.owner.assistantId, target.scope, target.spaceId)
+        resultOf {
+            memoryCompiler.purgeTombstonedFacts(compileTarget)
+            memoryCompiler.reconcileFactsSectionWithStore(emptyList(), compileTarget)
+        }.onError { _, error ->
+            Logger.w("MemoryViewModel", "Could not refresh compiled memory after correction", error)
+        }
+        loadAll()
+        if (requestedRevision == target) loadFactRevisions(target)
     }
 
     /**
@@ -1304,7 +1484,7 @@ class MemoryViewModel(
             }
             when (outcome) {
                 // 事实已被删掉/不归这个作用域管:和旧行为一致,不报错也不刷 UI。
-                null, FactPinResult.Missing -> Unit
+                null, FactPinResult.Missing -> MuseToast.show(auditMemoryString(R.string.memory_pin_failed))
                 is FactPinResult.Rejected -> MuseToast.show(
                     getApplication<Application>().getString(
                         if (wasPinned) R.string.memory_unpin_failed else R.string.memory_pin_failed,
@@ -1324,6 +1504,7 @@ class MemoryViewModel(
     private suspend fun toggleFactPin(id: Long, scope: String?): FactPinResult {
         val store = storeForFact(id, scope)
         val fact = store.getById(id) ?: return FactPinResult.Missing
+        if (fact.scope != (scope ?: "main") || !inSelection(fact.scope, fact.spaceId)) return FactPinResult.Missing
         val unified = memoryUseCases
         if (unified != null) {
             return unified.toggleFactPinned(scopeKeyOf(fact), id)
@@ -1343,45 +1524,29 @@ class MemoryViewModel(
         return FactPinResult.Changed(target)
     }
 
-    /**
-     * 置顶记忆精确去重（不调模型）。
-     *
-     * 内容去首尾空白、内部空白压缩、忽略大小写后相同的条目会被合并，
-     * 同组保留创建最早的一条。完成后重载列表并提示合并数量。
-     */
+    private val pinnedResults = Channel<io.zer0.common.Result<Int>>(Channel.BUFFERED)
+    internal val pinnedDedupResults = pinnedResults.receiveAsFlow()
+
+    /** 仅取消同一助手和空间内的重复置顶，保留最新一次置顶及全部事实正文。 */
     fun dedupPinnedExact() {
+        val visible = _state.value.factItems.filter { it.pinnedAt != null }
         viewModelScope.launch {
-            val selectedScope = memoryScopeKey(_selectedScope.value)
-            val removed = if (memoryUseCases != null && selectedScope != null) {
-                resultOf {
-                    when (
-                        val result = memoryUseCases.dedupPinned(
-                            io.zer0.memory.runtime.DedupPinnedRequest(
-                                scope = selectedScope,
-                                includeGlobal = selectedScope.assistantId == "default",
-                            ),
-                        )
-                    ) {
-                        is io.zer0.memory.runtime.DedupPinnedResult.Removed -> result.count
+            val removed = resultOf {
+                var count = 0
+                for ((owner, rows) in visible.groupBy { mergeScopeOf(it) to mergeSpaceOf(it) }) {
+                    val (scope, spaceId) = owner
+                    if (!inSelection(scope, spaceId)) break
+                    val store = storeForScope(scope)
+                    val ids = rows.mapNotNull { it.id.toLongOrNull() }.toSet()
+                    val pins = store.getByScopeAndSpace(scope, spaceId).filter { it.id in ids && it.pinnedAt != null }
+                    for (duplicate in duplicateFactPins(pins)) {
+                        check(store.setPinned(duplicate.id, false, scope, spaceId))
+                        count++
                     }
                 }
-            } else {
-                resultOf { pinnedMemoryStore.dedupExact() }
+                count
             }
-                .onError { msg, t -> Logger.w("MemoryViewModel", "置顶去重失败: $msg", t) }
-                .getOrNull()
-                ?: 0
-            if (removed > 0) {
-                MuseToast.show(
-                    getApplication<Application>().resources.getQuantityString(
-                        R.plurals.memory_pinned_dedup_done,
-                        removed,
-                        removed,
-                    ),
-                )
-            } else {
-                MuseToast.show(getApplication<Application>().getString(R.string.memory_pinned_dedup_none))
-            }
+            pinnedResults.send(removed.onError { _, t -> Logger.w("MemoryViewModel", "置顶去重失败", t) })
             loadAll()
         }
     }
@@ -1399,7 +1564,13 @@ class MemoryViewModel(
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 // v1.78 (H6): 包装 suspend 调用必须用 resultOf,避免吞 CancellationException
-                resultOf { summaryManager.delete(sessionId) }
+                resultOf {
+                    val row = summaryManager.getSummary(sessionId)
+                    check(
+                        row != null && row.matchesConversationMemoryFilter(_selectedScope.value, _selectedSpaceId.value) &&
+                            summaryManager.delete(sessionId),
+                    ) { auditMemoryString(R.string.memory_remove_retry) }
+                }
                     .onError { msg, t -> MuseToast.show(getApplication<Application>().getString(R.string.memory_delete_failed, msg)) }
             }
             loadAll()
@@ -1412,10 +1583,12 @@ class MemoryViewModel(
     fun deleteCompile(sectionKey: String) {
         val section = MemoryCompiler.Section.ALL.firstOrNull { it.key == sectionKey }
             ?: return
+        val owner = dreamScopeKey()
+        val target = io.zer0.memory.compile.MemoryCompileTarget(owner.assistantId, owner.scope, owner.spaceId)
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 // v1.78 (H6): 包装 suspend 调用必须用 resultOf,避免吞 CancellationException
-                resultOf { memoryCompiler.clearSection(section) }
+                resultOf { memoryCompiler.clearSection(section, target) }
                     .onError { msg, t -> MuseToast.show(getApplication<Application>().getString(R.string.memory_delete_failed, msg)) }
             }
             loadAll()
@@ -1438,7 +1611,7 @@ class MemoryViewModel(
                 } else {
                     // v1.78 (H6): 包装 suspend 调用必须用 resultOf,避免吞 CancellationException
                     // P0-4: 按 factId 定位实际所在 store
-                    resultOf { storeForFact(id, scope).update(id, newContent) }
+                    resultOf { storeForFact(id, scope).update(id, newContent, scope ?: "main", _selectedSpaceId.value) }
                         .onError { msg, t -> MuseToast.show(getApplication<Application>().getString(R.string.memory_edit_failed, msg)) }
                         .getOrNull() == true
                 }
@@ -1460,7 +1633,19 @@ class MemoryViewModel(
                 if (id != null) {
                     // v1.78 (H6): 包装 suspend 调用必须用 resultOf,避免吞 CancellationException
                     // P0-4: 按 factId 定位实际所在 store
-                    resultOf { storeForFact(id, scope).setImportance(id, importance) }
+                    resultOf {
+                        check(
+                            storeForFact(id, scope).applyFieldUpdates(
+                                id,
+                                scope ?: "main",
+                                _selectedSpaceId.value,
+                                null,
+                                importance,
+                                null,
+                                null,
+                            ),
+                        ) { auditMemoryString(R.string.memory_audit_save_failed) }
+                    }
                         .onError { msg, t -> MuseToast.show(getApplication<Application>().getString(R.string.memory_set_failed, msg)) }
                 }
             }
@@ -1517,7 +1702,12 @@ class MemoryViewModel(
                 // v1.78 (H6): 包装 suspend 调用必须用 resultOf,避免吞 CancellationException
                 // P0-4: 写入路由到生产侧分库 — 子助手 scope 落到 facts_<id>.db,AI 才能真正读到
                 resultOf {
-                    storeForScope(scope).add(FactStore.Fact(fact = content.trim()), scope = scope, spaceId = spaceId)
+                    check(
+                        storeForScope(scope).add(
+                            FactStore.Fact(fact = content.trim(), source = "user_explicit"),
+                            scope = scope, spaceId = spaceId,
+                        ) > 0L,
+                    )
                 }.onError { msg, t ->
                     // v2.6.7: 拆行修超长（原单行超 140 字符）；trace 必须先于 copy 求值。
                     // 2026-11-20(P2-24):数据库异常消息常常只有一个内部错误码
@@ -1547,6 +1737,7 @@ class MemoryViewModel(
                 // v1.78 (H6): 包装 suspend 调用必须用 resultOf,避免吞 CancellationException
                 resultOf {
                     val existing = summaryManager.getSummary(sessionId) ?: return@resultOf false
+                    if (!existing.matchesConversationMemoryFilter(_selectedScope.value, _selectedSpaceId.value)) return@resultOf false
                     summaryManager.saveSummary(
                         sessionId,
                         existing.copy(
@@ -1554,7 +1745,6 @@ class MemoryViewModel(
                             updatedAt = Instant.now().toString(),
                         ),
                     )
-                    true
                 }
                     .onError { msg, _ ->
                         MuseToast.show(getApplication<Application>().getString(R.string.memory_edit_failed, msg))
@@ -1570,18 +1760,16 @@ class MemoryViewModel(
      * P2: 编辑单段 Compile 产物内容。
      * P2-33: 写目标改为当前选中 scope/space(此前钉死 main/default,子助手编辑错位)。
      */
-    fun editCompile(sectionKey: String, newContent: String) {
-        if (newContent.isBlank()) return
-        val section = MemoryCompiler.Section.ALL.firstOrNull { it.key == sectionKey }
-            ?: return
-        val sectionScope = _selectedScope.value ?: "main"
-        val sectionSpace = _selectedSpaceId.value
+    fun editCompile(sectionKey: String, newContent: String, onResult: (Boolean) -> Unit = {}) {
+        if (newContent.isBlank()) return onResult(false)
+        val section = MemoryCompiler.Section.ALL.firstOrNull { it.key == sectionKey } ?: return onResult(false)
+        val owner = dreamScopeKey()
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                // v1.78 (H6): 包装 suspend 调用必须用 resultOf,避免吞 CancellationException
-                resultOf { memoryCompiler.writeSection(section, newContent.trim(), sectionScope, sectionSpace) }
-            }
-            loadAll()
+            val saved = resultOf {
+                memoryCompiler.writeSection(section, newContent.trim(), owner.scope, owner.spaceId)
+            }.getOrNull() == true
+            if (saved) loadAll() else MuseToast.show(auditMemoryString(R.string.memory_audit_save_failed))
+            onResult(saved)
         }
     }
 
@@ -1619,19 +1807,23 @@ class MemoryViewModel(
      *
      * scope 由调用方(UI 拿冲突项的 scope)传入,跨分库时定位到正确的 store。
      */
-    fun resolveConflict(keepId: Long, scope: String) {
+    fun resolveConflict(keepId: Long, conflict: MemoryConflictUi) {
+        if (keepId != conflict.idA && keepId != conflict.idB) return
+        val otherId = if (keepId == conflict.idA) conflict.idB else conflict.idA
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
-                resultOf { storeForScope(scope).resolveContradiction(keepId) }
+                resultOf { storeForScope(conflict.scope).resolveContradiction(keepId, otherId, conflict.scope, conflict.spaceId) }
                     .onError { msg, t -> Logger.w("MemoryViewModel", "矛盾裁决失败: $msg", t) }
                     .getOrNull() ?: false
             }
-            if (!ok) {
+            if (ok) {
+                refreshAfterCorrection(RevisionTarget(keepId, conflict.scope, conflict.spaceId))
+            } else {
                 _state.update {
                     it.copy(errorTrace = auditMemoryString(R.string.audit_memory_conflict_not_applied))
                 }
+                loadAll(silent = true)
             }
-            loadAll(silent = true)
         }
     }
 
@@ -1717,16 +1909,23 @@ class MemoryViewModel(
      * @param category 分类(默认"通用")
      * @param tags 标签列表(默认空)
      */
-    fun addExperience(title: String, content: String, category: String = DEFAULT_EXPERIENCE_CATEGORY, tags: List<String> = emptyList()) {
-        if (title.isBlank() || content.isBlank()) return
+    fun addExperience(
+        title: String,
+        content: String,
+        category: String = DEFAULT_EXPERIENCE_CATEGORY,
+        tags: List<String> = emptyList(),
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        if (title.isBlank() || content.isBlank()) return onResult(false)
+        val owner = assistantIdForScope(_selectedScope.value ?: "main")
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
+            val saved = withContext(Dispatchers.IO) {
                 // 经验库按助手隔离：记忆页没有「当前助手」概念时归到默认桶，
                 // 与 record_experience 工具在缺省上下文下的归属保持一致。
                 // v1.78 (H6): 包装 suspend 调用必须用 resultOf,避免吞 CancellationException
                 resultOf {
                     experienceRepository.record(
-                        assistantId = io.zer0.muse.data.experience.ExperienceLegacyImporter.DEFAULT_ASSISTANT_ID,
+                        assistantId = owner,
                         category = category.trim().ifBlank { DEFAULT_EXPERIENCE_CATEGORY },
                         content = content.trim(),
                         title = title.trim(),
@@ -1739,6 +1938,7 @@ class MemoryViewModel(
                         )
                     }
             }
+            onResult(saved.isSuccess)
             // observeAll Flow 会自动刷新 UI,无需手动 loadAll
         }
     }
@@ -1752,25 +1952,29 @@ class MemoryViewModel(
         content: String,
         category: String = DEFAULT_EXPERIENCE_CATEGORY,
         tags: List<String> = emptyList(),
+        onResult: (Boolean) -> Unit = {},
     ) {
-        if (title.isBlank() || content.isBlank()) return
+        if (title.isBlank() || content.isBlank()) return onResult(false)
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
+            val saved = withContext(Dispatchers.IO) {
                 // v1.78 (H6): 包装 suspend 调用必须用 resultOf,避免吞 CancellationException
                 resultOf {
                     val existing = experienceRepository.listAll().firstOrNull { it.id == id }
-                        ?: return@resultOf
-                    experienceRepository.update(
-                        existing.copy(
-                            title = title.trim(),
-                            content = content.trim(),
-                            category = category.trim().ifBlank { DEFAULT_EXPERIENCE_CATEGORY },
-                            tags = tags,
-                            updatedAt = java.time.Instant.now().toString(),
+                        ?: error(auditMemoryString(R.string.memory_audit_save_failed))
+                    check(
+                        experienceRepository.update(
+                            existing.copy(
+                                title = title.trim(),
+                                content = content.trim(),
+                                category = category.trim().ifBlank { DEFAULT_EXPERIENCE_CATEGORY },
+                                tags = tags,
+                                updatedAt = java.time.Instant.now().toString(),
+                            ),
                         ),
-                    )
+                    ) { auditMemoryString(R.string.memory_audit_save_failed) }
                 }.onError { msg, t -> MuseToast.show(getApplication<Application>().getString(R.string.memory_edit_experience_failed, msg)) }
             }
+            onResult(saved.isSuccess)
         }
     }
 
@@ -1781,7 +1985,7 @@ class MemoryViewModel(
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 // v1.78 (H6): 包装 suspend 调用必须用 resultOf,避免吞 CancellationException
-                resultOf { experienceRepository.delete(id) }
+                resultOf { check(experienceRepository.delete(id)) { auditMemoryString(R.string.memory_remove_retry) } }
                     .onError { msg, t ->
                         MuseToast.show(
                             getApplication<Application>().getString(R.string.memory_delete_experience_failed, msg),
@@ -1811,7 +2015,10 @@ class MemoryViewModel(
             tags = tags,
             time = timeText,
             source = "Experience",
+            sessionId = sessionId,
+            scope = if (assistantId == "default") "main" else assistantId,
             category = category,
+            originSource = source,
         )
     }
 
@@ -1819,70 +2026,46 @@ class MemoryViewModel(
     // v1.0.72: 群聊记忆(记忆中心"群聊"Tab)
     // ══════════════════════════════════════════════════════════════════════
 
-    /**
-     * v1.0.72: 加载全部群聊记忆(按时间降序)。
-     * 展示在记忆中心"群聊"Tab,供用户查看/删除。
-     */
+    private val groupMemoryActions = GroupMemoryActions(groupChatMemoryRepository, _state)
+
     fun loadGroupChatMemories() {
         viewModelScope.launch {
-            _state.update { it.copy(groupChatMemoriesLoading = true) }
-            val memories = withContext(Dispatchers.IO) {
-                resultOf { groupChatMemoryRepository.getAll() }.getOrNull() ?: emptyList()
+            groupMemoryActions.load { memories ->
+                val assistants = resultOf { assistantRepository.observeAll.first() }.getOrNull() ?: emptyList()
+                val groupChats = resultOf { groupChatRepository.observeChats().first() }.getOrNull() ?: emptyList()
+                val groupChatNameById = groupChats.associateBy({ it.id }, { it.name })
+                val assistantNameById = assistants.associateBy({ it.id }, { it.name })
+                memories.map { m ->
+                    GroupChatMemoryUiItem(
+                        id = m.id,
+                        groupChatId = m.groupChatId,
+                        groupChatName = groupChatNameById[m.groupChatId]
+                            ?: auditMemoryString(R.string.groupchat_default_name),
+                        assistantName = assistantNameById[m.assistantId] ?: m.assistantId.take(8),
+                        summary = m.summary,
+                        createdAt = m.createdAt,
+                        timeText = runCatching {
+                            MuseDateFormats.format(MuseDateFormats.DATE_TIME_FULL_SEC, m.createdAt, java.util.Locale.CHINA)
+                        }.getOrNull() ?: "",
+                    )
+                }
             }
-            val assistants = resultOf { assistantRepository.observeAll.first() }.getOrNull() ?: emptyList()
-            val groupChats = resultOf { groupChatRepository.observeChats().first() }.getOrNull() ?: emptyList()
-            val groupChatNameById = groupChats.associateBy({ it.id }, { it.name })
-            val assistantNameById = assistants.associateBy({ it.id }, { it.name })
-            val items = memories.map { m ->
-                GroupChatMemoryUiItem(
-                    id = m.id,
-                    groupChatId = m.groupChatId,
-                    groupChatName = groupChatNameById[m.groupChatId]
-                        ?: auditMemoryString(R.string.groupchat_default_name),
-                    assistantName = assistantNameById[m.assistantId] ?: m.assistantId.take(8),
-                    summary = m.summary,
-                    createdAt = m.createdAt,
-                    timeText = runCatching {
-                        MuseDateFormats.format(MuseDateFormats.DATE_TIME_FULL_SEC, m.createdAt, java.util.Locale.CHINA)
-                    }.getOrNull() ?: "",
-                )
-            }
-            _state.update { it.copy(groupChatMemories = items, groupChatMemoriesLoading = false) }
         }
     }
 
-    /**
-     * v1.0.72: 删除单条群聊记忆。
-     *
-     * @param id 群聊记忆 id
-     */
     fun deleteGroupChatMemory(id: String) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                resultOf { groupChatMemoryRepository.deleteById(id) }
-                    .onError { msg, t ->
-                        Logger.w("MemoryViewModel", "删除群聊记忆失败: $msg", t)
-                        MuseToast.show(getApplication<Application>().getString(R.string.memory_delete_group_chat_failed, msg))
-                    }
+            groupMemoryActions.delete(id).onError { _, _ ->
+                MuseToast.show(auditMemoryString(R.string.groupchat_delete_failed))
             }
-            // 删除后刷新列表
-            _state.update { it.copy(groupChatMemories = it.groupChatMemories.filterNot { m -> m.id == id }) }
         }
     }
 
-    /**
-     * v1.0.72: 清空全部群聊记忆(一键)。
-     */
     fun clearAllGroupChatMemories() {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                resultOf { groupChatMemoryRepository.deleteAll() }
-                    .onError { msg, t ->
-                        Logger.w("MemoryViewModel", "清空群聊记忆失败: $msg", t)
-                        MuseToast.show(getApplication<Application>().getString(R.string.memory_clear_group_chat_failed, msg))
-                    }
+            groupMemoryActions.clear().onError { _, _ ->
+                MuseToast.show(auditMemoryString(R.string.audit_group_memory_clear_failed))
             }
-            _state.update { it.copy(groupChatMemories = emptyList()) }
         }
     }
 
@@ -1892,10 +2075,22 @@ class MemoryViewModel(
     }
 
     private data class LoadedMemoryBundle(
-        val facts: List<FactStore.Fact>,
+        val facts: List<FactStore.Fact>?,
         val summaries: List<SessionSummaryManager.SummaryData>,
         val compiledRows: List<io.zer0.memory.summary.ScopedCompiledSectionEntity>,
         val compiledMarkdown: String,
         val pendingConflicts: List<FactStore.Fact>,
     )
 }
+
+internal fun duplicateFactPins(facts: List<FactStore.Fact>): List<FactStore.Fact> = facts.filter { it.pinnedAt != null }
+    .groupBy { Triple(it.scope, it.spaceId, it.fact.trim()) }
+    .values.flatMap { it.sortedByDescending { row -> row.pinnedAt }.drop(1) }
+
+internal fun MemoryUiState.withoutPreviousSelection(): MemoryUiState = copy(
+    factItems = emptyList(), summaryItems = emptyList(), compileItems = emptyList(),
+    searchResults = emptyList(), contradictions = emptyList(), compiledMarkdown = "",
+    factCount = 0, summaryCount = 0, isLoading = true, lastUpdatedAt = null,
+    totalFactCount = 0, weekNewCount = 0, monthNewCount = 0,
+    importanceDistribution = emptyMap(), topSessions = emptyList(), dailyTrend = emptyList(),
+)

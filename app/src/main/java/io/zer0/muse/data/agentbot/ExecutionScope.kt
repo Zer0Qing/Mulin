@@ -1,5 +1,19 @@
 package io.zer0.muse.data.agentbot
 
+import kotlinx.serialization.Serializable
+
+/** 每次尝试独占一个实例，防止同一问题的连续重试共享前台身份。 */
+class AgentReplyRetry(
+    val previousId: String,
+    val generation: Long,
+    val savedAtStart: Boolean = false,
+    val previousSequence: Long? = null,
+) {
+    // Room 可能先于发布协程返回新窗口。仅在窗口确实包含新 ID 时屏蔽旧的内存副本。
+    @Volatile
+    internal var replacementId: String? = null
+}
+
 /** 一次前台模型回合固定使用的身份与输入版本。 */
 data class AgentTurnIdentity(
     val assistantId: String,
@@ -7,6 +21,7 @@ data class AgentTurnIdentity(
     val requestId: String,
     val requestRevision: Long,
     val permissionScopeId: String = "",
+    val retry: AgentReplyRetry? = null,
 ) {
     fun validate(): String? = when {
         assistantId.isBlank() -> "缺少 assistantId"
@@ -24,7 +39,15 @@ data class TaskCreationInput(
     val resourceScope: String,
     val permissionScopeId: String = identity.permissionScopeId,
     val dedupeKey: String = "task-dispatch:${identity.requestId}",
+    val targetBotId: String = identity.assistantId,
+    val spaceId: String = "",
+    val previousDedupeKeys: List<String> = emptyList(),
+    val storageGeneration: Long = io.zer0.common.ProcessWriteGate.generation,
+    val nativeLive: Boolean = false,
 )
+
+@Serializable
+internal data class TaskDispatchOrigin(val assistantId: String, val spaceId: String)
 
 /**
  * 一次执行的身份快照 —— 宿主注入，不从模型参数信任。
@@ -74,6 +97,9 @@ data class ExecutionScope(
     val threadId: String = "",
     /** 本代执行的围栏令牌。旧 worker 醒来时令牌落后，写不进当前版本。 */
     val generationId: Long = 0L,
+    val spaceId: String = "",
+    val storageGeneration: Long = io.zer0.common.ProcessWriteGate.generation,
+    val liveStateVersion: Long? = null,
 ) {
     /**
      * 执行前的基本自检。

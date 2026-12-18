@@ -23,7 +23,7 @@ data class AssistSnapshot(
 
 internal data class AssistTaskDraft(val sessionId: String, val title: String, val recipient: String)
 internal data class AssistDraftInput(val text: String, val imageBase64: String?)
-internal enum class AssistTaskInsertResult { INSERTED, TASK_UNAVAILABLE, IMAGE_LIMIT }
+internal enum class AssistTaskInsertResult { INSERTED, TASK_UNAVAILABLE }
 
 /**
  * 把 Assist 上下文压成一段给模型看的开场提示。
@@ -142,10 +142,11 @@ object AssistInbox {
     /** 界面取走并清空（避免旋转屏幕后重复填入）。 */
     fun consume(draft: Draft): Boolean = _pending.compareAndSet(draft, null) && draft.remainingMs() > 0
 
-    internal fun consumeForTask(draft: Draft, current: AssistTaskDraft): Boolean =
-        draft.matchesTask(current) && consume(draft)
+    internal fun consumeForTask(draft: Draft, current: AssistTaskDraft): Boolean = draft.matchesTask(current) && consume(draft)
 
-    fun dismiss(draft: Draft) { _pending.compareAndSet(draft, null) }
+    fun dismiss(draft: Draft) {
+        _pending.compareAndSet(draft, null)
+    }
 
     internal fun dismissExpiredCapture(captureId: Long) {
         val draft = _pending.value ?: return

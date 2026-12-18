@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_access_conversation_menu">Conversation menu</string>
+    <string name="mp_access_pick_failed">Could not open the photo picker. Try again later.</string>
+    <string name="mp_access_pick_limit">Kept the first %1$d images.</string>
+</resources>

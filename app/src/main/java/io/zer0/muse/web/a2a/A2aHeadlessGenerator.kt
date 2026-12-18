@@ -31,6 +31,7 @@ internal class A2aHeadlessGenerator(
             add(UIMessage(role = MessageRole.USER, content = prompt))
         }
         val completion = chatService.completeText(
+            utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A,
             messages = messages,
             temperature = assistant?.temperature,
             maxTokens = assistant?.maxTokens,

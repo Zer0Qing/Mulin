@@ -71,6 +71,36 @@ class NotificationMemoryDigestGateTest {
         ),
     )
 
+    @Test
+    fun `malformed response is retried and a valid empty response is deduplicated`() = runTest {
+        val provider = FactDbProvider(ApplicationProvider.getApplicationContext())
+        try {
+            val responses = listOf(" ", "{\"facts\":[]}").iterator()
+            var calls = 0
+            val model = object : MemoryLlmClient {
+                override suspend fun callText(
+                    systemPrompt: String,
+                    userContent: String,
+                    model: Model?,
+                    temperature: Float,
+                    maxTokens: Int,
+                    timeoutMs: Long,
+                ): String {
+                    calls++
+                    return responses.next()
+                }
+            }
+            val digest = NotificationMemoryDigest(provider, model)
+
+            assertTrue(digest.digest(notifications()).retryable)
+            assertFalse(digest.digest(notifications()).retryable)
+            assertFalse(digest.digest(notifications()).retryable)
+            assertEquals(2, calls)
+        } finally {
+            provider.releaseAll()
+        }
+    }
+
     @After
     fun resetGate() {
         ProcessWriteGate.end()

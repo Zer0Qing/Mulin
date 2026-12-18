@@ -61,7 +61,7 @@ data class ContextMenuItem(
  *
  * 设计要点(对齐桌面应用语境,而非移动端 ActionSheet):
  *  - 容器:Surface + [MuseShapes.medium] 圆角 + surface 色 + 无 tonalElevation
- *  - 宽度:固定 220dp(对齐 macOS / VS Code 右键菜单宽度)
+ *  - 固定宽度为 220dp，便于对齐菜单项的图标、标签和点击区域。
  *  - 项:左侧图标 + 文字 + 全宽点击区,高度满足 [MuseIconSizes.touchTarget] 红线
  *  - 危险项([ContextMenuItem.destructive] = true)用 error 红色高亮
  *  - 按压时透明度变化(替代 ripple,与 [MuseDialog] 按钮风格一致)

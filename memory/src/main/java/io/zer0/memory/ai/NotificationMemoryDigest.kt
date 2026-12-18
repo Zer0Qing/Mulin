@@ -58,6 +58,7 @@ class NotificationMemoryDigest(
         val reason: String = "",
         /** true 表示本次被备份/恢复写闸拦下 —— 调用方不得把它当成「已处理」。 */
         val gated: Boolean = false,
+        val retryable: Boolean = false,
     )
 
     private val json = Json {
@@ -93,7 +94,9 @@ class NotificationMemoryDigest(
         spaceId: String = "default",
         model: Model? = null,
         locale: String = "zh-CN",
+        isAuthorized: () -> Boolean = { true },
     ): DigestResult = mutex.withLock {
+        if (!isAuthorized()) return@withLock DigestResult(skipped = true, reason = "记忆已暂停", gated = true)
         if (notifications.isEmpty()) return@withLock DigestResult(skipped = true, reason = "无通知")
         val owner = assistantId.ifBlank { "default" }
         val factScope = scope.ifBlank { "main" }
@@ -139,19 +142,16 @@ class NotificationMemoryDigest(
             throw e
         } catch (e: Exception) {
             Logger.w(TAG, "通知梳理 LLM 调用失败: ${e.message}", e)
-            return@withLock DigestResult(skipped = true, reason = "LLM 调用失败")
+            return@withLock DigestResult(skipped = true, reason = "LLM 调用失败", retryable = true)
+        }
+        if (!isAuthorized() || writeGate?.blocksWrite(gateScope, fence) == true) {
+            return@withLock DigestResult(skipped = true, reason = "记忆已暂停", gated = true)
         }
         val parsed = parseResult(raw)
-        if (parsed == null || parsed.facts.isEmpty()) {
+            ?: return@withLock DigestResult(skipped = true, reason = "模型结果无法解析", retryable = true)
+        if (parsed.facts.isEmpty()) {
             markProcessed(fingerprint)
             return@withLock DigestResult(skipped = true, reason = "无可记内容")
-        }
-
-        // 落库:source=notification,便于用户识别与清理；写入侧再做相似度去重。
-        // 模型返回后先过闸:恢复窗口内不写库,也不记“已梳理”——否则这批通知永久丢失。
-        if (writeGate?.blocksWrite(gateScope, fence) == true) {
-            Logger.d(TAG, "通知梳理: 恢复窗口内跳过落库,不推进去重指纹")
-            return@withLock DigestResult(skipped = true, reason = "备份恢复中", gated = true)
         }
         val entries = parsed.facts
             .filter { it.isNotBlank() }
@@ -166,10 +166,20 @@ class NotificationMemoryDigest(
                     source = "notification",
                 )
             }
-        val inserted = runCatching { factStore.addBatch(entries, factScope, factSpace) }
-            .onFailure { Logger.w(TAG, "通知事实落库失败: ${it.message}", it) }
-            .getOrDefault(0)
+        val inserted = try {
+            factStore.addBatch(entries, factScope, factSpace) {
+                isAuthorized() && writeGate?.blocksWrite(gateScope, fence) != true
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.w(TAG, "通知事实落库失败", error)
+            return@withLock DigestResult(skipped = true, reason = "记忆保存失败", retryable = true)
+        }
 
+        if (!isAuthorized() || writeGate?.blocksWrite(gateScope, fence) == true) {
+            return@withLock DigestResult(skipped = true, reason = "记忆已暂停", gated = true)
+        }
         markProcessed(fingerprint)
         Logger.i(TAG, "通知梳理完成: 输入 ${notifications.size} 条 → 落库 $inserted 条")
         DigestResult(extracted = inserted)
@@ -216,7 +226,7 @@ class NotificationMemoryDigest(
     }
 
     @Serializable
-    internal data class DigestJson(val facts: List<String> = emptyList())
+    internal data class DigestJson(val facts: List<String>)
 
     companion object {
         private const val TAG = "NotifMemoryDigest"

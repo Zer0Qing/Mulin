@@ -28,6 +28,40 @@ class ShareIntentHandlerTest {
     private val context = mockk<Context>(relaxed = true)
 
     @Test
+    fun liveProgressDeepLinkRequiresExactlyOneTarget() = runBlocking {
+        val handler = ShareIntentHandler(context)
+        val target = io.zer0.muse.notification.BotLiveProgressNotificationTarget(
+            sessionId = "fixture-session",
+            eventId = "f158464c-0ad0-4098-a37f-5430572853e2",
+        )
+        suspend fun handle(uri: Uri) = handler.handle(Intent(Intent.ACTION_VIEW, uri))
+        assertEquals(
+            ShareIntentHandler.ShareResult.OpenSession(target.sessionId, liveProgressEventId = target.eventId),
+            handle(target.deepLink),
+        )
+        val key = io.zer0.muse.notification.BotLiveProgressNotificationTarget.EVENT_QUERY_PARAMETER
+        for (unexpected in listOf(key, "agentTaskId")) {
+            assertEquals(
+                ShareIntentHandler.ShareResult.None,
+                handle(target.deepLink.buildUpon().appendQueryParameter(unexpected, target.eventId).build()),
+            )
+        }
+    }
+
+    @Test
+    fun `web search deep link opens the dedicated settings destination`() = runBlocking {
+        val handler = ShareIntentHandler(context)
+        assertEquals(
+            ShareIntentHandler.ShareResult.OpenSettingsWebSearch,
+            handler.handle(Intent(Intent.ACTION_VIEW, Uri.parse("muse://settings/web-search"))),
+        )
+        assertEquals(
+            ShareIntentHandler.ShareResult.OpenSettings,
+            handler.handle(Intent(Intent.ACTION_VIEW, Uri.parse("muse://settings"))),
+        )
+    }
+
+    @Test
     fun `view intent with pack mime returns ImportAssistantCard`() = runBlocking {
         val intent = mockk<Intent>(relaxed = true)
         val uri = mockk<Uri>(relaxed = true)
@@ -65,6 +99,62 @@ class ShareIntentHandlerTest {
 
         assertTrue("应走预填路径,实际: $result", result is ShareIntentHandler.ShareResult.PrefillText)
         assertEquals("分享的文本", (result as ShareIntentHandler.ShareResult.PrefillText).text)
+    }
+
+    @Test
+    fun styledSelectionAndClipOnlyTextCreateIndependentDraftRequests() = runBlocking {
+        val handler = ShareIntentHandler(context)
+        val styled = android.text.SpannableString("Selected")
+        val selected = Intent(Intent.ACTION_PROCESS_TEXT).putExtra(Intent.EXTRA_PROCESS_TEXT, styled)
+        assertEquals(ShareIntentHandler.ShareResult.PrefillText("Selected"), handler.handle(selected))
+        for (action in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) {
+            val intent = Intent(action).apply { clipData = ClipData.newPlainText("caption", styled) }
+            assertEquals(ShareIntentHandler.ShareResult.PrefillText("Selected"), handler.handle(intent))
+            intent.putExtra(Intent.EXTRA_TEXT, "Explicit")
+            assertEquals(ShareIntentHandler.ShareResult.PrefillText("Explicit"), handler.handle(intent))
+        }
+    }
+
+    @Test
+    fun equalLaunchesRemainDistinctAndReattachingUsesTheSameDraft() = runBlocking {
+        val result = ShareIntentHandler.ShareResult.PrefillText("same")
+        val queue = LaunchRequests()
+        queue.enqueue { result }
+        queue.enqueue { result }
+        val first = requireNotNull(queue.head)
+        var created = 0
+        val expected = DraftDelivery("recipient", 0)
+        repeat(2) {
+            assertEquals(
+                expected,
+                first.deliver {
+                    created++
+                    expected
+                },
+            )
+        }
+        assertEquals(1, created)
+        queue.consume(first)
+        queue.consume(first)
+        val second = requireNotNull(queue.head)
+        assertTrue(first !== second)
+        queue.consume(second)
+        assertEquals(null, queue.head)
+    }
+
+    @Test
+    fun pendingCardIsRetainedUntilItsOwnPreviewFinishes() {
+        val bridge = io.zer0.muse.data.assistant.AssistantCardImportBridge
+        val uri = Uri.parse("content://example/card")
+        bridge.offer(uri)
+        val first = bridge.pending.value.single()
+        bridge.offer(uri)
+        bridge.consume(first)
+        bridge.consume(first)
+        val second = bridge.pending.value.single()
+        assertTrue(first !== second)
+        bridge.consume(second)
+        assertTrue(bridge.pending.value.isEmpty())
     }
 
     @Test

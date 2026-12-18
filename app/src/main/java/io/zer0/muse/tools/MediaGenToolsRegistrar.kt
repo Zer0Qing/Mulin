@@ -1,5 +1,9 @@
 package io.zer0.muse.tools
 
+import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.ui.speech.VoiceCloneStatus
+import io.zer0.muse.ui.speech.keyForVoiceCloning
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -20,6 +24,7 @@ class MediaGenToolsRegistrar(
     private val toolRegistry: ToolRegistry,
     private val impl: MediaGenToolsImpl,
     private val voiceCloningService: io.zer0.muse.ui.speech.VoiceCloningService? = null,
+    private val settings: SettingsRepository? = null,
 ) {
 
     init {
@@ -132,20 +137,20 @@ class MediaGenToolsRegistrar(
                 riskLevel = ToolRiskLevel.SAFE,
             ),
         ) {
-            val service = voiceCloningService
-            if (service == null) {
-                "当前没有可用的语音克隆服务。"
+            val service = voiceCloningService ?: return@register "当前没有可用的语音克隆服务。"
+            val repository = settings ?: return@register "当前没有可用的语音克隆服务。"
+            val config = repository.mediaConfigFlow.first()
+            val provider = config.ttsEngine
+            val apiKey = config.keyForVoiceCloning(provider, repository.providersFlow.first())
+            if (apiKey.isBlank()) return@register "请先在语音播报设置中选用克隆音色，以连接对应账号。"
+            val voices = service.listClonedVoices(provider, apiKey).getOrNull()
+                ?: return@register "未能读取克隆音色列表，请用户检查语音播报设置或稍后重试。"
+            val available = voices.filter { it.status == VoiceCloneStatus.READY }
+            if (available.isEmpty()) {
+                "当前账号还没有可用的克隆音色。用户可在语音克隆页查看。"
             } else {
-                val lines = mutableListOf<String>()
-                for (provider in service.availableProviders()) {
-                    service.listClonedVoices(provider).getOrNull().orEmpty().forEach { v ->
-                        lines += "- ${v.name}（voiceId=${v.voiceId}, provider=$provider）"
-                    }
-                }
-                if (lines.isEmpty()) {
-                    "还没有克隆音色。用户可在 设置→媒体→语音克隆 里创建。"
-                } else {
-                    "已克隆音色：" + lines.joinToString(separator = "\n")
+                available.joinToString(separator = "\n", prefix = "已克隆音色：\n") { voice ->
+                    "- ${voice.name}（voiceId=${voice.voiceId}, provider=$provider）"
                 }
             }
         }

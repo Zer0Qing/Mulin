@@ -133,11 +133,7 @@ class MiniPhoneTempFileIsolationTest {
         )
     }
 
-    private fun host(
-        cacheDir: File,
-        synthesizer: VoiceSynthesizer,
-        store: VoiceMessageArchiver,
-    ): AppMiniPhoneHost = AppMiniPhoneHost(
+    private fun host(cacheDir: File, synthesizer: VoiceSynthesizer, store: VoiceMessageArchiver): AppMiniPhoneHost = AppMiniPhoneHost(
         assistantRepository = mockk<AssistantRepository>(relaxed = true),
         settingsRepository = mockk<SettingsRepository>(relaxed = true),
         textGenerator = mockk(relaxed = true),

@@ -1,16 +1,18 @@
 package io.zer0.muse.ui.chat
 
 import android.content.Context
-import io.zer0.ai.ProviderRegistry
-import io.zer0.ai.core.ReasoningLevel
+import io.zer0.ai.core.ModelReference
 import io.zer0.ai.image.ImageGenParams
+import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.provider.ProviderModelFetcher
+import io.zer0.muse.ui.settings.messageRes
 import io.zer0.muse.web.WebSearchMode
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * v1.x: 从 ChatViewModel 抽离的聊天级设置 Controller。
@@ -26,6 +28,8 @@ class ChatSettingsController(
     private val appContext: Context,
     private val selectionStore: SessionModelSelectionStore,
 ) {
+
+    private val webSearchWriteMutex = Mutex()
 
     /** 切换侧栏开合。 */
     fun toggleDrawer(open: Boolean) {
@@ -54,50 +58,66 @@ class ChatSettingsController(
         accessor.update { it.copy(imageGenParams = params) }
     }
 
-    /** 切换激活 Provider;写入会话级 override、清空旧模型、必要时触发 /models 拉取。 */
+    private val modelWriteMutex = Mutex()
+
     fun setActiveProvider(providerId: String) {
-        if (accessor.snapshot.isStreaming) return
-        val st = accessor.snapshot
-        val sessionId = (if (st.isAgentMode) st.agentSessionId else st.currentSessionId) ?: return
-        accessor.coroutineScope.launch {
-            val defaultModelId = accessor.snapshot.providers.firstOrNull { it.id == providerId }
-                ?.models?.firstOrNull()?.id
-            selectionStore.setProviderOverride(sessionId, providerId)
-            selectionStore.setModelOverride(sessionId, if (defaultModelId.isNullOrBlank()) null else defaultModelId)
-            settings.saveSessionProviderOverride(sessionId, providerId)
-            settings.saveSessionModelOverride(sessionId, defaultModelId)
-            accessor.update { it.copy(activeProviderId = providerId, selectedModelId = defaultModelId) }
-            val provider = accessor.snapshot.providers.firstOrNull { it.id == providerId }
-            if (provider != null && provider.models.isEmpty() && provider.apiKey.isNotBlank()) {
-                refreshModels(providerId)
-            }
-        }
+        saveModelSelection(null, providerId, notify = false)
     }
 
-    /** 选择当前 Provider 的具体模型;传 null 清空,回退 Provider 首模型。 */
-    fun setSelectedModel(modelId: String?) {
-        if (accessor.snapshot.isStreaming) return
-        val st = accessor.snapshot
-        val sessionId = (if (st.isAgentMode) st.agentSessionId else st.currentSessionId) ?: return
+    fun setSelectedModel(modelId: String?, providerId: String? = accessor.snapshot.activeProviderId) {
+        saveModelSelection(modelId, providerId, notify = true)
+    }
+
+    internal suspend fun saveExactSessionModel(
+        sessionId: String,
+        model: ModelReference,
+        canSave: suspend () -> Boolean,
+    ): Boolean = modelWriteMutex.withLock {
+        if (!canSave()) return@withLock false
+        settings.saveSessionModelPair(sessionId, model.providerId, model.modelId)
+        selectionStore.setProviderOverride(sessionId, model.providerId)
+        selectionStore.setModelOverride(sessionId, model.modelId)
+        accessor.update { current ->
+            if (current.isSwitchingSession || effectiveChatSessionId(current) != sessionId) current
+            else current.copy(activeProviderId = model.providerId, selectedModelId = model.modelId)
+        }
+        true
+    }
+
+    private fun saveModelSelection(modelId: String?, providerId: String?, notify: Boolean) {
+        val previous = accessor.snapshot
+        if (previous.isStreaming || previous.isSwitchingSession) return
+        val sessionId = effectiveChatSessionId(previous) ?: return
+        val provider = providerId?.let { id -> previous.providers.firstOrNull { it.id == id && it.enabled } ?: return }
+        val choices = provider?.models.orEmpty().filter { !it.catalogUnavailable && it.id !in provider?.hiddenModelIds.orEmpty() }
+        if (modelId != null && choices.none { it.id == modelId }) return
+        val resolved = modelId ?: choices.firstOrNull()?.id
+        val changed = resolved != previous.selectedModelId || providerId != previous.activeProviderId
         accessor.coroutineScope.launch {
-            val prevId = accessor.snapshot.selectedModelId
-            val resolvedModelId = modelId ?: accessor.snapshot.providers
-                .firstOrNull { it.id == accessor.snapshot.activeProviderId }
-                ?.models?.firstOrNull()?.id
-            val providerId = accessor.snapshot.activeProviderId
-            selectionStore.setModelOverride(sessionId, if (resolvedModelId.isNullOrBlank()) null else resolvedModelId)
-            selectionStore.setProviderOverride(sessionId, if (providerId.isNullOrBlank()) null else providerId)
-            settings.saveSessionModelOverride(sessionId, resolvedModelId)
-            settings.saveSessionProviderOverride(sessionId, providerId)
-            accessor.update {
-                it.copy(
-                    selectedModelId = resolvedModelId,
-                    toast = if (resolvedModelId != null && resolvedModelId != prevId) {
-                        appContext.getString(R.string.err_chat_model_switched_toast)
-                    } else {
-                        it.toast
-                    },
-                )
+            modelWriteMutex.withLock {
+                val saved = resultOf { settings.saveSessionModelPair(sessionId, providerId, resolved) }
+                    .onError { _, error -> Logger.w("ChatVM", "Could not save model selection", error) }
+                if (saved.isSuccess) {
+                    selectionStore.setProviderOverride(sessionId, providerId?.takeIf(String::isNotBlank))
+                    selectionStore.setModelOverride(sessionId, resolved?.takeIf(String::isNotBlank))
+                }
+                accessor.update { current ->
+                    if (current.isSwitchingSession || effectiveChatSessionId(current) != sessionId) return@update current
+                    if (!saved.isSuccess) return@update current.copy(toast = appContext.getString(R.string.common_save_failed))
+                    current.copy(
+                        activeProviderId = providerId,
+                        selectedModelId = resolved,
+                        toast = if (notify && changed && resolved != null) {
+                            val oldProvider = previous.providers.firstOrNull { it.id == previous.activeProviderId }
+                            val oldModel = oldProvider?.models?.firstOrNull { it.id == previous.selectedModelId }
+                            val oldLabel = oldModel?.name?.ifBlank { oldModel.id } ?: previous.selectedModelId.orEmpty()
+                            val newLabel = choices.firstOrNull { it.id == resolved }?.let { it.name.ifBlank { it.id } } ?: resolved
+                            appContext.getString(R.string.audit11_model_saved_pending_toast, newLabel, oldLabel)
+                        } else {
+                            current.toast
+                        },
+                    )
+                }
             }
         }
     }
@@ -108,33 +128,21 @@ class ChatSettingsController(
      */
     fun refreshModels(providerId: String) {
         if (accessor.snapshot.isFetchingModels) return
-        val provider = accessor.snapshot.providers.firstOrNull { it.id == providerId } ?: return
+        val provider = accessor.snapshot.providers.firstOrNull { it.id == providerId && it.enabled } ?: return
         accessor.coroutineScope.launch {
             accessor.update { it.copy(isFetchingModels = true, fetchModelsError = null) }
-            val result = resultOf {
-                withContext(Dispatchers.IO) {
-                    ProviderRegistry.create(provider).listModels(provider)
-                }
-            }
-            accessor.update { it.copy(isFetchingModels = false) }
-            result.onSuccess { models ->
-                if (models.isEmpty()) {
-                    accessor.update {
-                        it.copy(fetchModelsError = appContext.getString(R.string.err_chat_fetch_models_empty))
+            try {
+                when (val result = ProviderModelFetcher.fetch(provider, forceFresh = true)) {
+                    is ProviderModelFetcher.Outcome.Success -> {
+                        if (resultOf { settings.mergeDiscoveredModels(provider, result.models) }.getOrNull() == null) {
+                            accessor.update { it.copy(fetchModelsError = appContext.getString(R.string.common_save_failed)) }
+                        }
                     }
-                } else {
-                    io.zer0.ai.core.ModelListCache.put(provider, models)
-                    val updated = provider.copy(models = models)
-                    settings.updateProvider(updated)
-                    accessor.update { it.copy(fetchModelsError = null) }
+                    is ProviderModelFetcher.Outcome.Failure ->
+                        accessor.update { it.copy(fetchModelsError = appContext.getString(result.reason.messageRes())) }
                 }
-            }.onError { _, t ->
-                val msg = t?.message ?: appContext.getString(R.string.err_chat_fetch_models_failed)
-                accessor.update {
-                    it.copy(
-                        fetchModelsError = resolveFetchModelsError(msg),
-                    )
-                }
+            } finally {
+                accessor.update { it.copy(isFetchingModels = false) }
             }
         }
     }
@@ -151,52 +159,38 @@ class ChatSettingsController(
         accessor.update { it.copy(deepThinkingEnabled = !it.deepThinkingEnabled) }
     }
 
-    /** v1.0.47 P5-6: 循环深度思考级别(LOW → MEDIUM → HIGH → XHIGH → LOW)。 */
-    fun cycleDeepThinkingLevel() {
-        accessor.update { state ->
-            val next = when (state.deepThinkingLevel) {
-                ReasoningLevel.LOW -> ReasoningLevel.MEDIUM
-                ReasoningLevel.MEDIUM -> ReasoningLevel.HIGH
-                ReasoningLevel.HIGH -> ReasoningLevel.XHIGH
-                ReasoningLevel.XHIGH -> ReasoningLevel.LOW
-                else -> ReasoningLevel.HIGH // 兜底:OFF/AUTO 回到默认 HIGH
-            }
-            state.copy(deepThinkingLevel = next)
-        }
-    }
-
     /** v0.51: 清空一次性 toast(Toast 弹出后由 UI 立即调用,避免重组时重复弹)。 */
     fun clearToast() {
         accessor.update { it.copy(toast = null) }
     }
 
-    /** v1.117: 切换 Web 搜索开关(改 UI + 持久化 settings)。 */
-    fun toggleWebSearch() {
-        val cfg = accessor.snapshot.webSearchConfig
-        val enabling = !cfg.enabled || cfg.mode == WebSearchMode.OFF
-        val newCfg = cfg.copy(
-            enabled = enabling,
-            mode = if (enabling) {
-                if (cfg.mode == WebSearchMode.OFF) WebSearchMode.AUTO else cfg.mode
-            } else {
-                WebSearchMode.OFF
-            },
-        )
-        accessor.update {
-            it.copy(webSearchEnabled = newCfg.enabled, webSearchConfig = newCfg)
-        }
-        accessor.coroutineScope.launch {
-            resultOf { settings.saveWebSearchConfig(newCfg) }
-        }
-    }
+    fun toggleWebSearch() = setWebSearchEnabled(!accessor.snapshot.webSearchEnabled)
 
-    /** 把 /models 拉取的失败消息映射为本地化错误文案。 */
-    private fun resolveFetchModelsError(msg: String): String = when {
-        msg.contains("401") || msg.contains("403") -> appContext.getString(R.string.err_chat_auth_invalid)
-        msg.contains("Unable to resolve") || msg.contains("UnknownHost") ->
-            appContext.getString(R.string.err_chat_fetch_models_no_server)
-        msg.contains("timeout", ignoreCase = true) -> appContext.getString(R.string.err_chat_fetch_models_timeout)
-        msg.contains("404") -> appContext.getString(R.string.err_chat_fetch_models_not_supported)
-        else -> appContext.getString(R.string.err_chat_fetch_models_failed_msg, msg.take(120))
+    fun setWebSearchEnabled(enabled: Boolean) {
+        accessor.coroutineScope.launch {
+            webSearchWriteMutex.withLock {
+                val config = accessor.snapshot.webSearchConfig
+                if (enabled == (config.enabled && config.mode != WebSearchMode.OFF)) return@withLock
+                val mode = when {
+                    !enabled -> WebSearchMode.OFF
+                    config.mode == WebSearchMode.OFF -> WebSearchMode.AUTO
+                    else -> config.mode
+                }
+                var updated = config.copy(enabled = enabled, mode = mode)
+                val saved = resultOf {
+                    settings.updateWebSearchConfig { current ->
+                        val selected = current.mode.takeUnless { it == WebSearchMode.OFF } ?: WebSearchMode.AUTO
+                        current.copy(enabled = enabled, mode = if (enabled) selected else WebSearchMode.OFF)
+                            .also { updated = it }
+                    }
+                }
+                    .onError { _, error -> Logger.w("ChatSettings", "Could not save the web search setting", error) }
+                if (saved.isSuccess) {
+                    accessor.update { it.copy(webSearchEnabled = enabled, webSearchConfig = updated) }
+                } else {
+                    accessor.update { it.copy(toast = appContext.getString(R.string.common_save_failed)) }
+                }
+            }
+        }
     }
 }

@@ -201,13 +201,7 @@ class RemoteComputeNodeMigrationTest {
         createSchemaAtVersion(138, dbFile.absolutePath)
 
         val room = Room.databaseBuilder(context.applicationContext, MuseDb::class.java, dbName)
-            .addMigrations(
-                MuseDbMigrations.MIGRATION_138_139,
-                MuseDbMigrations.MIGRATION_139_140,
-                MuseDbMigrations.MIGRATION_140_141,
-                MuseDbMigrations.MIGRATION_141_142,
-                MuseDbMigrations.MIGRATION_142_143,
-            )
+            .addMigrations(*MuseDb.migrations(context.applicationContext).toTypedArray())
             .allowMainThreadQueries()
             .build()
         try {

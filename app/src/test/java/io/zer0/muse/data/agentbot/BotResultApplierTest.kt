@@ -65,6 +65,40 @@ class BotResultApplierTest {
     }
 
     @Test
+    fun externalTextChangeLeavesTypedConflictInOriginalCandidateWithoutPublishing() = runTest {
+        val workspace = WorkspaceManager(ApplicationProvider.getApplicationContext<Context>())
+        val applier = BotResultApplier(repo, staging, BotReviewWorker(), workspaceManager = workspace)
+        val path = "workspace-conflict-${UUID.randomUUID()}.txt"
+        val (task, run) = newTaskAndRun(path)
+        try {
+            assertTrue(workspace.writeFile(path, "before") is WorkspaceManager.OpResult.Success)
+            val preview = workspace.previewTextSave(path, task.originSessionId, task.botId)
+            require(preview is io.zer0.muse.workspace.PreviewSnapshotResult.Captured)
+            val candidate = StagedArtifactStore.Candidate(
+                targetRef = path, content = "draft", baseHash = StagedArtifactStore.hashSnapshot("before"),
+                taskRevision = run.taskRevision, sourceRunId = run.runId, hasBaseSnapshot = true,
+                baseContent = "before", workspaceVersion = preview.snapshot,
+            )
+            val id = staging.stage(candidate)
+            assertTrue(workspace.writeFile(path, "external") is WorkspaceManager.OpResult.Success)
+            val outcome = applier.process(
+                task, run, "候选\n" + BotResultApplier.STAGED_MARKER + id + "]", candidate.baseHash, task.acceptanceCriteria,
+            )
+            assertFalse(outcome.applied)
+            val reopened = BotResultApplier(repo, StagedArtifactStore(dir), BotReviewWorker(), workspaceManager = workspace)
+            val receipt = requireNotNull(reopened.readCandidate(id)?.workspaceReceipt)
+            require(receipt.state is WorkspaceCandidateSaveState.Conflict)
+            assertEquals(task.originSessionId, receipt.owner.sessionId)
+            assertEquals(Hashing.sha256Hex("external".encodeToByteArray()), receipt.state.observed.contentSha256)
+            val current = workspace.previewTextSave(path, task.originSessionId, task.botId)
+            require(current is io.zer0.muse.workspace.PreviewSnapshotResult.Captured)
+            assertEquals("external", current.contentBytes?.toString(Charsets.UTF_8))
+        } finally {
+            workspace.delete(path)
+        }
+    }
+
+    @Test
     fun mediaPreviewReadsExactStagedAndPublishedBytesWithoutCreatingAWorkspaceFile() = runTest {
         val workspace = WorkspaceManager(ApplicationProvider.getApplicationContext<Context>())
         val applier = BotResultApplier(repo, staging, BotReviewWorker(), workspaceManager = workspace)
@@ -72,8 +106,13 @@ class BotResultApplierTest {
         val bytes = byteArrayOf(0, 0, 0, 12, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 0, 0, 0, 0)
         val (task, run) = newTaskAndRun(path)
         val candidate = StagedArtifactStore.Candidate(
-            targetRef = path, content = "", baseHash = StagedArtifactStore.MISSING_TARGET_HASH,
-            taskRevision = run.taskRevision, sourceRunId = run.runId, contentHash = Hashing.sha256Hex(bytes), hasBaseSnapshot = true,
+            targetRef = path,
+            content = "",
+            baseHash = StagedArtifactStore.MISSING_TARGET_HASH,
+            taskRevision = run.taskRevision,
+            sourceRunId = run.runId,
+            contentHash = Hashing.sha256Hex(bytes),
+            hasBaseSnapshot = true,
             generatedFile = StagedArtifactStore.GeneratedFile(path, Base64.getEncoder().encodeToString(bytes)),
         )
         val staged = staging.stageArtifact(candidate)
@@ -86,8 +125,11 @@ class BotResultApplierTest {
         assertNull(applier.readTaskOutputMedia(task.originSessionId, path, ReviewedMediaFormat.MP4))
 
         val publication = applier.process(
-            task, run, "Media ready\n${BotResultApplier.STAGED_MARKER}${staged.ref}]",
-            StagedArtifactStore.MISSING_TARGET_HASH, task.acceptanceCriteria,
+            task,
+            run,
+            "Media ready\n${BotResultApplier.STAGED_MARKER}${staged.ref}]",
+            StagedArtifactStore.MISSING_TARGET_HASH,
+            task.acceptanceCriteria,
         )
         assertTrue(publication.accepted)
         val published = requireNotNull(applier.readTaskOutputMedia(task.originSessionId, path, ReviewedMediaFormat.MP4))
@@ -162,19 +204,31 @@ class BotResultApplierTest {
             val path = "report-${UUID.randomUUID()}.docx"
             val (task, run) = newTaskAndRun(path)
             val candidate = StagedArtifactStore.Candidate(
-                targetRef = path, content = "", baseHash = StagedArtifactStore.MISSING_TARGET_HASH,
-                taskRevision = run.taskRevision, sourceRunId = run.runId, contentHash = hash, hasBaseSnapshot = true,
+                targetRef = path,
+                content = "",
+                baseHash = StagedArtifactStore.MISSING_TARGET_HASH,
+                taskRevision = run.taskRevision,
+                sourceRunId = run.runId,
+                contentHash = hash,
+                hasBaseSnapshot = true,
                 generatedFile = StagedArtifactStore.GeneratedFile("Report", Base64.getEncoder().encodeToString(bytes)),
             )
             val stagedId = staging.stageArtifact(candidate).ref
             val restored = StagedArtifactStore(dir).read(stagedId)
             assertEquals(candidate, restored)
             val existing = "existing bytes".encodeToByteArray()
-            if (collision) assertTrue(workspace.createGeneratedFile(path, existing, task.originSessionId) is WorkspaceManager.GeneratedFileResult.Created)
+            if (collision) {
+                assertTrue(
+                    workspace.createGeneratedFile(path, existing, task.originSessionId) is WorkspaceManager.GeneratedFileResult.Created,
+                )
+            }
 
             val result = applier.process(
-                task, run, "Report ready\n${BotResultApplier.STAGED_MARKER}$stagedId]",
-                StagedArtifactStore.MISSING_TARGET_HASH, task.acceptanceCriteria,
+                task,
+                run,
+                "Report ready\n${BotResultApplier.STAGED_MARKER}$stagedId]",
+                StagedArtifactStore.MISSING_TARGET_HASH,
+                task.acceptanceCriteria,
             )
             val review = requireNotNull(db.botEventDao().latestOfKind(task.taskId, run.runId, BotEventKind.REVIEW_READY))
             val fact = requireNotNull(ReviewDecision.decode(review.payloadRef))
@@ -190,6 +244,31 @@ class BotResultApplierTest {
                 assertNull(staging.read(stagedId))
             }
         }
+    }
+
+    @Test
+    fun matchingExistingFileDoesNotClaimAnotherLocalWrite() = runTest {
+        val workspace = WorkspaceManager(ApplicationProvider.getApplicationContext<Context>())
+        val path = "existing-" + UUID.randomUUID() + ".docx"
+        val (task, run) = newTaskAndRun(path)
+        val bytes = WorkspaceDocumentWriter.docx("Report", "Reviewed document")
+        assertTrue(workspace.createGeneratedFile(path, bytes, task.originSessionId) is WorkspaceManager.GeneratedFileResult.Created)
+        val candidate = StagedArtifactStore.Candidate(
+            targetRef = path,
+            content = "",
+            baseHash = StagedArtifactStore.MISSING_TARGET_HASH,
+            taskRevision = run.taskRevision,
+            sourceRunId = run.runId,
+            contentHash = Hashing.sha256Hex(bytes),
+            hasBaseSnapshot = true,
+            generatedFile = StagedArtifactStore.GeneratedFile("Report", Base64.getEncoder().encodeToString(bytes)),
+        )
+        val id = staging.stageArtifact(candidate).ref
+        BotResultApplier(repo, staging, BotReviewWorker(), workspaceManager = workspace).process(
+            task, run, "Report ready\n" + BotResultApplier.STAGED_MARKER + id + "]", candidate.baseHash, task.acceptanceCriteria,
+        )
+        assertNull(db.botEventDao().latestOfKind(task.taskId, run.runId, BotEventKind.TASK_DEVICE_RECEIPT))
+        assertArrayEquals(bytes, workspace.readGeneratedFile(path, scope = null))
     }
 
     @Test

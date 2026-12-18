@@ -5,12 +5,15 @@ import io.zer0.muse.miniphone.api.MpChatTurn
 import io.zer0.muse.miniphone.api.MpReplyEvent
 import io.zer0.muse.miniphone.data.db.MpActorType
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 一通电话的控制器：推进阶段、跑每一轮内容、计时、结束时落库。
@@ -46,7 +49,7 @@ internal class MpCallController(
      * 拨号。同一时刻只允许一通：已有未结束的会话时忽略这次调用，
      * 否则用户快速点两下会攒出两条记录、并让计时互相覆盖。
      */
-    fun dial(threadId: String, characterId: String, kind: MpCallKind, cameraAllowed: Boolean) {
+    fun dial(threadId: String, characterId: String, kind: MpCallKind, cameraAllowed: Boolean = true) {
         _state.value?.takeIf { it.phase != MpCallPhase.ENDED && it.phase != MpCallPhase.FAILED }?.let { return }
         var current = session.start(threadId = threadId, characterId = characterId, kind = kind)
         if (kind == MpCallKind.VIDEO && !cameraAllowed) {
@@ -105,6 +108,7 @@ internal class MpCallController(
      */
     fun hangUp(): Long {
         val current = _state.value ?: return 0L
+        if (current.phase == MpCallPhase.ENDED) return 0L
         dialJob?.cancel()
         roundJob?.cancel()
         stopTimer()
@@ -114,15 +118,22 @@ internal class MpCallController(
         val ended = session.hangUp(current)
         _state.value = ended
         session.recordOf(ended)?.let { record ->
-            scope.launch {
-                store.record(
-                    id = record.callId,
-                    threadId = record.threadId,
-                    characterId = record.characterId,
-                    kind = record.kind,
-                    startedAt = record.startedAtMs,
-                    durationMs = durationMs,
-                )
+            // 离页会立即取消页面作用域，已经结束的这一通仍要写完。
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                withContext(NonCancellable) {
+                    runCatching {
+                        store.record(
+                            id = record.callId,
+                            threadId = record.threadId,
+                            characterId = record.characterId,
+                            kind = record.kind,
+                            startedAt = record.startedAtMs,
+                            durationMs = durationMs,
+                        )
+                    }.onFailure { error ->
+                        io.zer0.common.Logger.w("MpCall", "通话记录保存失败", error)
+                    }
+                }
             }
         }
         return durationMs

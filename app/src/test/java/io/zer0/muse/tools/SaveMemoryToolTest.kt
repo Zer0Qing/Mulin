@@ -14,7 +14,7 @@ class SaveMemoryToolTest {
     fun `storage failure is returned with a diagnostic message`() = runBlocking {
         val store = mockk<FactStore>()
         coEvery {
-            store.add(any(), scope = any(), spaceId = any())
+            store.add(any(), scope = "main", spaceId = "default", isAuthorized = any())
         } throws IllegalStateException("fts insert failed")
 
         val result = saveMemoryViaUseCases(

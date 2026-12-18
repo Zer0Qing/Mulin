@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import java.io.File
@@ -36,6 +37,10 @@ import java.security.MessageDigest
  */
 data class CardDataSnapshot(val data: String?, val revision: Long)
 
+/** 最近使用过的卡片引用（用于可恢复的最近使用栏）。 */
+@Serializable
+data class RecentCardRef(val cardId: String, val lastUsedAt: Long)
+
 class CardDataStore(context: Context) {
 
     private val filesDir: File = context.filesDir
@@ -46,6 +51,8 @@ class CardDataStore(context: Context) {
 
     private val _data = MutableStateFlow<Map<String, String>>(emptyMap())
     private val revisions = mutableMapOf<String, Long>()
+    private val recentFile = File(filesDir, RECENT_FILE_NAME)
+    private val _recent = MutableStateFlow<List<RecentCardRef>>(emptyList())
 
     /**
      * 恢复窗口内被删除的 cardId（P28 引入异步恢复后的补丁）。
@@ -60,6 +67,9 @@ class CardDataStore(context: Context) {
 
     @Volatile
     private var restoreFinished = false
+    private val restoreReady = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+    internal suspend fun awaitRestore() = restoreReady.await()
 
     /** cardId → JSON 文本(最新)。 */
     val data: StateFlow<Map<String, String>> = _data.asStateFlow()
@@ -78,7 +88,10 @@ class CardDataStore(context: Context) {
                 isDaemon = true
                 start()
             }
-        }.onFailure { e -> Logger.w(TAG, "卡片数据恢复线程启动失败: ${e.message}") }
+        }.onFailure { e ->
+            restoreReady.completeExceptionally(e)
+            Logger.w(TAG, "卡片数据恢复线程启动失败: ${e.message}")
+        }
     }
 
     private fun restoreInBackground() {
@@ -100,19 +113,48 @@ class CardDataStore(context: Context) {
             }
             restoreFinished = true
             removedDuringRestore.clear()
+            runCatching { readRecent() }.getOrNull()?.let { _recent.value = it }
         }
+        restoreReady.complete(Unit)
     }
 
-    /** 写入/更新一条卡片数据(JSON 文本;超长截断,超出条数上限时淘汰最旧)。 */
-    @Synchronized
-    fun put(cardId: String, jsonText: String) {
-        if (cardId.isBlank()) return
-        val trimmed = jsonText.trim().take(MAX_DATA_LENGTH)
-        putLocked(cardId, trimmed)
+    /** 最近使用过的卡片（按最近一次写入/更新倒序，最多 [MAX_RECENT] 条），可写盘后恢复。 */
+    fun recent(): List<RecentCardRef> = _recent.value
+
+    /** 等后台恢复完成后的最近使用列表。 */
+    internal suspend fun recentAfterRestore(): List<RecentCardRef> {
+        restoreReady.await()
+        return _recent.value
     }
+
+    /** 记录一次卡片使用（状态写入/更新时调用），持久化供下次启动的最近使用栏恢复。 */
+    @Synchronized
+    fun markUsed(cardId: String, now: Long = System.currentTimeMillis()) {
+        val id = cardId.trim()
+        if (id.isBlank()) return
+        val updated = (listOf(RecentCardRef(id, now)) + _recent.value.filter { it.cardId != id })
+            .take(MAX_RECENT)
+        _recent.value = updated
+        runCatching {
+            AtomicFileStore.writeText(
+                recentFile,
+                AppJson.encodeToString(ListSerializer(RecentCardRef.serializer()), updated),
+            )
+        }.onFailure { error -> Logger.w(TAG, "最近使用卡片写入失败: ${error.message}") }
+    }
+
+    private fun readRecent(): List<RecentCardRef> = runCatching {
+        if (!recentFile.exists()) emptyList()
+        else AppJson.decodeFromString(ListSerializer(RecentCardRef.serializer()), recentFile.readText()).take(MAX_RECENT)
+    }.onFailure { error -> Logger.w(TAG, "最近使用卡片恢复失败: ${error.message}") }.getOrDefault(emptyList())
+
+    /** 截取 JSON 会破坏结构，超限时保留原分片。 */
+    @Synchronized
+    fun put(cardId: String, jsonText: String): Boolean = cardId.isNotBlank() && putLocked(cardId, jsonText.trim())
 
     private fun putLocked(cardId: String, trimmed: String): Boolean {
-        val merged = _data.value + (cardId to trimmed)
+        if (trimmed.length > MAX_DATA_LENGTH) return false
+        val merged = (_data.value - cardId) + (cardId to trimmed)
         val bounded = if (merged.size <= MAX_ITEMS) {
             merged
         } else {
@@ -126,6 +168,7 @@ class CardDataStore(context: Context) {
         (merged.keys - bounded.keys).forEach { dropped ->
             revisions[dropped] = (revisions[dropped] ?: 0L) + 1L
         }
+        markUsed(cardId)
         return true
     }
 
@@ -138,7 +181,7 @@ class CardDataStore(context: Context) {
     @Synchronized
     fun compareAndPut(cardId: String, expectedRevision: Long, jsonText: String): Long? {
         if (cardId.isBlank() || (revisions[cardId] ?: 0L) != expectedRevision) return null
-        if (!putLocked(cardId, jsonText.trim().take(MAX_DATA_LENGTH))) return null
+        if (!putLocked(cardId, jsonText.trim())) return null
         return revisions[cardId]
     }
 
@@ -241,6 +284,11 @@ class CardDataStore(context: Context) {
 
         /** 旧形态的单文件名（仅迁移时读取）。 */
         private const val LEGACY_FILE_NAME = "card_data.json"
+
+        /** 最近使用卡片的列表上限。 */
+        const val MAX_RECENT = 8
+
+        private const val RECENT_FILE_NAME = "card_recent.json"
 
         /** 分片目录名（备份白名单里也要有它，见 BackupBinaryFiles.allowedPrefixes）。 */
         private const val SHARD_DIR_NAME = "card_data"

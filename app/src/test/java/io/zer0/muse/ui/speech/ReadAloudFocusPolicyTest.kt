@@ -41,7 +41,7 @@ class ReadAloudFocusPolicyTest {
     @Test
     fun `regaining focus continues`() {
         assertEquals(
-            ReadAloudAction.CONTINUE,
+            ReadAloudAction.RESUME,
             ReadAloudFocusPolicy.onFocusChange(AudioManager.AUDIOFOCUS_GAIN),
         )
     }

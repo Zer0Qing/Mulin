@@ -22,7 +22,7 @@ sealed class MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock()
 
     /** 围栏代码块。language 可空(无语言标注)。 */
-    data class CodeBlock(val language: String?, val code: String) : MarkdownBlock()
+    data class CodeBlock(val language: String?, val code: String, val closed: Boolean = true) : MarkdownBlock()
 
     /** 列表项。ordered=true 有序,index 为序号;false 无序。 */
     data class ListItem(val ordered: Boolean, val index: Int, val text: String) : MarkdownBlock()
@@ -33,8 +33,12 @@ sealed class MarkdownBlock {
     /** Phase 8.6: LaTeX 公式块。latex 是 $$ ... $$ 之间的内容(不含定界符)。 */
     data class Formula(val latex: String) : MarkdownBlock()
 
-    /** v1.97: Markdown 表格。headers 为表头行,rows 为数据行。 */
-    data class Table(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock()
+    /** v1.97: Markdown 表格。headers 为表头行,rows 为数据行,alignments 为分隔线声明的逐列对齐(缺省按起始对齐)。 */
+    data class Table(
+        val headers: List<String>,
+        val rows: List<List<String>>,
+        val alignments: List<TableAlignment> = emptyList(),
+    ) : MarkdownBlock()
 
     /** 水平分隔线。 */
     object Divider : MarkdownBlock()
@@ -45,12 +49,52 @@ sealed class MarkdownBlock {
 
 // H-MD2 修复: 所有正则提升为文件级 private val,避免 parseMarkdown 每行重复编译
 private val FENCE_REGEX = Regex("^```(.*)$")
+
+internal fun withoutNativeTaskCards(text: String): String {
+    if (!text.contains("a2ui", ignoreCase = true) || !text.contains("```")) return text
+    return buildString {
+        var open = false
+        var discard = false
+        for (line in text.lineSequence()) {
+            val fence = FENCE_REGEX.matchEntire(line.trim())
+            if (fence != null) {
+                if (!open) discard = fence.groupValues[1].trim().equals("a2ui", ignoreCase = true)
+                if (!discard) appendLine(line)
+                open = !open
+                if (!open) discard = false
+            } else if (!discard) {
+                appendLine(line)
+            }
+        }
+    }
+}
 private val HEADING_REGEX = Regex("^(#{1,6})\\s+(.+)$")
 private val ORDERED_LIST_REGEX = Regex("^(\\d+)\\.\\s+(.+)$")
 private val UNORDERED_LIST_REGEX = Regex("^[-*]\\s+(.+)$")
 
 // v1.97: 图片语法正则 — ![](url) 和 ![alt](url),图片已通过 displayImageUris 渲染,文本中跳过
 private val IMAGE_SYNTAX_REGEX = Regex("!\\[[^\\]]*\\]\\([^)]+\\)")
+
+/** 表格列对齐,由分隔线行的冒号位置决定。 */
+enum class TableAlignment { NONE, START, CENTER, END }
+
+/** 解析表格分隔线行的逐列对齐;无冒号视为 NONE。 */
+internal fun parseTableAlignments(line: String): List<TableAlignment> {
+    val trimmed = line.trim()
+    val content = trimmed.trimStart('|').trimEnd('|')
+    if (content.isBlank()) return emptyList()
+    return content.split("|").map { cell ->
+        val c = cell.trim()
+        val left = c.startsWith(":")
+        val right = c.endsWith(":")
+        when {
+            left && right -> TableAlignment.CENTER
+            right -> TableAlignment.END
+            left -> TableAlignment.START
+            else -> TableAlignment.NONE
+        }
+    }
+}
 
 /** v1.97: 解析表格行,返回各单元格内容;非表格行返回 null。 */
 private fun parseTableRow(line: String): List<String>? {
@@ -84,7 +128,7 @@ private fun isTableSeparator(line: String): Boolean {
  * 不支持的语法(表格/脚注/图片)按段落原样输出。
  */
 fun parseMarkdown(text: String): List<MarkdownBlock> {
-    val lines = text.split(MARKDOWN_LINE_SPLIT)
+    val lines = sanitizeMarkdownText(text).split(MARKDOWN_LINE_SPLIT)
     return parseMarkdownPass(lines, 0).blocks
 }
 
@@ -144,9 +188,10 @@ internal fun parseMarkdownPass(lines: List<String>, startLine: Int): ParsePassRe
             // foundCloser: while 因遇到闭合 ``` 而退出(i 仍在界内);耗尽退出则未闭合。
             // 注意不能用 i >= lines.size 判定未闭合——闭合行恰为最后一行时 i 也会越过末尾。
             val foundCloser = i < lines.size
+            val closed = foundCloser && lines[i].trim().all { it == '`' }
             // i 指向闭合 ```(若存在),跳过
             if (foundCloser) i++
-            blocks.add(MarkdownBlock.CodeBlock(language, codeLines.joinToString("\n")))
+            blocks.add(MarkdownBlock.CodeBlock(language, codeLines.joinToString("\n"), closed))
             blockStartLines.add(fenceStart)
             // 未找到闭合 ``` 时标记开放,流式追加需从 fenceStart 重扫
             if (!foundCloser) openStartLine = fenceStart
@@ -215,6 +260,8 @@ internal fun parseMarkdownPass(lines: List<String>, startLine: Int): ParsePassRe
         val tableHeaders = parseTableRow(line)
         if (tableHeaders != null && i + 1 < lines.size && isTableSeparator(lines[i + 1])) {
             val tableStart = i
+            val declaredAlignments = parseTableAlignments(lines[i + 1])
+            val alignments = List(tableHeaders.size) { declaredAlignments.getOrElse(it) { TableAlignment.NONE } }
             val rows = mutableListOf<List<String>>()
             i += 2
             while (i < lines.size) {
@@ -226,7 +273,7 @@ internal fun parseMarkdownPass(lines: List<String>, startLine: Int): ParsePassRe
                     break
                 }
             }
-            blocks.add(MarkdownBlock.Table(tableHeaders, rows))
+            blocks.add(MarkdownBlock.Table(tableHeaders, rows, alignments))
             blockStartLines.add(tableStart)
             // 文本结束仍处于表格数据行(可能继续追加)时标记开放
             if (i >= lines.size) openStartLine = tableStart
@@ -284,14 +331,32 @@ internal fun parseMarkdownPass(lines: List<String>, startLine: Int): ParsePassRe
                 // v1.97: 跳过 markdown 图片语法 ![](url),图片已通过 displayImageUris 渲染
                 val cleaned = IMAGE_SYNTAX_REGEX.replace(trimmed, "").trim()
                 if (cleaned.isNotEmpty()) {
-                    blocks.add(MarkdownBlock.Paragraph(cleaned))
-                    blockStartLines.add(i)
+                    val previous = blocks.lastOrNull()
+                    if (previous is MarkdownBlock.ListItem && (line.startsWith("  ") || line.startsWith('\t'))) {
+                        val previousLine = lines[i - 1]
+                        val breakMarker = when {
+                            previousLine.endsWith("  ") -> "\n"
+                            previousLine.endsWith('\\') -> "\n"
+                            else -> " "
+                        }
+                        val itemText = if (previousLine.endsWith('\\')) previous.text.removeSuffix("\\") else previous.text
+                        blocks[blocks.lastIndex] = previous.copy(text = itemText + breakMarker + cleaned)
+                    } else {
+                        blocks.add(MarkdownBlock.Paragraph(cleaned))
+                        blockStartLines.add(i)
+                        orderedIndex = 0
+                    }
                 }
-                orderedIndex = 0
             }
         }
         i++
     }
 
+    // A later indented line can still extend the final item as the reply streams in.
+    if (openStartLine < 0 && blocks.isNotEmpty()) {
+        val last = blocks.lastIndex
+        val tail = if (blocks[last] is MarkdownBlock.Blank && lines.last().isEmpty()) last - 1 else last
+        if (blocks.getOrNull(tail) is MarkdownBlock.ListItem) openStartLine = blockStartLines[tail]
+    }
     return ParsePassResult(blocks, blockStartLines, openStartLine)
 }

@@ -74,6 +74,7 @@ class RagInjectionIntegrityTest {
                 emptyList()
             }
         }
+        coEvery { docDao.hasUserLibraryDocuments(any(), any()) } returns docs.any { !it.isInternal }
         coEvery { docDao.getByIds(any()) } coAnswers {
             val ids = firstArg<List<String>>()
             docs.filter { it.id in ids }
@@ -157,6 +158,7 @@ class RagInjectionIntegrityTest {
             rerankEnabled = false,
             threshold = 0f,
             topK = 6,
+            tokenBudget = 0,
         )
 
         val unlimited = f.rag.buildInjectionContextWithCitations("查询", baseConfig)

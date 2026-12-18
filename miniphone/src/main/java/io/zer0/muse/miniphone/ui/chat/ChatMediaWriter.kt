@@ -24,9 +24,9 @@ internal class ChatMediaWriter(
      *
      * 存不下(读不到或写不进磁盘)的那张直接跳过,不影响其余几张。
      */
-    suspend fun storePickedImages(uris: List<Uri>, characterId: String) {
+    suspend fun storePickedImages(uris: List<Uri>, characterId: String, marker: String = MpSentinel.IMAGE) {
         uris.mapNotNull { uri -> imageStore.import(uri) }
-            .forEach { path -> store(threadId, characterId, MpActorType.USER, path) }
+            .forEach { path -> store(threadId, characterId, MpActorType.USER, path, marker) }
     }
 
     /**
@@ -39,14 +39,20 @@ internal class ChatMediaWriter(
         store(threadId, characterId, MpActorType.CHARACTER, localFile)
     }
 
-    private suspend fun store(threadId: String, characterId: String, sender: MpActorType, mediaUri: String) {
+    private suspend fun store(
+        threadId: String,
+        characterId: String,
+        sender: MpActorType,
+        mediaUri: String,
+        marker: String = MpSentinel.IMAGE,
+    ) {
         writer.append(
             ChatOutgoingMessage(
                 threadId = threadId,
                 characterId = characterId,
                 sender = sender,
                 type = MpMessageType.IMAGE,
-                content = MpSentinel.IMAGE,
+                content = marker,
                 mediaUri = mediaUri,
             ),
         )

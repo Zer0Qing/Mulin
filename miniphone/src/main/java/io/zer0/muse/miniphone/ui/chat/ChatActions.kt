@@ -19,6 +19,7 @@ data class ChatInputActions(
     val onPickImages: () -> Unit = {},
     val onTranscribeVoice: suspend (ByteArray) -> String? = { null },
     val onSendSticker: (String) -> Unit = {},
+    val sendWithReceipt: ((String, (Boolean) -> Unit) -> Unit)? = null,
 )
 
 /**

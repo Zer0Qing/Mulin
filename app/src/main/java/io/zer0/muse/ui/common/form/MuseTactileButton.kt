@@ -1,6 +1,7 @@
 package io.zer0.muse.ui.common.form
 
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -17,12 +18,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import io.zer0.muse.ui.theme.MuseActionColors
-import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
@@ -37,8 +37,7 @@ import io.zer0.muse.ui.theme.MuseMotion
  *  - [MuseIconContainer.Solid] 主题色圆底，主操作
  *  - [MuseIconContainer.Neutral] 中性底，未选中/次要
  *
- * 按压反馈:图标颜色渐变 (200ms easeOutCubic) 偏移 35%，
- * 有底色时叠加 0.92x 缩放；不出现 Material 涟漪。
+ * 按压反馈:圆形底与图标一起平滑缩放至 0.92，并将透明度降至 0.78；不出现 Material 涟漪。
  *
  * 用法:
  * ```
@@ -77,6 +76,7 @@ fun MuseTactileButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    val reducedMotion = MuseMotion.isReducedMotion()
 
     val (rawContainer, rawContent) = when (container) {
         MuseIconContainer.None -> Color.Transparent to tint
@@ -85,27 +85,17 @@ fun MuseTactileButton(
         MuseIconContainer.Neutral -> MuseActionColors.neutralContainer to MuseActionColors.neutralContent
     }
 
-    val pressBase = if (container == MuseIconContainer.None) {
-        MaterialTheme.colorScheme.surface
-    } else {
-        rawContainer
-    }
-    val isLight = pressBase.luminance() > 0.5f
-    val pressedColor = if (isLight) lighten(rawContent, 0.35f) else darken(rawContent, 0.65f)
-
-    val targetTint = when {
-        !enabled -> rawContent.copy(alpha = MuseActionColors.disabledAlpha)
-        isPressed -> pressedColor
-        else -> rawContent
-    }
-    val animatedTint by animateColorAsState(
-        targetValue = targetTint,
-        animationSpec = MuseMotion.tween(
-            durationMillis = MuseAnimation.TACTILE_MS,
-            easing = MuseAnimation.EaseOutCubic,
-        ),
-        label = "tactile_tint",
+    val pressScale by animateFloatAsState(
+        targetValue = if (!reducedMotion && isPressed && enabled) 0.92f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 900f),
+        label = "tactile_press_scale",
     )
+    val pressAlpha by animateFloatAsState(
+        targetValue = if (isPressed && enabled) 0.78f else 1f,
+        animationSpec = MuseMotion.tween(MuseAnimation.TACTILE_MS),
+        label = "tactile_press_alpha",
+    )
+    val targetTint = if (!enabled) rawContent.copy(alpha = MuseActionColors.disabledAlpha) else rawContent
 
     val hasContainer = container != MuseIconContainer.None
     val resolvedSize = if (compact && size == MuseIconSizes.touchTarget) {
@@ -146,23 +136,20 @@ fun MuseTactileButton(
         Box(
             modifier = Modifier
                 .size(effectiveVisual)
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                    alpha = pressAlpha
+                }
                 .clip(CircleShape)
-                .background(boxColor)
-                .background(
-                    color = if (isPressed && enabled) {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = MuseAlpha.pressedOverlay)
-                    } else {
-                        Color.Transparent
-                    },
-                    shape = CircleShape,
-                ),
+                .background(boxColor),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 modifier = Modifier.size(resolvedIconSize),
-                tint = animatedTint,
+                tint = targetTint,
             )
         }
     }
@@ -183,14 +170,3 @@ enum class MuseIconContainer {
     Neutral,
 }
 
-private fun lighten(color: Color, ratio: Float): Color = color.copy(
-    red = (color.red + (1f - color.red) * ratio).coerceAtMost(1f),
-    green = (color.green + (1f - color.green) * ratio).coerceAtMost(1f),
-    blue = (color.blue + (1f - color.blue) * ratio).coerceAtMost(1f),
-)
-
-private fun darken(color: Color, factor: Float): Color = color.copy(
-    red = (color.red * factor).coerceAtLeast(0f),
-    green = (color.green * factor).coerceAtLeast(0f),
-    blue = (color.blue * factor).coerceAtLeast(0f),
-)

@@ -51,6 +51,7 @@ class LlmMemoryDreamPlanner(
             maxTokens = 2048,
             reasoningLevel = ReasoningLevel.OFF,
             mode = ChatRequestMode.UTILITY,
+            utilityPurpose = io.zer0.ai.core.UtilityPurpose.MEMORY,
         )
         val text = stripThinkTags(completion.text).trim()
         if (text.isEmpty() || isNoChangesSentinel(text)) {

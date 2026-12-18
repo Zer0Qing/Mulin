@@ -1,5 +1,6 @@
 package io.zer0.muse.tools
 
+import io.zer0.muse.knowledge.retrieval.allowsAssistantLookup
 import android.content.Context
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
@@ -14,6 +15,7 @@ import io.zer0.muse.web.SearchRateLimitException
 import io.zer0.muse.web.WebSearchPolicy
 import io.zer0.muse.web.WebSearchRequest
 import io.zer0.muse.web.WebSearchService
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -42,6 +44,7 @@ import java.util.concurrent.TimeUnit
 data class ToolSearchContext(
     val allowedDocIds: Set<String>? = null,
     val allowInternalDocs: Boolean = false,
+    val attachmentDocIds: Set<String> = emptySet(),
 )
 
 @Suppress("LongParameterList") // 依赖注入聚合点：可选依赖（DAOs / 服务 / 策略提供器）集中注入，与 RagService / SkillExecutor 同口径
@@ -60,6 +63,7 @@ class SkillSearchToolsImpl(
      * knowledge_search 按 include_internal=false 的安全侧处理。
      */
     private val trustedContextProvider: (suspend () -> ToolSearchContext?)? = null,
+    private val knowledgeAccess: io.zer0.muse.knowledge.retrieval.KnowledgeToolAccess? = null,
 ) {
     fun validatePublicUrl(url: String): Boolean {
         val uri =
@@ -114,35 +118,31 @@ class SkillSearchToolsImpl(
             val hopStr = hopUrl.toString()
             if (!validatePublicUrl(hopStr)) {
                 // 抛业务异常,由调用方的 IOException 分支统一兜底(带上跳信息)
-                throw java.io.IOException("重定向目标指向内网地址,已拒绝: $hopStr")
+                throw RedirectRejected("重定向目标指向内网地址,已拒绝: $hopStr")
             }
             // 每个 hop 都新建 followRedirects=false 的 client(复用共享 client 的连接配置与超时覆盖)
             val hopClient = clientBuilder.followRedirects(false).build()
             val resp = hopClient.newCall(redirectReq.build()).execute()
             // location 为局部 val,下方 if 早退后 Kotlin 可智能转为非空
             val location = resp.header("Location")
-            if (resp.code !in 300..399 || location == null) {
+            if (resp.code !in setOf(301, 302, 303, 307, 308) || location == null) {
                 return resp // 非重定向(或重定向缺 Location):直接返回最终响应(即使是非 2xx)
             }
             resp.close() // 手动跟随,关闭本次重定向响应(不读 body,节约连接)
             redirects++
             if (redirects > MAX_REDIRECTS) {
-                throw java.io.IOException("重定向次数超过上限($MAX_REDIRECTS),已终止")
+                throw RedirectRejected("重定向次数超过上限($MAX_REDIRECTS),已终止")
             }
             // 相对 Location 按当前 URL 解析
             val next =
                 hopUrl.resolve(location)
-                    ?: throw java.io.IOException("重定向 Location 无法解析: $location")
-            val nextStr = next.toString()
-            // 保留原方法/body/header,仅替换 URL(与 OkHttp 默认重定向语义一致:
-            // 307/308 保留 body,301/302/303 由接受 GET 的服务端兼容处理)
-            val prev = redirectReq.build()
-            redirectReq =
-                Request.Builder()
-                    .url(nextStr)
-                    .method(prev.method, prev.body)
-                    .apply { prev.headers.forEach { (k, v) -> header(k, v) } }
+                    ?: throw RedirectRejected("重定向 Location 无法解析: $location")
+            redirectReq = redirectedWebRequest(redirectReq.build(), next, resp.code)
         }
+    }
+
+    internal suspend fun clearSearchTurn(key: String) {
+        webSearchCoordinator?.clear(key)
     }
 
     private companion object {
@@ -153,7 +153,7 @@ class SkillSearchToolsImpl(
     }
 
     /** HTTP GET 请求。失败时(404/超时/连接失败)降级到搜索摘要;401/403 等业务错误不降级。 */
-    suspend fun execHttpGet(args: Map<String, String>): String {
+    suspend fun execHttpGet(args: Map<String, String>, turnKey: String = "default"): String {
         val url = args["url"] ?: return context.getString(R.string.skill_missing_param_url)
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             return context.getString(R.string.skill_url_invalid_scheme)
@@ -170,7 +170,7 @@ class SkillSearchToolsImpl(
             executeWithHopGuard(req, timeoutClient).use { resp ->
                 // 降级条件:仅 404(资源不存在,搜索可能有相关摘要);401/403 等业务错误不降级
                 if (resp.code == 404) {
-                    val degraded = degradeToSearchSummary(url, resp.code)
+                    val degraded = degradeToSearchSummary(url, resp.code, turnKey = turnKey)
                     if (degraded != null) return@use degraded
                 }
                 val body = resp.body.byteStream().bufferedReader(Charsets.UTF_8).use { reader ->
@@ -184,8 +184,8 @@ class SkillSearchToolsImpl(
                 formatSkillHttpResponse(resp.code, body.reference)
             }
         } catch (e: java.io.IOException) {
-            // 超时/连接失败/逐跳 SSRF 拒绝均降级到搜索摘要;若降级不可用则返回原错误
-            val degraded = degradeToSearchSummary(url, -1, e.message ?: "")
+            // 超时/连接失败均降级到搜索摘要;若降级不可用则返回原错误
+            val degraded = if (e is RedirectRejected) null else degradeToSearchSummary(url, -1, e.message ?: "", turnKey)
             if (degraded != null) return degraded
             // v2.2.1: 失败反馈带地址与阶段(超时/解析/TLS),替代纯 e.message
             ToolFailureText.httpFailure("HTTP GET", url, e)
@@ -329,6 +329,7 @@ class SkillSearchToolsImpl(
         }
         val maxResults = args["max_results"]?.toIntOrNull()?.coerceIn(1, 10) ?: 5
         val searchPolicy = webSearchPolicyProvider()
+        if (!searchPolicy.enabled) return context.getString(R.string.skill_web_search_not_configured)
         val response =
             webSearchCoordinator?.search(
                 WebSearchRequest(query = query, maxResults = searchPolicy.maxResults, dateRange = args["date_range"]),
@@ -336,7 +337,7 @@ class SkillSearchToolsImpl(
                 policy = searchPolicy,
             )
         if (response != null) {
-            return formatCoordinatedSearchResponse(response, maxResults)
+            return formatCoordinatedSearchResponse(response, maxResults, searchPolicy)
         }
         // 兼容测试环境/旧注入链：没有 coordinator 时直接调用 service。
         // 与 coordinator 路径同口径：先分析查询，再对结果做去重/过滤/门禁。
@@ -374,10 +375,21 @@ class SkillSearchToolsImpl(
         }
         val results = if (outcome.recallOk) outcome.results else emptyList()
         if (results.isEmpty()) return context.getString(R.string.skill_search_no_result, query)
-        val sb = StringBuilder(context.getString(R.string.skill_search_result_header, query, maxResults))
+        val sb = StringBuilder(context.getString(R.string.skill_search_result_header, query, results.size))
+        // H70: 搜索结果只拿到了摘要，明说没有读过原网页，并带上搜索时间。
+        sb.appendLine(
+            io.zer0.muse.web.WebSnapshotContract.evidenceHeader(
+                io.zer0.muse.web.WebEvidence(
+                    source = io.zer0.muse.web.WebEvidenceSource.SEARCH_SNIPPET_ONLY,
+                    observedAtMs = System.currentTimeMillis(),
+                    provider = service.name,
+                ),
+            ),
+        )
         results.forEachIndexed { idx, r ->
             sb.appendLine("[${idx + 1}] ${r.title}")
             sb.appendLine("    URL: ${r.url}")
+            sb.appendLine("    来源: 仅搜索摘要（未读原网页）")
             sb.appendLine("    摘要: ${r.snippet}")
         }
         // 结果正文只保留搜索事实；回答策略属于模型内部系统提示，不混入用户可见的工具结果。
@@ -393,10 +405,14 @@ class SkillSearchToolsImpl(
         io.zer0.muse.web.WebSearchAttemptStatus.BLOCKED -> "被拦截"
     }
 
-    private fun formatCoordinatedSearchResponse(response: io.zer0.muse.web.WebSearchResponse, maxResults: Int): String {
+    private fun formatCoordinatedSearchResponse(
+        response: io.zer0.muse.web.WebSearchResponse,
+        maxResults: Int,
+        policy: WebSearchPolicy,
+    ): String {
         if (response.status != io.zer0.muse.web.WebSearchStatus.RESULTS || response.results.isEmpty()) {
             return when (response.status) {
-                io.zer0.muse.web.WebSearchStatus.BUDGET_EXCEEDED -> "搜索预算已用尽：本轮最多搜索 ${WebSearchPolicy().maxSearchesPerTurn} 次，请基于已有结果回答。"
+                io.zer0.muse.web.WebSearchStatus.BUDGET_EXCEEDED -> "搜索预算已用尽：本轮最多搜索 ${policy.maxSearchesPerTurn} 次，请基于已有结果回答。"
                 io.zer0.muse.web.WebSearchStatus.DUPLICATE_QUERY -> "这个搜索词本轮已经搜过了，请不要重复搜索。"
                 io.zer0.muse.web.WebSearchStatus.RATE_LIMITED -> "搜索服务被限速了，请稍后再试。"
                 io.zer0.muse.web.WebSearchStatus.FAILED -> "搜索服务失败：${response.attempts.lastOrNull()?.message ?: "网络异常"}"
@@ -422,10 +438,32 @@ class SkillSearchToolsImpl(
                 }
             }
         }
-        val sb = StringBuilder(context.getString(R.string.skill_search_result_header, response.normalizedQuery, response.results.size))
+        val sb = StringBuilder(context.getString(R.string.skill_search_result_header, response.normalizedQuery, minOf(maxResults, response.results.size)))
+        // H70: 分开反馈「搜索摘要」与「已读正文」；带搜索时间与按供应商顺序的降级链。
+        val failedAttempt = response.attempts.firstOrNull {
+            it.status != io.zer0.muse.web.WebSearchAttemptStatus.SUCCESS && it.status != io.zer0.muse.web.WebSearchAttemptStatus.EMPTY
+        }
+        sb.appendLine(
+            io.zer0.muse.web.WebSnapshotContract.evidenceHeader(
+                io.zer0.muse.web.WebEvidence(
+                    source = io.zer0.muse.web.WebEvidenceSource.SEARCH_SNIPPET_ONLY,
+                    observedAtMs = System.currentTimeMillis(),
+                    provider = response.provider,
+                    degradedFrom = failedAttempt?.let { attempt ->
+                        "${attempt.provider} ${
+                            io.zer0.muse.web.WebSnapshotContract.attemptOutcomeLabel(attempt)
+                        }，已降级到 ${response.provider ?: "其他搜索源"}"
+                    },
+                ),
+            ),
+        )
+        io.zer0.muse.web.WebSnapshotContract.providerChainSummary(response.attempts)?.let { chain ->
+            sb.appendLine("搜索顺序（按供应商顺序）：$chain")
+        }
         response.results.take(maxResults).forEachIndexed { idx, r ->
             sb.appendLine("[${idx + 1}] ${r.title}")
             sb.appendLine("    URL: ${r.url}")
+            sb.appendLine("    来源: 仅搜索摘要（未读原网页）")
             sb.appendLine("    摘要: ${r.snippet}")
         }
         sb.appendLine("\n搜索来源：${response.provider ?: "未知"}；本轮状态：${response.status}")
@@ -447,7 +485,7 @@ class SkillSearchToolsImpl(
      * web_fetch — 抓取指定 URL 的网页正文(用 Jsoup 解析 HTML,移除噪声元素后取 body 纯文本)。
      * HTTP 失败或非 2xx 时降级:用 webSearchService 搜索该 URL 域名,返回前 3 条结果摘要。
      */
-    suspend fun execWebFetch(args: Map<String, String>): String {
+    suspend fun execWebFetch(args: Map<String, String>, turnKey: String = "default"): String {
         val url = args["url"] ?: return context.getString(R.string.skill_missing_param_url)
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             return context.getString(R.string.skill_url_invalid_scheme)
@@ -465,7 +503,7 @@ class SkillSearchToolsImpl(
             executeWithHopGuard(req, timeoutClient).use { resp ->
                 if (!resp.isSuccessful) {
                     // 降级:搜索该站点域名,返回前 3 条结果摘要
-                    val degraded = degradeToSearchSummary(url, resp.code)
+                    val degraded = degradeToSearchSummary(url, resp.code, turnKey = turnKey)
                     if (degraded != null) return@use degraded
                     return@use "HTTP ${resp.code}"
                 }
@@ -478,13 +516,43 @@ class SkillSearchToolsImpl(
                     )
                 }
                 // 用 Jsoup 解析,移除噪声元素后取 body 纯文本
+                val fetchedAt = System.currentTimeMillis()
                 val doc = Jsoup.parse(captured.preview, url)
                 doc.select("script, style, noscript, nav, footer, header, aside").remove()
                 val bodyEl = doc.body()
                 val text = bodyEl.text()
                 // 折叠连续空白
                 val cleaned = text.replace(Regex("\\s{3,}"), "\n\n").trim()
+                // H70: HTTP 200 但正文是付费墙/登录墙或几乎为空时，不能当「已读正文」，按读取失败降级。
+                val readability = io.zer0.muse.web.WebSnapshotContract.classifyBody(cleaned)
+                if (readability is io.zer0.muse.web.WebBodyReadability.Unusable) {
+                    val reasonLabel = when (readability.reason) {
+                        io.zer0.muse.web.WebBodyUnusableReason.PAYWALL -> "正文付费墙/登录墙（HTTP ${resp.code}）"
+                        io.zer0.muse.web.WebBodyUnusableReason.EMPTY -> "正文为空（HTTP ${resp.code}）"
+                    }
+                    val degraded = degradeToSearchSummary(url, resp.code, turnKey = turnKey, degradedFrom = reasonLabel)
+                    if (degraded != null) return@use degraded
+                    return@use io.zer0.muse.web.WebSnapshotContract.renderEvidence(
+                        io.zer0.muse.web.WebEvidence(
+                            source = io.zer0.muse.web.WebEvidenceSource.READ_FAILED,
+                            url = url,
+                            observedAtMs = fetchedAt,
+                            degradedFrom = reasonLabel,
+                        ),
+                        "HTTP ${resp.code}（未取得可用正文）",
+                    )
+                }
                 buildString {
+                    append(
+                        io.zer0.muse.web.WebSnapshotContract.evidenceHeader(
+                            io.zer0.muse.web.WebEvidence(
+                                source = io.zer0.muse.web.WebEvidenceSource.PAGE_BODY,
+                                url = url,
+                                observedAtMs = fetchedAt,
+                            ),
+                        ),
+                    )
+                    append("\n")
                     append(formatWebFetchResult(resp.code, cleaned))
                     if (captured.savedFile != null) {
                         if (captured.totalChars > WEB_FETCH_PARSE_PREVIEW_CHARS) {
@@ -498,8 +566,8 @@ class SkillSearchToolsImpl(
                 }
             }
         } catch (e: java.io.IOException) {
-            // 网络异常(超时/连接失败/逐跳 SSRF 拒绝)降级到搜索摘要
-            val degraded = degradeToSearchSummary(url, -1, e.message ?: "")
+            // 网络异常(超时/连接失败)降级到搜索摘要
+            val degraded = if (e is RedirectRejected) null else degradeToSearchSummary(url, -1, e.message ?: "", turnKey)
             if (degraded != null) return degraded
             throw e
         }
@@ -513,14 +581,31 @@ class SkillSearchToolsImpl(
      * @param errorMsg 网络异常时的错误信息(httpCode < 0 时使用)
      * @return 降级摘要文本;若搜索服务未配置、搜索失败或无结果,返回 null(由调用方返回原错误)
      */
-    suspend fun degradeToSearchSummary(url: String, httpCode: Int, errorMsg: String = ""): String? {
+    suspend fun degradeToSearchSummary(
+        url: String,
+        httpCode: Int,
+        errorMsg: String = "",
+        turnKey: String = "default",
+        degradedFrom: String? = null,
+    ): String? {
+        kotlin.coroutines.coroutineContext.ensureActive()
         val service = webSearchService ?: return null
+        val policy = resultOf { webSearchPolicyProvider() }
+            .onError { _, _ -> Logger.w("SkillExecutor", "Search policy unavailable, keeping fetch error") }
+            .getOrNull() ?: return null
+        if (!policy.enabled || httpCode == 401 || httpCode == 403) return null
         val domain =
             resultOf { java.net.URI(url).host }
                 .onError { msg, _ -> Logger.w("SkillExecutor", "降级搜索域名解析失败: $msg") }
                 .getOrNull()?.takeIf { it.isNotBlank() } ?: return null
         val results =
-            resultOf { service.search(domain, 3) }
+            resultOf {
+                webSearchCoordinator?.search(
+                    WebSearchRequest(domain, minOf(3, policy.maxResults)),
+                    turnKey,
+                    policy,
+                )?.results ?: service.search(domain, minOf(3, policy.maxResults))
+            }
                 .onError { msg, t ->
                     // search-rate-limiter: 降级搜索被限速时仅记录日志，返回 null 让调用方展示原抓取错误
                     if (t is SearchRateLimitException) {
@@ -531,9 +616,14 @@ class SkillSearchToolsImpl(
                 }
                 .getOrNull() ?: return null
         if (results.isEmpty()) return null
+        val reason = degradedFrom?.takeIf { it.isNotBlank() } ?: when {
+            httpCode == 402 -> "HTTP 402 需要付费"
+            httpCode > 0 -> "HTTP $httpCode"
+            else -> errorMsg.ifBlank { "网络异常" }
+        }
         val fallbackMsg =
             if (httpCode > 0) {
-                "网页抓取失败(HTTP $httpCode),以下是该站点相关搜索摘要:"
+                "网页抓取失败(HTTP $httpCode),以下是该站点相关搜索摘要(" + reason + "):"
             } else {
                 "网页抓取失败: ${errorMsg.ifBlank { "网络异常" }},以下是该站点相关搜索摘要:"
             }
@@ -542,42 +632,114 @@ class SkillSearchToolsImpl(
             sb.appendLine("[${idx + 1}] ${r.title} - ${r.url}")
             sb.appendLine("    ${r.snippet}")
         }
-        return sb.toString().trimEnd()
+        // H70: 降级结果统一标成「读取失败 + 仅搜索摘要」，带失败原因与时间。
+        return io.zer0.muse.web.WebSnapshotContract.renderEvidence(
+            io.zer0.muse.web.WebEvidence(
+                source = io.zer0.muse.web.WebEvidenceSource.READ_FAILED,
+                url = url,
+                observedAtMs = System.currentTimeMillis(),
+                provider = webSearchService?.name,
+                degradedFrom = reason,
+            ),
+            sb.toString().trimEnd(),
+        )
     }
 
-    /**
-     * knowledge_search — 在用户知识库中全文搜索(标题 + 内容)。
-     * 让 LLM 主动查知识库,而非依赖用户手动 @。
-     *
-     * v1.97: 新增 include_internal 参数控制是否返回内部开发文档(devdoc)。
-     * 默认 false,仅搜索用户自建文档;用户问 muse app 功能时 LLM 应传 true。
-     * 修复"内部 devdoc 被暴露给普通查询"的问题。
-     */
-    suspend fun execKnowledgeSearch(args: Map<String, String>): String {
+    /** Resolve product help separately so it never widens the user's private document scope. */
+    suspend fun execKnowledgeSearch(
+        args: Map<String, String>,
+        executionContext: ToolExecutionContext? = null,
+        onUserResult: (String) -> Unit = {},
+    ): String {
         val dao = knowledgeDocDao ?: return context.getString(R.string.skill_knowledge_not_configured)
         val query = args["query"] ?: return context.getString(R.string.skill_missing_param_query)
         if (query.isBlank()) return context.getString(R.string.skill_query_blank)
         val topK = args["top_k"]?.toIntOrNull()?.coerceIn(1, 50) ?: 5
         val threshold = args["threshold"]?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 0.3f
-        // v1.97: include_internal — 是否包含内部开发文档(devdoc),默认 false
-        // R1 入口许可合同:include_internal 是执行器侧许可,不是模型可自报的扩权参数。
-        // 模型参数只能收窄:上下文不允许或未接可信上下文(外部入口)时一律按 false 处理。
-        val trustedContext = trustedContextProvider?.let { provider ->
+        val scope = KnowledgeSearchScope.requested(args)
+        val allowProductHelp = executionContext?.allowsProductHelp == true ||
+            (
+                scope != KnowledgeSearchScope.USER && knowledgeAccess == null &&
+                    trustedContextProvider?.let { provider -> resultOf { provider() }.getOrNull()?.allowInternalDocs } == true
+                )
+        val productHelp = if (scope != KnowledgeSearchScope.USER && allowProductHelp && args["folder"].isNullOrBlank()) {
+            searchProductHelp(dao, query, topK, threshold)
+        } else {
+            ""
+        }
+        val noMatch = context.getString(R.string.skill_knowledge_no_match, query, threshold.toString())
+        if (scope == KnowledgeSearchScope.PRODUCT_HELP) return productHelp.ifBlank { noMatch }
+        val userResult = searchUserKnowledge(args, executionContext, dao, query, topK, threshold)
+        if (productHelp.isBlank()) return userResult
+        onUserResult(userResult)
+        return "$userResult\n\n$productHelp"
+    }
+
+    private suspend fun searchProductHelp(dao: KnowledgeDocDao, query: String, topK: Int, threshold: Float): String {
+        val docs = resultOf {
+            builtInKnowledgeDocSeeder?.currentDocuments()
+                ?: dao.getInternalDocs().filter { it.fileType == "devdoc" }
+        }.onError { message, error -> Logger.w("SkillExecutor", "产品帮助检索准备失败: $message", error) }
+            .getOrNull().orEmpty()
+        val passages = ProductHelpSearch.find(query, docs, topK, threshold).ifEmpty {
+            searchProductHelpIndex(query, topK, threshold, docs)
+        }
+        if (passages.isEmpty()) return ""
+        return buildString {
+            appendLine(context.getString(R.string.skill_knowledge_reference_only_notice))
+            passages.forEach { passage ->
+                appendLine(listOf(passage.title, passage.heading).filter(String::isNotBlank).distinct().joinToString(" / "))
+                appendLine(passage.text)
+            }
+        }.trimEnd()
+    }
+
+    private suspend fun searchProductHelpIndex(
+        query: String,
+        topK: Int,
+        threshold: Float,
+        docs: List<KnowledgeDocEntity>,
+    ): List<ProductHelpSearch.Passage> {
+        val rag = ragService ?: return emptyList()
+        return resultOf {
+            val config = ragConfigProvider()
+            val model = RagConfig.embeddingModelKey(config)
+            val indexedIds = docs.filter { it.chunkCount > 0 && it.embeddingModel == model }.map { it.id }
+            if (indexedIds.isEmpty()) return@resultOf emptyList()
+            val allowedIds = indexedIds.toSet()
+            rag.retrieve(query, topK, threshold, config, scopeDocIds = indexedIds)
+                .filter { it.isInternal && it.docId in allowedIds }
+                .map { ProductHelpSearch.Passage(it.docTitle, "", it.chunkContent.take(650), it.score) }
+        }.onError { message, error -> Logger.w("SkillExecutor", "产品帮助索引检索失败: $message", error) }
+            .getOrNull().orEmpty()
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun searchUserKnowledge(
+        args: Map<String, String>,
+        executionContext: ToolExecutionContext?,
+        dao: KnowledgeDocDao,
+        query: String,
+        topK: Int,
+        threshold: Float,
+    ): String {
+        val trustedContext = knowledgeAccess?.resolve(executionContext)?.let {
+            ToolSearchContext(allowedDocIds = it.docIds, attachmentDocIds = it.attachmentDocIds)
+        } ?: trustedContextProvider?.let { provider ->
             resultOf { provider() }
                 .onError { msg, t -> Logger.w("SkillExecutor", "可信上下文获取失败,按最窄许可处理: $msg", t) }
                 .getOrNull()
         }
-        val includeInternal =
-            (args["include_internal"]?.toBoolean() ?: false) && trustedContext?.allowInternalDocs == true
         // R1: 许可文档集(执行器侧);null = 执行器未限制(保持既有全库语义)。
         val permittedDocIds = trustedContext?.allowedDocIds
+        val attachmentDocIds = trustedContext?.attachmentDocIds.orEmpty()
+        val evidence = executionContext?.knowledgeEvidence
+        if (permittedDocIds?.isEmpty() == true) {
+            return context.getString(R.string.skill_knowledge_no_match, query, threshold.toString())
+        }
         // v2.4.6: folder — 限定检索的文件夹(知识库内路径)。一个文件夹 = 一个独立检索域,
         //   传入后只在该文件夹及其子文件夹内检索,不串到其它文件夹。
         val folderArg = args["folder"]?.trim()?.takeIf { it.isNotBlank() }
-        if (includeInternal) {
-            resultOf { builtInKnowledgeDocSeeder?.ensureSeeded() }
-                .onError { msg, error -> Logger.w("SkillExecutor", "内置功能文档 seed 失败: $msg", error) }
-        }
 
         // v2.4.6: 文件夹作用域 → docId 集合(路径前缀匹配,含子目录)
         // R1: folder 参数是模型侧「收窄」手段 — 最终 scope 必须落在许可(permittedDocIds)内,
@@ -585,7 +747,7 @@ class SkillSearchToolsImpl(
         var folderScopeDocIds: List<String>? = permittedDocIds?.toList()
         if (folderArg != null) {
             val allDocs = resultOf { dao.observeAllUser().first() }.getOrNull().orEmpty()
-            when (val resolved = resolveFolderScope(folderArg, allDocs, permittedDocIds)) {
+            when (val resolved = resolveFolderScope(folderArg, allDocs.filter(KnowledgeDocEntity::allowsAssistantLookup), permittedDocIds)) {
                 is FolderScope.Hit -> folderScopeDocIds = resolved.docIds
                 is FolderScope.Ambiguous -> return ambiguousFolderMessage(folderArg)
                 is FolderScope.Miss ->
@@ -607,7 +769,14 @@ class SkillSearchToolsImpl(
                     .getOrNull() ?: io.zer0.muse.rag.RagConfig()
             val vectorResults =
                 resultOf {
-                    rs.retrieve(query, topK, threshold, ragConfig, scopeDocIds = folderScopeDocIds)
+                    rs.retrieve(
+                        query,
+                        topK,
+                        threshold,
+                        ragConfig,
+                        scopeDocIds = folderScopeDocIds,
+                        allowedSessionAttachmentDocIds = attachmentDocIds,
+                    )
                 }.onError { msg, _ ->
                     Logger.w("SkillExecutor", "向量检索失败,降级到 LIKE: $msg")
                 }.getOrNull()
@@ -616,12 +785,7 @@ class SkillSearchToolsImpl(
                 // v1.133: 已统一用 SearchResult.isInternal 字段判断(RagService.retrieve 回填,
                 // 数据源为 KnowledgeDocEntity.isInternal)。替代原 `docId.startsWith("devdoc-")` 硬编码,
                 // 避免内部文档 id 命名变更后过滤失效。
-                val filtered =
-                    if (includeInternal) {
-                        vectorResults
-                    } else {
-                        vectorResults.filterNot { it.isInternal }
-                    }
+                val filtered = vectorResults.filter { !it.isInternal && folderScopeDocIds?.contains(it.docId) != false }
                 if (filtered.isNotEmpty()) {
                     val sb =
                         StringBuilder(
@@ -633,13 +797,15 @@ class SkillSearchToolsImpl(
                     sb.appendLine(
                         context.getString(R.string.skill_knowledge_reference_only_notice),
                     )
-                    filtered.forEachIndexed { idx, r ->
-                        sb.appendLine(
-                            "[${idx + 1}] 来源: ${r.docTitle} " +
-                                "(docId=${r.docId}, chunkId=${r.chunkId.ifBlank { "-" }}, " +
-                                "相似度 ${"%.2f".format(r.score)})",
-                        )
-                        sb.appendLine("    片段: ${r.chunkContent.take(300)}")
+                    val shown = if (evidence == null) filtered else filtered.take(8)
+                    if (evidence != null) sb.appendLine("When using a passage, cite its exact [K…] marker.")
+                    shown.forEachIndexed { idx, r ->
+                        val excerpt = r.chunkContent.take(300)
+                        fun passage(marker: String) = "$marker 来源: ${r.docTitle} " +
+                            "(docId=${r.docId}, chunkId=${r.chunkId.ifBlank { "-" }}, " +
+                            "相似度 ${"%.2f".format(r.score)})\n    片段: $excerpt"
+                        val citation = evidence?.let { rs.toolCitation(r.docId, r.docTitle, r.chunkId, excerpt, r.score) }
+                        sb.appendLine(citation?.let { evidence?.format(it, ::passage) } ?: passage("[${idx + 1}]"))
                     }
                     return sb.toString().trimEnd()
                 }
@@ -655,22 +821,32 @@ class SkillSearchToolsImpl(
             // 向量检索无结果,继续尝试 LIKE 搜索(兼容未索引的旧文档)
         }
 
+        if (rs != null) {
+            val hits = rs.searchIndexedKnowledge(query, topK, folderScopeDocIds, attachmentDocIds)
+            if (hits.isNotEmpty()) {
+                return buildString {
+                    appendLine(context.getString(R.string.skill_knowledge_reference_only_notice))
+                    val shown = if (evidence == null) hits else hits.take(8)
+                    if (evidence != null) appendLine("When using a passage, cite its exact [K…] marker.")
+                    shown.forEachIndexed { index, hit ->
+                        fun passage(marker: String) = "$marker ${hit.docTitle} (docId=${hit.docId}, chunkId=${hit.chunkId})\n${hit.snippet}"
+                        val citation = evidence?.let { rs.toolCitation(hit.docId, hit.docTitle, hit.chunkId, hit.snippet, hit.score) }
+                        appendLine(citation?.let { evidence?.format(it, ::passage) } ?: passage("[${index + 1}]"))
+                    }
+                }.trimEnd()
+            }
+        }
         // 降级:LIKE 子串匹配(旧文档未分块索引)
         // M-KB1: 转义 LIKE 通配符(% _ \),配合 DAO 的 ESCAPE '\' 子句
         val allResults =
             dao.search(
                 io.zer0.muse.data.knowledge.KnowledgeDocDao.escapeLikeQuery(query),
-                includeInternal = includeInternal,
             ).first()
         // v1.97: 过滤内部 devdoc(include_internal=false 时排除内部文档)
         // v1.133: 改用 isInternal 字段(与 MIGRATION_38_39 标记一致,替代原 fileType="devdoc" 硬编码)
         // 会话附件是会话私有资料:本工具拿不到会话身份,无法确认归属,因此一律不返回。
         val visibleResults =
-            if (includeInternal) {
-                allResults.filterNot { isSessionAttachmentDoc(it) }
-            } else {
-                allResults.filterNot { it.isInternal || isSessionAttachmentDoc(it) }
-            }
+            allResults.filter { !it.isInternal && it.allowsAssistantLookup() && (!isSessionAttachmentDoc(it) || it.id in attachmentDocIds) }
                 // v2.4.6: 文件夹作用域隔离 — LIKE 降级路径也必须限域,否则会串到其它文件夹
                 .let { list ->
                     val scope = folderScopeDocIds
@@ -700,23 +876,29 @@ class SkillSearchToolsImpl(
             }.filter { it.second >= threshold }
         if (scored.isEmpty()) {
             return context.getString(R.string.skill_knowledge_no_match, query, threshold.toString()) +
-                "\n(诊断: threshold=$threshold, top_k=$topK, include_internal=$includeInternal; " +
+                "\n(诊断: threshold=$threshold, top_k=$topK, include_internal=false; " +
                 "$vectorDiagnostic; 关键词匹配 ${visibleResults.size} 条)"
         }
         val results = scored.sortedByDescending { it.second }.take(topK)
         val sb = StringBuilder(context.getString(R.string.skill_knowledge_like_header, query, results.size, threshold.toString(), topK))
+        if (evidence != null) sb.appendLine("When using a passage, cite its exact [K…] marker.")
         results.forEachIndexed { idx, (doc, score) ->
-            sb.appendLine("[${idx + 1}] ${doc.title} (${doc.fileType}, ${doc.content.length} 字, score=$score)")
             val matchIdx = doc.content.indexOf(query, ignoreCase = true)
+            val start = (matchIdx - 80).coerceAtLeast(0)
+            val end = if (matchIdx < 0) minOf(200, doc.content.length) else minOf(matchIdx + query.length + 120, doc.content.length)
+            val excerpt = doc.content.substring(start, end)
             val snippet =
                 if (matchIdx < 0) {
-                    doc.content.take(200)
+                    excerpt
                 } else {
-                    val start = (matchIdx - 80).coerceAtLeast(0)
-                    val end = (matchIdx + query.length + 120).coerceAtMost(doc.content.length)
-                    "..." + doc.content.substring(start, end) + "..."
+                    "...$excerpt..."
                 }
-            sb.appendLine("    片段: $snippet")
+            fun passage(marker: String) = "$marker ${doc.title} (${doc.fileType}, ${doc.content.length} 字, score=$score)\n    片段: $snippet"
+            val citation = evidence?.format(
+                io.zer0.muse.knowledge.integration.documentBodyCitation(doc, doc.content, start, end, score, "tool_search"),
+                ::passage,
+            )
+            sb.appendLine(citation ?: passage("[${idx + 1}]"))
         }
         return sb.toString().trimEnd()
     }
@@ -810,3 +992,23 @@ class SkillSearchToolsImpl(
 internal fun formatWebFetchResult(statusCode: Int, body: String): String = "HTTP $statusCode\n$body"
 
 internal fun formatSkillHttpResponse(statusCode: Int, body: String): String = "HTTP $statusCode\n$body"
+
+internal class RedirectRejected(message: String) : java.io.IOException(message)
+
+internal fun redirectedWebRequest(previous: Request, target: okhttp3.HttpUrl, status: Int): Request.Builder {
+    val source = previous.url
+    val sameOrigin = source.scheme == target.scheme && source.host == target.host && source.port == target.port
+    val switchToGet = (status == 303 && previous.method != "HEAD") ||
+        (status in 301..302 && previous.method == "POST")
+    if (!sameOrigin && !switchToGet && previous.body != null) {
+        throw RedirectRejected("无法向其他网站转发请求正文")
+    }
+    val builder = if (sameOrigin) previous.newBuilder() else Request.Builder()
+    builder.url(target).removeHeader("Host").removeHeader("Proxy-Authorization")
+    if (switchToGet) {
+        builder.get().removeHeader("Content-Type").removeHeader("Content-Length").removeHeader("Transfer-Encoding")
+    } else {
+        builder.method(previous.method, previous.body)
+    }
+    return builder
+}

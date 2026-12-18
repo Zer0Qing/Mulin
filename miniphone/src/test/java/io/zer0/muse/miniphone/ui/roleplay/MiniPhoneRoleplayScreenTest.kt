@@ -1,9 +1,16 @@
 package io.zer0.muse.miniphone.ui.roleplay
 
 import android.content.Context
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -12,6 +19,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.Density
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.miniphone.R
 import io.zer0.muse.miniphone.api.MpCharacter
@@ -20,13 +29,17 @@ import io.zer0.muse.miniphone.data.db.entity.MpRpSaveEntity
 import io.zer0.muse.miniphone.data.db.entity.MpRpScriptEntity
 import io.zer0.muse.miniphone.data.roleplay.MpRoleplayState
 import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** 跑团页：剧本、存档与结局全部由 Flow 与回调驱动，不碰 Room。 */
 @OptIn(ExperimentalTestApi::class)
@@ -49,7 +62,7 @@ class MiniPhoneRoleplayScreenTest {
     private val deletedSaves = mutableListOf<String>()
     private var backClicks = 0
 
-    private fun text(res: Int): String = ApplicationProvider.getApplicationContext<Context>().getString(res)
+    private fun text(res: Int, vararg format: String): String = ApplicationProvider.getApplicationContext<Context>().getString(res, *format)
 
     private fun script(id: String = "s1", title: String = "雾港", body: String = "午夜抵达") = MpRpScriptEntity(
         id = id,
@@ -77,23 +90,41 @@ class MiniPhoneRoleplayScreenTest {
         createdAt = 1,
     )
 
-    private fun render() {
+    private fun render(
+        failWrite: Boolean = false,
+        fontScale: Float? = null,
+        deleteScript: suspend (MpRpScriptEntity) -> Boolean = { true },
+        deleteSave: suspend (MpRpSaveEntity) -> Boolean = { true },
+    ) {
         compose.setContent {
-            MiniPhoneTheme(darkTheme = false) {
-                MiniPhoneRoleplayScreen(
-                    scripts = scripts,
-                    characters = listOf(MpCharacter(id = "c1", name = "阿离")),
-                    savesFor = { saves },
-                    endingsFor = { endings },
-                    onCreateScript = { title, body -> created += title to body },
-                    onUpdateScript = { id, title, body -> updated += Triple(id, title, body) },
-                    onDeleteScript = { deletedScripts += it },
-                    onStartRun = { scriptId, characterId, title -> started += Triple(scriptId, characterId, title) },
-                    onAdvance = { saveId, action -> advanced += saveId to action },
-                    onConclude = { concluded += it },
-                    onDeleteSave = { deletedSaves += it },
-                    onBack = { backClicks += 1 },
-                )
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale ?: density.fontScale)) {
+                MiniPhoneTheme(darkTheme = false) {
+                    MiniPhoneRoleplayScreen(
+                        scripts = scripts,
+                        characters = listOf(MpCharacter(id = "c0", name = "小聆"), MpCharacter(id = "c1", name = "阿离")),
+                        savesFor = { scriptId -> saves.map { rows -> rows.filter { it.scriptId == scriptId } } },
+                        endingsFor = { scriptId -> endings.map { rows -> rows.filter { it.scriptId == scriptId } } },
+                        onCreateScript = { title, body ->
+                            if (failWrite) error("保存失败")
+                            created += title to body
+                        },
+                        onUpdateScript = { id, title, body -> updated += Triple(id, title, body) },
+                        onDeleteScript = {
+                            deletedScripts += it.id
+                            deleteScript(it)
+                        },
+                        onStartRun = { scriptId, characterId, title -> started += Triple(scriptId, characterId, title) },
+                        onAdvance = { saveId, action -> advanced += saveId to action },
+                        onConclude = { concluded += it },
+                        onDeleteSave = {
+                            deletedSaves += it.id
+                            deleteSave(it)
+                        },
+                        onBack = { backClicks += 1 },
+                        onFork = { _, _, _ -> },
+                    )
+                }
             }
         }
     }
@@ -111,6 +142,82 @@ class MiniPhoneRoleplayScreenTest {
         compose.onNodeWithTag(tag).performScrollTo().performClick()
     }
 
+    private fun clickScriptMenu(id: String, action: String) {
+        clickTag(MiniPhoneRoleplayTags.scriptMenu(id))
+        clickTag(action)
+    }
+
+    private fun askToDeleteScript(id: String) = clickScriptMenu(id, MiniPhoneRoleplayTags.deleteScript(id))
+
+    private fun openNewScript() = compose.onNodeWithTag(MiniPhoneRoleplayTags.NEW_SCRIPT).performClick()
+
+    private fun dismissEditor() = clickTag(MiniPhoneRoleplayTags.CANCEL_EDIT)
+
+    private fun assertEditableValue(tag: String, value: String) {
+        compose.onNodeWithTag(tag).assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(value)))
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w240dp-h720dp-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun largeTextKeepsScriptMenuSeparateFromStartAndConfirmationReachable() {
+        val title = "The last train through the valley at midnight"
+        scripts.value = listOf(script(title = title))
+        render(fontScale = 2f)
+        waitUntilTag(MiniPhoneRoleplayTags.startRun("s1"))
+        val start = compose.onNodeWithTag(MiniPhoneRoleplayTags.startRun("s1"))
+        val menu = compose.onNodeWithTag(MiniPhoneRoleplayTags.scriptMenu("s1"))
+        menu.performScrollTo().assertIsDisplayed()
+        val startBounds = start.getUnclippedBoundsInRoot()
+        val menuBounds = menu.getUnclippedBoundsInRoot()
+        assertTrue("start=$startBounds menu=$menuBounds", menuBounds.bottom <= startBounds.top)
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.deleteScript("s1")).assertDoesNotExist()
+        askToDeleteScript("s1")
+        compose.onNodeWithText(text(R.string.mp_rp_delete_target, title)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.DELETE_CONFIRM).performScrollTo().assertIsDisplayed()
+        clickTag(MiniPhoneRoleplayTags.DELETE_CANCEL)
+        assertTrue(deletedScripts.isEmpty())
+    }
+
+    @Test
+    fun failedCreatePreservesBothDraftFields() {
+        render(failWrite = true)
+        openNewScript()
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.TITLE_INPUT).performTextInput("标题")
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.BODY_INPUT).performTextInput("正文")
+        clickTag(MiniPhoneRoleplayTags.COMMIT_SCRIPT)
+        compose.waitForIdle()
+        assertEditableValue(MiniPhoneRoleplayTags.TITLE_INPUT, "标题")
+        assertEditableValue(MiniPhoneRoleplayTags.BODY_INPUT, "正文")
+        assertEquals(0, created.size)
+    }
+
+    @Test
+    fun switchingScriptRequiresConsentAndDeletingActiveScriptKeepsANewDraft() {
+        scripts.value = listOf(script())
+        render()
+        waitUntilTag(MiniPhoneRoleplayTags.scriptMenu("s1"))
+        openNewScript()
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.TITLE_INPUT).performTextInput("草稿")
+        dismissEditor()
+        clickScriptMenu("s1", MiniPhoneRoleplayTags.editScript("s1"))
+        compose.onNodeWithText(text(R.string.mp_cancel)).performClick()
+        openNewScript()
+        assertEditableValue(MiniPhoneRoleplayTags.TITLE_INPUT, "草稿")
+        dismissEditor()
+        clickScriptMenu("s1", MiniPhoneRoleplayTags.editScript("s1"))
+        compose.onNodeWithText(text(R.string.mp_discard_draft)).performClick()
+        assertEditableValue(MiniPhoneRoleplayTags.TITLE_INPUT, "雾港")
+        dismissEditor()
+        askToDeleteScript("s1")
+        clickTag(MiniPhoneRoleplayTags.DELETE_CONFIRM)
+        waitUntilTag(MiniPhoneRoleplayTags.NEW_SCRIPT)
+        openNewScript()
+        clickTag(MiniPhoneRoleplayTags.COMMIT_SCRIPT)
+        assertEquals(listOf("雾港" to "午夜抵达"), created)
+        assertEquals(0, updated.size)
+    }
+
     @Test
     fun `没有剧本时显示空态与页面骨架`() {
         render()
@@ -122,8 +229,8 @@ class MiniPhoneRoleplayScreenTest {
     @Test
     fun `空白草稿不提交且完整草稿会原样交给门面`() {
         render()
-        compose.onNodeWithTag(MiniPhoneRoleplayTags.COMMIT_SCRIPT).performClick()
-        compose.waitForIdle()
+        openNewScript()
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.COMMIT_SCRIPT).assertIsNotEnabled()
         assertEquals(0, created.size)
 
         compose.onNodeWithTag(MiniPhoneRoleplayTags.TITLE_INPUT).performTextInput("雨夜列车")
@@ -139,10 +246,10 @@ class MiniPhoneRoleplayScreenTest {
         render()
         waitUntilTag(MiniPhoneRoleplayTags.scriptRow("s1"))
         scrollToTag(MiniPhoneRoleplayTags.scriptRow("s1"))
-        clickTag(MiniPhoneRoleplayTags.editScript("s1"))
+        clickScriptMenu("s1", MiniPhoneRoleplayTags.editScript("s1"))
         scrollToTag(MiniPhoneRoleplayTags.TITLE_INPUT)
-        compose.onNodeWithTag(MiniPhoneRoleplayTags.TITLE_INPUT).assertTextEquals("雾港")
-        compose.onNodeWithTag(MiniPhoneRoleplayTags.BODY_INPUT).assertTextEquals("午夜抵达")
+        assertEditableValue(MiniPhoneRoleplayTags.TITLE_INPUT, "雾港")
+        assertEditableValue(MiniPhoneRoleplayTags.BODY_INPUT, "午夜抵达")
         compose.onNodeWithTag(MiniPhoneRoleplayTags.TITLE_INPUT).performTextClearance()
         compose.onNodeWithTag(MiniPhoneRoleplayTags.TITLE_INPUT).performTextInput("雾港车站")
         scrollToTag(MiniPhoneRoleplayTags.COMMIT_SCRIPT)
@@ -161,7 +268,10 @@ class MiniPhoneRoleplayScreenTest {
         compose.waitUntil(timeoutMillis = 5_000) { started.isNotEmpty() }
         assertEquals(listOf(Triple("s1", "c1", "雾港")), started)
 
-        clickTag(MiniPhoneRoleplayTags.deleteScript("s1"))
+        askToDeleteScript("s1")
+        compose.onNodeWithText(text(R.string.mp_rp_delete_script_scope)).assertIsDisplayed()
+        assertTrue(deletedScripts.isEmpty())
+        clickTag(MiniPhoneRoleplayTags.DELETE_CONFIRM)
         compose.waitUntil(timeoutMillis = 5_000) { deletedScripts.isNotEmpty() }
         assertEquals(listOf("s1"), deletedScripts)
     }
@@ -172,24 +282,83 @@ class MiniPhoneRoleplayScreenTest {
         saves.value = listOf(save())
         endings.value = listOf(ending())
         render()
-        waitUntilTag(MiniPhoneRoleplayTags.scriptRow("s1"))
-        clickTag(MiniPhoneRoleplayTags.scriptRow("s1"))
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.SAVES_TAB).performClick()
         waitUntilTag(MiniPhoneRoleplayTags.saveRow("v1"))
         scrollToTag(MiniPhoneRoleplayTags.saveRow("v1"))
         compose.onNodeWithTag(MiniPhoneRoleplayTags.endingRow("e1")).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(text(R.string.mp_rp_endings)).performScrollTo().assertIsDisplayed()
+        clickTag(MiniPhoneRoleplayTags.continueSave("v1"))
         scrollToTag(MiniPhoneRoleplayTags.actionInput("v1"))
 
         compose.onNodeWithTag(MiniPhoneRoleplayTags.actionInput("v1")).performTextInput("走向月台")
         clickTag(MiniPhoneRoleplayTags.advance("v1"))
         clickTag(MiniPhoneRoleplayTags.conclude("v1"))
         clickTag(MiniPhoneRoleplayTags.deleteSave("v1"))
+        compose.onNodeWithText(text(R.string.mp_rp_delete_save_scope)).assertIsDisplayed()
+        clickTag(MiniPhoneRoleplayTags.DELETE_CANCEL)
+        assertTrue(deletedSaves.isEmpty())
+        assertTrue(deletedScripts.isEmpty())
+        clickTag(MiniPhoneRoleplayTags.deleteSave("v1"))
+        clickTag(MiniPhoneRoleplayTags.DELETE_CONFIRM)
         compose.waitUntil(timeoutMillis = 5_000) {
             advanced.isNotEmpty() && concluded.isNotEmpty() && deletedSaves.isNotEmpty()
         }
         assertEquals(listOf("v1" to "走向月台"), advanced)
         assertEquals(listOf("v1"), concluded)
         assertEquals(listOf("v1"), deletedSaves)
+    }
+
+    @Test
+    fun duplicateScriptTitleUsesTheChosenSnapshotAndStaleConfirmationCannotDeleteAgain() {
+        scripts.value = listOf(script(), script(id = "s2"))
+        var snapshot: MpRpScriptEntity? = null
+        render(deleteScript = {
+            snapshot = it
+            false
+        })
+        askToDeleteScript("s2")
+        assertTrue(deletedScripts.isEmpty())
+        compose.onNodeWithText(text(R.string.mp_rp_delete_target, "雾港")).assertIsDisplayed()
+        scripts.value = listOf(script())
+        clickTag(MiniPhoneRoleplayTags.DELETE_CONFIRM)
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.DELETE_ERROR).assertTextEquals(text(R.string.mp_rp_delete_stale))
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.DELETE_CONFIRM).assertIsNotEnabled()
+        assertEquals(script(id = "s2"), snapshot)
+        assertEquals(listOf("s2"), deletedScripts)
+        clickTag(MiniPhoneRoleplayTags.DELETE_CANCEL)
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.scriptRow("s1")).assertIsDisplayed()
+    }
+
+    @Test
+    fun saveFailureKeepsNameAndScopeAndCanRetryExactlyOnce() {
+        scripts.value = listOf(script())
+        saves.value = listOf(save(), save(id = "v2"))
+        val finishWrite = CompletableDeferred<Unit>()
+        var attempts = 0
+        render(deleteSave = {
+            if (attempts++ == 0) error("fixture failure")
+            finishWrite.await()
+            saves.value = saves.value.filterNot { row -> row.id == it.id }
+            true
+        })
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.SAVES_TAB).performClick()
+        clickTag(MiniPhoneRoleplayTags.continueSave("v2"))
+        clickTag(MiniPhoneRoleplayTags.deleteSave("v2"))
+        clickTag(MiniPhoneRoleplayTags.DELETE_CONFIRM)
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.DELETE_ERROR).assertTextEquals(text(R.string.mp_rp_delete_failed))
+        compose.onNodeWithText(text(R.string.mp_rp_delete_target, "第一次冒险")).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.mp_rp_delete_save_scope)).assertIsDisplayed()
+
+        clickTag(MiniPhoneRoleplayTags.DELETE_CONFIRM)
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.DELETE_CONFIRM).assertIsNotEnabled()
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.DELETE_CANCEL).assertIsNotEnabled()
+        assertEquals(listOf("v2", "v2"), deletedSaves)
+        assertTrue(deletedScripts.isEmpty())
+        finishWrite.complete(Unit)
+        compose.waitForIdle()
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.DELETE_DIALOG).assertDoesNotExist()
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.saveRow("v1")).assertIsDisplayed()
+        compose.onNodeWithTag(MiniPhoneRoleplayTags.saveRow("v2")).assertDoesNotExist()
     }
 
     @Test

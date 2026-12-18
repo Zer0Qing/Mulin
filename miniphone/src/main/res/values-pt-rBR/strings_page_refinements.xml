@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_memo_personal">Notas pessoais</string>
+    <string name="mp_memo_missing_character">Personagem removido</string>
+    <string name="mp_memo_share">Compartilhar estas notas</string>
+    <string name="mp_memo_save_failed">Não foi possível salvar. Sua nota ainda está aqui.</string>
+    <string name="mp_memo_share_failed">Nenhum app pode receber as notas.</string>
+    <string name="mp_memo_edit">Editar</string>
+    <string name="mp_memo_delete_failed">Não foi possível excluir. Tente novamente.</string>
+    <string name="mp_inner_voice_open_chat">Abrir conversa original</string>
+    <string name="mp_inner_voice_chat_unavailable">Conversa original indisponível</string>
+    <string name="mp_holiday_local_dates">As datas usam o fuso horário deste aparelho.</string>
+    <string name="mp_holiday_invalid_date">Digite uma data válida.</string>
+    <string name="mp_roam_generating">Gerando personagem…</string>
+    <string name="mp_roam_encounter_failed">Não foi possível gerar um personagem. Confira o modelo ou a conexão e tente novamente.</string>
+    <string name="mp_roam_model_required">Para encontrar um personagem, é preciso conectar um modelo.</string>
+    <string name="mp_redpacket_send_failed">Não foi possível enviar o envelope vermelho. Tente novamente.</string>
+    <string name="mp_redpacket_already_claimed">Resgatado</string>
+    <string name="mp_redpacket_withdraw">Retirar</string>
+    <string name="mp_redpacket_state_withdrawn">Retirado</string>
+    <string name="mp_ringtone_choose_file">Escolher áudio</string>
+    <string name="mp_ringtone_preview">Ouvir amostra</string>
+</resources>

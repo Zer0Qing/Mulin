@@ -79,6 +79,19 @@ class PiiEngineTest {
     }
 
     @Test
+    fun `日志脱敏覆盖带引号的JSON与命令行凭据且重复清洗不变`() {
+        val raw = """curl -H "Authorization: Bearer tok-123456789" -H 'X-API-Key: xak-123456789' """ +
+            """--token cli-123456789 {"refreshToken":"rt-123456789","cookie":"sid=123456789"}"""
+
+        val once = PiiEngine.scrubForLogs(raw)
+
+        listOf("tok-123456789", "xak-123456789", "cli-123456789", "rt-123456789", "sid=123456789").forEach { secret ->
+            assertFalse("日志脱敏漏了 $secret：$once", once.contains(secret))
+        }
+        assertEquals("重复清洗应保持幂等", once, PiiEngine.scrubForLogs(once))
+    }
+
+    @Test
     fun memoryEngineRemovesResidualTokensAfterUnmask() {
         val masked = PiiEngine.maskMemory("电话 13800138000")
         val restored = PiiEngine.unmaskMemory("[PHONE_1] [PHONE_2]", masked.map)

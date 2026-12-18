@@ -55,10 +55,13 @@ data class PersonaCard(
     @SerialName("regexRulesJson") val regexRulesJson: String = "[]",
     /** 绑定的**名称**引用(工具/知识库等),不是 id:id 是设备本地的,跨设备毫无意义。 */
     @SerialName("bindingHints") val bindingHints: List<String> = emptyList(),
+    /** 来源标记（导出/导入时保留，不携带本机 id 或凭据）。 */
+    @SerialName("source") val source: String = "",
 ) {
     companion object {
         const val VERSION = 1
         const val KIND = "muse.persona"
+        const val SOURCE_MULIN = "mulin"
     }
 }
 
@@ -151,7 +154,7 @@ object PersonaCardCodec {
     private val rules = listOf(
         Rule(
             { card, _ -> card.kind != PersonaCard.KIND },
-            { "这份文件不是 Muse 人设卡(kind 不符)" },
+            { "这份文件不是沐聆人设卡(kind 不符)" },
             { "kind" },
         ),
         Rule(
@@ -196,6 +199,7 @@ object PersonaCardCodec {
         useAssistantName = entity.useAssistantName,
         allowGroupChat = entity.allowGroupChat,
         regexRulesJson = entity.regexRulesJson,
+        source = PersonaCard.SOURCE_MULIN,
     )
 
     /**

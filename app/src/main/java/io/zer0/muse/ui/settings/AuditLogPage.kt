@@ -1,286 +1,286 @@
 package io.zer0.muse.ui.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
-import io.zer0.common.AppJson
+import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.audit.AuditLogEntity
+import io.zer0.muse.diagnostics.CONNECTION_PROBE_ACTION
+import io.zer0.muse.diagnostics.ConnectionProbe
 import io.zer0.muse.data.audit.AuditLogger
+import io.zer0.muse.data.audit.Ui107DataAuditActions
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseDropdown
+import io.zer0.muse.ui.common.form.MuseSearchField
 import io.zer0.muse.ui.common.form.MuseTactileButton
-import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.media.WindowWidthClass
-import io.zer0.muse.ui.common.media.rememberWindowWidthClass
-import io.zer0.muse.ui.common.navigation.MuseTopBar
 import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.destructiveItem
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.titleSmallStrong
 import io.zer0.muse.util.ShareIntentHelper
+import java.io.File
+import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.buildJsonArray
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.koin.compose.koinInject
-import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * P2-4: 审计日志页 — 展示应用内关键操作日志,并支持类别筛选 / 关键词搜索 / JSON 导出。
  *
  * 结构:
  *  - 顶部 MuseTopBar(返回 + 标题 + 导出 JSON + 清空按钮)
- *  - 筛选区:类别 FlowRow Chips(全部 / API 调用 / 用户操作 / 认证 / 系统)+ 关键词搜索框
- *  - 中间 LazyColumn 显示日志条目(分页加载,每页 100 条,客户端筛选)
- *  - 每条目:时间戳(yyyy-MM-dd HH:mm:ss)+ 分类图标 + action + target + success/fail 标记
- *  - 长按弹 MuseDialog 显示完整 detail JSON
- *  - 完全无日志显示"暂无日志记录";有日志但筛选无结果显示"无匹配日志"
- *
- * 数据源:[AuditLogger.query] 分页查询,首次进入加载第 1 页,
- * 滚动到底部自动加载下一页。类别与关键词筛选在客户端完成,
- * 因此筛选后可见结果受已加载量限制,用户可滚动到底部继续加载更多原始数据。
+ *  - 筛选区:类别单选和关键词搜索
+ *  - LazyColumn 按需渲染，筛选和导出基于同一份快照。
  *
  * @param onBack 返回回调(由 NavHost 注入)
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AuditLogPage(onBack: () -> Unit) {
+fun AuditLogPage(onBack: () -> Unit, onOpenProxy: (() -> Unit)? = null) {
     val auditLogger: AuditLogger = koinInject()
     val scope = rememberCoroutineScope()
-    val widthClass = rememberWindowWidthClass()
     val context = LocalContext.current
+    val localizedResources by rememberUpdatedState(LocalResources.current)
 
     var logs by remember { mutableStateOf<List<AuditLogEntity>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(false) }
-    var hasMore by remember { mutableStateOf(true) }
-    var page by remember { mutableStateOf(0) }
-    // 详情弹窗:长按日志条目时显示完整 detail JSON
+    var isLoading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    var retry by remember { mutableStateOf(0) }
+    var exportPreview by remember { mutableStateOf<List<AuditLogEntity>?>(null) }
+    var exporting by remember { mutableStateOf(false) }
     var detailDialog by remember { mutableStateOf<AuditLogEntity?>(null) }
     // 清空确认弹窗
     var showClearDialog by remember { mutableStateOf(false) }
     // P2-4 增强:类别筛选 + 关键词搜索
-    var selectedCategory by remember { mutableStateOf<String?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedSource by rememberSaveable { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
-    val pageSize = 100
-    val dateFormat = remember { SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL_SEC, Locale.getDefault()) }
+    val locale = localizedResources.configuration.locales[0] ?: Locale.getDefault()
+    val dateFormat = remember(locale) { SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL_SEC, locale) }
+    val dayFormat = remember(locale) { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale) }
+    val zone = ZoneId.systemDefault()
 
-    // 首次进入加载第 1 页
-    LaunchedEffect(Unit) {
+    LaunchedEffect(retry) {
         isLoading = true
-        val first = auditLogger.query(limit = pageSize, offset = 0)
-        logs = first
-        hasMore = first.size == pageSize
-        page = 1
-        isLoading = false
-    }
-
-    fun loadMore() {
-        if (isLoading || !hasMore) return
-        scope.launch {
-            isLoading = true
-            val next = auditLogger.query(limit = pageSize, offset = page * pageSize)
-            logs = logs + next
-            hasMore = next.size == pageSize
-            if (hasMore) page += 1
+        try {
+            logs = auditLogger.snapshot()
+            failed = false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.w("AuditLogPage", "Unable to load audit records", e)
+            failed = true
+        } finally {
             isLoading = false
         }
     }
 
     // 客户端筛选:类别 + 关键词(忽略大小写,匹配 action / target / detail)
-    val filteredLogs = remember(logs, selectedCategory, searchQuery) {
-        val cat = selectedCategory
-        val q = searchQuery.trim().lowercase(Locale.getDefault())
-        if (cat == null && q.isEmpty()) {
-            logs
+    val filteredLogs = remember(logs, selectedCategory, searchQuery, selectedSource, locale) {
+        filterAuditLogs(logs, selectedCategory, searchQuery, AuditSource.entries.firstOrNull { it.name == selectedSource }) { log ->
+            auditActionLabelRes(log.action)?.let { localizedResources.getString(it) } ?: log.action
+        }
+    }
+    val logsByDay = remember(filteredLogs, zone) {
+        filteredLogs.groupBy { Instant.ofEpochMilli(it.timestamp).atZone(zone).toLocalDate() }
+    }
+
+    SettingsSubPageScaffold(
+        title = stringResource(R.string.settings_audit_log),
+        onBack = onBack,
+        headerActions = {
+            MuseTactileButton(
+                icon = MuseIcons.share,
+                enabled = filteredLogs.isNotEmpty() && !isLoading && !failed && !clearing && !exporting,
+                onClick = { exportPreview = filteredLogs },
+                contentDescription = stringResource(R.string.audit_log_export),
+                compact = true,
+            )
+        },
+    ) {
+        if (isLoading) {
+            item { MuseSpinner(size = MuseIconSizes.iconMedium) }
+        } else if (failed) {
+            item {
+                CardGroup {
+                    item(headlineContent = { Text(stringResource(R.string.settings_fix_load_failed)) })
+                    item(onClick = { retry++ }, headlineContent = { Text(stringResource(R.string.common_retry)) })
+                }
+            }
+        } else if (logs.isEmpty()) {
+            item(key = "empty") {
+                Text(
+                    text = stringResource(R.string.audit_log_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(MusePaddings.cardInner),
+                )
+            }
         } else {
-            logs.filter { log ->
-                (cat == null || log.category == cat) &&
-                    (
-                        q.isEmpty() ||
-                            log.action.lowercase(Locale.getDefault()).contains(q) ||
-                            log.target.lowercase(Locale.getDefault()).contains(q) ||
-                            log.detail.lowercase(Locale.getDefault()).contains(q)
+            item(key = "filter_header") {
+                FilterHeader(
+                    selectedCategory = selectedCategory,
+                    onCategorySelected = { selectedCategory = it },
+                    selectedSource = selectedSource,
+                    onSourceSelected = { selectedSource = it },
+                    searchQuery = searchQuery,
+                    onSearchQueryChanged = { searchQuery = it },
+                )
+            }
+            // 结果计数:仅当有筛选条件时显示"显示 X 条 / 共 Y 条"
+            if (selectedCategory != null || selectedSource.isNotEmpty() || searchQuery.isNotBlank()) {
+                item(key = "result_count") {
+                    Text(
+                        text = stringResource(
+                            R.string.audit_log_result_count,
+                            filteredLogs.size,
+                            logs.size,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = MusePaddings.tightGap),
+                    )
+                }
+            }
+            if (filteredLogs.isEmpty()) {
+                // 有原始日志但筛选无匹配
+                item(key = "empty_filtered") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = MusePaddings.contentGap),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.audit_log_no_match),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        TextButton(onClick = {
+                            selectedCategory = null
+                            selectedSource = ""
+                            searchQuery = ""
+                        }) {
+                            Text(stringResource(R.string.quick_notes_clear_filters))
+                        }
+                    }
+                }
+            } else {
+                logsByDay.forEach { (day, entries) ->
+                    item(key = "day_$day") {
+                        Text(
+                            text = dayFormat.format(day),
+                            style = MaterialTheme.typography.titleSmallStrong,
+                            modifier = Modifier.semantics { heading() }.padding(horizontal = MusePaddings.tightGap),
+                        )
+                    }
+                    items(entries, key = { it.id }) { log ->
+                        AuditLogRow(log = log, dateFormat = dateFormat, onOpen = { detailDialog = log })
+                    }
+                }
+            }
+            if (logs.isNotEmpty()) {
+                item(key = "clear_history") {
+                    CardGroup {
+                        destructiveItem(
+                            title = stringResource(R.string.audit_log_clear),
+                            onClick = { showClearDialog = true },
+                        )
+                    }
+                }
             }
         }
     }
 
-    io.zer0.muse.ui.common.surface.MusePageScaffold(
-        topBar = {
-            MuseTopBar(
-                title = stringResource(R.string.settings_audit_log),
-                onBack = onBack,
-                largeTitle = true,
-                actions = {
-                    // 导出 JSON(把当前筛选后的日志序列化为 JSON 文件并通过 ACTION_SEND 分享)
-                    MuseTactileButton(
-                        icon = MuseIcons.share,
-                        onClick = { shareAuditLogsAsJson(context, filteredLogs) },
-                        contentDescription = stringResource(R.string.audit_log_export),
-                    )
-                    MuseTactileButton(
-                        icon = MuseIcons.trash,
-                        onClick = { showClearDialog = true },
-                        contentDescription = stringResource(R.string.audit_log_clear),
-                    )
-                },
-            )
-        },
-        containerColor = MaterialTheme.colorScheme.background,
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding(),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            if (logs.isEmpty() && !isLoading) {
-                // 完全无日志:全屏空状态(不展示筛选区)
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = innerPadding.calculateTopPadding()),
-                    contentAlignment = Alignment.Center,
-                ) {
+    exportPreview?.let { entries ->
+        MuseDialog(
+            onDismissRequest = { exportPreview = null },
+            title = stringResource(R.string.ui106_system_audit_export_preview),
+            content = {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = stringResource(R.string.audit_log_empty),
+                        stringResource(R.string.debug_log_count, entries.size),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    val oldest = dateFormat.format(Date(entries.minOf { it.timestamp }))
+                    val newest = dateFormat.format(Date(entries.maxOf { it.timestamp }))
+                    if (oldest != newest) {
+                        Text(oldest, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(newest, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(MusePaddings.contentGap))
+                    Text(
+                        stringResource(R.string.ui107_system_audit_export_fields),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(
-                            if (widthClass == WindowWidthClass.Expanded) {
-                                Modifier.widthIn(max = 720.dp)
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .padding(horizontal = MusePaddings.screen),
-                    contentPadding = PaddingValues(
-                        top = innerPadding.calculateTopPadding(),
-                        bottom = innerPadding.calculateBottomPadding() + MusePaddings.screen,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
-                ) {
-                    // 筛选区:类别 Chips + 关键词搜索框
-                    item(key = "filter_header") {
-                        FilterHeader(
-                            selectedCategory = selectedCategory,
-                            onCategorySelected = { selectedCategory = it },
-                            searchQuery = searchQuery,
-                            onSearchQueryChanged = { searchQuery = it },
-                        )
-                    }
-                    // 结果计数:仅当有筛选条件时显示"显示 X 条 / 共 Y 条"
-                    if (selectedCategory != null || searchQuery.isNotBlank()) {
-                        item(key = "result_count") {
-                            Text(
-                                text = stringResource(
-                                    R.string.audit_log_result_count,
-                                    filteredLogs.size,
-                                    logs.size,
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = MusePaddings.tightGap),
-                            )
-                        }
-                    }
-                    if (filteredLogs.isEmpty()) {
-                        // 有原始日志但筛选无匹配
-                        item(key = "empty_filtered") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = MusePaddings.contentGap * 3),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.audit_log_no_match),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    } else {
-                        items(filteredLogs, key = { it.id }) { log ->
-                            AuditLogRow(
-                                log = log,
-                                dateFormat = dateFormat,
-                                onLongClick = { detailDialog = log },
-                            )
-                        }
-                    }
-                    // 分页加载器:只要还有更多原始数据就显示,用户滚动到底部触发加载下一页
-                    if (hasMore) {
-                        item(key = "footer_loader") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = MusePaddings.contentGap),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                MuseSpinner(
-                                    size = MuseIconSizes.iconMedium,
-                                )
-                            }
-                            LaunchedEffect(Unit) { loadMore() }
-                        }
+            },
+            confirmText = stringResource(R.string.audit_log_export),
+            onConfirm = {
+                exportPreview = null
+                exporting = true
+                scope.launch {
+                    try {
+                        shareAuditLogsAsJson(context, entries)
+                    } finally {
+                        exporting = false
                     }
                 }
-            }
-        }
+            },
+        )
     }
 
     // 详情弹窗:展示完整 detail JSON
@@ -293,11 +293,33 @@ fun AuditLogPage(onBack: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.Start,
                 ) {
-                    InfoLine(label = stringResource(R.string.audit_log_field_action), value = log.action)
+                    InfoLine(label = stringResource(R.string.audit_log_field_action), value = auditActionLabel(log))
+                    InfoLine(label = stringResource(R.string.ui107_system_audit_source), value = stringResource(auditSource(log).label))
+                    val authorization = when (log.action) {
+                        Ui107DataAuditActions.IMPORT_PREVIEW -> R.string.ui107_system_audit_user_initiated
+                        CONNECTION_PROBE_ACTION, Ui107DataAuditActions.LOCAL_BACKUP, Ui107DataAuditActions.IMPORT_APPLY ->
+                            R.string.ui107_system_audit_user_confirmed
+                        else -> null
+                    }
+                    if (authorization != null) {
+                        InfoLine(
+                            label = stringResource(R.string.ui107_system_audit_authorization),
+                            value = stringResource(authorization),
+                        )
+                    }
+                    val categoryLabel = when (log.category) {
+                        "api_call" -> stringResource(R.string.audit_log_category_api)
+                        "user_action" -> stringResource(R.string.audit_log_category_user)
+                        "auth" -> stringResource(R.string.audit_log_category_auth)
+                        "system" -> stringResource(R.string.audit_log_category_system)
+                        "agent_run" -> stringResource(R.string.audit_log_category_agent)
+                        else -> log.category
+                    }
+                    InfoLine(label = stringResource(R.string.ui106_system_audit_category), value = categoryLabel)
                     if (log.target.isNotBlank()) {
                         InfoLine(
                             label = stringResource(R.string.audit_log_field_target),
-                            value = auditTargetDisplay(log.target),
+                            value = auditTargetLabel(log),
                         )
                     }
                     InfoLine(
@@ -319,15 +341,21 @@ fun AuditLogPage(onBack: () -> Unit) {
                             shape = MuseShapes.small,
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         ) {
-                            Text(
-                                text = prettyJson(log.detail),
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(MusePaddings.contentGap),
-                            )
+                            SelectionContainer {
+                                Text(
+                                    text = prettyJson(log.detail),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(MusePaddings.contentGap),
+                                )
+                            }
                         }
+                    }
+                    if (log.action == CONNECTION_PROBE_ACTION && onOpenProxy != null) {
+                        TextButton(onClick = {
+                            detailDialog = null
+                            onOpenProxy()
+                        }) { Text(stringResource(R.string.proxy_title)) }
                     }
                 }
             },
@@ -351,33 +379,39 @@ fun AuditLogPage(onBack: () -> Unit) {
                 )
             },
             confirmText = stringResource(R.string.audit_log_clear),
+            confirmEnabled = !clearing,
             onConfirm = {
-                scope.launch {
-                    auditLogger.clearAll()
-                    logs = emptyList()
-                    hasMore = false
-                    page = 0
-                    selectedCategory = null
-                    searchQuery = ""
+                if (!clearing) {
+                    clearing = true
+                    scope.launch {
+                        try {
+                            auditLogger.clearAll()
+                            logs = emptyList()
+                            selectedCategory = null
+                            selectedSource = ""
+                            searchQuery = ""
+                            showClearDialog = false
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            MuseToast.show(localizedResources.getString(R.string.settings_fix_clear_failed))
+                        } finally {
+                            clearing = false
+                        }
+                    }
                 }
-                showClearDialog = false
             },
             destructive = true,
         )
     }
 }
 
-/**
- * 筛选区:类别 FlowRow Chips + 关键词搜索框。
- *
- * Chips:全部 / API 调用 / 用户操作 / 认证 / 系统,单选互斥,再次点击同一项取消选择。
- * 搜索框:实时按 action / target / detail 模糊匹配(忽略大小写)。
- */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FilterHeader(
     selectedCategory: String?,
     onCategorySelected: (String?) -> Unit,
+    selectedSource: String,
+    onSourceSelected: (String) -> Unit,
     searchQuery: String,
     onSearchQueryChanged: (String) -> Unit,
 ) {
@@ -398,51 +432,23 @@ private fun FilterHeader(
             .padding(vertical = MusePaddings.tightGap),
         verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
     ) {
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-            verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-        ) {
-            categories.forEach { (cat, labelRes) ->
-                MuseChip(
-                    selected = selectedCategory == cat,
-                    onClick = {
-                        onCategorySelected(if (selectedCategory == cat) null else cat)
-                    },
-                    label = stringResource(labelRes),
-                )
-            }
-        }
-        MuseTextField(
-            value = searchQuery,
-            onValueChange = onSearchQueryChanged,
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = {
-                Text(
-                    text = stringResource(R.string.audit_log_search_hint),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = MuseIcons.search,
-                    contentDescription = null,
-                    modifier = Modifier.size(MuseIconSizes.iconSmall),
-                )
-            },
-            trailingIcon = if (searchQuery.isNotEmpty()) {
-                {
-                    MuseTactileButton(
-                        icon = MuseIcons.x,
-                        onClick = { onSearchQueryChanged("") },
-                        contentDescription = stringResource(R.string.audit_log_clear_search),
-                        iconSize = MuseIconSizes.iconSmall,
-                    )
-                }
-            } else {
-                null
-            },
-            singleLine = true,
+        MuseSearchField(
+            query = searchQuery,
+            onQueryChange = onSearchQueryChanged,
+            placeholder = stringResource(R.string.audit_log_search_hint),
+        )
+        MuseDropdown(
+            label = stringResource(R.string.ui107_system_audit_source),
+            value = selectedSource,
+            onValueChange = onSourceSelected,
+            options = listOf("" to stringResource(R.string.common_all)) +
+                AuditSource.entries.map { it.name to stringResource(it.label) },
+        )
+        MuseDropdown(
+            label = stringResource(R.string.ui106_system_audit_category),
+            value = selectedCategory.orEmpty(),
+            onValueChange = { onCategorySelected(it.takeIf(String::isNotEmpty)) },
+            options = categories.map { (category, label) -> category.orEmpty() to stringResource(label) },
         )
     }
 }
@@ -452,119 +458,68 @@ private fun FilterHeader(
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AuditLogRow(log: AuditLogEntity, dateFormat: SimpleDateFormat, onLongClick: () -> Unit) {
+private fun AuditLogRow(log: AuditLogEntity, dateFormat: SimpleDateFormat, onOpen: () -> Unit) {
     Surface(
-        shape = MuseShapes.large,
+        shape = MuseShapes.extraLarge,
         color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(
-                // 单击就展开详情：长按才可看是隐藏交互，多数人不会去试。
-                onClick = onLongClick,
-                onLongClick = onLongClick,
-            ),
+        border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth().combinedClickable(onClick = onOpen, onLongClick = onOpen),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = MusePaddings.touchTarget)
                 .padding(MusePaddings.cardInner),
+            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 分类图标(圆形背景 + 不同图标)
-            CategoryIcon(category = log.category)
-            Spacer(Modifier.size(MusePaddings.contentGap))
+            val icon = when (log.category) {
+                "api_call" -> MuseIcons.code
+                "user_action" -> MuseIcons.user
+                "auth" -> MuseIcons.lock
+                "agent_run" -> MuseIcons.activity
+                else -> MuseIcons.computer
+            }
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(MuseIconSizes.iconMedium),
+            )
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Text(
+                    text = auditActionLabel(log),
+                    style = MaterialTheme.typography.titleSmallStrong,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (log.target.isNotBlank()) {
                     Text(
-                        text = log.action,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        text = auditTargetLabel(log),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
                     )
-                    Spacer(Modifier.size(MusePaddings.contentGap))
-                    // success / fail 标记(用 Material Icons 表达,遵循项目"禁止 emoji"约定)
-                    val statusColor = if (log.success) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.error
-                    }
-                    val statusIcon = if (log.success) {
-                        MuseIcons.check
-                    } else {
-                        MuseIcons.x
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = statusColor.copy(alpha = 0.15f),
-                        modifier = Modifier.size(MuseIconSizes.iconSmall),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = statusIcon,
-                                contentDescription = null,
-                                tint = statusColor,
-                                modifier = Modifier.size(MuseIconSizes.iconTiny),
-                            )
-                        }
-                    }
                 }
-                Spacer(Modifier.size(MusePaddings.tightGap))
-                // 时间戳
                 Text(
                     text = dateFormat.format(Date(log.timestamp)),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                // target(若有)
-                if (log.target.isNotBlank()) {
-                    Text(
-                        text = "→ ${auditTargetDisplay(log.target)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
-        }
-    }
-}
-
-/**
- * 分类图标 — 按 [category] 显示不同图标与背景色。
- *
- *  - api_call: Api 图标 + primary
- *  - user_action: Person 图标 + secondary
- *  - auth: Lock 图标 + tertiary
- *  - system: Settings 图标 + surfaceVariant
- *  - 其他: 默认 Settings 图标
- */
-@Composable
-private fun CategoryIcon(category: String) {
-    val (icon, tint) = when (category) {
-        "api_call" -> MuseIcons.code to MaterialTheme.colorScheme.onSurfaceVariant
-        "user_action" -> MuseIcons.user to MaterialTheme.colorScheme.onSurfaceVariant
-        "auth" -> MuseIcons.lock to MaterialTheme.colorScheme.onSurfaceVariant
-        "system" -> MuseIcons.computer to MaterialTheme.colorScheme.onSurfaceVariant
-        else -> MuseIcons.computer to MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Surface(
-        shape = CircleShape,
-        color = tint.copy(alpha = 0.15f),
-        modifier = Modifier.size(MuseIconSizes.iconLarge),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
             Icon(
-                imageVector = icon,
+                imageVector = if (log.success) MuseIcons.check else MuseIcons.x,
+                contentDescription = stringResource(
+                    if (log.success) R.string.audit_log_result_ok else R.string.audit_log_result_fail,
+                ),
+                tint = if (log.success) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(MuseIconSizes.iconSmall),
+            )
+            Icon(
+                MuseIcons.chevronRight,
                 contentDescription = null,
-                tint = tint,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(MuseIconSizes.iconSmall),
             )
         }
@@ -574,28 +529,12 @@ private fun CategoryIcon(category: String) {
 /** 详情弹窗中的键值对行。 */
 @Composable
 private fun InfoLine(label: String, value: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = MusePaddings.tightGap),
-        horizontalArrangement = Arrangement.SpaceBetween,
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = MusePaddings.tightGap),
+        verticalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap),
     ) {
-        // LAYOUT-01: 键是固定短词,限 1 行;值可能是很长的 target(工具名/路径/ID),
-        // 取剩余宽度并限 3 行,既保留多行可读性,也不会在放大字号下被压成一列。
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f, fill = false),
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -662,40 +601,22 @@ private fun prettyJson(json: String): String {
 /**
  * 把筛选后的日志列表导出为 JSON 文件并通过 ACTION_SEND 分享。
  *
- * JSON 结构:`[{ id, timestamp, iso_time, category, action, target, detail, success }, ...]`
+ * 共享摘要字段为编号、时间、来源、动作与结果。
  * 文件位于 cacheDir(已在 file_paths.xml 中通过 cache-path 暴露给 FileProvider)。
  */
-private fun shareAuditLogsAsJson(context: android.content.Context, logs: List<AuditLogEntity>) {
+private suspend fun shareAuditLogsAsJson(context: android.content.Context, logs: List<AuditLogEntity>) {
     if (logs.isEmpty()) {
         MuseToast.show(context.getString(R.string.audit_log_export_empty))
         return
     }
-    val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.getDefault())
-    val jsonArray: JsonArray = buildJsonArray {
-        for (log in logs) {
-            add(
-                buildJsonObject {
-                    put("id", log.id)
-                    put("timestamp", log.timestamp)
-                    put("iso_time", isoFormat.format(Date(log.timestamp)))
-                    put("category", log.category)
-                    put("action", log.action)
-                    put("target", log.target)
-                    put("detail", log.detail)
-                    put("success", log.success)
-                },
-            )
+    try {
+        val exportFile = withContext(Dispatchers.IO) {
+            File.createTempFile("audit_logs_export_", ".json", context.cacheDir).apply {
+                bufferedWriter().use { writer ->
+                    writeAuditJson(logs, writer)
+                }
+            }
         }
-    }
-    val compactJson = AppJson.encodeToString(JsonArray.serializer(), jsonArray)
-    val prettyJsonString = prettyJson(compactJson)
-
-    runCatching {
-        val exportFile = File(
-            context.cacheDir,
-            "audit_logs_export_${System.currentTimeMillis()}.json",
-        )
-        exportFile.writeText(prettyJsonString)
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
@@ -715,7 +636,9 @@ private fun shareAuditLogsAsJson(context: android.content.Context, logs: List<Au
             intent,
             context.getString(R.string.audit_log_export_chooser),
         )
-    }.onFailure {
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
         MuseToast.show(context.getString(R.string.audit_log_export_failed))
     }
 }
@@ -727,3 +650,86 @@ private fun shareAuditLogsAsJson(context: android.content.Context, logs: List<Au
 private val uuidTargetPattern = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 internal fun auditTargetDisplay(target: String): String = if (uuidTargetPattern.matches(target)) "${target.take(8)}…" else target
+
+internal fun filterAuditLogs(
+    logs: List<AuditLogEntity>,
+    category: String?,
+    query: String,
+    source: AuditSource? = null,
+    actionLabel: (AuditLogEntity) -> String = { it.action },
+): List<AuditLogEntity> {
+    val needle = query.trim()
+    if (category == null && source == null && needle.isEmpty()) return logs
+    return logs.filter { log ->
+        (category == null || category == log.category) && (source == null || source == auditSource(log)) &&
+            (
+                needle.isEmpty() || log.action.contains(needle, ignoreCase = true) ||
+                    actionLabel(log).contains(needle, ignoreCase = true) ||
+                    log.target.contains(needle, ignoreCase = true) || log.detail.contains(needle, ignoreCase = true)
+                )
+    }
+}
+
+internal fun writeAuditJson(logs: List<AuditLogEntity>, writer: java.io.Writer) {
+    val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.getDefault())
+    writer.write("[")
+    logs.forEachIndexed { index, log ->
+        if (index > 0) writer.write(",")
+        writer.write(
+            buildJsonObject {
+                put("id", log.id)
+                put("timestamp", log.timestamp)
+                put("iso_time", isoFormat.format(Date(log.timestamp)))
+                put("source", auditSource(log).name)
+                put("action", log.action.takeIf { it in exportedAuditActions } ?: "other")
+                put("success", log.success)
+            }.toString(),
+        )
+    }
+    writer.write("]")
+}
+
+internal enum class AuditSource(val label: Int) {
+    DATA(R.string.ui107_system_audit_data),
+    TOOLS(R.string.ui107_system_audit_tools),
+    SYSTEM(R.string.audit_log_category_system),
+    OTHER(R.string.ui107_system_audit_other),
+}
+
+private val dataAuditActions = setOf("export_session", "soft_delete_session")
+private val toolAuditActions = setOf("approve_tool", "tool_auto_review", "autonomous_accessibility_run", "tool_policy_change")
+
+internal fun auditSource(log: AuditLogEntity): AuditSource = when {
+    log.action.startsWith("backup_") || log.action.startsWith("restore_") ||
+        log.action.startsWith("import_") || log.action in dataAuditActions -> AuditSource.DATA
+    log.category == "agent_run" || log.action in toolAuditActions -> AuditSource.TOOLS
+    log.category == "system" -> AuditSource.SYSTEM
+    else -> AuditSource.OTHER
+}
+
+private val exportedAuditActions = dataAuditActions + toolAuditActions + setOf(
+    CONNECTION_PROBE_ACTION, "add_provider", "update_provider", "delete_provider", "send_message",
+    "anr_detected", "backup_create", "restore_backup", "import_apply",
+    Ui107DataAuditActions.LOCAL_BACKUP, Ui107DataAuditActions.IMPORT_PREVIEW, Ui107DataAuditActions.IMPORT_APPLY,
+)
+
+@Composable
+private fun auditActionLabel(log: AuditLogEntity): String =
+    auditActionLabelRes(log.action)?.let { stringResource(it) } ?: log.action
+
+private fun auditActionLabelRes(action: String): Int? = when (action) {
+    CONNECTION_PROBE_ACTION -> R.string.proxy_test_action
+    Ui107DataAuditActions.LOCAL_BACKUP -> R.string.ui107_backup_create_snapshot
+    Ui107DataAuditActions.IMPORT_PREVIEW -> R.string.ui107_system_audit_preview_import
+    Ui107DataAuditActions.IMPORT_APPLY -> R.string.ui107_system_audit_apply_import
+    "tool_policy_change" -> R.string.audit04_approval_policy_changed
+    else -> null
+}
+
+@Composable
+private fun auditTargetLabel(log: AuditLogEntity): String {
+    if (log.action == CONNECTION_PROBE_ACTION) {
+        ConnectionProbe.Route.entries.firstOrNull { it.name == log.target }?.let { return connectionRouteLabel(it) }
+    }
+    return auditTargetDisplay(log.target)
+}

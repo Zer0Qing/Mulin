@@ -88,12 +88,7 @@ internal class OfficePreviewArchive(
             }
         }
 
-        private fun copyBounded(
-            source: InputStream,
-            destination: OutputStream,
-            maxBytes: Long,
-            checkActive: () -> Unit,
-        ): Long {
+        private fun copyBounded(source: InputStream, destination: OutputStream, maxBytes: Long, checkActive: () -> Unit): Long {
             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
             var total = 0L
             while (true) {

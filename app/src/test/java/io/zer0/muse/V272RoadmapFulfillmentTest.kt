@@ -240,7 +240,7 @@ class V272RoadmapFulfillmentTest {
             onAction = {},
             cardId = "card-gomoku",
             onSilentAsk = { _, _ -> },
-            onSaveState = { _, _ -> },
+            onSaveState = { _, _ -> true },
         )
         val caps = bridgeWithAsk.capabilities()
         assertTrue(caps.contains("\"ask\":\"available\""))

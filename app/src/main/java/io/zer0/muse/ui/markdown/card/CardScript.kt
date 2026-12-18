@@ -51,6 +51,17 @@ internal object CardScript {
     }
 
     /**
+     * 字段校验失败时卡片内逐字段提示用的文案包。
+     *
+     * 注入成 `window.__museFormText`，由门面在标记错误时按原因取用；
+     * 卡片自己可用 `data-m-message` 覆盖具体字段的提示。
+     */
+    fun formTextBootJs(messages: Map<String, String>): String {
+        val json = AppJson.encodeToString(kotlinx.serialization.builtins.MapSerializer(String.serializer(), String.serializer()), messages)
+        return "<script>window.__museFormText=$json;</script>"
+    }
+
+    /**
      * 完整页面脚本。
      *
      * 门面与观测是两段独立脚本：门面在无桥时会自己把能力标成 requires_host，
@@ -190,9 +201,98 @@ internal object CardScript {
     catch (e) { reportBridgeFailure('saveState', e); return false; }
   };
 
+  // 字段校验：给字段加 data-m-required / data-m-type / data-m-min / data-m-max /
+  // data-m-minlength / data-m-maxlength / data-m-pattern，未通过就不把回答发出去，
+  // 并在字段旁的 .m-field-error 里逐字段说明原因（同时置 aria-invalid）。
+  var FIELD_SELECTOR = '[data-m-required],[data-m-type],[data-m-min],[data-m-max],' +
+    '[data-m-minlength],[data-m-maxlength],[data-m-pattern]';
+  function __museFormText(kind){
+    var pack = window.__museFormText || {};
+    return pack[kind] || '';
+  }
+  function __museFieldLabel(el){
+    if (!el) return '';
+    var named = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || '';
+    if (named) return String(named);
+    var field = el.closest ? el.closest('.m-field') : null;
+    var label = field && field.querySelector ? field.querySelector('.m-field-label') : null;
+    return label ? String(label.textContent || '').trim() : '';
+  }
+  function __museFieldReason(el){
+    var value = el.type === 'checkbox' ? (el.checked ? '1' : '') : String(el.value == null ? '' : el.value).trim();
+    var required = el.getAttribute('data-m-required');
+    if (required !== null && required !== 'false' && !value) return 'required';
+    if (!value) return '';
+    var type = el.getAttribute('data-m-type');
+    if (type === 'number' && !/^-?\d+(\.\d+)?$/.test(value)) return 'type';
+    if (type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return 'type';
+    var minLen = parseInt(el.getAttribute('data-m-minlength'), 10);
+    if (!isNaN(minLen) && value.length < minLen) return 'range';
+    var maxLen = parseInt(el.getAttribute('data-m-maxlength'), 10);
+    if (!isNaN(maxLen) && value.length > maxLen) return 'range';
+    var min = parseFloat(el.getAttribute('data-m-min'));
+    if (!isNaN(min) && !(parseFloat(value) >= min)) return 'range';
+    var max = parseFloat(el.getAttribute('data-m-max'));
+    if (!isNaN(max) && !(parseFloat(value) <= max)) return 'range';
+    var pattern = el.getAttribute('data-m-pattern');
+    if (pattern) {
+      try { if (!new RegExp(pattern).test(value)) return 'pattern'; } catch (err) { return ''; }
+    }
+    return '';
+  }
+  function __museClearFieldError(el){
+    el.removeAttribute('aria-invalid');
+    var field = el.closest ? el.closest('.m-field') : null;
+    var slot = field && field.querySelector ? field.querySelector('.m-field-error') : null;
+    if (slot) {
+      var owner = slot.getAttribute('data-m-for');
+      if (!owner || owner === el.getAttribute('data-m-field')) slot.parentNode.removeChild(slot);
+    }
+    var described = el.getAttribute('aria-describedby');
+    if (described) el.removeAttribute('aria-describedby');
+  }
+  function __museMarkFieldError(el, reason){
+    var label = __museFieldLabel(el);
+    var message = el.getAttribute('data-m-message') || __museFormText(reason);
+    if (label && message) message = label + '\uff1a' + message;
+    if (!message) message = label || reason;
+    el.setAttribute('aria-invalid', 'true');
+    var field = el.closest ? el.closest('.m-field') : null;
+    if (!field || !field.appendChild) return message;
+    var slot = field.querySelector ? field.querySelector('.m-field-error') : null;
+    if (!slot) {
+      slot = document.createElement('span');
+      slot.className = 'm-field-error';
+      slot.setAttribute('role', 'alert');
+      slot.setAttribute('data-m-for', el.getAttribute('data-m-field') || '');
+      field.appendChild(slot);
+    }
+    slot.textContent = message;
+    if (slot.id) el.setAttribute('aria-describedby', slot.id);
+    return message;
+  }
+  function __museValidateScope(scope){
+    var root = scope || document;
+    var fields = root.querySelectorAll ? root.querySelectorAll(FIELD_SELECTOR) : [];
+    var first = null;
+    for (var i = 0; i < fields.length; i++) {
+      var el = fields[i];
+      var reason = __museFieldReason(el);
+      if (!reason) { __museClearFieldError(el); continue; }
+      __museMarkFieldError(el, reason);
+      if (!first) first = el;
+    }
+    if (first && first.focus) { try { first.focus(); } catch (err) { } }
+    return !first;
+  }
+  window.muse.validate = function(scope){
+    try { return __museValidateScope(scope || document); } catch (e) { return false; }
+  };
+
   // 声明式回传：元素上写 data-m-invoke="要发的话"，点一下就走 send。
   // 可选 data-m-state='{"k":1}' 带上结构化状态。
   // 走 capture 阶段，这样卡片自己绑的 click 也拦不住它；preventDefault 避免整页跳转。
+  // 同一表单/容器（form 或 [data-m-form]）内声明的字段校验未通过时不发出去。
   document.addEventListener('click', function(e){
     var node = e.target;
     while (node && node !== document && !(node.getAttribute && node.getAttribute('data-m-invoke'))) {
@@ -202,6 +302,8 @@ internal object CardScript {
     var text = node.getAttribute('data-m-invoke') || '';
     if (!text) return;
     e.preventDefault();
+    var scope = (node.closest ? node.closest('form,[data-m-form]') : null) || document;
+    if (!__museValidateScope(scope)) return;
     var raw = node.getAttribute('data-m-state');
     var payload;
     if (raw) { try { payload = JSON.parse(raw); } catch (err) { payload = undefined; } }

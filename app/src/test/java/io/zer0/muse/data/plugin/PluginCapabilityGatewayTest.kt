@@ -2,10 +2,14 @@ package io.zer0.muse.data.plugin
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * 插件能力总线（P0-1）的契约测试。
@@ -20,6 +24,203 @@ class PluginCapabilityGatewayTest {
     private fun newFile(): File = Files.createTempDirectory("plugin-perms").resolve("permissions.json").toFile()
 
     private fun gateway(file: File = newFile()) = PluginCapabilityGateway(file) { 1_000L }
+
+    @Test
+    fun ordinaryHookClaimsOnceOnlyAfterCheckingTheVerifiedDeclaration() {
+        val ledger = gateway()
+        val capability = PluginCapabilityGateway.HOOK_SYSTEM_PROMPT
+        val declared = listOf(capability)
+        ledger.grant("hook", capability, true, declared, PluginPermissionTier.ONCE)
+        assertTrue(ledger.hasHookAuthorization("hook", capability))
+        assertNull(ledger.claimHookAuthorization("hook", emptyList(), capability))
+        val claim = checkNotNull(ledger.claimHookAuthorization("hook", declared, capability))
+        assertNull(ledger.claimHookAuthorization("hook", declared, capability))
+        assertTrue(claim())
+
+        ledger.grant("unrelated", capability, true, declared)
+        assertTrue(claim())
+        ledger.grant("hook", capability, false, declared)
+        ledger.grant("hook", capability, true, declared, PluginPermissionTier.ONCE)
+        assertFalse(claim())
+        assertTrue(checkNotNull(ledger.claimHookAuthorization("hook", declared, capability))())
+    }
+
+    @Test
+    fun ordinaryHookClaimDoesNotSurviveRevocationOrReapproval() {
+        val ledger = gateway()
+        val capability = PluginCapabilityGateway.HOOK_TOOL_CALL_BEFORE
+        val declared = listOf(capability, "resource.read")
+        ledger.grant("hook", capability, true, declared)
+        val claim = checkNotNull(ledger.claimHookAuthorization("hook", declared, capability))
+        ledger.grant("hook", "resource.read", true, declared)
+        assertTrue(claim())
+        ledger.approveDeclaration("hook", listOf("resource.read"))
+        ledger.approveDeclaration("hook", declared)
+        assertFalse(claim())
+
+        val replacement = checkNotNull(ledger.claimHookAuthorization("hook", declared, capability))
+        ledger.revokeAll("hook")
+        assertFalse(replacement())
+    }
+
+    @Test
+    fun concurrentOrdinaryHooksCanOnlyClaimOneTemporaryGrant() {
+        val ledger = gateway()
+        val capability = PluginCapabilityGateway.EVENT_ON_MESSAGE
+        val declared = listOf(capability)
+        ledger.grant("hook", capability, true, declared, PluginPermissionTier.ONCE)
+        val start = CountDownLatch(1)
+        val threads = Executors.newFixedThreadPool(2)
+        try {
+            val claims = List(2) {
+                threads.submit<Boolean> {
+                    check(start.await(5, TimeUnit.SECONDS))
+                    ledger.claimHookAuthorization("hook", declared, capability) != null
+                }
+            }
+            start.countDown()
+            assertEquals(1, claims.count { it.get(5, TimeUnit.SECONDS) })
+        } finally {
+            threads.shutdownNow()
+        }
+    }
+
+    @Test
+    fun estimateCanReadSessionGrantsWithoutSeedingOrConsumingOnce() {
+        val file = newFile()
+        val ledger = gateway(file)
+        val names = listOf(ToolPkgFeatures.PROMPT, ToolPkgFeatures.SESSION)
+        assertTrue(ledger.estimateCapabilities("estimate", names).isEmpty())
+        assertFalse(file.exists())
+        names.forEach { ledger.grant("estimate", it, false, names) }
+        ledger.grant("estimate", ToolPkgFeatures.PROMPT, true, names, PluginPermissionTier.ONCE)
+        ledger.grant("estimate", ToolPkgFeatures.SESSION, true, names, PluginPermissionTier.SESSION)
+        repeat(2) {
+            assertEquals(setOf(ToolPkgFeatures.SESSION), ledger.estimateCapabilities("estimate", names))
+        }
+        assertTrue(ledger.claimToolPkg("estimate", names, setOf(ToolPkgFeatures.PROMPT)))
+        assertFalse(ledger.claimToolPkg("estimate", names, setOf(ToolPkgFeatures.PROMPT)))
+    }
+
+    @Test
+    fun concurrentEstimatesCannotConsumeOrDuplicateAnExclusiveClaim() {
+        val ledger = gateway()
+        val id = "toolpkg-concurrent"
+        val names = listOf(ToolPkgFeatures.PROMPT, ToolPkgFeatures.SESSION)
+        ledger.seedFromDeclaration(id, names)
+        ledger.grant(id, ToolPkgFeatures.PROMPT, true, names, PluginPermissionTier.ONCE)
+        ledger.grant(id, ToolPkgFeatures.SESSION, true, names, PluginPermissionTier.SESSION)
+        val start = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(4)
+        try {
+            val claims = List(4) {
+                pool.submit<Boolean> {
+                    check(start.await(5, TimeUnit.SECONDS))
+                    assertEquals(setOf(ToolPkgFeatures.SESSION), ledger.estimateCapabilities(id, names))
+                    assertFalse(ledger.claimToolPkg(id, names, setOf(ToolPkgFeatures.PROMPT, "network")))
+                    ledger.claimToolPkg(id, names, names.toSet())
+                }
+            }
+            start.countDown()
+            assertEquals(1, claims.count { it.get(5, TimeUnit.SECONDS) })
+            assertEquals(setOf(ToolPkgFeatures.SESSION), ledger.estimateCapabilities(id, names))
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun memoryGrantPersistsPackageIdentityAndDistinguishesSameClockDecisions() {
+        val file = newFile()
+        val gateway = gateway(file)
+        val pluginId = "toolpkg-fixture"
+        val capability = ToolPkgMemoryPolicy.READ
+        val identity = "a".repeat(64)
+        val declared = listOf(capability)
+        gateway.approveDeclaration(pluginId, declared)
+        assertFalse(gateway.isApproved(pluginId, capability))
+
+        gateway.grantToolPkgMemory(pluginId, capability, true, declared, identity)
+        val first = requireNotNull(gateway(file).permissionView(pluginId).grants[capability])
+        assertTrue(ToolPkgMemoryPolicy.isExplicit(first, identity))
+        assertFalse(ToolPkgMemoryPolicy.isExplicit(first, "b".repeat(64)))
+        val originalGeneration = gateway.permissions.value
+        gateway.grantToolPkgMemory(pluginId, capability, false, declared, identity)
+        gateway.grantToolPkgMemory(pluginId, capability, true, declared, identity)
+        val restored = requireNotNull(gateway(file).permissionView(pluginId).grants[capability])
+
+        assertEquals(first.decidedAt, restored.decidedAt)
+        assertTrue(first.decisionId.isNotEmpty() && first.decisionId != restored.decisionId)
+        assertEquals(originalGeneration + 2, gateway.permissions.value)
+        assertTrue(ToolPkgMemoryPolicy.isExplicit(restored, identity))
+    }
+
+    @Test
+    fun pythonDecisionsAreIndependentOfOrdinaryApprovals() {
+        val file = newFile()
+        val gw = gateway(file)
+        val python = PluginCapabilityGateway.RUNTIME_PYTHON
+        gw.approveDeclaration("p", listOf(python, "network"))
+        assertFalse(gw.isApproved("p", python))
+        assertFalse(python in gw.addedCapabilities("p", listOf(python)))
+        for (allow in listOf(true, false)) {
+            gw.grant("p", python, allow, listOf("network"))
+            gw.approveDeclaration("p", listOf("notify"))
+            assertEquals(allow, gateway(file).isApproved("p", python))
+            gw.approveDeclaration("p", listOf("notify", python))
+            assertEquals(allow, gateway(file).permissionView("p").grants[python]?.allowed)
+        }
+    }
+
+    @Test
+    fun legacyAliasAndCanonicalDenialDoNotCompete() {
+        val file = newFile()
+        val names = listOf("storage.read", "resource.read")
+        val record = PluginPermissionRecord(
+            declaredCapabilities = names,
+            grants = mapOf(
+                "storage.read" to PluginCapabilityGrant(true),
+                "resource.read" to PluginCapabilityGrant(false),
+                "runtime.python" to PluginCapabilityGrant(true, PluginCapabilityGrant.DECIDED_BY_INSTALL_AUTO),
+            ),
+        )
+        PluginPermissionStore.toFile(file, PluginPermissionStore(plugins = mapOf("p" to record)))
+        val gw = gateway(file)
+        assertFalse("fs_read" in gw.allowedActions("p", names))
+        assertFalse(gw.isApproved("p", "runtime.python"))
+        gw.grant("p", "storage.read", true, names)
+        assertTrue("fs_read" in gateway(file).allowedActions("p", names))
+        gw.grant("p", "resource.read", false, names)
+        assertFalse("fs_read" in gateway(file).allowedActions("p", names))
+        assertEquals(setOf("resource.read"), gw.permissionView("p").grants.keys)
+    }
+
+    @Test
+    fun failedRevokeDoesNotPublishOrClearSession() {
+        val file = newFile()
+        val gw = gateway(file)
+        val names = listOf("network")
+        gw.seedFromDeclaration("p", names)
+        val original = file.readBytes()
+        assertTrue(file.delete() && file.mkdir())
+        val blocker = File(file, "block").apply { writeText("block") }
+        assertTrue(runCatching { gw.grant("p", "network", false, names) }.isFailure)
+        assertTrue(gw.isApproved("p", "network"))
+        assertTrue(blocker.delete() && file.delete())
+        file.writeBytes(original)
+        assertTrue(gateway(file).isApproved("p", "network"))
+        gw.grant("p", "network", false, names)
+        assertFalse(gateway(file).isApproved("p", "network"))
+    }
+
+    @Test
+    fun corruptedLedgerCannotReseedOrBeOverwritten() {
+        val file = newFile().apply { writeText("{bad") }
+        val gw = gateway(file)
+        assertFalse("http_get" in gw.allowedActions("p", listOf("network")))
+        assertTrue(runCatching { gw.approveDeclaration("p", listOf("network")) }.isFailure)
+        assertEquals("{bad", file.readText())
+    }
 
     @Test
     fun `first sight grants exactly what the manifest declares`() {
@@ -286,7 +487,24 @@ class PluginCapabilityGatewayTest {
 
         val actions = gw.allowedActions("p1", listOf("storage"))
 
-        assertEquals(setOf("storage_get", "storage_set", "storage_delete", "storage_list"), actions - setOf("echo"))
+        assertEquals(setOf("storage_get", "storage_set", "storage_delete", "storage_list", "toolpkg_storage"), actions - setOf("echo"))
         assertFalse("storage 不该顺带给出 fs_write", actions.contains("fs_write"))
+    }
+
+    @org.junit.Test
+    fun updateKeepsExistingDecisionsAndDropsStaleGrantsForReintroducedCapabilities() {
+        val file = java.nio.file.Files.createTempDirectory("plugin-update-grants").resolve("permissions.json").toFile()
+        val gateway = PluginCapabilityGateway(file)
+        val id = "update-fixture"
+        val before = listOf("storage", "resource.read")
+        val incoming = before + "network"
+        gateway.grant(id, "network", true, incoming)
+        gateway.grant(id, "storage", true, before)
+        gateway.grant(id, "resource.read", false, before)
+        gateway.prepareUpdatePermissions(id, before, incoming)
+        org.junit.Assert.assertEquals(setOf("storage"), gateway.grantedCapabilities(id, incoming))
+        org.junit.Assert.assertEquals(listOf("network"), gateway.addedCapabilities(id, incoming).sorted())
+        val restored = PluginCapabilityGateway(file)
+        org.junit.Assert.assertEquals(setOf("storage"), restored.grantedCapabilities(id, incoming))
     }
 }

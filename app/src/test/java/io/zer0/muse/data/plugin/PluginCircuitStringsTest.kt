@@ -29,13 +29,16 @@ class PluginCircuitStringsTest {
     private val circuitKeys = listOf("plugin_row_circuit_cooling", "plugin_row_circuit_probing")
 
     private fun circuitStrings(locale: String): Map<String, String> {
-        val candidates = listOf(
-            Path.of("app/src/main/res/$locale/strings_features.xml"),
-            Path.of("src/main/res/$locale/strings_features.xml"),
-        )
-        val file = candidates.firstOrNull(Files::exists)
-            ?: error("找不到 $locale 的 strings_features.xml,查找过 $candidates")
-        val text = Files.newBufferedReader(file).use { it.readText() }
+        val dir = listOf(
+            Path.of("app/src/main/res/$locale"),
+            Path.of("src/main/res/$locale"),
+        ).firstOrNull(Files::isDirectory)
+            ?: error("找不到 $locale 的资源目录")
+        val text = dir.toFile().listFiles()
+            ?.filter { it.isFile && it.name.startsWith("strings") && it.name.endsWith(".xml") }
+            ?.sortedBy { it.name }
+            ?.joinToString("\n") { it.readText() }
+            ?: ""
         return circuitKeys.associateWith { key ->
             val match = Regex("""<string name="$key">(.*?)</string>""", RegexOption.DOT_MATCHES_ALL).find(text)
                 ?: error("$locale 缺文案 $key —— 缺了那行状态在这种语言下什么都不显示")

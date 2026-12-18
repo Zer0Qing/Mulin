@@ -38,6 +38,65 @@ class SkillManagementToolsImplTest {
     }
 
     @Test
+    fun staleUiActionCannotToggleOrRemoveAReplacement() = runBlocking {
+        val original = seedUserSkill()
+        val replacement = seedPluginSkill(id = original.id)
+        assertFalse(repository.setManagedEnabled(original, true))
+        assertTrue(runCatching { repository.deleteManaged(original) }.isFailure)
+        assertEquals(replacement, dao.rows[original.id])
+    }
+
+    @Test
+    fun jsonInstallRejectsExistingIdAndNameOnlyDeletionRejectsAmbiguity() = runBlocking {
+        val original = seedUserSkill(enabled = false)
+        val changed = original.copy(description = "changed", enabled = true)
+        val result = impl.installSkill(mapOf("skill_json" to SkillImporter.exportToJson(changed)))
+        assertTrue(result.contains(original.id))
+        assertEquals(original, dao.rows[original.id])
+        val second = changed.copy(id = "second")
+        assertEquals(original.id, repository.importNew(listOf(second, changed)))
+        assertEquals(setOf(original.id), dao.rows.keys)
+        assertEquals(null, repository.importNew(listOf(second)))
+        impl.uninstallSkill(mapOf("name" to original.name))
+        assertEquals(setOf(original.id, second.id), dao.rows.keys)
+    }
+
+    @Test
+    fun managementToolsListDisabledSkillsAndProtectPluginRows() = runBlocking {
+        val disabled = seedUserSkill(id = "off", name = "shared", enabled = false)
+        val enabled = seedUserSkill(id = "on", name = "shared")
+        val plugin = seedPluginSkill()
+        val registry = ToolRegistry(context)
+        SkillManageTools(repository, context).register(registry)
+        val listed = registry.executeFromJson("skill_manage_list", """{"query":"shared"}""")
+        assertTrue(listed.contains(disabled.id) && listed.contains(enabled.id))
+        assertFalse(listed.contains(plugin.id))
+        val arg = """{"skill_id":"plugin_9_p1_hello"}"""
+        registry.executeFromJson("skill_manage_toggle", arg)
+        registry.executeFromJson("skill_manage_delete", arg)
+        assertEquals(plugin, dao.rows[plugin.id])
+    }
+
+    @Test
+    fun mixedRecipesDoNotSilentlyDropItemsAndSupportedDefinitionsRoundTrip() {
+        val plain = seedUserSkill(enabled = false)
+        val prompt = plain.copy(id = "prompt_sample", implementationKotlin = "prompt:整理会议")
+        val recipe = SkillImporter.exportRecipe(listOf(plain, prompt))
+        val parsed = requireNotNull(SkillImporter.parseFile(recipe) as? SkillImporter.RecipeParseResult.Ok)
+        assertEquals(listOf(plain.id, prompt.id), parsed.skills.map { it.id })
+        assertFalse(parsed.skills.any { it.enabled })
+        assertEquals(prompt.implementationKotlin, parsed.skills.last().implementationKotlin)
+        val single = SkillImporter.exportToJson(plain)
+        assertTrue(SkillImporter.parseFile("""{"skills":[$single,42]}""") is SkillImporter.RecipeParseResult.Err)
+        assertTrue(SkillImporter.parseFile("""{"skills":[$single,$single]}""") is SkillImporter.RecipeParseResult.Err)
+        val packaged = prompt.copy(implementationKotlin = "prompt_file:skills/example/SKILL.md")
+        assertEquals(SkillImporter.ExportIssue.PACKAGE, SkillImporter.exportIssue(packaged))
+        assertEquals(SkillImporter.ExportIssue.BUILT_IN, SkillImporter.exportIssue(plain.copy(id = "web_search")))
+        assertEquals(SkillImporter.ExportIssue.PLUGIN, SkillImporter.exportIssue(seedPluginSkill()))
+        assertTrue(runCatching { SkillImporter.exportRecipe(listOf(plain, packaged)) }.isFailure)
+    }
+
+    @Test
     fun withoutRepository_returnsFriendlyErrors() = runBlocking {
         val impl = SkillManagementToolsImpl(context, skillRepository = null)
         val install = impl.installSkill(mapOf("skill_json" to "{}"))
@@ -527,6 +586,7 @@ class SkillManagementToolsImplTest {
         // 若此处返回固定 StateFlow,seed 之前的空快照会被缓存,导致 list/按名查找看不到数据)
         override fun observeAll(): Flow<List<SkillEntity>> = flow { emit(rows.values.toList()) }
 
+        override suspend fun listShared(): List<SkillEntity> = rows.values.toList()
         override suspend fun listEnabled(): List<SkillEntity> = rows.values.filter { it.enabled }
 
         override suspend fun listEnabledByIds(ids: List<String>): List<SkillEntity> = rows.values.filter { it.enabled && it.id in ids }

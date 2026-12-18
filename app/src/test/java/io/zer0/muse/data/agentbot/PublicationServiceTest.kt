@@ -161,7 +161,10 @@ class PublicationServiceTest {
         val foreign = sessionRepo.createAgentSession("bot-b")
         val runs = db.routineWorkflowRunDao()
         val old = completedWorkflow("old-result", origin).copy(previousResult = "Original result", summaryPending = false)
-        val new = completedWorkflow("new-result", origin).copy(previousResult = "Newer result", updatedAt = clock + 1, summaryPending = false)
+        val new = completedWorkflow(
+            "new-result",
+            origin,
+        ).copy(previousResult = "Newer result", updatedAt = clock + 1, summaryPending = false)
         val pending = completedWorkflow("pending-result", origin)
         val remote = old.copy(runId = "remote-result", remoteOwner = "connection", remoteScope = "scope", remoteGrant = "grant")
         listOf(old, new, pending, remote, old.copy(runId = "foreign-result", originSessionId = foreign)).forEach { runs.upsert(it) }
@@ -182,8 +185,11 @@ class PublicationServiceTest {
     @Test
     fun portableWorkflowHistoryOmitsPendingDeliveryAndRemoteAuthorization() {
         val run = completedWorkflow("export-run", "session-a").copy(
-            noticeDueAt = clock, noticeAttempts = 2, remoteOwner = "fixture-connection",
-            remoteScope = "fixture-scope", remoteGrant = "fixture-grant",
+            noticeDueAt = clock,
+            noticeAttempts = 2,
+            remoteOwner = "fixture-connection",
+            remoteScope = "fixture-scope",
+            remoteGrant = "fixture-grant",
         )
         val serializer = RoutineWorkflowRun.serializer()
         val restored = AppJson.decodeFromString(serializer, AppJson.encodeToString(serializer, run))
@@ -208,7 +214,9 @@ class PublicationServiceTest {
         policy: suspend () -> String = { "always" },
         post: (RoutineWorkflowRun) -> QueuedNotificationDelivery.PostResult,
     ) = RoutineWorkflowDelivery(
-        db = db, publication = service, enabled = enabled,
+        db = db,
+        publication = service,
+        enabled = enabled,
         notifications = RoutineWorkflowDelivery.Notifications(policy, { it != "never" }, { run, _ -> post(run) }),
         text = { run, plan -> "${plan.title}\n${run.previousResult}" },
         now = { clock },

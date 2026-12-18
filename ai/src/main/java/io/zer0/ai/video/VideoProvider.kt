@@ -1,5 +1,7 @@
 package io.zer0.ai.video
 
+import io.zer0.ai.core.ProviderError
+
 /**
  * v1.137: 视频生成 Provider 统一接口。
  *
@@ -23,6 +25,12 @@ interface VideoProvider {
 
     /** 是否支持多图生视频(2+ 图)。 */
     val supportsMultiFrameToVideo: Boolean
+
+    /** Whether the adapter applies a resolution separate from the aspect ratio. */
+    val supportsResolutionSelection: Boolean get() = true
+
+    /** Whether the adapter can submit the requested duration without replacing it. */
+    fun supportsDuration(seconds: Int): Boolean = seconds > 0
 
     /**
      * 提交视频生成任务。
@@ -123,9 +131,25 @@ enum class PollStatus {
  * @param status 任务状态
  * @param videoUrl 视频下载 URL(status=SUCCESS 时非空)
  * @param errorMessage 错误信息(status=FAILED 时非空)
+ * @param retryAfterMs 查询遇到可退避的 HTTP 错误(429/5xx)时,服务端 Retry-After 给出的等待毫秒数;
+ *   缺省或无法解析时为 null,由轮询方使用本地退避
  */
 data class VideoPollResult(
     val status: PollStatus,
     val videoUrl: String? = null,
     val errorMessage: String? = null,
+    val retryAfterMs: Long? = null,
 )
+
+/**
+ * 解析视频查询 HTTP 错误的 Retry-After 等待时间(毫秒)。
+ *
+ * 仅 429 与 5xx 携带的 Retry-After 视为退避信号;缺失、非法或负数返回 null,
+ * 让轮询方回退到本地退避。超大的秒数会被饱和到 Int.MAX_VALUE 秒,由轮询方按截止时间处理。
+ */
+internal fun videoPollRetryAfterMs(httpCode: Int, headerValue: String?): Long? {
+    if (httpCode != 429 && httpCode !in 500..599) return null
+    val seconds = ProviderError.parseRetryAfter(headerValue) ?: return null
+    if (seconds < 0) return null
+    return seconds.toLong() * 1_000L
+}

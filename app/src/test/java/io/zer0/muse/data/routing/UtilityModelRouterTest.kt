@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -34,6 +35,7 @@ class UtilityModelRouterTest {
     private fun provider(id: String, vararg modelIds: String) = ProviderConfig(
         id = id,
         displayName = id,
+        allowMissingApiKey = true,
         models = modelIds.map { Model(id = it, providerId = id) },
     )
 
@@ -114,21 +116,21 @@ class UtilityModelRouterTest {
     }
 
     @Test
-    fun resolve_unknownProvider_returnsNull() = runBlocking {
+    fun resolve_unknownProvider_requiresReplacement() = runBlocking {
         val repo = newRepository()
         repo.saveUtilityModelBinding(UtilityModelBinding(providerId = uniqueId("ghost"), modelId = "m"))
 
-        assertNull(UtilityModelRouter(repo).resolve(UtilityTier.SMALL))
+        assertTrue(runCatching { UtilityModelRouter(repo).resolve(UtilityTier.SMALL) }.isFailure)
     }
 
     @Test
-    fun resolve_unknownModel_returnsNull() = runBlocking {
+    fun resolve_unknownModel_requiresReplacement() = runBlocking {
         val repo = newRepository()
         val pid = uniqueId("p-nomodel")
         repo.addProvider(provider(pid, "small-a"))
         repo.saveUtilityModelBinding(UtilityModelBinding(providerId = pid, modelId = "ghost"))
 
-        assertNull(UtilityModelRouter(repo).resolve(UtilityTier.SMALL))
+        assertTrue(runCatching { UtilityModelRouter(repo).resolve(UtilityTier.SMALL) }.isFailure)
     }
 
     @Test

@@ -28,6 +28,7 @@ import coil.compose.rememberAsyncImagePainter
 import io.zer0.common.resultOf
 import io.zer0.muse.data.sticker.StickerItem
 import io.zer0.muse.data.sticker.StickerLibraryRepository
+import io.zer0.muse.ui.common.chat.ChatMessageBodyColors
 import io.zer0.muse.ui.common.media.FullScreenMediaViewer
 import io.zer0.muse.ui.markdown.CardAction
 import io.zer0.muse.ui.markdown.MarkdownText
@@ -130,11 +131,11 @@ internal fun StickerAwareMarkdownBody(
     citationUrls: List<String> = emptyList(),
     isStreaming: Boolean = false,
     disableLinks: Boolean = false,
-    onLongPressOutside: (() -> Unit)? = null,
     onHtmlPreview: (String) -> Unit = {},
     onCardAction: ((CardAction) -> Unit)? = null,
     /** v2.6.13: 卡片身份（聊天场景传消息 id）；必须直通到每段 MarkdownText。 */
     cardId: String? = null,
+    messageColors: ChatMessageBodyColors? = null,
 ) {
     val segments = remember(text) { StickerMarkup.split(text) }
     val single = segments.singleOrNull()
@@ -147,10 +148,11 @@ internal fun StickerAwareMarkdownBody(
             citationUrls = citationUrls,
             isStreaming = isStreaming,
             disableLinks = disableLinks,
-            onLongPressOutside = onLongPressOutside,
             onHtmlPreview = onHtmlPreview,
             onCardAction = onCardAction,
             cardId = cardId,
+            hideHeadingRule = true,
+            messageColors = messageColors,
         )
         return
     }
@@ -178,10 +180,12 @@ internal fun StickerAwareMarkdownBody(
                         citationUrls = citationUrls,
                         isStreaming = isStreaming,
                         disableLinks = disableLinks,
-                        onLongPressOutside = onLongPressOutside,
                         onHtmlPreview = onHtmlPreview,
                         onCardAction = onCardAction,
                         cardId = cardId,
+                        cardSegment = idx,
+                        hideHeadingRule = true,
+                        messageColors = messageColors,
                     )
                 is StickerMarkup.Segment.Sticker ->
                     StickerMessageCard(

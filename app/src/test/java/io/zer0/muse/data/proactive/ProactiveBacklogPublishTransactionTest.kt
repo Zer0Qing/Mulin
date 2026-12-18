@@ -5,6 +5,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
+import io.mockk.every
+import io.mockk.mockk
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.muse.data.session.MessageFtsDdl
@@ -14,6 +16,11 @@ import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.notification.MuseNotificationIdPolicy
+import io.zer0.muse.proactive.ProactiveRuntime
+import io.zer0.muse.proactive.ProactiveSessionAccess
+import io.zer0.muse.proactive.ProactiveSessionPreferenceRepository
+import io.zer0.muse.proactive.ProactiveSessionPublicationBlocked
+import io.zer0.muse.proactive.requireProactiveSession
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -94,6 +101,24 @@ class ProactiveBacklogPublishTransactionTest {
     }
 
     @Test
+    fun inboxOnlyDeliveryDoesNotAppendConversationMessageOrQueueDisabledNotifications() = runTest {
+        seedClaim()
+        val published = publisher.publish(
+            claim, "inbox body", "Muse", 10_000L,
+            channel = io.zer0.muse.data.assistant.ProactiveDeliveryChannel.INBOX,
+            notifications = false,
+        )
+        assertTrue(published is BacklogPublishResult.Published)
+        assertEquals(0, db.messageDao().countBySession(SESSION))
+        val inbox = db.agentMessageDao().getAll().single()
+        assertTrue(inbox.localUserDelivery)
+        assertEquals("inbox body", inbox.content)
+        assertEquals(ProactiveNotificationState.NONE, db.proactiveOutcomeDao().getRecent(ASSISTANT, 1).single().notificationState)
+        assertEquals(BacklogPublishResult.ClaimLost, publisher.publish(claim, "inbox body", "Muse", 10_001L))
+        assertEquals(1, db.agentMessageDao().getAll().size)
+    }
+
+    @Test
     fun messageOutcomeThoughtBudgetAndDispatchRollbackTogetherAndRetryIdempotently() = runTest {
         seedClaim()
         db.openHelper.writableDatabase.execSQL(
@@ -154,6 +179,30 @@ class ProactiveBacklogPublishTransactionTest {
 
         assertTrue(messageId != null)
         assertEquals(1, db.messageDao().countBySession(SESSION))
+    }
+
+    @Test
+    fun muteCommittedWhileGenerationIsInFlightRollsBackTheDeliveryTransaction() = runTest {
+        seedClaim()
+        val preferences = ProactiveSessionPreferenceRepository(db.sessionProactivePreferenceDao())
+        val runtime = mockk<ProactiveRuntime> {
+            every { proactiveSessionPreferences } returns preferences
+        }
+        runtime.requireProactiveSession(SESSION)
+
+        assertTrue(preferences.setMuted(SESSION, true))
+        val failure = runCatching {
+            publisher.publish(claim, "Synthetic reply", "Muse", 10_000L) {
+                runtime.requireProactiveSession(SESSION)
+                true
+            }
+        }.exceptionOrNull()
+        assertEquals(ProactiveSessionAccess.MUTED, (failure as? ProactiveSessionPublicationBlocked)?.access)
+        assertEquals(0, db.messageDao().countBySession(SESSION))
+        assertTrue(db.proactiveOutcomeDao().getAll().isEmpty())
+        assertNull(db.pendingThoughtDao().getById(THOUGHT)?.lastSurfacedAt)
+        assertNull(db.proactiveRelationDao().get(ASSISTANT))
+        assertEquals(BacklogDispatchState.CLAIMED, db.proactiveBacklogDao().getById(DISPATCH)?.state)
     }
 
     private companion object {

@@ -3,6 +3,11 @@ package io.zer0.muse.ui.settings
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.R
+import io.zer0.muse.ui.navigation.AccountRoute
+import io.zer0.muse.ui.navigation.ConnectorSettingsRoute
+import io.zer0.muse.ui.navigation.SettingsDataRoute
+import io.zer0.muse.ui.navigation.SettingsLiquidGlassRoute
+import io.zer0.muse.ui.navigation.ToolsScreenRoute
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -28,9 +33,15 @@ class SettingsSearchIndexTest {
     private val records: List<SettingsSearchRecord> = SettingsSearchCatalog.records
 
     @Test
+    fun naturalLanguageOptOutFindsTheRelevantSwitch() {
+        assertEquals(R.string.settings_screen_entry_memory_toggle, search("不要读记忆").first().titleRes)
+        assertEquals(R.string.ux89_settings_proactive_reminders, search("别主动找我").first().titleRes)
+    }
+
+    @Test
     fun `index covers the settings catalog and extra deep links`() {
         val catalogEntries = SettingsCatalog.entries.filter { entry ->
-            entry.id != SettingsEntryId.MINIPHONE || io.zer0.muse.feature.FeatureFlags.MINI_PHONE
+            entry.isAvailable()
         }
         assertTrue("索引至少要覆盖分类清单里可到达的 ${catalogEntries.size} 项", records.size >= catalogEntries.size)
 
@@ -72,6 +83,15 @@ class SettingsSearchIndexTest {
     }
 
     @Test
+    fun resourcesAndToolsUsesTheNewTitleAndKeepsThePreviousSearchTerm() {
+        val entry = records.single { it.entryId == SettingsEntryId.TOOLS }
+        assertEquals(R.string.ui106_workspace_tools_title, entry.displayTitleRes)
+        assertEquals(SettingsEntryAction.Navigate(ToolsScreenRoute), entry.action)
+        assertTrue(entry in search(text(R.string.ui106_workspace_tools_title)))
+        assertTrue(entry in search(text(R.string.settings_screen_tools)))
+    }
+
+    @Test
     fun `every search result carries a breadcrumb that starts with one of the fourteen categories`() {
         val allowed = SettingsCatalog.groups.map { text(it.titleRes) }.toSet()
 
@@ -89,30 +109,30 @@ class SettingsSearchIndexTest {
         }
     }
 
-    /** 渲染组 == 索引组：分类页里看到的每一项，索引里的归属必须与清单一致。 */
     @Test
-    fun `catalog entries are indexed under their declared group`() {
+    fun `catalog entries are indexed under the group where they are browsable`() {
         SettingsCatalog.entries
             .filter { entry ->
-                entry.id != SettingsEntryId.MINIPHONE || io.zer0.muse.feature.FeatureFlags.MINI_PHONE
+                entry.isAvailable()
             }
             .forEach { entry ->
                 val declared = SettingsCatalog.groups.single { group ->
                     group.entries.any { it.id == entry.id }
                 }
+                val expectedGroup = SettingsCatalog.browseGroup(entry.id, declared.kind)
                 assertTrue(
-                    "条目「${text(entry.titleRes)}」在索引里没有挂在「${text(declared.titleRes)}」下",
-                    records.any { it.titleRes == entry.titleRes && it.group == declared.kind },
+                    "条目「${text(entry.titleRes)}」在索引里没有挂在 $expectedGroup 下",
+                    records.any { it.titleRes == entry.titleRes && it.group == expectedGroup },
                 )
             }
     }
 
-    /** 关闸时路由不存在，索引里也不能留一个点了没有落地页的按钮。 */
+    /** 搜索与设置分类共用入口的展示条件。 */
     @Test
-    fun `mini phone record exists only while the module is on`() {
+    fun `mini phone record follows entry visibility`() {
         assertEquals(
-            "小手机条目是否进搜索索引，必须与编译期总闸一致",
-            io.zer0.muse.feature.FeatureFlags.MINI_PHONE,
+            "小手机搜索结果与分类页同步",
+            SettingsCatalog.entry(SettingsEntryId.MINIPHONE).isAvailable(),
             records.any { it.entryId == SettingsEntryId.MINIPHONE },
         )
     }
@@ -125,18 +145,18 @@ class SettingsSearchIndexTest {
             records.single { it.titleRes == R.string.settings_screen_appearance_label }.group,
         )
         assertEquals(
-            "代理应挂在「网络」下",
+            "代理应挂在「渠道与连接」下",
             SettingsGroupKind.CONNECTION,
             records.single { it.titleRes == R.string.proxy_title }.group,
         )
         assertEquals(
-            "消息渠道应挂在独立一级分类「消息渠道」下",
-            SettingsGroupKind.CHANNELS,
+            "消息渠道应挂在「渠道与连接」下",
+            SettingsGroupKind.CONNECTION,
             records.single { it.titleRes == R.string.channel_page_title }.group,
         )
         assertEquals(
-            "分享模板已迁入「通用与外观」下",
-            SettingsGroupKind.GENERAL,
+            "分享模板应挂在「隐私与权限」下",
+            SettingsGroupKind.PRIVACY_SECURITY,
             records.single { it.titleRes == R.string.common_share }.group,
         )
         assertEquals(
@@ -150,10 +170,61 @@ class SettingsSearchIndexTest {
             records.single { it.titleRes == R.string.data_management_entry }.group,
         )
         assertEquals(
-            "使用统计应归回「通用与外观」下",
-            SettingsGroupKind.GENERAL,
+            "使用统计应挂在「数据与备份」下",
+            SettingsGroupKind.DATA_STORAGE,
             records.single { it.titleRes == R.string.settings_screen_stats }.group,
         )
+    }
+
+    @Test
+    fun `liquid glass settings can be found by the names of their controls`() {
+        val result = records.single { it.titleRes == R.string.settings_theme_liquid_glass }
+        assertEquals(SettingsGroupKind.GENERAL, result.group)
+        assertEquals(SettingsEntryAction.Navigate(SettingsLiquidGlassRoute), result.action)
+        assertEquals(R.string.settings_directory_display, result.breadcrumbRes)
+        for (query in listOf("液态玻璃", "不透明度", "折射", "Liquid Glass")) {
+            assertTrue("Missing Liquid Glass result for $query", search(query).contains(result))
+        }
+    }
+
+    @Test
+    fun everydayAliasesOpenEditableAppearanceAndOfflineRoutes() {
+        val contrast = search("高对比").first()
+        assertEquals(R.string.settings_theme_high_contrast, contrast.titleRes)
+        assertEquals(SettingsSearchFocus.HighContrast.title, contrast.titleRes)
+        assertEquals(R.string.settings_screen_entry_font_size, search("larger text").first().titleRes)
+        val offline = search("离线听写").first()
+        assertEquals(SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.SettingsOfflineSpeechModelsRoute), offline.action)
+    }
+
+    @Test
+    fun installedPluginNameOpensFocusedManagement() {
+        val installed = SettingsSearchCatalog.installedPlugin("fixture-reader", "Synthetic Reader")
+        val result = filterSettingsSearch(records + installed, "Synthetic Reader", ::text, groupTitles::getValue).single()
+        assertEquals(
+            SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.InstalledPluginRoute("fixture-reader", provider = false)),
+            result.action,
+        )
+        assertTrue(installed !in filterSettingsSearch(records + installed, "插件管理", ::text, groupTitles::getValue))
+    }
+
+    @Test
+    fun `chat text color searches find both roles inside chat appearance`() {
+        val own = records.single { it.titleRes == R.string.settings_chat_text_color_own }
+        val assistant = records.single { it.titleRes == R.string.settings_chat_text_color_assistant }
+        for (record in listOf(own, assistant)) {
+            assertEquals(SettingsGroupKind.GENERAL, record.group)
+            assertEquals(R.string.settings_directory_chat_style, record.breadcrumbRes)
+            assertEquals(
+                SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.SettingsAppearanceSectionRoute(AppearanceSection.CHAT_STYLE.name)),
+                record.action,
+            )
+        }
+        for (query in listOf("聊天字体颜色", "智能反色", "chat text color", "font color")) {
+            assertTrue(query, search(query).containsAll(listOf(own, assistant)))
+        }
+        assertTrue(search("my text color").contains(own))
+        assertTrue(search("assistant text color").contains(assistant))
     }
 
     @Test
@@ -177,6 +248,18 @@ class SettingsSearchIndexTest {
             assertTrue("关键词「$keyword」缺失，搜索命中不到", record.keywords.contains(keyword))
         }
         assertTrue("拼音关键词缺失", record.keywords.contains("lianjiefuwu"))
+    }
+
+    @Test
+    fun `web search and provider keywords open the same settings page with updated breadcrumbs`() {
+        val action = SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.SettingsWebSearchRoute)
+        val entry = search("联网搜索").first { it.entryId == SettingsEntryId.WEB_SEARCH }
+        val engine = search("SearXNG").single { it.action == action }
+        assertEquals(action, entry.action)
+        assertEquals(SettingsGroupKind.CONNECTION, entry.group)
+        assertEquals(R.string.settings_directory_integrations, entry.breadcrumbRes)
+        assertEquals(SettingsGroupKind.CONNECTION, engine.group)
+        assertEquals(R.string.settings_screen_web_search, engine.breadcrumbRes)
     }
 
     @Test
@@ -208,7 +291,7 @@ class SettingsSearchIndexTest {
         val collab = records.single { it.titleRes == R.string.settings_screen_entry_collab }
         assertEquals(SettingsGroupKind.ASSISTANTS, collab.group)
         assertEquals(
-            SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.SettingsMultiAgentRoute),
+            SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.SettingsMultiAgentRoute()),
             collab.action,
         )
 
@@ -243,8 +326,113 @@ class SettingsSearchIndexTest {
         }
     }
 
+    @Test
+    fun `profile, connector and backup restore searches open the production destinations`() {
+        listOf(
+            "头像" to AccountRoute,
+            "连接器" to ConnectorSettingsRoute,
+            "从备份恢复" to SettingsDataRoute,
+            "提示词模板" to io.zer0.muse.ui.navigation.PromptTemplateManagerRoute,
+            "已归档群聊" to io.zer0.muse.ui.navigation.ArchivedGroupChatsRoute,
+            "最近删除" to io.zer0.muse.ui.navigation.RecentlyDeletedRoute,
+        ).forEach { (query, route) ->
+            assertTrue(search(query).any { it.action == SettingsEntryAction.Navigate(route) })
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN")
+    fun renderedTitlesAndAvatarOpenTheRightFirstResult() {
+        listOf("头像", "avatar", "touxiang").forEach {
+            assertEquals(it, SettingsEntryAction.Navigate(AccountRoute), search(it).first().action)
+        }
+        assertEquals(
+            SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.LicensesRoute),
+            search("开源许可").first().action,
+        )
+        val titles = listOf(
+            "提交问题", "支持作者", "自动检查更新", "自定义快捷按钮", "快速回复模式", "触感反馈",
+            "预测性返回", "工具轮次上限", "回车键发送消息", "自动滚动到底部", "分段策略", "搜索引擎", "流式响应", "消息时间戳",
+            "我的消息文字颜色", "助手消息文字颜色", "长记忆压缩", "记忆开关", "主动提醒",
+            "字号", "显示模式", "高对比度", "动态取色",
+        )
+        val hits = titles.map { title ->
+            val first = search(title).first()
+            assertTrue(title, title == text(first.displayTitleRes) || title == text(first.titleRes))
+            first.titleRes
+        }
+        assertEquals(SettingsSearchFocus.entries.map { it.title }.toSet(), hits.toSet())
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN")
+    fun chineseAppearanceTitlesAndAliasesReachEditableRows() {
+        assertAppearanceRows(
+            listOf("字号", "显示模式", "高对比度", "动态取色"),
+            listOf("字太小", "黑夜模式", "增强对比", "系统配色"),
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS")
+    fun englishAppearanceTitlesAndAliasesReachEditableRows() {
+        assertAppearanceRows(
+            listOf("Font size", "Display mode", "High contrast", "Dynamic Color"),
+            listOf("larger text", "dark mode", "high contrast", "dynamic color"),
+        )
+        assertEquals(SettingsEntryAction.Navigate(AccountRoute), search("Avatar").first().action)
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN")
+    fun installedPluginsDoNotDisplaceAvatarOrMatchUnrelatedCategories() {
+        val avatarPlugin = SettingsSearchCatalog.installedPlugin("fixture-avatar", "头像")
+        val stoppedPlugin = SettingsSearchCatalog.installedPlugin("fixture-stopped", "合成 阅读器")
+        val available = records + avatarPlugin + stoppedPlugin
+        fun match(query: String, entries: List<SettingsSearchRecord> = available) =
+            matchSettingsSearch(entries, query, ::text, groupTitles::getValue) {
+                listOfNotNull(settingsSearchHomeSection(it), ui106SettingsSearchArea(it))
+            }
+        val avatar = match("头像")
+        assertEquals(SettingsEntryAction.Navigate(AccountRoute), avatar.first().action)
+        assertTrue(avatarPlugin in avatar)
+        assertEquals(stoppedPlugin, match("合成 阅读器").first())
+        assertEquals(
+            SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.InstalledPluginRoute("fixture-stopped", provider = false)),
+            match("fixture-stopped").first().action,
+        )
+        val area = text(requireNotNull(ui106SettingsSearchArea(stoppedPlugin)))
+        assertTrue(stoppedPlugin !in match(area))
+        assertTrue(stoppedPlugin !in match("fixture-stopped $area"))
+        assertTrue(match("fixture-stopped", entries = records).isEmpty())
+        assertTrue(match("停用扩展").any {
+            it.action == SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.PluginManageRoute)
+        })
+    }
+
+    private fun assertAppearanceRows(titles: List<String>, aliases: List<String>) {
+        val targets = listOf(
+            SettingsSearchFocus.InterfaceFontSize to AppearanceSection.TEXT,
+            SettingsSearchFocus.DisplayMode to AppearanceSection.DISPLAY,
+            SettingsSearchFocus.HighContrast to AppearanceSection.DISPLAY,
+            SettingsSearchFocus.SystemPalette to AppearanceSection.DISPLAY,
+        )
+        targets.forEachIndexed { index, (focus, section) ->
+            assertEquals(titles[index], text(focus.title))
+            for (query in listOf(titles[index], aliases[index])) {
+                val first = search(query).first()
+                assertEquals(query, focus.title, first.titleRes)
+                assertEquals(
+                    query,
+                    SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.SettingsAppearanceSectionRoute(section.name)),
+                    first.action,
+                )
+            }
+        }
+    }
+
     private fun search(query: String): List<SettingsSearchRecord> = filterSettingsSearch(
-        records = records,
+        records = records + ui106MemoryExperimentRecord,
         query = query,
         titleOf = { text(it) },
         groupTitleOf = { groupTitles.getValue(it) },

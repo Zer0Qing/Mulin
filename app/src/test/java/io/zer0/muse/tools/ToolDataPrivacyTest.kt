@@ -38,10 +38,31 @@ class ToolDataPrivacyTest {
     }
 
     @Test
+    fun aggregatedPhoneContextIsNotRetainedInReceipts() {
+        val safe = ToolDataPrivacy.safeResultForPersistence("phone_context", "private calendar and contact")
+        assertFalse(safe.contains("private"))
+        assertTrue(safe.contains("omitted"))
+    }
+
+    @Test
     fun persistenceKeepsTheCompleteNonSensitiveToolResult() {
         val result = "ordinary tool output ".repeat(1_000)
 
         assertEquals(result, ToolDataPrivacy.safeResultForPersistence("read_file", result))
+    }
+
+    @Test
+    fun rawResultCredentialsAreMaskedBeforeExpansionAndCopy() {
+        val source = """{"nested":{"refreshToken":"example\"value","pin":1234},"status":"ok"}
+Authorization: Bearer sampleValue
+Cookie: first=one; second=two
+public line"""
+        val safe = ToolDataPrivacy.safeResultForPersistence("read_file", source)
+        assertEquals("""{"nested":{"refreshToken":"[REDACTED]","pin":"[REDACTED]"},"status":"ok"}
+Authorization: [REDACTED]
+Cookie: [REDACTED]
+public line""", safe)
+        assertEquals(safe, ToolDataPrivacy.redactText(safe))
     }
 
     @Test

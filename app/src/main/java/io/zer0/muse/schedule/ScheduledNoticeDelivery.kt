@@ -1,5 +1,7 @@
 package io.zer0.muse.schedule
 
+import io.zer0.common.ProcessWriteGate
+import io.zer0.muse.data.schedule.SCHEDULED_NOTICE_CANCELLED
 import io.zer0.muse.data.schedule.ScheduledTaskExecutionDao
 import io.zer0.muse.data.schedule.ScheduledTaskExecutionEntity
 import io.zer0.muse.notification.QueuedNotificationDelivery
@@ -9,6 +11,7 @@ internal class ScheduledNoticeDelivery(
     enabled: suspend () -> Boolean,
     post: (ScheduledTaskExecutionEntity) -> PostResult,
     now: () -> Long = System::currentTimeMillis,
+    mayPost: suspend (ScheduledTaskExecutionEntity) -> Boolean = { true },
 ) {
     enum class PostResult { POSTED, RETRY, DEFERRED }
 
@@ -18,11 +21,23 @@ internal class ScheduledNoticeDelivery(
         },
         enabled = enabled,
         prepare = { notice ->
-            {
-                when (post(notice)) {
-                    PostResult.POSTED -> QueuedNotificationDelivery.PostResult.HANDLED
-                    PostResult.RETRY -> QueuedNotificationDelivery.PostResult.RETRY
-                    PostResult.DEFERRED -> QueuedNotificationDelivery.PostResult.DEFERRED
+            val generation = ProcessWriteGate.generation
+            if (!mayPost(notice)) {
+                val canCancel = enabled() && !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation
+                if (canCancel) {
+                    executions.recordNoticeAttempt(notice.id, notice.noticeDueAt, SCHEDULED_NOTICE_CANCELLED)
+                }
+                val cancelled: () -> QueuedNotificationDelivery.PostResult = {
+                    if (canCancel) QueuedNotificationDelivery.PostResult.HANDLED else QueuedNotificationDelivery.PostResult.DEFERRED
+                }
+                cancelled
+            } else {
+                {
+                    when (post(notice)) {
+                        PostResult.POSTED -> QueuedNotificationDelivery.PostResult.HANDLED
+                        PostResult.RETRY -> QueuedNotificationDelivery.PostResult.RETRY
+                        PostResult.DEFERRED -> QueuedNotificationDelivery.PostResult.DEFERRED
+                    }
                 }
             }
         },

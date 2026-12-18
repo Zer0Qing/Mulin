@@ -11,7 +11,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import io.zer0.muse.R
 import io.zer0.muse.data.plugin.PluginCapabilityGateway
 import io.zer0.muse.data.plugin.PluginCapabilityLedgers
@@ -57,7 +56,6 @@ fun PluginSlotHost(slot: PluginSlot.Id, modifier: Modifier = Modifier) {
             Text(
                 text = stringResource(R.string.plugin_slot_provided_by, view.pluginName),
                 style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             val root = view.tree.root

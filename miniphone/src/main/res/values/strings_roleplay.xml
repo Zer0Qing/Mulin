@@ -14,6 +14,10 @@
     <string name="mp_rp_delete_script">删除剧本</string>
     <string name="mp_rp_no_characters">先有角色才能开局</string>
     <string name="mp_rp_start_run">开一局</string>
+    <string name="mp_rp_fork">另开分支</string>
+    <string name="mp_rp_fork_opening">开场</string>
+    <string name="mp_rp_branch_origin">源自「%1$s」的%2$s</string>
+    <string name="mp_rp_branch_title">%1$s · %2$s分支</string>
     <string name="mp_rp_saves">存档</string>
     <string name="mp_rp_saves_empty">这个剧本还没有存档</string>
     <string name="mp_rp_endings">结局册</string>
@@ -25,4 +29,25 @@
     <string name="mp_rp_conclude">结案</string>
     <string name="mp_rp_delete_save">删除存档</string>
     <string name="mp_rp_state_unreadable">局面快照无法读取</string>
+    <string name="mp_rp_library">剧本库</string>
+    <string name="mp_rp_scripts_tab">剧本</string>
+    <string name="mp_rp_script_actions">「%1$s」的剧本操作</string>
+    <string name="mp_rp_edit_script_action">编辑剧本</string>
+    <string name="mp_rp_launch_script">开局</string>
+    <string name="mp_rp_continue_save">继续</string>
+    <string name="mp_rp_no_saved_runs">还没有存档</string>
+    <string name="mp_rp_delete_target">删除「%1$s」？</string>
+    <string name="mp_rp_delete_script_scope">此剧本的全部存档和结局将一并删除，无法恢复。</string>
+    <string name="mp_rp_delete_save_scope">这局的进度和结局将一并删除，无法恢复。</string>
+    <string name="mp_rp_delete_failed">删除失败，可以重试。</string>
+    <string name="mp_rp_delete_stale">内容已更改或删除。关闭后重新选择。</string>
+    <string name="mp_rp_close">关闭</string>
+    <string name="mp_rp_save_context">%1$s · %2$s</string>
+    <string name="mp_rp_count_summary">%1$s · %2$s</string>
+    <plurals name="mp_rp_save_count">
+        <item quantity="other">%1$d 个存档</item>
+    </plurals>
+    <plurals name="mp_rp_ending_count">
+        <item quantity="other">%1$d 个结局</item>
+    </plurals>
 </resources>

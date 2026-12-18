@@ -1,5 +1,6 @@
 package io.zer0.muse.schedule
 
+import android.app.Application
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.common.AppJson
@@ -17,7 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
+@Config(sdk = [33], application = Application::class)
 class ScheduledNoticeDeliveryTest {
     @Test
     fun failedDeliverySurvivesRestartAndRetriesOnlyAfterReenable() = runTest {
@@ -65,6 +66,43 @@ class ScheduledNoticeDeliveryTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun aDismissedNotificationIsNotRepostedAfterBusinessWritebackFails() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val receipts = io.zer0.muse.notification.NotificationPostReceipts
+        var calls = 0
+        val posted = runCatching {
+            check(
+                receipts.post(context, "fixture:run-1") {
+                    calls++
+                    true
+                },
+            )
+            error("simulate interruption before recording the execution")
+        }
+        assertTrue(posted.isFailure)
+        assertTrue(
+            receipts.post(context, "fixture:run-1") {
+                calls++
+                true
+            },
+        )
+        assertEquals(1, calls)
+        assertTrue(
+            !receipts.post(context, "fixture:run-2") {
+                calls++
+                false
+            },
+        )
+        assertTrue(
+            receipts.post(context, "fixture:run-2") {
+                calls++
+                true
+            },
+        )
+        assertEquals(3, calls)
     }
 
     @Test

@@ -48,6 +48,7 @@ class ToolRegistrarBootstrapper(
     // v2.0.1: 插件市场工具(检索 / 审批安装)
     pluginMarketToolsRegistrar: PluginMarketToolsRegistrar,
     // v2.x 扩展运行时(P0):内置 Node 沙盒自检(只读)
+    platformSelfCheckToolRegistrar: PlatformSelfCheckToolRegistrar,
     runtimeSelfCheckToolRegistrar: RuntimeSelfCheckToolRegistrar,
     // v2.7 扩展运行时(Python):Python 脚本执行
     pythonScriptToolRegistrar: PythonScriptToolRegistrar,

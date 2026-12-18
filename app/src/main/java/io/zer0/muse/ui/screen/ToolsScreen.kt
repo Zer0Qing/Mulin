@@ -1,13 +1,26 @@
 package io.zer0.muse.ui.screen
 
-import androidx.compose.foundation.layout.Box
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -16,333 +29,289 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.expand
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.data.plugin.PluginManifest
+import io.zer0.muse.quicktask.QuickTaskActivity
+import io.zer0.muse.tools.CodeExecutionTool
 import io.zer0.muse.tools.ToolRegistry
-import io.zer0.muse.tools.ToolRiskLevel
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MusePageTabs
+import io.zer0.muse.ui.common.form.MuseSearchField
+import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.museAnimateItem
 import io.zer0.muse.ui.common.state.MuseEmptyState
-import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.common.surface.CardGroupScope
-import io.zer0.muse.ui.common.surface.navigationItem
+import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.settings.SettingsSubPageScaffold
 import io.zer0.muse.ui.theme.MuseAlpha
+import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMonoFontFamily
+import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.pill
-import io.zer0.muse.ui.theme.statusColors
-import io.zer0.muse.ui.theme.tiny
+import io.zer0.muse.ui.theme.bodyMediumEmphasis
+import io.zer0.muse.ui.theme.labelMediumStrong
 import org.koin.compose.koinInject
 
-/**
- * v1.0.4 P2-3:AI 工具管理页 — 把 ToolRegistry 中已注册但用户不可见的工具列表透出。
- *
- * 后端能力(均已实现):
- *  - [ToolRegistry.listTools] 列出全部 ToolDef(name/description/parameters/riskLevel/category)
- *  - [ToolRegistry.BUILT_IN_TOOL_IDS] 静态内置工具 id 清单
- *  - [ToolRiskLevel] 三级风险等级(SAFE / NORMAL / HIGH),用于权限审批
- *
- * 本页职责:
- *  1. 按分类(built-in / local / mcp)分组列出所有工具
- *  2. 每行展示:name + description + 风险等级颜色徽章
- *  3. 点击查看详情:参数 Schema + required + category + 安全说明
- *  4. 引导用户:"通过助手详情页 → 扩展 → 工具,可控制每个助手使用哪些工具"
- *
- * 注:工具的全局启用/禁用由 AssistantEntity.toolIdsJson 控制(per-Assistant 粒度),
- *     本页不做全局开关(避免与 per-Assistant 机制冲突),只做展示与说明。
- */
 @Composable
-fun ToolsScreen(onBack: () -> Unit, onOpenMediaStudio: (() -> Unit)? = null, onOpenArtifactCenter: (() -> Unit)? = null) {
-    val toolRegistry: ToolRegistry = koinInject()
-    // ToolRegistry 支持 MCP/插件动态注册；订阅 revision，避免页面首次为空后永久不刷新。
-    val registryRevision by toolRegistry.revision.collectAsStateWithLifecycle()
-    // listTools() 是同步函数(读 ConcurrentHashMap.values),无需 IO
-    val tools = remember(registryRevision) { toolRegistry.listTools().sortedBy { it.name } }
-    // 按分类分组
-    val grouped = remember(tools) {
-        tools.groupBy { it.category }.toSortedMap()
+fun ToolsScreen(
+    onBack: () -> Unit,
+    onOpenMediaStudio: (() -> Unit)? = null,
+    onOpenArtifactCenter: (() -> Unit)? = null,
+    onOpenApprovals: (() -> Unit)? = null,
+    onOpenMcp: ((String) -> Unit)? = null,
+    toolRegistry: ToolRegistry = koinInject(),
+    onOpenKnowledge: (() -> Unit)? = null,
+    onOpenAssistants: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val tools = rememberToolCatalog(toolRegistry)
+    val pins = remember(context.applicationContext) {
+        Ui106StoredIds(context.applicationContext, "resource_pins")
     }
-    var detailTarget by remember { mutableStateOf<ToolRegistry.ToolDef?>(null) }
+    val recents = remember(context.applicationContext) {
+        Ui106StoredIds(context.applicationContext, "recent_resources")
+    }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filterIndex by rememberSaveable { mutableStateOf(0) }
+    var selectedName by rememberSaveable { mutableStateOf<String?>(null) }
+    var catalogExpanded by rememberSaveable { mutableStateOf(false) }
+    val groups = Ui106ToolsGroup.entries
+    val filter = groups.getOrElse(filterIndex) { Ui106ToolsGroup.ALL }
+    val resources = ui106ResourceLinks(
+        onOpenInbox = { QuickTaskActivity.openInbox(context) },
+        onOpenQuickTask = { QuickTaskActivity.open(context) },
+        onOpenMediaStudio = onOpenMediaStudio,
+        onOpenArtifactCenter = onOpenArtifactCenter,
+        onOpenApprovals = onOpenApprovals,
+        onOpenKnowledge = onOpenKnowledge,
+        onOpenAssistants = onOpenAssistants,
+    )
+    val searching = query.isNotBlank()
+    val resourceGroups = resources.directoryGroups(filter, query, pins.ids, recents.ids)
+    val defaultView = filter == Ui106ToolsGroup.ALL && !searching
+    val showBrowseRow = defaultView && (tools.isNotEmpty() || PluginManifest.BUILT_IN.isNotEmpty())
+    val showCatalog = filter == Ui106ToolsGroup.EXTENSIONS ||
+        (filter == Ui106ToolsGroup.ALL && (searching || catalogExpanded))
+    val grouped = remember(tools, query, showCatalog) {
+        if (showCatalog) tools.filterTools(query).groupBy { it.tool.category }.toSortedMap() else emptyMap()
+    }
+    val plugins = remember(query, showCatalog) {
+        if (showCatalog) {
+            PluginManifest.BUILT_IN.filter { ui106ResourceMatches(query, it.name, it.description, it.id) }
+        } else {
+            emptyList()
+        }
+    }
 
-    // 页骨架走设置族统一容器：滚动高度收口、状态栏/导航栏避让、卡片间距只在这一处定义。
+    fun clearSearchFocus() {
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
+
+    fun openResource(link: Ui106ResourceLink) {
+        clearSearchFocus()
+        link.open()
+        recents.promote(link.id)
+    }
+
+    BackHandler(enabled = selectedName == null && query.isNotEmpty()) {
+        clearSearchFocus()
+        query = ""
+    }
+
     SettingsSubPageScaffold(
-        title = stringResource(R.string.tools_screen_title),
+        title = stringResource(R.string.ui106_workspace_tools_title),
         onBack = onBack,
+        itemSpacing = MuseElevation.none,
     ) {
-        if (onOpenMediaStudio != null || onOpenArtifactCenter != null) {
-            item(key = "tools_media_studio") {
-                Box(museAnimateItem()) {
-                    CardGroup(
-                        title = { Text(text = stringResource(R.string.media_studio_title)) },
-                    ) {
-                        if (onOpenMediaStudio != null) {
-                            navigationItem(
-                                key = "open_media_studio",
-                                title = stringResource(R.string.media_studio_title),
-                                subtitle = stringResource(R.string.media_studio_tools_subtitle),
-                                leadingContent = {
-                                    Icon(
-                                        imageVector = MuseIcons.wand,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(MuseIconSizes.iconMedium),
-                                    )
-                                },
-                                onClick = onOpenMediaStudio,
-                            )
-                        }
-                        if (onOpenArtifactCenter != null) {
-                            navigationItem(
-                                key = "open_artifact_center",
-                                title = stringResource(R.string.artifact_center_title),
-                                subtitle = stringResource(R.string.artifact_center_subtitle),
-                                leadingContent = {
-                                    Icon(
-                                        imageVector = MuseIcons.fileText,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(MuseIconSizes.iconMedium),
-                                    )
-                                },
-                                onClick = onOpenArtifactCenter,
-                            )
-                        }
-                    }
-                }
+        item(key = "catalog_search") {
+            MuseSearchField(
+                query = query,
+                onQueryChange = { query = it },
+                placeholder = stringResource(R.string.ui106_workspace_tools_search),
+                onSearch = ::clearSearchFocus,
+                modifier = Modifier.padding(bottom = MuseSpacing.xs),
+            )
+        }
+        item(key = "catalog_filter") {
+            MusePageTabs(
+                tabs = groups.map { stringResource(it.label) },
+                selectedIndex = filter.ordinal,
+                onSelect = {
+                    clearSearchFocus()
+                    filterIndex = it
+                },
+            )
+        }
+        resourceGroups.forEach { (title, links) ->
+            resourceGroup(title, links, pins.ids, pins::toggle, ::openResource)
+        }
+        if (showBrowseRow) {
+            item(key = "catalog_browse") {
+                CatalogBrowseRow(expanded = catalogExpanded, onToggle = { catalogExpanded = !catalogExpanded })
             }
         }
-        // ── 按分类分组展示 ─────────────────────────────────────────────
-        if (tools.isEmpty()) {
-            // v2.x: 动效补齐 — 空态入场(令牌 animateItem)
+        catalogItems(grouped, plugins) { name ->
+            clearSearchFocus()
+            selectedName = name
+        }
+        if (!showBrowseRow && resourceGroups.isEmpty() && grouped.isEmpty() && plugins.isEmpty()) {
             item(key = "tools_empty") {
-                Box(museAnimateItem()) {
-                    MuseEmptyState(
-                        title = stringResource(R.string.tools_empty_title),
-                        subtitle = stringResource(R.string.tools_empty_subtitle),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        }
-        grouped.forEach { (category, toolsInCategory) ->
-            // v2.x: 动效补齐 — 分类分组入场(令牌 animateItem)
-            item(key = "group_$category") {
-                Box(museAnimateItem()) {
-                    // 水平外边距由 SettingsSubPageScaffold 承担，这里不再叠加一层，
-                    // 否则卡片会比同页其他设置分组窄一档。
-                    CardGroup(
-                        title = {
-                            Text(text = categoryLabel(category))
-                        },
-                    ) {
-                        toolsInCategory.forEach { tool ->
-                            toolRow(
-                                tool = tool,
-                                onClick = { detailTarget = tool },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // ── v1.0.4 (P3-6): 内置插件清单 ──────────────────────────────
-        // 后端 PluginManifest.BUILT_IN 声明了 5 个内置插件(image-gen / beautify /
-        // media / mcp-bridge / office),含 trust/capabilities/activationEvents。
-        // 此处透出给用户,提升能力边界透明度(只读展示,启用/禁用仍由代码控制)。
-        // v2.x: 动效补齐 — 插件分组入场(令牌 animateItem)
-        item(key = "plugins_group") {
-            Box(museAnimateItem()) {
-                CardGroup(
-                    title = {
-                        Text(text = stringResource(R.string.tools_plugins_section))
-                    },
-                ) {
-                    PluginManifest.BUILT_IN.forEach { plugin ->
-                        pluginRow(plugin = plugin)
-                    }
-                }
+                MuseEmptyState(
+                    title = stringResource(if (searching) R.string.tools_settings_empty else R.string.tools_empty_title),
+                )
             }
         }
     }
 
-    // ── 详情弹窗 ─────────────────────────────────────────────────────
-    detailTarget?.let { tool ->
-        ToolDetailDialog(
-            tool = tool,
-            onDismiss = { detailTarget = null },
+    selectedName?.let { name ->
+        CatalogToolDialog(
+            registry = toolRegistry,
+            name = name,
+            onDismiss = { selectedName = null },
+            onOpenMcp = onOpenMcp,
         )
     }
 }
 
-/**
- * 单条工具行 — 图标 + name + description + 风险等级徽章。
- */
-private fun CardGroupScope.toolRow(tool: ToolRegistry.ToolDef, onClick: () -> Unit) {
-    item(
-        key = tool.name,
-        onClick = onClick,
-        leadingContent = {
-            Icon(
-                imageVector = MuseIcons.wrench,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(MuseIconSizes.iconMedium),
-            )
-        },
-        headlineContent = {
-            Text(
-                text = tool.name,
-                fontFamily = MuseMonoFontFamily,
-                maxLines = 1,
-            )
-        },
-        // 描述只在详情里看：列表每行两行描述把 160+ 个工具拉成十几屏，
-        // 而扫视时真正用来定位的是 name。
-        trailingContent = {
-            // 徽章只给 HIGH：SAFE/NORMAL 是绝大多数，逐行显示等于给每一行加一个色块。
-            if (tool.riskLevel == ToolRiskLevel.HIGH) {
-                RiskBadge(level = tool.riskLevel)
+private fun LazyListScope.resourceGroup(
+    @StringRes title: Int,
+    links: List<Ui106ResourceLink>,
+    pinnedIds: List<String>,
+    onPin: (String) -> Unit,
+    onOpen: (Ui106ResourceLink) -> Unit,
+) {
+    item(key = "resource_group:$title") { ResourceDirectoryHeading(stringResource(title)) }
+    itemsIndexed(links, key = { _, link -> "resource:${link.id}" }) { index, link ->
+        ResourceLinkRow(
+            link = link,
+            pinned = link.id in pinnedIds,
+            onPin = { onPin(link.id) },
+            onOpen = { onOpen(link) },
+        )
+        if (index < links.lastIndex) MuseDivider()
+    }
+}
+
+@Composable
+private fun CatalogBrowseRow(expanded: Boolean, onToggle: () -> Unit) {
+    ResourceDirectoryRow(
+        title = stringResource(R.string.tools_screen_title),
+        icon = MuseIcons.stack,
+        onClick = onToggle,
+        endIcon = if (expanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
+        modifier = Modifier.padding(top = MuseSpacing.md).catalogDisclosure(expanded, onToggle),
+    )
+}
+
+internal fun Modifier.catalogDisclosure(expanded: Boolean, onToggle: () -> Unit) = semantics {
+    val toggle = {
+        onToggle()
+        true
+    }
+    if (expanded) collapse(action = toggle) else expand(action = toggle)
+}
+
+private fun LazyListScope.catalogItems(
+    grouped: Map<String, List<ToolCatalogEntry>>,
+    plugins: List<PluginManifest>,
+    onOpenTool: (String) -> Unit,
+) {
+    grouped.forEach { (category, entries) ->
+        item(key = "catalog_section:$category") { ResourceDirectoryHeading(entries.first().category) }
+        itemsIndexed(entries, key = { _, entry -> "catalog_tool:${entry.tool.name}" }) { index, entry ->
+            Ui106CatalogToolRow(entry) { onOpenTool(entry.tool.name) }
+            if (index < entries.lastIndex) MuseDivider()
+        }
+    }
+    if (plugins.isNotEmpty()) {
+        item(key = "plugins_section") { ResourceDirectoryHeading(stringResource(R.string.tools_plugins_section)) }
+        itemsIndexed(plugins, key = { _, plugin -> "catalog_plugin:${plugin.id}" }) { index, plugin ->
+            CatalogPluginRow(plugin)
+            if (index < plugins.lastIndex) MuseDivider()
+        }
+    }
+}
+
+@Composable
+internal fun CatalogToolDialog(
+    registry: ToolRegistry,
+    name: String,
+    onDismiss: () -> Unit,
+    onOpenMcp: ((String) -> Unit)? = null,
+) {
+    val revision by registry.revision.collectAsStateWithLifecycle()
+    val current = remember(registry, name, revision) { registry.findCatalogTool(name) }
+    if (current == null) {
+        MuseDialog(
+            title = stringResource(R.string.tools_catalog_unavailable),
+            onDismissRequest = onDismiss,
+            content = {},
+            dismissText = null,
+            confirmText = stringResource(R.string.common_close),
+            onConfirm = onDismiss,
+        )
+        return
+    }
+    val entry = current.catalogEntry(LocalResources.current, rememberToolServerNames())
+    val serverId = entry.configuredServerId
+    ToolDetailDialog(
+        entry = entry,
+        onDismiss = onDismiss,
+        onOpenServer = if (serverId != null && onOpenMcp != null) {
+            {
+                onDismiss()
+                onOpenMcp(serverId)
             }
+        } else {
+            null
         },
     )
 }
 
-/**
- * 风险等级徽章 — 颜色:SAFE 绿 / NORMAL 橙 / HIGH 红,软胶囊样式。
- */
 @Composable
-private fun RiskBadge(level: ToolRiskLevel) {
-    // v1.0.52: 风险色接入语义状态色,深色模式自动切换亮档保证对比度
-    val statusColors = MaterialTheme.statusColors
-    val (label, color) = when (level) {
-        ToolRiskLevel.SAFE -> stringResource(R.string.tools_risk_safe) to statusColors.success
-        ToolRiskLevel.NORMAL -> stringResource(R.string.tools_risk_normal) to statusColors.warning
-        ToolRiskLevel.HIGH -> stringResource(R.string.tools_risk_high) to statusColors.error
-    }
-    Surface(
-        shape = MuseShapes.pill,
-        color = color.copy(alpha = MuseAlpha.statusTint),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = color,
-            modifier = Modifier.padding(horizontal = MuseSpacing.mdTight, vertical = MuseSpacing.xs),
-        )
-    }
-}
-
-/**
- * 工具详情弹窗 — 展示参数 Schema + 风险等级 + 安全说明。
- */
-@Composable
-private fun ToolDetailDialog(tool: ToolRegistry.ToolDef, onDismiss: () -> Unit) {
+private fun ToolDetailDialog(entry: ToolCatalogEntry, onDismiss: () -> Unit, onOpenServer: (() -> Unit)?) {
     MuseDialog(
         onDismissRequest = onDismiss,
-        title = tool.name,
-        // v1.0.86: 只留"关闭"一个按钮 — 工具详情是只读展示,
-        // "取消"与"关闭"语义重复(脱裤子放屁),去掉默认的取消按钮。
+        title = entry.title,
         dismissText = null,
         content = {
-            // v1.0.7 修复崩溃:MuseDialog 的 content 区已自带 verticalScroll(heightIn(max=420dp)),
-            // 此处再嵌套 verticalScroll 会导致"Vertically scrollable component was measured
-            // with an infinity maximum height constraints"崩溃。去掉内层 verticalScroll。
             Column(
                 modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
             ) {
-                // 描述
-                Text(
-                    text = tool.description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(MuseSpacing.md))
-
-                // 元信息行:分类 + 风险等级
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = stringResource(R.string.tools_detail_category_label, categoryLabel(tool.category)),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                        // LAYOUT-01: Row 内文本取宽 + 限行，防放大字号下逐字换行
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                ToolDetailSummary(entry)
+                ToolTechnicalDetails(entry)
+                if (onOpenServer != null) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.mcp_settings_action),
+                        onClick = onOpenServer,
+                        variant = IosCapsuleButtonVariant.Secondary,
                     )
-                    RiskBadge(level = tool.riskLevel)
-                }
-                Spacer(Modifier.height(MuseSpacing.lg))
-
-                // 参数 Schema
-                if (tool.parameters.isNotEmpty()) {
-                    Text(
-                        text = stringResource(R.string.tools_detail_params),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.height(MuseSpacing.sm))
-                    tool.parameters.forEach { (paramName, paramDesc) ->
-                        val required = paramName in tool.required
-                        val type = tool.parameterTypes[paramName] ?: "string"
-                        ParamRow(
-                            name = paramName,
-                            type = type,
-                            required = required,
-                            description = paramDesc,
-                        )
-                        Spacer(Modifier.height(MuseSpacing.smTight))
-                    }
-                }
-
-                // execute_javascript 专属安全说明
-                if (tool.name == "execute_javascript") {
-                    Spacer(Modifier.height(MuseSpacing.md))
-                    Surface(
-                        shape = MuseShapes.small,
-                        color = MaterialTheme.colorScheme.errorContainer.copy(
-                            alpha = MuseAlpha.statusTint,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(MusePaddings.itemGap)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = MuseIcons.code,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(MuseIconSizes.iconSmallTiny),
-                                )
-                                Spacer(Modifier.size(MuseSpacing.smTight))
-                                Text(
-                                    text = stringResource(R.string.tools_detail_sandbox_title),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                            Spacer(Modifier.height(MuseSpacing.smTight))
-                            Text(
-                                text = stringResource(R.string.tools_detail_sandbox_content),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
                 }
             }
         },
@@ -351,171 +320,225 @@ private fun ToolDetailDialog(tool: ToolRegistry.ToolDef, onDismiss: () -> Unit) 
     )
 }
 
-/**
- * 参数行 — 名称(等宽)+ 类型 + 必填标记 + 描述。
- */
 @Composable
-private fun ParamRow(name: String, type: String, required: Boolean, description: String) {
-    Surface(
-        shape = MuseShapes.small,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(
-            alpha = MuseAlpha.mutedSurface,
-        ),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(MusePaddings.auxGap)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontFamily = MuseMonoFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.size(MuseSpacing.sm))
-                Surface(
-                    shape = MuseShapes.tiny,
-                    color = MaterialTheme.colorScheme.primary.copy(
-                        alpha = MuseAlpha.statusTint,
-                    ),
-                ) {
-                    Text(
-                        text = type,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(
-                            horizontal = MuseSpacing.smTight,
-                            vertical = MuseSpacing.xxs,
-                        ),
-                    )
-                }
-                if (required) {
-                    Spacer(Modifier.size(MuseSpacing.smTight))
-                    Surface(
-                        shape = MuseShapes.tiny,
-                        color = MaterialTheme.colorScheme.error.copy(
-                            alpha = MuseAlpha.statusTint,
-                        ),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.tools_param_required),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(
-                                horizontal = MuseSpacing.smTight,
-                                vertical = MuseSpacing.xxs,
-                            ),
-                        )
-                    }
-                }
+internal fun ToolTechnicalDetails(entry: ToolCatalogEntry) {
+    val tool = entry.tool
+    var expanded by rememberSaveable(tool.name) { mutableStateOf(false) }
+    val toggle = { expanded = !expanded }
+    MuseListItem(
+        modifier = Modifier.catalogDisclosure(expanded, toggle),
+        onClick = toggle,
+        minHeight = MuseIconSizes.touchTarget,
+        settingsRow = true,
+        contentHorizontalPadding = MuseSpacing.xs,
+        headlineContent = { Text(stringResource(R.string.tools_detail_technical_details)) },
+        trailingContent = { CatalogDisclosureChevron(expanded) },
+    )
+    ResourceDetails(expanded) {
+        Column(
+            modifier = Modifier.padding(top = MuseSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+        ) {
+            ToolDetailIdentifier(tool.name, canCopy = expanded)
+            Text(
+                text = stringResource(R.string.tools_detail_category_label, entry.category),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (tool.parameters.isNotEmpty()) {
+                Text(stringResource(R.string.tools_detail_params), style = MaterialTheme.typography.labelMediumStrong)
             }
-            if (description.isNotBlank()) {
-                Spacer(Modifier.height(MuseSpacing.xs))
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            tool.parameters.entries.forEachIndexed { index, (name, description) ->
+                if (index > 0) MuseDivider(startIndent = MuseElevation.none)
+                ToolParameterRow(
+                    name = name,
+                    type = tool.parameterTypes[name] ?: "string",
+                    required = name in tool.required,
+                    description = description,
                 )
             }
+            if (tool.name == CodeExecutionTool.TOOL_NAME) ToolSandboxNotice()
         }
     }
 }
 
-/** 把分类 key 映射为本地化标签。 */
 @Composable
-private fun categoryLabel(category: String): String = when (category) {
-    "built-in" -> stringResource(R.string.tools_category_built_in)
-    "local" -> stringResource(R.string.tools_category_local)
-    "mcp" -> stringResource(R.string.tools_category_mcp)
-    else -> category
+private fun ToolDetailIdentifier(name: String, canCopy: Boolean) {
+    val context = LocalContext.current
+    val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
+    val idLabel = stringResource(R.string.schedule_action_tool_id)
+    val identifier: @Composable () -> Unit = {
+        Text(name, style = MaterialTheme.typography.bodySmall, fontFamily = MuseMonoFontFamily)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs)) {
+            Text(idLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (canCopy) {
+                SelectionContainer(content = identifier)
+            } else {
+                identifier()
+            }
+        }
+        if (canCopy) {
+            MuseTactileButton(
+                icon = MuseIcons.copy,
+                contentDescription = stringResource(R.string.tools_detail_copy_id),
+                onClick = { clipboard?.setPrimaryClip(ClipData.newPlainText(idLabel, name)) },
+                enabled = clipboard != null,
+            )
+        }
+    }
 }
 
-/**
- * v1.0.4 (P3-6): 内置插件行 — 展示 PluginManifest 的 name/description/trust/capabilities。
- *
- * 只读展示(不带开关):插件的实际启用由代码内部决定,这里仅向用户透出能力边界。
- * trust=full-access 用红色徽章高亮,sandboxed 用中性色,让用户一眼识别高风险插件。
- */
-private fun CardGroupScope.pluginRow(plugin: PluginManifest) {
-    item(key = plugin.id) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+@Composable
+private fun CatalogDisclosureChevron(expanded: Boolean) {
+    val target = if (expanded) 180f else 0f
+    val reduced = MuseMotion.isReducedMotion()
+    val rotation = if (reduced) null else animateFloatAsState(
+        target,
+        MuseMotion.tween(MuseAnimation.FAST_NORMAL_MS),
+        label = "catalog-chevron",
+    )
+    Icon(
+        MuseIcons.chevronDown,
+        contentDescription = null,
+        modifier = Modifier.size(MuseIconSizes.iconSmall).graphicsLayer { rotationZ = rotation?.value ?: target },
+    )
+}
+
+@Composable
+internal fun ResourceDetails(expanded: Boolean, content: @Composable () -> Unit) {
+    if (MuseMotion.isReducedMotion()) {
+        if (expanded) content()
+        return
+    }
+    AnimatedVisibility(
+        visible = expanded,
+        modifier = if (expanded) Modifier else Modifier.clearAndSetSemantics { hideFromAccessibility() },
+        enter = expandVertically(
+            animationSpec = MuseMotion.tween(MuseAnimation.NORMAL_MS),
+            expandFrom = Alignment.Top,
+        ) + fadeIn(MuseMotion.tween(MuseAnimation.FAST_NORMAL_MS)),
+        exit = shrinkVertically(
+            animationSpec = MuseMotion.tween(MuseAnimation.FAST_NORMAL_MS),
+            shrinkTowards = Alignment.Top,
+        ) + fadeOut(MuseMotion.tween(MuseAnimation.FAST_MS)),
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun ToolDetailSummary(entry: ToolCatalogEntry) {
+    val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
+    val description = if (entry.tool.name == CodeExecutionTool.TOOL_NAME) {
+        stringResource(R.string.tools_detail_javascript_summary)
+    } else {
+        entry.description
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+        if (description.isNotBlank()) Text(description, style = type.bodyMedium, color = colors.onSurface)
+        entry.source?.let { Text(it, style = type.labelMedium, color = colors.onSurfaceVariant) }
+        Ui106ToolRiskBadge(level = entry.tool.riskLevel)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ToolParameterRow(name: String, type: String, required: Boolean, description: String) {
+    val colors = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+    Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
+            Text(name, style = typography.bodyMediumEmphasis, fontFamily = MuseMonoFontFamily)
+            Text(type, style = typography.labelSmall, color = colors.onSurfaceVariant)
+            if (required) {
+                Text(
+                    stringResource(R.string.tools_param_required),
+                    style = typography.labelSmall,
+                    color = colors.error,
+                )
+            }
+        }
+        if (description.isNotBlank()) {
+            Text(description, style = typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun ToolSandboxNotice() {
+    Surface(
+        shape = MuseShapes.small,
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = MuseAlpha.statusTint),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(MusePaddings.itemGap),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+        ) {
+            Text(
+                text = stringResource(R.string.tools_detail_sandbox_title),
+                style = MaterialTheme.typography.labelMediumStrong,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = stringResource(R.string.tools_detail_javascript_implementation),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CatalogPluginRow(plugin: PluginManifest) {
+    val colors = MaterialTheme.colorScheme
+    val fullAccess = plugin.trust == "full-access"
+    val trustColor = if (fullAccess) colors.error else colors.onSurfaceVariant
+    var expanded by rememberSaveable(plugin.id) { mutableStateOf(false) }
+    val toggle = { expanded = !expanded }
+    MuseListItem(
+        modifier = Modifier.catalogDisclosure(expanded, toggle),
+        onClick = toggle,
+        minHeight = MuseIconSizes.touchTarget,
+        settingsRow = true,
+        contentHorizontalPadding = MuseSpacing.xs,
+        leadingContent = {
             Icon(
-                imageVector = MuseIcons.puzzle,
-                contentDescription = null,
-                tint = if (plugin.trust == "full-access") {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                if (fullAccess) MuseIcons.shield else MuseIcons.puzzle,
+                contentDescription = if (fullAccess) stringResource(R.string.tools_risk_high) else null,
+                tint = trustColor,
                 modifier = Modifier.size(MuseIconSizes.iconMedium),
             )
-            Spacer(Modifier.size(MuseSpacing.md))
-            Column(modifier = Modifier.weight(1f)) {
+        },
+        headlineContent = { Text(plugin.name) },
+        trailingContent = { CatalogDisclosureChevron(expanded) },
+    )
+    ResourceDetails(expanded) {
+        Column(
+            Modifier.padding(horizontal = MuseSpacing.md, vertical = MuseSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+        ) {
+            if (plugin.description.isNotBlank()) Text(plugin.description, style = MaterialTheme.typography.bodyMedium)
+            if (plugin.capabilities.isNotEmpty()) {
                 Text(
-                    text = plugin.name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                if (plugin.description.isNotEmpty()) {
-                    Text(
-                        text = plugin.description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                    )
-                }
-                // 能力 + 激活事件小字
-                val permissionsLabel = stringResource(R.string.tools_permissions_label)
-                val activationLabel = stringResource(R.string.tools_activation_label)
-                val capsText = buildString {
-                    if (plugin.capabilities.isNotEmpty()) {
-                        append(permissionsLabel)
-                        append(plugin.capabilities.joinToString(", "))
-                    }
-                    if (plugin.activationEvents.isNotEmpty() && plugin.activationEvents != listOf("onStartup")) {
-                        if (isNotEmpty()) append(" · ")
-                        append(activationLabel)
-                        append(plugin.activationEvents.joinToString(", "))
-                    }
-                }
-                if (capsText.isNotEmpty()) {
-                    Text(
-                        text = capsText,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = MuseMonoFontFamily,
-                        color = MaterialTheme.colorScheme.outline,
-                        modifier = Modifier.padding(top = MuseSpacing.xxs),
-                    )
-                }
-            }
-            // trust 徽章
-            Surface(
-                color = if (plugin.trust == "full-access") {
-                    MaterialTheme.colorScheme.errorContainer
-                } else {
-                    MaterialTheme.colorScheme.secondaryContainer
-                },
-                shape = MuseShapes.small,
-                modifier = Modifier.padding(start = MuseSpacing.sm),
-            ) {
-                Text(
-                    text = plugin.trust,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (plugin.trust == "full-access") {
-                        MaterialTheme.colorScheme.onErrorContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSecondaryContainer
-                    },
-                    modifier = Modifier.padding(
-                        horizontal = MuseSpacing.sm,
-                        vertical = MuseSpacing.xxs,
-                    ),
+                    stringResource(R.string.tools_permissions_label) + plugin.capabilities.joinToString(", "),
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
+            if (plugin.activationEvents.isNotEmpty() && plugin.activationEvents != listOf("onStartup")) {
+                Text(
+                    stringResource(R.string.tools_activation_label) + plugin.activationEvents.joinToString(", "),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Text(plugin.trust, color = trustColor, style = MaterialTheme.typography.labelMedium)
         }
     }
 }

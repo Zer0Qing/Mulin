@@ -1,5 +1,7 @@
 package io.zer0.muse.miniphone.data.moment.auto
 
+import io.zer0.muse.miniphone.data.settings.MpMomentAutoSettings
+import io.zer0.muse.miniphone.data.settings.MpMomentQuietHours
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -84,6 +86,37 @@ class MpMomentAutoPlanTest {
     }
 
     @Test
+    fun customQuietWindowSkipsOnlyInsideIt() {
+        assertEquals(
+            MpMomentAutoDecision.Skip(MpMomentSkipReason.QUIET_HOURS),
+            decide(at(23), quietHours = MpMomentQuietHours(23, 7)),
+        )
+        assertEquals(
+            "22 点不在 23–7 的自定义静默里",
+            MpMomentAutoDecision.Generate,
+            decide(at(22), quietHours = MpMomentQuietHours(23, 7)),
+        )
+    }
+
+    @Test
+    fun sameStartAndEndDisablesQuietHours() {
+        assertEquals(MpMomentAutoDecision.Generate, decide(at(23), quietHours = MpMomentQuietHours(8, 8)))
+    }
+
+    @Test
+    fun backoffBlocksUntilNextEligible() {
+        assertEquals(
+            MpMomentAutoDecision.Skip(MpMomentSkipReason.BACKOFF),
+            decide(at(14), nextEligibleAtMillis = at(15)),
+        )
+        assertEquals(
+            "到点就该放行",
+            MpMomentAutoDecision.Generate,
+            decide(at(14), nextEligibleAtMillis = at(14)),
+        )
+    }
+
+    @Test
     fun hintFollowsTheHourOfDay() {
         assertTrue(MpMomentAutoPlan.hintFor(9).startsWith("早上"))
         assertTrue(MpMomentAutoPlan.hintFor(12).startsWith("中午"))
@@ -97,12 +130,19 @@ class MpMomentAutoPlanTest {
         roll: Double = 0.1,
         hasCharacter: Boolean = true,
         enabled: Boolean = true,
+        nextEligibleAtMillis: Long? = null,
+        quietHours: MpMomentQuietHours = MpMomentQuietHours(),
     ): MpMomentAutoDecision = MpMomentAutoPlan.decide(
         nowMillis = now,
-        lastGeneratedAtMillis = lastGeneratedAtMillis,
+        settings = MpMomentAutoSettings(
+            enabled = enabled,
+            lastGeneratedAt = lastGeneratedAtMillis,
+            nextEligibleAt = nextEligibleAtMillis,
+            quietHours = quietHours,
+            characterIds = null,
+        ),
         roll = roll,
         hasCharacter = hasCharacter,
-        enabled = enabled,
         zone = zone,
     )
 

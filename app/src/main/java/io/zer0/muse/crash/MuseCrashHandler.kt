@@ -3,7 +3,11 @@ package io.zer0.muse.crash
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import java.util.UUID
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import io.zer0.common.resultOf
 import io.zer0.muse.ui.settings.SafeModeScreen
 import java.io.File
@@ -96,7 +100,7 @@ class MuseCrashHandler private constructor(private val appContext: Context) : Th
 
         val sw = StringWriter()
         PrintWriter(sw).use { pw ->
-            pw.println("===== muse crash log =====")
+            pw.println("===== Mulin crash log =====")
             pw.println("Time: ${Date()}")
             pw.println("Thread: ${t.name} (id=${t.id})")
             pw.println()
@@ -236,6 +240,10 @@ class MuseCrashHandler private constructor(private val appContext: Context) : Th
 
         // 队列字段 key — 与任务规约保持一致(queue_crash_reports)
         private const val SP_KEY_QUEUE = "queue_crash_reports"
+        private const val SP_KEY_ARCHIVE = "local_crash_archive"
+        private const val MAX_ARCHIVED_REPORTS = 100
+        private val queueLock = Object()
+        private val archiveSerializer = ListSerializer(ArchivedCrashReport.serializer())
 
         // 队列上限 — 超出丢弃最旧的,避免 SP 越积越大导致 ANR
         private const val MAX_QUEUE_SIZE = 10
@@ -281,14 +289,16 @@ class MuseCrashHandler private constructor(private val appContext: Context) : Th
          * 上报时机：用户点「立即上报」时由设置页调 [io.zer0.muse.crash.CrashReporterFactory.submit]，
          * 上报出口固定（开发者服务器 → 失败退回开发者邮箱），用户不需要也不提供任何配置。
          */
-        fun enqueueCrashReport(appContext: Context, crashText: String) {
+        fun enqueueCrashReport(appContext: Context, crashText: String) = synchronized(queueLock) {
             val sp = crashQueueSp(appContext)
             val queue = readQueueFromSp(sp).toMutableList()
             queue.add(crashText.take(MAX_SP_TRACE_LENGTH))
             // 超出上限丢弃最旧的(列表头)
             while (queue.size > MAX_QUEUE_SIZE) queue.removeAt(0)
             // commit() 同步落盘:崩溃后进程可能立即被 kill,apply() 异步写可能丢失
-            sp.edit().putString(SP_KEY_QUEUE, encodeQueue(queue)).commit()
+            if (!sp.edit().putString(SP_KEY_QUEUE, encodeQueue(queue)).commit()) {
+                Logger.w(TAG, "Could not persist the crash reporting queue")
+            }
         }
 
         /**
@@ -303,7 +313,48 @@ class MuseCrashHandler private constructor(private val appContext: Context) : Th
 
         /** 清空待上报队列(用户已上报或选择不上报时调用)。 */
         fun clearCrashQueue(appContext: Context) {
-            crashQueueSp(appContext).edit().clear().commit()
+            synchronized(queueLock) {
+                if (!crashQueueSp(appContext).edit().remove(SP_KEY_QUEUE).commit()) {
+                    Logger.w(TAG, "Could not clear the crash reporting queue")
+                }
+            }
+        }
+
+        internal fun getArchivedCrashReports(context: Context): List<ArchivedCrashReport> =
+            readArchive(crashQueueSp(context))
+
+        private fun readArchive(sp: SharedPreferences): List<ArchivedCrashReport> {
+            val saved = sp.getString(SP_KEY_ARCHIVE, null) ?: return emptyList()
+            return AppJson.decodeFromString(archiveSerializer, saved)
+        }
+
+        internal fun archiveCrashReport(context: Context, pending: String): Boolean = synchronized(queueLock) {
+            val sp = crashQueueSp(context)
+            val queue = readQueueFromSp(sp)
+            val archive = readArchive(sp)
+            val remaining = removeConfirmedCrashReports(queue, listOf(pending))
+            if (remaining.size == queue.size || archive.size >= MAX_ARCHIVED_REPORTS) return@synchronized false
+            val record = ArchivedCrashReport(
+                id = UUID.randomUUID().toString(),
+                archivedAt = System.currentTimeMillis(),
+                summary = CrashShareSummary.fromTrace(pending),
+            )
+            sp.edit()
+                .putString(SP_KEY_QUEUE, encodeQueue(remaining))
+                .putString(SP_KEY_ARCHIVE, AppJson.encodeToString(archiveSerializer, listOf(record) + archive))
+                .commit()
+        }
+
+        internal fun removeUploadedCrashReports(context: Context, uploaded: List<String>): Boolean = synchronized(queueLock) {
+            val sp = crashQueueSp(context)
+            val remaining = removeConfirmedCrashReports(readQueueFromSp(sp), uploaded)
+            sp.edit().putString(SP_KEY_QUEUE, encodeQueue(remaining)).commit()
+        }
+
+        internal fun clearArchivedCrashReports(context: Context, confirmedIds: Set<String>): Boolean = synchronized(queueLock) {
+            val sp = crashQueueSp(context)
+            val remaining = readArchive(sp).filterNot { it.id in confirmedIds }
+            sp.edit().putString(SP_KEY_ARCHIVE, AppJson.encodeToString(archiveSerializer, remaining)).commit()
         }
 
         /** 写 SharedPreferences 的 Safe Mode 持久化层(含崩溃时间和堆栈摘要)。 */
@@ -541,7 +592,7 @@ class MuseCrashHandler private constructor(private val appContext: Context) : Th
 
                 val sw = StringWriter()
                 PrintWriter(sw).use { pw ->
-                    pw.println("===== muse compose crash log =====")
+                    pw.println("===== Mulin compose crash log =====")
                     pw.println("Time: ${Date()}")
                     pw.println("Thread: ${Thread.currentThread().name} (id=${Thread.currentThread().id})")
                     pw.println()
@@ -575,4 +626,21 @@ class MuseCrashHandler private constructor(private val appContext: Context) : Th
             }
         }
     }
+}
+
+@Serializable
+internal data class ArchivedCrashReport(val id: String, val archivedAt: Long, val summary: String)
+
+internal fun removeConfirmedCrashReports(queue: List<String>, confirmed: List<String>): List<String> {
+    val remaining = queue.toMutableList()
+    confirmed.forEach { remaining.remove(it) }
+    return remaining
+}
+
+internal fun crashReportTime(trace: String): Long? {
+    val line = trace.lineSequence().take(4).firstOrNull { it.startsWith("Time: ") } ?: return null
+    val parser = SimpleDateFormat("EEE MMM dd HH:mm:ss zzz yyyy", Locale.US).apply { isLenient = false }
+    val position = java.text.ParsePosition(0)
+    val date = parser.parse(line.removePrefix("Time: "), position)
+    return date?.time?.takeIf { position.index == line.length - "Time: ".length }
 }

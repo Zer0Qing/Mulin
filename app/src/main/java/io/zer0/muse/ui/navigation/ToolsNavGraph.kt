@@ -1,64 +1,88 @@
 package io.zer0.muse.ui.navigation
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable
 import androidx.navigation.toRoute
+import io.zer0.muse.knowledge.storage.KnowledgeCoverTarget
 import io.zer0.muse.ui.chat.ChatViewModel
+import io.zer0.muse.ui.knowledge.KnowledgeCoverPickerScreen
 import io.zer0.muse.ui.knowledge.KnowledgeScreen
+import io.zer0.muse.ui.knowledge.LocalUi106KnowledgeDraftRoute
+import io.zer0.muse.ui.knowledge.StudyTopicsScreen
+import io.zer0.muse.ui.knowledge.Ui106KnowledgeDraftRoute
 import io.zer0.muse.ui.media.MediaStudioScreen
 import io.zer0.muse.ui.screen.CoverManagerScreen
 import io.zer0.muse.ui.screen.DataManagementScreen
+import io.zer0.muse.ui.screen.KnowledgeSearchMatchScreen
 import io.zer0.muse.ui.screen.NotificationListenerScreen
 import io.zer0.muse.ui.screen.ToolsScreen
 import io.zer0.muse.ui.speech.VoiceCloningPage
 import io.zer0.muse.ui.stats.StatsScreen
+
+internal fun NavHostController.openConnectorsFromChannels() {
+    if (currentDestination?.hasRoute<ConnectorSettingsRoute>() == true) return
+    if (!popBackStack<ConnectorSettingsRoute>(inclusive = false)) {
+        navigateSingleTop(ConnectorSettingsRoute)
+    }
+}
+
+internal fun NavHostController.openChannelsFromConnectors() {
+    if (currentDestination?.hasRoute<ConnectorSettingsRoute>() != true) return
+    if (previousBackStackEntry?.destination?.hasRoute<AssistantChannelsRoute>() == true) {
+        popBackStack()
+    } else if (!popBackStack<ChannelSettingsRoute>(inclusive = false) &&
+        !popBackStack<AssistantChannelsRoute>(inclusive = false)
+    ) {
+        navigateSingleTop(ChannelSettingsRoute)
+    }
+}
 
 /**
  * 工具域 NavGraph — 包含 AI 工具管理、浏览器自动化、视频生成、语音克隆、
  * 统计、通知监听、数据管理、知识库共 8 个 composable。
  *
  * 从 MainActivity 抽取以解决后者过载问题(原 1804 行 → 目标 ≤ 800 行)。
- * 所有 composable 统一使用 [MuseTransitions.horizontalPushEnter] / [horizontalPushPopExit] 过渡。
  * STATS 页需要 [ChatViewModel] 以支持点击会话跳转回首页。
  */
 fun NavGraphBuilder.toolsNavGraph(navController: NavHostController, sharedViewModel: ChatViewModel) {
+    val openCoverPicker: (KnowledgeCoverTarget) -> Unit = { target ->
+        navController.navigateSingleTop(
+            KnowledgeCoverPickerRoute(target.documentId, target.libraryId, target.previousFileName, target.generation),
+        )
+    }
     // v1.0.4: AI 工具管理页(展示 ToolRegistry 全部工具 + 详情 + 风险等级)
-    composable<ToolsScreenRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    composable<ToolsScreenRoute> {
         ToolsScreen(
             onBack = { navController.popBackStackSafe() },
             onOpenMediaStudio = { navController.navigateSingleTop(MediaStudioRoute) },
             onOpenArtifactCenter = { navController.navigateSingleTop(ArtifactCenterRoute) },
+            onOpenApprovals = { navController.navigateSingleTop(ToolsSettingsRoute) },
+            onOpenMcp = { navController.navigateSingleTop(McpServerSettingsRoute(it)) },
+            onOpenKnowledge = { navController.navigateSingleTop(KnowledgeRoute) },
+            onOpenAssistants = { navController.navigateSingleTop(AssistantsRoute) },
         )
     }
     // P2-6: 浏览器自动化演示页 — 全屏 WebView + 顶部地址栏 + 底部操作栏
     // M4: 统一创作工坊（生图 / 生视频 / 作品库）
-    composable<MediaStudioRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    composable<MediaStudioRoute> {
         MediaStudioScreen(
             onBack = { navController.popBackStackSafe() },
             onOpenMediaSettings = { navController.navigateSingleTop(SettingsMediaGenRoute) },
+            onOpenProviders = { navController.navigateSingleTop(SettingsModelRoute) },
         )
     }
     // P2-9: 语音克隆页 — 从设置 → 媒体 → 语音克隆 进入
-    composable<VoiceCloningRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    composable<VoiceCloningRoute> {
         VoiceCloningPage(
             onBack = { navController.popBackStackSafe() },
         )
     }
     // v0.46: 统计页(热力图 + 使用概览,右滑入场)
-    composable<StatsRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    composable<StatsRoute> {
         StatsScreen(
             onBack = { navController.popBackStackSafe() },
             onOpenSession = { sessionId ->
@@ -69,19 +93,13 @@ fun NavGraphBuilder.toolsNavGraph(navController: NavHostController, sharedViewMo
         )
     }
     // v1.0.4: 通知监听页(授权引导 + 最近通知列表)
-    composable<NotificationListenerRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    composable<NotificationListenerRoute> {
         NotificationListenerScreen(
             onBack = { navController.popBackStackSafe() },
         )
     }
     // v1.0.92: 消息渠道配置页(飞书/QQ 等外部 IM 桥接)
-    composable<ChannelSettingsRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    val channelsPage: @Composable (String?) -> Unit = { assistantId ->
         io.zer0.muse.ui.settings.ChannelSettingsScreen(
             onBack = { navController.popBackStackSafe() },
             onOpenConversations = { channelId ->
@@ -90,70 +108,141 @@ fun NavGraphBuilder.toolsNavGraph(navController: NavHostController, sharedViewMo
             onOpenChat = { channelId, from ->
                 navController.navigateSingleTop(ChannelChatRoute(channelId, from))
             },
+            onOpenAssistants = { navController.navigateSingleTop(AssistantsRoute) },
+            initialAssistantId = assistantId,
+            onOpenWebAccess = { navController.navigateSingleTop(SettingsWebAccessRoute) },
+            onOpenConnectors = navController::openConnectorsFromChannels,
+            onOpenScopedChat = { id, from, replyRouteId ->
+                navController.navigateSingleTop(ChannelChatRoute(id, from, replyRouteId))
+            },
+            onOpenScopedConversations = { id, expectedAssistantId ->
+                navController.navigateSingleTop(ChannelConversationsRoute(id, expectedAssistantId))
+            },
         )
     }
+    composable<ChannelSettingsRoute> {
+        channelsPage(null)
+    }
+    composable<AssistantChannelsRoute> { entry ->
+        channelsPage(entry.toRoute<AssistantChannelsRoute>().assistantId)
+    }
     // v2.0.1: 渠道对话页(按渠道查看联系人对话与上下文)
-    composable<ChannelConversationsRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) { backStackEntry ->
+    composable<ChannelConversationsRoute> { backStackEntry ->
         val route = backStackEntry.toRoute<ChannelConversationsRoute>()
         io.zer0.muse.ui.settings.ChannelConversationsScreen(
             channelId = route.channelId,
+            expectedAssistantId = route.assistantId,
             onBack = { navController.popBackStackSafe() },
-            onOpenConversation = { from ->
-                navController.navigateSingleTop(ChannelChatRoute(route.channelId, from))
+            onOpenConversation = { from, routeId ->
+                navController.navigateSingleTop(ChannelChatRoute(route.channelId, from, routeId))
             },
         )
     }
     // v2.6.10: 单个联系人的会话流（气泡）
-    composable<ChannelChatRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) { backStackEntry ->
+    composable<ChannelChatRoute> { backStackEntry ->
         val route = backStackEntry.toRoute<ChannelChatRoute>()
         io.zer0.muse.ui.settings.ChannelChatScreen(
             channelId = route.channelId,
             from = route.from,
+            openedRouteId = route.replyRouteId,
             onBack = { navController.popBackStackSafe() },
         )
     }
     // v1.0.92: OAuth 连接器页(通用 OAuth2 接入)
-    composable<ConnectorSettingsRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    composable<ConnectorSettingsRoute> {
         io.zer0.muse.ui.settings.ConnectorSettingsPage(
             onBack = { navController.popBackStackSafe() },
+            onOpenChannels = navController::openChannelsFromConnectors,
         )
     }
     // v2.0: 数据管理页(从设置进入)
-    composable<DataManagementRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    composable<DataManagementRoute> {
         DataManagementScreen(
             onBack = { navController.popBackStackSafe() },
+            onOpenBackups = { navController.navigateSingleTop(SettingsDataRoute) },
+            onOpenDataImport = { navController.navigateSingleTop(SettingsDataImportRoute) },
         )
     }
     // 知识库(首页大方块入口)
-    composable<KnowledgeRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
-        KnowledgeScreen(
+    composable<KnowledgeRoute> { entry ->
+        CompositionLocalProvider(
+            LocalUi106KnowledgeDraftRoute provides Ui106KnowledgeDraftRoute(navController, entry, sharedViewModel),
+        ) {
+            KnowledgeScreen(
+                onBack = { navController.popBackStackSafe() },
+                onOpenCoverManager = openCoverPicker,
+                onOpenStudyTopics = { navController.navigateSingleTop(KnowledgeStudyRoute(it)) },
+                onOpenCoverLibrary = { navController.navigateSingleTop(CoverManagerRoute) },
+                onOpenRagSettings = { navController.navigateSingleTop(SettingsRagRoute) },
+            )
+        }
+    }
+    composable<KnowledgeStudyRoute> { entry ->
+        StudyTopicsScreen(
+            kbId = entry.toRoute<KnowledgeStudyRoute>().kbId,
             onBack = { navController.popBackStackSafe() },
-            onOpenCoverManager = { navController.navigateSingleTop(CoverManagerRoute) },
+            onOpenDocument = { navController.navigateSingleTop(KnowledgeDocumentRoute(it)) },
+            onOpenCitation = { topicId, citation ->
+                navController.navigateSingleTop(
+                    KnowledgeDocumentRoute(
+                        citation.docId,
+                        io.zer0.common.AppJson.encodeToString(io.zer0.ai.core.RagCitation.serializer(), citation),
+                        topicId = topicId,
+                    ),
+                )
+            },
+        )
+    }
+    composable<KnowledgeDocumentRoute> { entry ->
+        val route = entry.toRoute<KnowledgeDocumentRoute>()
+        CompositionLocalProvider(
+            LocalUi106KnowledgeDraftRoute provides if (route.citation == null && route.topicId == null) {
+                Ui106KnowledgeDraftRoute(navController, entry, sharedViewModel)
+            } else {
+                null
+            },
+        ) {
+            KnowledgeScreen(
+                onBack = { navController.popBackStackSafe() },
+                onOpenCoverManager = openCoverPicker,
+                initialDocumentId = route.documentId,
+                initialSearchQuery = route.query,
+                initialSearchPassageKey = route.searchPassageKey,
+                initialStudyTopicId = route.topicId,
+                initialCitation = route.citation?.let { encoded ->
+                    io.zer0.common.resultOf {
+                        io.zer0.common.AppJson.decodeFromString(io.zer0.ai.core.RagCitation.serializer(), encoded)
+                    }.getOrNull()
+                },
+            )
+        }
+    }
+    composable<KnowledgeSearchMatchRoute> { entry ->
+        val route = entry.toRoute<KnowledgeSearchMatchRoute>()
+        KnowledgeSearchMatchScreen(
+            documentId = route.documentId,
+            query = route.query,
+            onBack = { navController.popBackStackSafe() },
+            onOpenDocument = { navController.navigateSingleTop(KnowledgeDocumentRoute(route.documentId, query = route.query)) },
+            onOpenPassage = { passage ->
+                navController.navigateSingleTop(
+                    KnowledgeDocumentRoute(route.documentId, query = route.query, searchPassageKey = passage.jumpKey),
+                )
+            },
         )
     }
 
     // v1.0.53: 封面库管理页(知识库文档详情 → 封面库 / 生成封面)
-    composable<CoverManagerRoute>(
-        enterTransition = { MuseTransitions.horizontalPushEnter() },
-        popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-    ) {
+    composable<CoverManagerRoute> {
         CoverManagerScreen(
             onBack = { navController.popBackStackSafe() },
         )
+    }
+    composable<KnowledgeCoverPickerRoute> { entry ->
+        val route = entry.toRoute<KnowledgeCoverPickerRoute>()
+        val target = KnowledgeCoverTarget(route.documentId, route.libraryId, route.previousFileName, route.generation)
+        KnowledgeCoverPickerScreen(target) {
+            if (navController.currentBackStackEntry == entry) navController.popBackStackSafe()
+        }
     }
 }

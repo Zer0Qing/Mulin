@@ -24,7 +24,8 @@ import java.security.MessageDigest
  */
 class MarketSigningFixtureTest {
 
-    private val publishedRoot = File("build/market-signing/out")
+    private val publishedRoot = System.getenv("MUSE_MARKET_PUBLISHED_FIXTURES")?.let(::File)
+        ?: File("build/market-signing/out")
     private val fixtureRoot = System.getenv("MUSE_MARKET_TEST_FIXTURES")?.let(::File) ?: publishedRoot
 
     @Serializable
@@ -65,13 +66,13 @@ class MarketSigningFixtureTest {
             assertEquals("包摘要与目录不符: ${entry.id}", entry.artifactSha256, sha256Hex(bytes))
 
             val loaded = PluginPackageLoader.loadFromZip(bytes)
-            val package_ = (loaded as? PluginPackageLoader.Result.Ok)?.package_
-            assertTrue("包加载失败: $loaded", package_ != null)
-            val decision = PluginSecurityGate.review(package_!!, keys.publishers)
+            val loadedPackage = (loaded as? PluginPackageLoader.Result.Ok)?.package_
+            assertTrue("包加载失败: $loaded", loadedPackage != null)
+            val decision = PluginSecurityGate.review(checkNotNull(loadedPackage), keys.publishers)
 
             assertTrue("签名未被信任: ${decision.reason}", decision.isInstallable)
             assertEquals(PluginSecurityGate.SignatureStatus.VALID_TRUSTED, decision.signature.status)
-            assertEquals("内容摘要与目录不符: ${entry.id}", entry.manifestSha256, decision.preview.contentSha256)
+            assertEquals("内容摘要与目录不符: ${entry.id}", entry.manifestSha256, decision.preview.catalogSha256)
             assertEquals(entry.id, decision.preview.id)
             assertEquals(entry.version, decision.preview.version)
             assertEquals(entry.publisherKeyFingerprint, decision.preview.publisherKeyFingerprint)

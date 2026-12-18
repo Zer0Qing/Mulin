@@ -34,6 +34,9 @@ interface BotAnnotationDao {
     )
     fun observeActiveBySession(sessionId: String): Flow<List<BotAnnotationEntity>>
 
+    @Query("DELETE FROM bot_annotations WHERE originSessionId = :sessionId AND targetMessageId IN (:messageIds)")
+    suspend fun deleteForMessages(sessionId: String, messageIds: List<String>)
+
     /** 同一条消息上、同一类型的标注：用于"改表情"而不是"再挂一个"。 */
     @Query(
         "SELECT * FROM bot_annotations WHERE targetMessageId = :messageId " +

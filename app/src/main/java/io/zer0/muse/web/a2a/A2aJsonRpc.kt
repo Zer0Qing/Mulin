@@ -82,5 +82,4 @@ internal object A2aJsonRpc {
     }
 }
 
-internal fun JsonObject.stringField(name: String): String? =
-    (get(name) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+internal fun JsonObject.stringField(name: String): String? = (get(name) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull

@@ -13,7 +13,10 @@ import io.zer0.muse.data.plugin.PluginActivationBridge
  */
 class PluginEventHook(
     private val bridge: PluginActivationBridge,
-) : ToolLifecycleHook {
+) : ToolLifecycleHook, AppLifecycleHook {
+    override suspend fun onAppForeground() = bridge.toolPkgLifecycle("application_on_foreground")
+
+    override suspend fun onAppBackground() = bridge.toolPkgLifecycle("application_on_background")
 
     override val id: String = "plugin_event_hook"
 

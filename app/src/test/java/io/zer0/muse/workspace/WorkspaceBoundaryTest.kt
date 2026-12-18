@@ -1,9 +1,20 @@
 package io.zer0.muse.workspace
 
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
+import android.content.pm.ProviderInfo
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.muse.tools.SMALL_TOOL_RESULT_INLINE_CHARS
 import io.zer0.muse.tools.TOOL_OUTPUT_READ_PAGE_CHARS
+import io.zer0.muse.tools.WorkspaceTool
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -11,6 +22,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
+import java.io.File
 
 /**
  * M5.1: 工作区路径边界回归测试。
@@ -59,15 +72,102 @@ class WorkspaceBoundaryTest {
 
             assertTrue(first is WorkspaceManager.ReadResult.Success)
             assertTrue(second is WorkspaceManager.ReadResult.Success)
-            assertTrue((first as WorkspaceManager.ReadResult.Success).content.startsWith(content.take(TOOL_OUTPUT_READ_PAGE_CHARS)))
-            assertTrue(first.content.contains("workspace_read"))
-            assertTrue(
-                (second as WorkspaceManager.ReadResult.Success).content.startsWith(
-                    content.substring(TOOL_OUTPUT_READ_PAGE_CHARS, TOOL_OUTPUT_READ_PAGE_CHARS * 2),
-                ),
+            assertEquals(content.take(TOOL_OUTPUT_READ_PAGE_CHARS), (first as WorkspaceManager.ReadResult.Success).content)
+            assertEquals(TOOL_OUTPUT_READ_PAGE_CHARS, first.nextOffsetChars)
+            assertEquals(
+                content.substring(TOOL_OUTPUT_READ_PAGE_CHARS, TOOL_OUTPUT_READ_PAGE_CHARS * 2),
+                (second as WorkspaceManager.ReadResult.Success).content,
             )
         } finally {
             path.delete()
+        }
+    }
+
+    @Test
+    fun `workspace tool continuation reconstructs the original text inline`() = runTest {
+        val path = "docs/paged-fixture.txt"
+        val text = "甲😀\r\n乙\n".repeat(1800)
+        assertTrue(manager.writeFile(path, text) is WorkspaceManager.OpResult.Success)
+        val cursor = Regex("next_offset_chars=(\\d+)")
+        val reconstruction = StringBuilder()
+        var offset = 0
+        while (true) {
+            val page = WorkspaceTool.execute(
+                WorkspaceTool.NAME_READ,
+                mapOf("path" to path, "offset_chars" to offset.toString(), "length_chars" to TOOL_OUTPUT_READ_PAGE_CHARS.toString()),
+                manager,
+            )
+            assertTrue(page.startsWith("--- $path |"))
+            assertTrue(page.length <= SMALL_TOOL_RESULT_INLINE_CHARS)
+            reconstruction.append(page.substringAfter('\n'))
+            val next = cursor.find(page.substringBefore('\n'))?.groupValues?.get(1)?.toInt() ?: break
+            assertTrue(next > offset)
+            assertEquals(reconstruction.length, next)
+            offset = next
+        }
+        assertEquals(text, reconstruction.toString())
+    }
+
+    @Test
+    fun `local and Android document provider return identical pages`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val file = File(manager.rootDir, "note.txt")
+        val text = "甲😀\r\n乙\n文"
+        file.writeText(text)
+        val authority = "io.zer0.muse.test.saf-pages"
+        val provider = object : ContentProvider() {
+            override fun onCreate() = true
+            override fun getType(uri: Uri) = "text/plain"
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = throw UnsupportedOperationException()
+            override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int =
+                throw UnsupportedOperationException()
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int =
+                throw UnsupportedOperationException()
+
+            override fun query(
+                uri: Uri,
+                projection: Array<out String>?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+                sortOrder: String?,
+            ): Cursor {
+                val columns = requireNotNull(projection)
+                val id = if (uri.lastPathSegment == "children") "entry" else DocumentsContract.getDocumentId(uri)
+                return MatrixCursor(columns).apply {
+                    addRow(
+                        columns.map { column ->
+                            when (column) {
+                                DocumentsContract.Document.COLUMN_DOCUMENT_ID -> id
+                                DocumentsContract.Document.COLUMN_DISPLAY_NAME -> file.name
+                                DocumentsContract.Document.COLUMN_MIME_TYPE ->
+                                    if (id == "root") DocumentsContract.Document.MIME_TYPE_DIR else "text/plain"
+                                else -> 0
+                            }
+                        },
+                    )
+                }
+            }
+
+            override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                check(DocumentsContract.getDocumentId(uri) == "entry" && mode == "r")
+                return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            }
+        }
+        provider.attachInfo(
+            context,
+            ProviderInfo().apply {
+                applicationInfo = context.applicationInfo
+                packageName = context.packageName
+                name = provider.javaClass.name
+                this.authority = authority
+                exported = true
+            },
+        )
+        ShadowContentResolver.registerProviderInternal(authority, provider)
+        val local = LocalWorkspaceFs(manager.rootDir)
+        val saf = SafWorkspaceFs(context, DocumentsContract.buildTreeDocumentUri(authority, "root"))
+        for (offset in 0..(text.length + 1)) {
+            assertEquals(local.readTextRange(file.name, offset, 1), saf.readTextRange(file.name, offset, 1))
         }
     }
 

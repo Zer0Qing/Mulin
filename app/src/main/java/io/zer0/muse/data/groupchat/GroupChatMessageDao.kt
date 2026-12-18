@@ -5,6 +5,8 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Upsert
+import io.zer0.muse.data.session.ImageReferenceRow
+import io.zer0.muse.data.session.collectImageReferences
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -13,6 +15,17 @@ import kotlinx.coroutines.flow.Flow
 data class GroupChatMessageCount(
     val chatId: String,
     val cnt: Int,
+)
+
+data class PublicGroupMessageMatch(
+    val id: String,
+    val chatId: String,
+    val groupName: String,
+    val senderName: String,
+    val senderType: String,
+    val messageType: String,
+    val body: String,
+    val timestamp: Long,
 )
 
 /**
@@ -59,6 +72,11 @@ interface GroupChatMessageDao {
     )
     suspend fun getOlderMessages(chatId: String, beforeTimestamp: Long, beforeId: String, limit: Int): List<GroupChatMessageEntity>
 
+    @Query(
+        "SELECT * FROM group_chat_messages WHERE chatId = :chatId AND (timestamp > :afterTimestamp OR (timestamp = :afterTimestamp AND id > :afterId)) ORDER BY timestamp ASC, id ASC LIMIT :limit",
+    )
+    suspend fun getNewerMessages(chatId: String, afterTimestamp: Long, afterId: String, limit: Int): List<GroupChatMessageEntity>
+
     /** 插入或更新消息(冲突时替换)。 */
     @Upsert
     suspend fun upsert(message: GroupChatMessageEntity)
@@ -77,9 +95,108 @@ interface GroupChatMessageDao {
     @Query("SELECT * FROM group_chat_messages WHERE id = :id")
     suspend fun getById(id: String): GroupChatMessageEntity?
 
-    /** 取某群聊最新一条消息。 */
-    @Query("SELECT * FROM group_chat_messages WHERE chatId = :chatId ORDER BY timestamp DESC, id DESC LIMIT 1")
-    suspend fun getLatest(chatId: String): GroupChatMessageEntity?
+    @Query("SELECT * FROM group_chat_messages WHERE chatId = :chatId AND id = :id")
+    suspend fun getInGroup(chatId: String, id: String): GroupChatMessageEntity?
+
+    @Query(
+        "SELECT id, senderId, SUBSTR(body, 1, 8000) AS body, timestamp FROM group_chat_messages " +
+            "WHERE chatId = :chatId AND id = :id AND senderType = 'assistant' AND messageType = 'normal' " +
+            "AND whisper_target_id IS NULL",
+    )
+    suspend fun getRevisionSource(chatId: String, id: String): GroupChatRevisionSource?
+
+    @Query(
+        "SELECT senderName, SUBSTR(body, 1, 2000) AS body, senderType, messageType FROM group_chat_messages " +
+            "WHERE chatId = :chatId AND whisper_target_id IS NULL " +
+            "AND messageType != '$GROUP_MISSING_REPLY' " +
+            "AND (timestamp < :timestamp OR (timestamp = :timestamp AND id < :id)) " +
+            "ORDER BY timestamp DESC, id DESC LIMIT :limit",
+    )
+    suspend fun getRevisionHistory(chatId: String, timestamp: Long, id: String, limit: Int): List<GroupChatRevisionLine>
+
+    @Query("SELECT chatId FROM group_chat_messages WHERE id = :id")
+    suspend fun getChatIdForMessage(id: String): String?
+
+    @Query(
+        "SELECT id, chatId, fileAttachmentsJson, senderType, senderId, whisper_target_id AS whisperTargetId FROM group_chat_messages WHERE id IN (:ids)",
+    )
+    suspend fun getDeletionEntries(ids: List<String>): List<GroupMessageDeletionEntry>
+
+    @Query(
+        "SELECT id, chatId, fileAttachmentsJson, senderType, senderId, whisper_target_id AS whisperTargetId FROM group_chat_messages WHERE chatId = :chatId",
+    )
+    suspend fun getDeletionEntriesInGroup(chatId: String): List<GroupMessageDeletionEntry>
+
+    @Query(
+        "SELECT senderType, body FROM group_chat_messages WHERE chatId = :chatId AND messageType != '$GROUP_MISSING_REPLY' AND " +
+            "((senderType = 'user' AND whisper_target_id = :memberId) OR " +
+            "(senderType = 'assistant' AND senderId = :memberId AND whisper_target_id = 'local_user')) " +
+            "ORDER BY timestamp ASC, rowid ASC",
+    )
+    suspend fun whisperHistory(chatId: String, memberId: String): List<GroupWhisperLine>
+
+    @Query("DELETE FROM group_chat_messages WHERE chatId = :chatId AND id IN (:ids)")
+    suspend fun deleteInGroup(chatId: String, ids: List<String>)
+
+    @Query("DELETE FROM group_chat_messages WHERE chatId = :chatId AND messageType = '$GROUP_MISSING_REPLY' AND reply_to_id IN (:ids)")
+    suspend fun deleteMissingRepliesForSources(chatId: String, ids: List<String>)
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM group_chat_messages WHERE chatId = :chatId AND messageType = '$GROUP_MISSING_REPLY' " +
+            "AND whisper_target_id IS NULL AND reply_to_id = :sourceId AND senderId = :memberId)",
+    )
+    suspend fun hasMissingDiscussionReply(chatId: String, sourceId: String, memberId: String): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM group_chat_messages WHERE chatId = :chatId AND instr(fileAttachmentsJson, :storageToken) > 0)")
+    suspend fun referencesAttachment(chatId: String, storageToken: String): Boolean
+
+    @Query(
+        "SELECT rowid AS position, imageBase64Json, '[]' AS imageUrlsJson FROM group_chat_messages " +
+            "WHERE rowid >= :start AND imageBase64Json != '[]' ORDER BY rowid LIMIT 8",
+    )
+    suspend fun imageReferencePage(start: Long): List<ImageReferenceRow>
+
+    suspend fun getImageFileReferences(): List<String> = collectImageReferences(::imageReferencePage)
+
+    @Query("SELECT imageBase64Json FROM group_chat_messages WHERE id IN (:ids)")
+    suspend fun imageReferencesForDeletion(ids: List<String>): List<String>
+
+    @Query(
+        "SELECT COUNT(*) FROM group_chat_messages WHERE chatId = :chatId AND id IN (:ids) AND whisper_target_id IS NULL AND messageType != '$GROUP_MISSING_REPLY'",
+    )
+    suspend fun countPublicMessages(chatId: String, ids: List<String>): Int
+
+    @Query(
+        "SELECT * FROM group_chat_messages WHERE chatId = :chatId AND id IN (:ids) AND whisper_target_id IS NULL AND messageType != '$GROUP_MISSING_REPLY'",
+    )
+    suspend fun getPublicMessages(chatId: String, ids: List<String>): List<GroupChatMessageEntity>
+
+    @Query(
+        "SELECT id FROM group_chat_messages WHERE chatId = :chatId AND fileAttachmentsJson != '[]' " +
+            "AND instr(replace(fileAttachmentsJson, '\"base64\":\"\"', ''), '\"base64\"') > 0",
+    )
+    suspend fun getInlineAttachmentMessageIds(chatId: String): List<String>
+
+    @Query(
+        "SELECT DISTINCT chatId FROM group_chat_messages WHERE instr(replace(fileAttachmentsJson, '\"base64\":\"\"', ''), '\"base64\"') > 0",
+    )
+    suspend fun getGroupsWithInlineAttachments(): List<String>
+
+    @Query("UPDATE group_chat_messages SET fileAttachmentsJson = :json WHERE chatId = :chatId AND id = :messageId")
+    suspend fun updateAttachments(chatId: String, messageId: String, json: String)
+
+    @Query("SELECT fileAttachmentsJson FROM group_chat_messages WHERE chatId = :chatId AND fileAttachmentsJson != '[]'")
+    suspend fun getGroupAttachmentMetadata(chatId: String): List<String>
+
+    @Query(
+        "SELECT SUBSTR(body, 1, 50) FROM group_chat_messages WHERE chatId = :chatId AND whisper_target_id IS NULL " +
+            "AND messageType != '$GROUP_MISSING_REPLY' " +
+            "ORDER BY timestamp DESC, id DESC LIMIT 1",
+    )
+    suspend fun getLatestPublicBodySnippet(chatId: String): String?
+
+    @Query("SELECT MAX(timestamp) FROM group_chat_messages WHERE chatId = :chatId")
+    suspend fun getLastActivityAt(chatId: String): Long?
 
     /** 某群聊的消息总数。 */
     @Query("SELECT COUNT(*) FROM group_chat_messages WHERE chatId = :chatId")
@@ -93,11 +210,48 @@ interface GroupChatMessageDao {
     @Query("SELECT * FROM group_chat_messages WHERE chatId = :chatId ORDER BY timestamp DESC, id DESC LIMIT :limit")
     suspend fun getRecentMessages(chatId: String, limit: Int): List<GroupChatMessageEntity>
 
+    @Query(
+        "SELECT * FROM group_chat_messages WHERE chatId = :chatId AND whisper_target_id IS NULL " +
+            "AND messageType != '$GROUP_MISSING_REPLY' " +
+            "ORDER BY timestamp DESC, id DESC LIMIT :limit",
+    )
+    suspend fun getRecentPublicMessages(chatId: String, limit: Int): List<GroupChatMessageEntity>
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM group_chat_messages " +
+            "WHERE chatId = :chatId AND senderType = 'assistant' AND senderId = :speakerId " +
+            "AND messageType = 'normal' AND whisper_target_id IS NULL AND reply_to_id IS NULL AND timestamp >= :since)",
+    )
+    suspend fun hasLegacyDiscussionReply(chatId: String, speakerId: String, since: Long): Boolean
+
     /** v1.0.72: 群聊内搜索消息(关键词 LIKE 匹配正文,按时间倒序)。 */
     @Query(
-        "SELECT * FROM group_chat_messages WHERE chatId = :chatId AND body LIKE '%' || :query || '%' ORDER BY timestamp DESC, id DESC LIMIT :limit",
+        "SELECT * FROM group_chat_messages WHERE chatId = :chatId AND messageType != '$GROUP_MISSING_REPLY' AND instr(lower(body), lower(:query)) > 0 " +
+            "ORDER BY timestamp DESC, id DESC LIMIT :limit",
     )
     suspend fun searchMessages(chatId: String, query: String, limit: Int = 100): List<GroupChatMessageEntity>
+
+    @Query(
+        """
+        SELECT m.id, m.chatId, g.name AS groupName, m.senderName, m.senderType, m.messageType,
+               SUBSTR(m.body, 1, 32768) AS body, m.timestamp
+        FROM group_chat_messages m JOIN group_chats g ON g.id = m.chatId
+        WHERE g.isArchived = 0 AND m.whisper_target_id IS NULL
+            AND m.messageType != '$GROUP_MISSING_REPLY'
+            AND (instr(lower(m.body), lower(:query)) > 0 OR instr(lower(m.senderName), lower(:query)) > 0)
+        ORDER BY m.timestamp DESC, m.id DESC LIMIT 120
+        """,
+    )
+    fun observePublicSearchMatches(query: String): Flow<List<PublicGroupMessageMatch>>
+
+    @Query(
+        """
+        SELECT EXISTS(SELECT 1 FROM group_chat_messages m JOIN group_chats g ON g.id = m.chatId
+          WHERE m.chatId = :chatId AND m.id = :id AND g.isArchived = 0
+            AND m.whisper_target_id IS NULL AND m.messageType != '$GROUP_MISSING_REPLY')
+        """,
+    )
+    suspend fun isPublicSearchResult(chatId: String, id: String): Boolean
 
     /** 按 chatId 分组统计消息数,取 Top N 活跃群聊(降序)。 */
     @Query("SELECT chatId, COUNT(*) as cnt FROM group_chat_messages GROUP BY chatId ORDER BY cnt DESC LIMIT :limit")

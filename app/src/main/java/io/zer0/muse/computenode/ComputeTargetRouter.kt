@@ -4,7 +4,11 @@ import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.data.agentbot.LiveMissionProgressBus
+import io.zer0.muse.data.agentbot.TaskDeviceAttempt
+import io.zer0.muse.data.agentbot.TaskDeviceChoice
+import io.zer0.muse.data.computenode.matchesHeartbeatTarget
 import io.zer0.muse.data.computenode.ComputeNodeStatus
+import io.zer0.muse.data.computenode.ExecutionPlace
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
 import io.zer0.muse.workspace.WorkspaceOutput
 import io.zer0.muse.workspace.WorkspaceScriptScope
@@ -54,6 +58,9 @@ data class CloudComputerSummary(
     val memUsedMb: Double,
     val memTotalMb: Long,
     val packs: List<String>,
+    /** 节点上报的运行时版本，仅用于环境识别与展示，不含凭据或地址。 */
+    val nodeVersion: String = "",
+    val pythonVersion: String = "",
 )
 
 /**
@@ -70,7 +77,26 @@ class ComputeTargetRouter(
 
     /** 解析本次执行应使用的算力目标。 */
     suspend fun resolve(requested: String, taskCategory: TaskCategory): ComputeTarget {
-        val normalized = requested.trim().lowercase()
+        val trimmed = requested.trim()
+        if (trimmed.startsWith(TARGET_NODE_PREFIX, ignoreCase = true)) {
+            val nodeId = trimmed.substring(TARGET_NODE_PREFIX.length).trim()
+            if (nodeId.isEmpty()) {
+                throw MuseNodeException(
+                    error = MuseNodeError.NODE_NOT_CONFIGURED,
+                    message = "selected compute node id is empty",
+                )
+            }
+            val place = ExecutionPlace.PairedComputer(nodeId)
+            val catalog = ExecutionLocationMapper.catalog(nodeProvider(), snapshotProvider())
+            return when (val decision = ExecutionLocationMapper.preflight(place, catalog)) {
+                is ExecutionStartDecision.Allowed -> ComputeTarget.RemoteNode(nodeId)
+                is ExecutionStartDecision.Blocked -> throw MuseNodeException(
+                    error = MuseNodeError.NODE_NOT_CONFIGURED,
+                    message = "selected compute node is not ready: ${decision.readiness.name}",
+                )
+            }
+        }
+        val normalized = trimmed.lowercase()
         return when (normalized) {
             TARGET_LOCAL -> ComputeTarget.LocalProot
             TARGET_CLOUD -> {
@@ -91,6 +117,12 @@ class ComputeTargetRouter(
             }
         }
     }
+
+    /** 当前节点目录；供运行内执行位置决策读取。 */
+    internal suspend fun allNodes(): List<RemoteComputeNodeEntity> = nodeProvider()
+
+    /** 最近一次心跳快照；供运行内执行位置决策读取。 */
+    internal fun snapshots(): Map<String, ComputeNodeSnapshot> = snapshotProvider()
 
     /** 当前在线节点；心跳快照优先于数据库里的旧状态。 */
     suspend fun onlineNodes(): List<RemoteComputeNodeEntity> {
@@ -121,6 +153,15 @@ class ComputeTargetRouter(
         )
     }
 
+    internal suspend fun requireCurrent(node: RemoteComputeNodeEntity) {
+        val current = nodeById(node.nodeId)
+        val snapshot = snapshotProvider()[node.nodeId]
+        if (current == null || !current.matchesHeartbeatTarget(node) || current.encryptedNodeToken.isBlank() ||
+            snapshot?.nodeId != node.nodeId || snapshot.status != ComputeNodeStatus.ONLINE ||
+            snapshot.health == null || snapshot.health.browserProfilesEnabled
+        ) throw MuseNodeException(MuseNodeError.NODE_NOT_CONFIGURED, message = "Compute device unavailable or pairing changed")
+    }
+
     /** 按 nodeId 查询节点；不存在时返回 null。 */
     suspend fun nodeById(nodeId: String): RemoteComputeNodeEntity? = nodeProvider().firstOrNull { it.nodeId == nodeId }
 
@@ -145,6 +186,8 @@ class ComputeTargetRouter(
                     memUsedMb = health?.memUsedMb ?: 0.0,
                     memTotalMb = health?.memTotalMb ?: 0L,
                     packs = health?.packs.orEmpty(),
+                    nodeVersion = health?.nodeVersion.orEmpty(),
+                    pythonVersion = health?.pythonVersion.orEmpty(),
                 )
             }
         }
@@ -176,6 +219,27 @@ class ComputeTargetRouter(
         const val TARGET_AUTO = "auto"
         const val TARGET_LOCAL = "local"
         const val TARGET_CLOUD = "cloud"
+        const val TARGET_NODE_PREFIX = "node:"
+
+        fun nodeTarget(nodeId: String): String {
+            require(nodeId.isNotBlank()) { "nodeId is required" }
+            return TARGET_NODE_PREFIX + nodeId
+        }
+
+        fun normalizeTarget(raw: String, allowNode: Boolean = false): String? {
+            val value = raw.trim()
+            if (value.isEmpty()) return TARGET_AUTO
+            if (allowNode && value.startsWith(TARGET_NODE_PREFIX, ignoreCase = true)) {
+                val nodeId = value.substring(TARGET_NODE_PREFIX.length).trim()
+                if (nodeId.isEmpty()) return null
+                return nodeTarget(nodeId)
+            }
+            val normalized = value.lowercase()
+            return normalized.takeIf { it == TARGET_AUTO || it == TARGET_LOCAL || it == TARGET_CLOUD }
+        }
+
+        fun requiresRemote(target: String): Boolean =
+            target == TARGET_CLOUD || target.startsWith(TARGET_NODE_PREFIX)
 
         private const val TAG = "ComputeTargetRouter"
         private val OS_KEYS = listOf("os", "prettyName", "pretty_name", "distro", "name", "version")
@@ -214,6 +278,29 @@ class RemoteComputeRuntime(
     /** 解析算力目标。 */
     suspend fun resolve(requested: String, taskCategory: TaskCategory): ComputeTarget = router.resolve(requested, taskCategory)
 
+    /**
+     * 一次运行内的执行位置决策。
+     *
+     * 自动分配时，第一次实际执行的落点固定到该运行并在同一运行内复用；显式选择不被自动覆盖；
+     * 固定位置离线、授权或环境变化、工作区变化时返回阻塞而不换机。
+     */
+    suspend fun resolveForRun(
+        requested: String,
+        taskCategory: TaskCategory,
+        identity: ExecutionRunIdentity,
+        explicit: Boolean,
+        store: ExecutionRunBindingStore?,
+        localEnvironmentVersion: String = "",
+    ): ExecutionRunOutcome = ExecutionEnvironmentGate.resolve(
+        router = router,
+        requested = requested,
+        taskCategory = taskCategory,
+        identity = identity,
+        explicit = explicit,
+        store = store,
+        localEnvironmentVersion = localEnvironmentVersion,
+    )
+
     /** 在指定远端节点执行命令并收集全部输出。 */
     suspend fun execute(
         target: ComputeTarget.RemoteNode,
@@ -224,7 +311,10 @@ class RemoteComputeRuntime(
         val node = router.nodeFor(target)
         val scope = currentCoroutineContext()[WorkspaceScriptScope]
         if (scope != null) return executeWithWorkspaceScope(node, request, taskId, scope, onRemoteExecStarted)
+        router.requireCurrent(node)
         onRemoteExecStarted?.invoke(node.nodeId, request.runId)
+        currentCoroutineContext()[TaskDeviceAttempt]?.prepareRemote(node, request.runId)
+        router.requireCurrent(node)
         return collectOutput(node, client.exec(node, request), taskId) { true }
     }
 
@@ -239,7 +329,10 @@ class RemoteComputeRuntime(
         val stream = AtomicReference<ExecSession?>(null)
         val execution = async {
             resultOf {
+                router.requireCurrent(node)
                 onRemoteExecStarted?.invoke(node.nodeId, request.runId)
+                currentCoroutineContext()[TaskDeviceAttempt]?.prepareRemote(node, request.runId)
+                router.requireCurrent(node)
                 when (WorkspaceScriptScope.startExternal { submitting.set(true) }) {
                     is WorkspaceOutput.Delivered -> Unit
                     WorkspaceOutput.Revoked, WorkspaceOutput.Unavailable -> return@resultOf revokedOutcome()
@@ -288,8 +381,15 @@ class RemoteComputeRuntime(
         val stdout = StringBuilder()
         val stderr = StringBuilder()
         var exitCode = -1
+        val attempt = currentCoroutineContext()[TaskDeviceAttempt]
+        var observed = false
+        var exited = false
         events.collect { event ->
             if (!acceptOutput()) return@collect
+            if (!observed) {
+                attempt?.observed(TaskDeviceChoice.computer(node))
+                observed = true
+            }
             when (event) {
                 is ExecEvent.Output -> {
                     if (event.stream == ExecStream.STDERR) {
@@ -299,9 +399,13 @@ class RemoteComputeRuntime(
                     }
                     reportProgress(node, event, taskId)
                 }
-                is ExecEvent.Exit -> exitCode = event.exitCode
+                is ExecEvent.Exit -> {
+                    exitCode = event.exitCode
+                    exited = true
+                }
             }
         }
+        attempt?.ended(interrupted = !exited || !acceptOutput())
         return RemoteExecOutcome(
             exitCode = exitCode,
             stdout = stdout.toString(),

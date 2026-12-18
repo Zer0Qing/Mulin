@@ -258,9 +258,10 @@ class StickerEmotionE4Test {
 
         repository.setEmotions("a", listOf(" Joyful ", "joyful", "", "SAD"))
 
-        val text = manifest.readText()
-        assertTrue(text.contains("\"joyful\""))
-        assertTrue(text.contains("\"sad\""))
-        assertFalse("空串不许成为标签", text.contains("\"\""))
+        val emotions = readBack().single().emotions
+        assertTrue("joyful" in emotions)
+        assertTrue("sad" in emotions)
+        assertFalse("空串不许成为标签", emotions.any { it.isBlank() })
+        assertEquals(listOf("joyful", "sad"), emotions)
     }
 }

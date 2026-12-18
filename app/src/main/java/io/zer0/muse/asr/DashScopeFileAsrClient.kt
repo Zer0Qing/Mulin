@@ -5,7 +5,9 @@ import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -14,6 +16,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -55,6 +58,7 @@ class DashScopeFileAsrClient(
 
     private val httpClient: OkHttpClient by lazy {
         io.zer0.ai.core.ProxyProvider.applyTo(OkHttpClient.Builder())
+            .followRedirects(false)
             .connectTimeout(AsrConstants.CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
             .readTimeout(AsrConstants.READ_TIMEOUT_SEC, TimeUnit.SECONDS)
             .build()
@@ -73,12 +77,11 @@ class DashScopeFileAsrClient(
      * @return 识别结果;失败返回 null
      */
     suspend fun recognizeFile(audioUrl: String): AsrResult? = withContext(Dispatchers.IO) {
-        if (config.apiKey.isBlank()) {
-            Logger.w(TAG, "apiKey 为空")
+        if (!config.copy(fileAudioUrl = audioUrl).canSubmitFile()) {
+            Logger.w(TAG, "Invalid file transcription configuration")
             return@withContext null
         }
         val taskId = submitTranscription(audioUrl) ?: return@withContext null
-        Logger.d(TAG, "submit 成功,task_id=$taskId,开始轮询")
         val result = pollTask(taskId) ?: return@withContext null
         // result.transcription_url 指向一个 JSON,需再 fetch
         val transcriptionJson = fetchTranscriptionUrl(result.transcriptionUrl) ?: return@withContext null
@@ -107,12 +110,25 @@ class DashScopeFileAsrClient(
     }
 
     override fun close() {
-        // OkHttp 客户端无 WebSocket 长连接,无需显式关闭
+        httpClient.dispatcher.cancelAll()
     }
 
     // ── 内部 ──────────────────────────────────────────────────────────────
 
-    /** Step 1: 提交转录任务,返回 task_id。 */
+    private suspend fun execute(request: Request): okhttp3.Response = suspendCancellableCoroutine { continuation ->
+        val call = httpClient.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                continuation.resumeWith(Result.failure(e))
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                continuation.resume(response) { _, resource, _ -> resource.close() }
+            }
+        })
+    }
+
     private suspend fun submitTranscription(audioUrl: String): String? = withContext(Dispatchers.IO) {
         resultOf {
             val requestBody = buildJsonObject {
@@ -141,13 +157,14 @@ class DashScopeFileAsrClient(
             val req = Request.Builder()
                 .url(SUBMIT_ENDPOINT)
                 .header("Authorization", "Bearer ${config.apiKey}")
+                .header("X-DashScope-Async", "enable")
                 .header("X-DashScope-DataInspection", "enable")
                 .header("Content-Type", "application/json")
                 .post(AppJson.encodeToString(JsonObject.serializer(), requestBody).toRequestBody("application/json".toMediaType()))
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
+            execute(req).use { resp ->
                 if (!resp.isSuccessful) {
-                    Logger.w(TAG, "submit 失败: HTTP ${resp.code} ${resp.body.string().take(200)}")
+                    Logger.w(TAG, "submit HTTP ${resp.code}")
                     return@resultOf null
                 }
                 val body = resp.body.string()
@@ -155,27 +172,26 @@ class DashScopeFileAsrClient(
                 val output = obj["output"]?.jsonObject
                 val taskId = output?.get("task_id")?.jsonPrimitive?.contentOrNull
                 if (taskId.isNullOrBlank()) {
-                    Logger.w(TAG, "submit 响应缺 task_id: ${body.take(200)}")
+                    Logger.w(TAG, "Missing transcription task id")
                     return@resultOf null
                 }
                 taskId
             }
-        }.onError { msg, t -> Logger.w(TAG, "submitTranscription 失败: $msg", t) }
+        }.onError { _, error -> Logger.w(TAG, "Transcription failed (${error?.javaClass?.simpleName})") }
             .getOrNull()
     }
 
     /** Step 2: 轮询任务状态,直到 SUCCEEDED / FAILED / 超时。 */
     private suspend fun pollTask(taskId: String): TranscriptionResult? = withContext(Dispatchers.IO) {
-        val deadline = System.currentTimeMillis() + config.pollTimeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(config.pollTimeoutMs)
+        while (System.nanoTime() < deadline) {
             val status = queryTask(taskId) ?: return@withContext null
             when (status.taskStatus) {
                 "SUCCEEDED" -> {
-                    Logger.d(TAG, "task=$taskId SUCCEEDED,耗时 ${System.currentTimeMillis() - (deadline - config.pollTimeoutMs)}ms")
                     return@withContext status.result
                 }
                 "FAILED" -> {
-                    Logger.w(TAG, "task=$taskId FAILED: ${status.message}")
+                    Logger.w(TAG, "File transcription failed")
                     return@withContext null
                 }
                 else -> {
@@ -184,7 +200,7 @@ class DashScopeFileAsrClient(
                 }
             }
         }
-        Logger.w(TAG, "task=$taskId 轮询超时(${config.pollTimeoutMs}ms)")
+        Logger.w(TAG, "File transcription timed out")
         null
     }
 
@@ -196,7 +212,7 @@ class DashScopeFileAsrClient(
                 .header("Authorization", "Bearer ${config.apiKey}")
                 .get()
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
+            execute(req).use { resp ->
                 if (!resp.isSuccessful) return@resultOf null
                 val body = resp.body.string()
                 val obj = AppJson.decodeFromString(JsonObject.serializer(), body)
@@ -205,11 +221,11 @@ class DashScopeFileAsrClient(
                 // DashScope 错误码字段可能是 message 或 code,优先取 message
                 val message = output["message"]?.jsonPrimitive?.contentOrNull
                     ?: obj["message"]?.jsonPrimitive?.contentOrNull ?: ""
-                val result = output["results"]?.jsonObject
-                    ?.let { parseResult(it) }
+                val results = output["results"]
+                val result = (results as? JsonObject ?: (results as? JsonArray)?.firstOrNull() as? JsonObject)?.let(::parseResult)
                 TaskStatus(taskStatus = taskStatus, message = message, result = result)
             }
-        }.onError { msg, t -> Logger.w(TAG, "queryTask($taskId) 失败: $msg", t) }
+        }.onError { _, error -> Logger.w(TAG, "Transcription failed (${error?.javaClass?.simpleName})") }
             .getOrNull()
     }
 
@@ -225,12 +241,16 @@ class DashScopeFileAsrClient(
     /** fetch 转录 JSON 文件(公网 URL)。 */
     private suspend fun fetchTranscriptionUrl(url: String): String? = withContext(Dispatchers.IO) {
         resultOf {
-            val req = Request.Builder().url(url).get().build()
-            httpClient.newCall(req).execute().use { resp ->
+            val target = url.toHttpUrlOrNull() ?: return@resultOf null
+            if (!target.isHttps || target.port != 443 || !target.host.endsWith(".aliyuncs.com")) return@resultOf null
+            val req = Request.Builder().url(target).get().build()
+            execute(req).use { resp ->
                 if (!resp.isSuccessful) return@resultOf null
+                val source = resp.body.source()
+                if (source.request(8L * 1024 * 1024 + 1)) return@resultOf null
                 resp.body.string()
             }
-        }.onError { msg, t -> Logger.w(TAG, "fetchTranscriptionUrl 失败: $msg", t) }
+        }.onError { _, error -> Logger.w(TAG, "Transcription failed (${error?.javaClass?.simpleName})") }
             .getOrNull()
     }
 
@@ -242,12 +262,13 @@ class DashScopeFileAsrClient(
             // 每个 transcript 含 sentences 数组,每句有 text 字段
             transcripts.joinToString("") { transcriptEl ->
                 val transcript = transcriptEl.jsonObject
+                transcript["text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return@joinToString it }
                 val sentences = transcript["sentences"]?.jsonArray ?: return@joinToString ""
                 sentences.joinToString("") { sentenceEl ->
                     sentenceEl.jsonObject["text"]?.jsonPrimitive?.contentOrNull ?: ""
                 }
             }
-        }.onError { msg, t -> Logger.w(TAG, "parseTranscriptionJson 失败: $msg", t) }
+        }.onError { _, error -> Logger.w(TAG, "Transcription failed (${error?.javaClass?.simpleName})") }
             .getOrNull() ?: ""
     }
 
@@ -261,4 +282,43 @@ class DashScopeFileAsrClient(
         val transcriptionUrl: String,
         val audioDurationMs: Long,
     )
+}
+
+internal fun AsrConfig.canSubmitFile(): Boolean {
+    if (provider != AsrProviderType.DASHSCOPE_FILE || apiKey.isBlank()) return false
+    val audio = fileAudioUrl.toHttpUrlOrNull() ?: return false
+    if (!audio.isHttps || audio.username.isNotEmpty() || audio.password.isNotEmpty()) return false
+    if (pollTimeoutMs !in 10_000L..900_000L || pollIntervalMs !in 500L..minOf(60_000L, pollTimeoutMs)) return false
+    if (baseUrl.isBlank()) return !followProvider
+    val service = baseUrl.toHttpUrlOrNull() ?: return false
+    return service.isHttps && service.port == 443 && service.host == "dashscope.aliyuncs.com" &&
+        service.username.isEmpty() && service.password.isEmpty()
+}
+
+internal sealed interface FileTranscription {
+    data class Done(val text: String) : FileTranscription
+    data object Failed : FileTranscription
+    data object Timeout : FileTranscription
+}
+
+internal suspend fun transcribeLink(config: AsrConfig, create: (AsrConfig) -> AsrClient? = AsrClientFactory::create): FileTranscription {
+    if (!config.canSubmitFile()) return FileTranscription.Failed
+    val client = create(config) ?: return FileTranscription.Failed
+    return try {
+        kotlinx.coroutines.withTimeoutOrNull(config.pollTimeoutMs) {
+            val result = client.recognize(byteArrayOf())
+            if (result == null || result.errorMessage != null || result.text.isBlank()) {
+                FileTranscription.Failed
+            } else {
+                FileTranscription.Done(result.text)
+            }
+        } ?: FileTranscription.Timeout
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        Logger.w("FileASR", "File transcription failed (${failure.javaClass.simpleName})")
+        FileTranscription.Failed
+    } finally {
+        client.close()
+    }
 }

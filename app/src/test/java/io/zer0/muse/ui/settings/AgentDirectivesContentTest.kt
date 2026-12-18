@@ -1,7 +1,13 @@
 package io.zer0.muse.ui.settings
 
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
@@ -46,7 +52,7 @@ class AgentDirectivesContentTest {
                 omittedCount = 0,
                 onBack = {},
                 onSelectAgent = {},
-                onSave = { _, _ -> },
+                onSave = { _, _ -> true },
                 onToggle = { _, _ -> },
                 onMove = { _, _ -> },
                 onDelete = {},
@@ -108,6 +114,47 @@ class AgentDirectivesContentTest {
         )
         assertEquals(1, countOf("阿绫"))
         assertEquals(1, countOf("阿远"))
+    }
+
+    @Test
+    fun invalidLengthOrMissingOwnerCannotSubmitTheDraft() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val id = androidx.compose.runtime.mutableStateOf(AGENT)
+        var submissions = 0
+        rule.setContent {
+            AgentDirectivesContent(
+                assistants = listOf(AssistantEntity(id.value, "Fixture")),
+                agentId = id.value,
+                forbidden = emptyList(),
+                desired = emptyList(),
+                omittedCount = 0,
+                onBack = {},
+                onSelectAgent = {},
+                onSave = { _, _ ->
+                    submissions++
+                    false
+                },
+                onToggle = { _, _ -> },
+                onMove = { _, _ -> },
+                onDelete = {},
+                onOpenTimbre = {},
+            )
+        }
+        rule.onNodeWithText(context.getString(R.string.agent_directives_add_forbidden)).performClick()
+        val confirm = rule.onNodeWithText(context.getString(R.string.common_save))
+        val field = rule.onNode(hasSetTextAction())
+        field.performTextReplacement("字".repeat(201))
+        confirm.assertIsNotEnabled()
+        field.performTextReplacement("字".repeat(200))
+        confirm.assertIsEnabled().performClick()
+        rule.waitForIdle()
+        assertEquals(1, submissions)
+        rule.onNodeWithText("字".repeat(200)).assertExists()
+        rule.runOnIdle { id.value = "replacement" }
+        confirm.assertIsNotEnabled()
+        rule.onNodeWithText(context.getString(R.string.persona_directive_target_missing)).assertExists()
+        rule.onNodeWithText("字".repeat(200)).assertExists()
+        rule.runOnIdle { assertEquals(1, submissions) }
     }
 }
 

@@ -75,8 +75,7 @@ class ChannelDocumentAttachmentDeviceTest {
         assertEquals(ChannelAttachmentExcerpt.Unavailable, excerpt(outside))
     }
 
-    private suspend fun excerpt(file: File): ChannelAttachmentExcerpt =
-        readChannelAttachmentForModel(context, parser, file.absolutePath)
+    private suspend fun excerpt(file: File): ChannelAttachmentExcerpt = readChannelAttachmentForModel(context, parser, file.absolutePath)
 
     private fun newFile(suffix: String): File {
         val root = File(context.filesDir, CHANNEL_MEDIA_DIRECTORY).apply { mkdirs() }

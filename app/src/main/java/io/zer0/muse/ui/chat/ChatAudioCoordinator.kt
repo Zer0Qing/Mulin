@@ -1,12 +1,15 @@
 package io.zer0.muse.ui.chat
 
 import android.content.Context
+import io.zer0.ai.core.MessageRole
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.asr.AsrConfig
 import io.zer0.muse.asr.StreamingAsrCoordinator
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.assistant.AssistantRoleSpeechVoice
+import io.zer0.muse.data.assistant.roleVoiceSettings
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.transformer.MoodSkinParser
 import io.zer0.muse.ui.common.feedback.MuseToast
@@ -23,7 +26,7 @@ import java.io.IOException
 import kotlin.uuid.Uuid
 
 /**
- * 聊天页音频（TTS / ASR / 微信式语音条）协调器。
+ * 协调聊天页的语音合成、识别和消息语音播放。
  *
  * ASR 生命周期与状态机委托给共享的 [StreamingAsrCoordinator]，确保单聊与 Agent 行为完全一致。
  */
@@ -54,7 +57,7 @@ class ChatAudioCoordinator(
         onStateChange = { asrState -> accessor.update { it.copy(asrState = asrState) } },
     )
 
-    /** 切换消息语音条（已合成则直接点按播放/暂停；未合成则转为微信式语音条，默认点按才播）。 */
+    /** 已有语音条可点按播放或暂停。生成的新语音条默认静默呈现。 */
     fun toggleTts(messageId: Uuid, content: String, reportError: (String) -> Unit) {
         val store = voiceMessageStore
         val playback = voicePlaybackController
@@ -89,6 +92,9 @@ class ChatAudioCoordinator(
             }
             MuseToast.show(context.getString(R.string.chat_voice_converting_toast))
             val sessionId = effectiveChatSessionId(accessor.snapshot)
+            val message = accessor.messagesSnapshot.firstOrNull { it.id == messageId }
+            val voice = accessor.snapshot.currentAssistant?.roleVoiceSettings()?.speech
+                ?.takeIf { message?.role == MessageRole.ASSISTANT && it.valid }
             accessor.coroutineScope.launch {
                 synthesizeVoiceBarForMessage(
                     sessionId = sessionId,
@@ -96,6 +102,7 @@ class ChatAudioCoordinator(
                     rawContent = clean,
                     notifyReady = true,
                     reportError = reportError,
+                    voice = voice,
                 )
             }
             return
@@ -106,24 +113,20 @@ class ChatAudioCoordinator(
             ttsManager.stop()
         } else {
             val utteranceId = messageId.toString()
-            accessor.coroutineScope.launch {
-                if (content.isBlank()) {
-                    reportError(context.getString(R.string.speech_tts_engine_not_ready))
-                    return@launch
-                }
-                ttsManager.speakStream(content, utteranceId)
-                ttsManager.flushStream()
+            if (!ttsManager.speak(content, utteranceId)) {
+                reportError(context.getString(R.string.speech_tts_engine_not_ready))
             }
         }
     }
 
-    /** 把指定消息内容合成为微信式语音条并挂回消息与数据库；默认静默呈现（点按才播）。 */
+    /** 把消息内容合成为语音条并持久化到原消息。默认静默呈现，点按才播放。 */
     suspend fun synthesizeVoiceBarForMessage(
         sessionId: String?,
         messageId: Uuid,
         rawContent: String,
         notifyReady: Boolean,
         reportError: ((String) -> Unit)? = null,
+        voice: AssistantRoleSpeechVoice? = null,
     ) {
         val store = voiceMessageStore ?: return
         val clean = TtsManager.stripMarkdown(MoodSkinParser.cleanForExport(rawContent)).trim()
@@ -134,12 +137,21 @@ class ChatAudioCoordinator(
         }
         val tempFile = File(context.cacheDir, "voice_bar_${Uuid.random()}.wav")
         try {
-            val outcome = ttsManager.synthesizeTo(clean, tempFile, null)
+            val outcome = if (voice == null) {
+                ttsManager.synthesizeTo(clean, tempFile)
+            } else {
+                ttsManager.synthesizeToWithClonedVoice(clean, tempFile, null, voice.voiceId, voice.engine)
+            }
             if (outcome is TtsSynthResult.Failure) {
                 Logger.w(TAG, "语音条合成失败: ${outcome.reason}")
                 reportError?.invoke(context.getString(R.string.chat_voice_synth_failed_toast))
             } else {
-                val voiceUri = store.persist(tempFile, clean + VOICE_BAR_KEY_SUFFIX)
+                val voiceKey = if (voice == null) {
+                    ""
+                } else {
+                    if (outcome is TtsSynthResult.SystemFallback) "|system" else "|${voice.engine}:${voice.voiceId}"
+                }
+                val voiceUri = store.persist(tempFile, clean + VOICE_BAR_KEY_SUFFIX + voiceKey)
                 if (voiceUri == null) {
                     reportError?.invoke(context.getString(R.string.chat_voice_synth_failed_toast))
                 } else {
@@ -188,7 +200,11 @@ class ChatAudioCoordinator(
         voicePlaybackController?.stop()
     }
 
-    fun startStreamingAsr(isCurrent: () -> Boolean): Boolean = asrCoordinator.startStreamingAsr(isCurrent)
+    fun startStreamingAsr(isCurrent: () -> Boolean): Boolean {
+        if (!isCurrent() || asrCoordinator.state.value.isRecording) return false
+        stopTts()
+        return asrCoordinator.startStreamingAsr(isCurrent)
+    }
 
     fun startVoiceConversationListening(onTranscript: (String) -> Unit) {
         asrCoordinator.startVoiceConversationListening(onTranscript)

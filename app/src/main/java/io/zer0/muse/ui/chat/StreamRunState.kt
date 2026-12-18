@@ -1,22 +1,31 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.ai.core.ConversationContextAuthorization
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
-import io.zer0.ai.core.RagCitation
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.ai.core.UIMessage
+import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
+import io.zer0.muse.chat.ReasoningTimer
 import io.zer0.muse.data.ExperimentsConfig
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.chat.forChatRequest
+import io.zer0.muse.data.chat.isEmptyChatReply
+import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.skill.SkillEntity
 import io.zer0.muse.privacy.PiiGuard
+import io.zer0.muse.transformer.ContextCheckpointMerge
 import io.zer0.muse.transformer.TransformContext
+import kotlinx.coroutines.withContext
+import kotlin.time.TimeSource
 import kotlin.uuid.Uuid
 
 /**
  * 流式生成过程中的可变状态容器。
  *
- * v1.97: builder/reasoningBuilder/currentAssistantId/piiMatches 提到 try 块外声明(现收入本类),
+ * v1.97: builder/reasoningBuilder/currentAssistantId/piiMask 提到 try 块外声明(现收入本类),
  * 让 catch 块也能访问 —— 切页后 catch 块用 builder 内容 + currentAssistantId 构造部分回复落盘,
  * PII Guard 还原占位符避免 [PHONE_001] 等占位符被持久化到数据库。
  *
@@ -28,7 +37,39 @@ internal class StreamRunState(
     val sessionId: String,
     val assistantId: Uuid,
     val isNewBranch: Boolean,
+    val inputState: ChatUiState,
+    inputHistory: List<UIMessage>,
+    val spaceId: String?,
+    val submittedRoute: SubmittedChatRoute? = null,
+    attachmentDocIds: Set<String> = emptySet(),
+    val isReplyContinuation: Boolean = false,
+    val isRegeneratedReply: Boolean = false,
+    val editedQuestionId: Uuid? = null,
+    val allowDeviceFacts: Boolean = false,
 ) {
+    val inputHistory: List<UIMessage> = inputHistory.toList()
+    val sessionAttachments: Set<String> = attachmentDocIds.toSet()
+    val storageGeneration = ProcessWriteGate.generation
+    private val memoryOwner = (inputState.sessions + inputState.archivedSessions)
+        .firstOrNull { it.id == sessionId }?.assistantId ?: inputState.currentAssistant?.id ?: "default"
+    val memoryAuthorization = io.zer0.memory.runtime.ConversationMemoryAuthorization.capture(memoryOwner, sessionId)
+    var memorySourcesCurrent: () -> Boolean = { true }
+    var memoryPromptIncluded: Boolean = false
+    var deviceFactsIncluded: Boolean = false
+    var briefingContinuation: Boolean = false
+    var briefingRequestContext: (suspend () -> UIMessage?)? = null
+
+    fun canUseMemory(): Boolean = recoveredTools == null && memoryEnabled &&
+        memoryAuthorization?.isCurrent() == true && memorySourcesCurrent()
+
+    suspend fun verifiedBranchHistory(readVisibleIds: suspend (sessionId: String, ids: Set<String>) -> Set<String>): List<UIMessage> {
+        val branch = inputHistory.filterNot { it.id == assistantId || it.seq == 0L && it.commitSeq == 0L && it.isEmptyChatReply() }
+            .forChatRequest()
+        val ids = branch.mapTo(mutableSetOf()) { it.id.toString() }
+        check(readVisibleIds(sessionId, ids) == ids) { "The conversation history changed. Open the conversation and try again." }
+        return branch
+    }
+
     /**
      * F-12: 本轮生成的统一链路 id — 贯穿 LLM 请求/工具执行/记忆/错误日志与审计,
      * 供 AuditLogPage 按 traceId 检索整条调用链。
@@ -51,12 +92,22 @@ internal class StreamRunState(
 
     // Phase A: prepareHistory
     var streamStartedAt: Long = 0L
+    val generationStarted = TimeSource.Monotonic.markNow()
 
     /** 持久化发送请求的 outbox；首个 generation checkpoint 成功后才删除。 */
     var outboxId: String? = null
+    var keepUnansweredRetry: Boolean = false
+    var regenerationPrepared: Boolean = false
+    var replyPersistenceFailed: Boolean = false
     var sessionTitle: String = ""
     var experiments: ExperimentsConfig = ExperimentsConfig()
     var assistant: AssistantEntity? = null
+    var session: SessionEntity? = null
+    val allowsAppUiVisibility: Boolean
+        get() = allowDeviceFacts && !isRegeneratedReply && editedQuestionId == null && !isReplyContinuation &&
+            !inputState.isAgentMode && session?.let { !it.isAgentSession && !it.isMiniPhone && !it.externalA2aSession } == true
+    var memoryEnabled: Boolean = false
+    var summaryHistory: List<UIMessage> = emptyList()
 
 /**
      * v1.0.79 (F-1): 会话内手动切换的模型 id(覆盖助手专属模型)。
@@ -75,6 +126,7 @@ internal class StreamRunState(
     var fallbackModelId: String? = null
     var fallbackProviderId: String? = null
     var requestedReasoningLevel: ReasoningLevel = ReasoningLevel.OFF
+    var reasoningSource = io.zer0.muse.data.ReasoningSource.DEFAULT
     var effectiveTemperature: Float = 0f
     var contextSize: Int = 20
 
@@ -82,17 +134,36 @@ internal class StreamRunState(
     var warmupActive: Boolean = false
     var rawHistory: List<UIMessage> = emptyList()
     var truncatedHistory: List<UIMessage> = emptyList()
+    private var verifiedCheckpointSummary: UIMessage? = null
+    private var historyBeforeCheckpoint: List<UIMessage> = emptyList()
+    var checkpointAuthorization: ConversationContextAuthorization? = null
+        private set
+
+    fun setHistoryFromCheckpoint(merge: ContextCheckpointMerge.Result, authorization: ConversationContextAuthorization) {
+        if (!merge.applied) return
+        historyBeforeCheckpoint = rawHistory
+        rawHistory = merge.messages
+        verifiedCheckpointSummary = merge.messages.first()
+        checkpointAuthorization = authorization
+    }
+
+    fun requestHistoryWindow(): List<UIMessage> {
+        val authorization = checkpointAuthorization ?: return buildContextWindow(rawHistory, contextSize)
+        if (!authorization.isCurrent()) return buildContextWindow(historyBeforeCheckpoint, contextSize)
+        return buildContextWindow(rawHistory, contextSize, verifiedCheckpointSummary)
+    }
+
+    suspend fun <T> withCheckpointAuthorization(block: suspend () -> T): T {
+        val authorization = checkpointAuthorization ?: return block()
+        return withContext(authorization + Logger.mutedContext()) { block() }
+    }
 
     // Phase B: buildSystemPromptForStream
     var systemMessages: List<UIMessage> = emptyList()
+    var memoryPromptProjection: ChatMemoryPromptProjection? = null
     var prefixMessages: List<UIMessage> = emptyList()
-    var pendingRagCitations: List<RagCitation> = emptyList()
-
-    /**
-     * P3-10: 压缩/截断后本轮 payload 仍超出模型上下文上限 — 置位后由 launchStream 拒绝发送,
-     * 避免发出必然 400 的请求。仅本轮有效。
-     */
-    var contextOverflowBlocked: Boolean = false
+    var knowledgeSourcesCurrent: (suspend () -> Boolean)? = null
+    var knowledgeAccess: io.zer0.muse.knowledge.retrieval.KnowledgeReadAccess? = null
 
     // Phase D: applyTransformers
     var transformedMessages: List<UIMessage> = emptyList()
@@ -103,6 +174,9 @@ internal class StreamRunState(
 
     // Phase E: resolveToolsAndModel
     var tools: List<ToolDefinition> = emptyList()
+    var toolPkgToolPrompt: String? = null
+    var toolPkgReactionTool: ToolDefinition? = null
+    var assistantReactionAllowed: Boolean = false
     var skillMap: Map<String, SkillEntity> = emptyMap()
     var routeSnapshot: io.zer0.muse.tools.ToolRouteSnapshot =
         io.zer0.muse.tools.RouteTable.snapshot(emptyList(), emptyList())
@@ -118,9 +192,10 @@ internal class StreamRunState(
     var toolProviderConfig: ProviderConfig? = null
     var reasoningLevel: ReasoningLevel = ReasoningLevel.OFF
     var conversationHistory: MutableList<UIMessage> = mutableListOf()
+    var recoveredTools: RecoveredChatTools? = null
 
     // Phase F: applyPiiGuard — 也需被 catch 块通过 unmaskPii 访问
-    var piiMatches: List<PiiGuard.PiiMatch> = emptyList()
+    var piiMask: PiiGuard.HistoryMask? = null
 
     // Phase H: runToolLoop 结果(也供 finalizeResponse 读取)
     var currentAssistantId: Uuid = assistantId
@@ -128,22 +203,14 @@ internal class StreamRunState(
     var totalCharCount: Int = 0
     var totalToolCallCount: Int = 0
     var firstTokenTime: Long = 0L
-    var reasoningStartedAtMs: Long? = null
-    var reasoningDurationMs: Long? = null
+    var toolReplySettledWithoutText: Boolean = false
+    var reasoningTimer = ReasoningTimer()
 
     /**
      * v2.0: 本代生成中推给 UI 的刷新次数(内容/思考/图片)。
      * 仅用于 debug 日志与长回复节拍调优,不参与业务逻辑。
      */
     var uiFlushCount: Int = 0
-
-    /**
-     * A5: 本轮流式的 provider 实测 token 用量。
-     * streamRound 的 UsageDelta 分支写入(跨轮累积,多轮工具循环中每轮都可能发),
-     * finalizeResponse 持久化时取最后一次非 null(最后一轮 = 最终回复轮)。
-     * provider 未返回 usage 时为 null,UI 回退本地估算。
-     */
-    var usageTokens: io.zer0.ai.core.UsageTokens? = null
 
     // builder/reasoningBuilder:catch 块用(流式过程中 streamRound 使用 params.builder,
     // 此处 builder 保留与原实现一致的行为)
@@ -157,5 +224,5 @@ internal class StreamRunState(
      */
     var generationSerial: Long = 0L
 
-    fun unmaskPii(text: String): String = if (piiMatches.isEmpty()) text else PiiGuard.unmask(text, piiMatches)
+    fun unmaskPii(text: String): String = piiMask?.restore(text) ?: text
 }

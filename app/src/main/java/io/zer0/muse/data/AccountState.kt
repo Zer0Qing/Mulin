@@ -9,6 +9,7 @@ data class AccountState(
     val isGuestMode: Boolean = false,
     /** v2.x: 用户头像 URI(本地图片,空表示用首字母占位)。 */
     val avatarUri: String? = null,
+    val profileName: String? = userName.takeIf { it.isNotBlank() },
 ) {
     /** 是否已"通过"认证(登录或游客) — 用于路由判断 startDestination。 */
     val isAuthed: Boolean get() = isLoggedIn || isGuestMode

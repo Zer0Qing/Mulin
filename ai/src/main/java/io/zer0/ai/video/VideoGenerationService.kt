@@ -9,9 +9,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.ConcurrentHashMap
-import java.security.MessageDigest
 import kotlinx.serialization.Serializable
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 @Serializable
 data class VideoTaskReference(
@@ -52,6 +52,10 @@ class VideoGenerationService(
     private val registry: VideoProviderRegistry,
     /** T1.2: 可注入 key 轮换工厂(测试可用确定性工厂,生产走 LRU pick),默认自建。 */
     private val keyRotationFactory: (ProviderConfig) -> ProviderKeyRotation = { ProviderKeyRotation(it) },
+    /** 轮询用的时间源(毫秒),测试可注入合成时钟。 */
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    /** 轮询用的等待函数,测试可注入合成时钟推进;生产即 [delay]。 */
+    private val sleep: suspend (Long) -> Unit = { delay(it) },
 ) {
     /**
      * 按 taskId 的取消围栏。
@@ -210,10 +214,14 @@ class VideoGenerationService(
      *  - 单次 poll 抛异常或返回 PENDING+errorMessage → 计入连续错误计数
      *  - 连续 [MAX_CONSECUTIVE_ERRORS] 次错误才判失败(瞬时网络抖动可自愈)
      *  - 任何一次成功查询(返回明确 SUCCESS/FAILED)重置错误计数
+     *  - 错误后进入退避窗口:等待取本地指数退避(5s 起步,封顶 [MAX_ERROR_BACKOFF_MS])
+     *    与服务端 Retry-After 的较大值;窗口内不再发起查询,窗口跨过截止时间则等到截止后超时,
+     *    不提前抢跑。查询退避不会触发新的提交。
      *
      * 取消围栏:
      *  - 每次 poll 返回后检查 [cancelledTasks]
      *  - 若已取消,丢弃结果并抛出 [CancellationException]
+     *  - 退避等待期间被取消时,下一轮不再发起查询并抛出 [CancellationException]
      */
     private suspend fun pollUntilCompletion(
         provider: VideoProvider,
@@ -221,16 +229,23 @@ class VideoGenerationService(
         onProgress: ((elapsedSec: Long) -> Unit)?,
         timeoutMs: Long,
     ): String {
-        val startedAt = System.currentTimeMillis()
+        val startedAt = nowMs()
+        val deadlineAt = startedAt + timeoutMs.coerceAtLeast(0L)
         var tickCount = 0
         var consecutiveErrors = 0
         var lastProgressSec = -1L
+        var notBeforeAt = startedAt
 
         val result = withTimeoutOrNull(timeoutMs) {
-            while (true) {
-                // 协程取消会通过 delay() / provider.poll() 传播,无需显式检查 isActive
+            // 已到截止时间(含退避窗口跨过截止时间)时不再发起查询,直接按超时结束
+            while (nowMs() < deadlineAt) {
+                // 协程取消会通过 sleep() / provider.poll() 传播,无需显式检查 isActive
 
-                val ageMs = System.currentTimeMillis() - startedAt
+                // 取消围栏:退避等待期间被取消时不再发起下一次查询
+                throwIfCancelled(taskId)
+
+                val now = nowMs()
+                val ageMs = now - startedAt
                 tickCount++
 
                 // 进度回调:每 5s 触发一次(每个 tick)
@@ -240,8 +255,8 @@ class VideoGenerationService(
                     onProgress.invoke(elapsedSec)
                 }
 
-                // 自适应频率判断
-                if (shouldCheckThisTick(ageMs, tickCount)) {
+                // 自适应频率判断 + 退避窗口(窗口内不发起查询)
+                if (shouldQueryNow(now, notBeforeAt, ageMs, tickCount)) {
                     // poll 异常视为瞬时错误;FAILED 是终态,不进入瞬时重试计数
                     val pollResult = try {
                         provider.poll(taskId)
@@ -259,14 +274,13 @@ class VideoGenerationService(
                             "查询异常 ($consecutiveErrors/${MAX_CONSECUTIVE_ERRORS})" +
                                 ",将重试: ${e.message}",
                         )
+                        notBeforeAt = nowMs() + errorBackoffMs(consecutiveErrors, null)
                         null
                     }
 
                     if (pollResult != null) {
                         // 取消围栏:poll 返回后检查是否已被取消
-                        if (cancelledTasks.remove(taskId) != null) {
-                            throw CancellationException("任务已被用户取消: taskId=$taskId")
-                        }
+                        throwIfCancelled(taskId)
 
                         when (pollResult.status) {
                             PollStatus.SUCCESS -> {
@@ -294,6 +308,7 @@ class VideoGenerationService(
                                         "查询失败 ($consecutiveErrors/${MAX_CONSECUTIVE_ERRORS})" +
                                             ",将重试: ${pollResult.errorMessage}",
                                     )
+                                    notBeforeAt = nowMs() + errorBackoffMs(consecutiveErrors, pollResult.retryAfterMs)
                                 } else {
                                     // 纯 PENDING(正常处理中),重置错误计数
                                     consecutiveErrors = 0
@@ -303,7 +318,7 @@ class VideoGenerationService(
                     }
                 }
 
-                delay(TICK_MS)
+                sleep(TICK_MS)
             }
             null
         } ?: error("${provider.providerId} 任务超时(taskId=$taskId, timeoutMs=$timeoutMs)")
@@ -311,6 +326,13 @@ class VideoGenerationService(
         // 清理取消围栏(任务已正常完成)
         cancelledTasks.remove(taskId)
         return result
+    }
+
+    /** 取消围栏命中时抛出 [CancellationException],否则继续轮询。 */
+    private fun throwIfCancelled(taskId: String) {
+        if (cancelledTasks.remove(taskId) != null) {
+            throw CancellationException("任务已被用户取消: taskId=$taskId")
+        }
     }
 
     companion object {
@@ -333,6 +355,32 @@ class VideoGenerationService(
 
         /** 默认总超时(10 分钟)。 */
         private const val DEFAULT_TIMEOUT_MS = 10L * 60 * 1000
+
+        /** 本地指数退避封顶(1 分钟)。 */
+        private const val MAX_ERROR_BACKOFF_MS = 60_000L
+
+        /** 服务端 Retry-After 的采纳上限(24 小时);更大的等待按上限处理并跨过截止时间,不抢跑。 */
+        private const val MAX_SERVER_RETRY_AFTER_MS = 24L * 60 * 60 * 1000
+
+        /**
+         * 查询出错后的退避时长:取本地指数退避与服务端 Retry-After 的较大值。
+         *
+         * 本地退避为 [TICK_MS] × 2^(连续错误数-1),封顶 [MAX_ERROR_BACKOFF_MS];
+         * 服务端等待缺失、非正数时按 0 处理,超过上限的按上限处理。
+         */
+        internal fun errorBackoffMs(consecutiveErrors: Int, retryAfterMs: Long?): Long {
+            val exponent = (consecutiveErrors - 1).coerceIn(0, 16)
+            val local = (TICK_MS shl exponent).coerceAtMost(MAX_ERROR_BACKOFF_MS)
+            val server = retryAfterMs?.takeIf { it > 0L }?.coerceAtMost(MAX_SERVER_RETRY_AFTER_MS) ?: 0L
+            return maxOf(local, server)
+        }
+
+        /**
+         * 本次 tick 是否允许发起查询:退避窗口已过,且符合自适应频率。
+         */
+        internal fun shouldQueryNow(now: Long, notBeforeAt: Long, ageMs: Long, tickCount: Int): Boolean {
+            return now >= notBeforeAt && shouldCheckThisTick(ageMs, tickCount)
+        }
 
         /**
          * 判断当前 tick 是否应该执行查询(自适应频率)。

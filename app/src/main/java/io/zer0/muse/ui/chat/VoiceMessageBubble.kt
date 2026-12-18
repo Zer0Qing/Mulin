@@ -1,12 +1,6 @@
 package io.zer0.muse.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,14 +24,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,8 +49,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -66,20 +60,31 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import io.zer0.muse.R
+import io.zer0.muse.data.ChatPreferences
+import io.zer0.muse.ui.common.chat.LocalChatMessageCanvas
+import io.zer0.muse.ui.common.chat.SelectableMessageBody
+import io.zer0.muse.ui.common.chat.chatMessageBodyColors
+import io.zer0.muse.ui.common.chat.withChatTextBackdrop
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.speech.VoiceMessageStore
 import io.zer0.muse.ui.speech.VoicePlaybackController
 import io.zer0.muse.ui.speech.VoicePlaybackState
+import io.zer0.muse.ui.theme.BubbleRole
+import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.voiceBubbleColors
-import org.koin.compose.koinInject
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.sqrt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import org.koin.compose.koinInject
 
 /** 语音条节点标识（测试与无障碍定位用）。 */
 internal const val VOICE_MESSAGE_BUBBLE_TAG = "voice-message-bubble"
@@ -99,6 +104,8 @@ private val VOICE_BADGE_SIZE = 30.dp
 private val VOICE_ICON_SIZE = 16.dp
 private val VOICE_ARC_SIZE = 18.dp
 private val VOICE_UNREAD_DOT_SIZE = 8.dp
+private val VOICE_WAVE_TOUCH_HEIGHT = 44.dp
+private val VOICE_WAVE_HEIGHT = 22.dp
 
 /**
  * 语音条宽度随总时长做非线性平方根缩放，保证短语音不显局促、长语音有节奏区分且不撑满整屏。
@@ -143,6 +150,9 @@ internal fun VoiceMessageBubble(
     transcript: String? = null,
     showTranscriptToggle: Boolean = true,
     onPlaybackCompleted: (() -> Unit)? = null,
+    onOpenMessageMenu: (() -> Unit)? = null,
+    transcriptPreferences: ChatPreferences? = null,
+    transcriptCanvas: Color? = LocalChatMessageCanvas.current,
 ) {
     val resolved by produceState<File?>(
         initialValue = store.getCachedResolved(voiceUri),
@@ -282,6 +292,9 @@ internal fun VoiceMessageBubble(
             VoiceTranscriptCard(
                 transcript = effectiveTranscript.orEmpty(),
                 isFromUser = isFromUser,
+                onOpenMenu = onOpenMessageMenu,
+                preferences = transcriptPreferences,
+                canvas = transcriptCanvas,
             )
         }
     }
@@ -376,23 +389,24 @@ private fun VoiceDurationLabel(text: String, color: Color) {
 
 @Composable
 private fun VoiceSoundWaveArcs(isPlaying: Boolean, pointLeft: Boolean, activeColor: Color, inactiveColor: Color) {
-    val phaseState: State<Float>? = if (isPlaying) {
-        val transition = rememberInfiniteTransition(label = "voiceSoundWave")
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 3f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 900, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "voiceSoundWavePhase",
-        )
+    // Three discrete arc states need three updates per cycle, not a permanent frame clock.
+    val phase = if (isPlaying && !MuseMotion.isReducedMotion()) {
+        val owner = LocalLifecycleOwner.current
+        val step = MuseMotion.duration(MuseAnimation.LOOP_NORMAL_MS / 3).coerceAtLeast(MuseAnimation.FAST_MS)
+        produceState(1, owner, step) {
+            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (isActive) {
+                    delay(step.toLong())
+                    value = value % 3 + 1
+                }
+            }
+        }
     } else {
         null
     }
 
     Canvas(modifier = Modifier.size(VOICE_ARC_SIZE)) {
-        val activeArcCount = if (phaseState != null) (phaseState.value.toInt() % 3) + 1 else 3
+        val activeArcCount = phase?.value ?: 3
         val strokeWidth = 1.9.dp.toPx()
         val originX = if (pointLeft) size.width * 0.85f else size.width * 0.15f
         val originY = size.height / 2f
@@ -522,7 +536,13 @@ private fun VoiceMiniActionPill(
 }
 
 @Composable
-private fun VoiceTranscriptCard(transcript: String, isFromUser: Boolean) {
+private fun VoiceTranscriptCard(
+    transcript: String,
+    isFromUser: Boolean,
+    onOpenMenu: (() -> Unit)?,
+    preferences: ChatPreferences?,
+    canvas: Color?,
+) {
     val colors = MaterialTheme.voiceBubbleColors
     Surface(
         shape = MuseShapes.medium,
@@ -532,11 +552,16 @@ private fun VoiceTranscriptCard(transcript: String, isFromUser: Boolean) {
             .padding(top = 2.dp)
             .width(VOICE_MAX_BUBBLE_WIDTH),
     ) {
-        SelectionContainer {
+        SelectableMessageBody(onOpenMenu = onOpenMenu) {
+            val foreground = if (isFromUser) colors.userText else colors.assistantText
+            val paint = preferences?.let {
+                chatMessageBodyColors(it, if (isFromUser) BubbleRole.USER else BubbleRole.ASSISTANT, colors.transcriptBg, canvas = canvas)
+                    ?.paint(foreground)
+            }
             Text(
                 text = transcript,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (isFromUser) colors.userText else colors.assistantText,
+                style = MaterialTheme.typography.bodySmall.withChatTextBackdrop(paint),
+                color = paint?.foreground ?: foreground,
                 modifier = Modifier.padding(MusePaddings.cardInner),
             )
         }
@@ -599,7 +624,7 @@ private fun VoiceExpiredBubble(isFromUser: Boolean, modifier: Modifier = Modifie
             Icon(
                 imageVector = MuseIcons.play,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.outline,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(VOICE_ICON_SIZE),
             )
             Text(
@@ -635,37 +660,63 @@ private fun VoiceWaveform(
 ) {
     val peaks = remember(seed) { wavePeaks(seed, VOICE_WAVE_BAR_COUNT) }
     val clamped = progress.coerceIn(0f, 1f)
+    val seekDescription = stringResource(R.string.chat_voice_seek_cd)
     val dragMod = if (onSeek != null) {
-        modifier.pointerInput(onSeek) {
-            detectHorizontalDragGestures { change, _ ->
-                change.consume()
-                val w = size.width.coerceAtLeast(1)
-                onSeek((change.position.x / w.toFloat()).coerceIn(0f, 1f))
-            }
-        }
-    } else {
         modifier
+            .height(VOICE_WAVE_TOUCH_HEIGHT)
+            .pointerInput(onSeek) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        onSeek((offset.x / size.width.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f))
+                    },
+                ) { change, _ ->
+                    change.consume()
+                    val w = size.width.coerceAtLeast(1)
+                    onSeek((change.position.x / w.toFloat()).coerceIn(0f, 1f))
+                }
+            }
+            .semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f)
+                contentDescription = seekDescription
+            }
+    } else {
+        modifier.height(VOICE_WAVE_TOUCH_HEIGHT)
     }
 
-    Canvas(modifier = dragMod.height(22.dp)) {
-        val count = peaks.size
-        if (count == 0 || size.width <= 0f) return@Canvas
-        val step = size.width / count
-        val barWidth = (step * 0.56f).coerceIn(2f, 5f)
-        val radius = barWidth / 2f
-        val maxH = size.height * 0.9f
-        val minH = maxH * 0.25f
+    Box(modifier = dragMod, contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(VOICE_WAVE_HEIGHT)) {
+            val count = peaks.size
+            if (count == 0 || size.width <= 0f) return@Canvas
+            val step = size.width / count
+            val barWidth = (step * 0.56f).coerceIn(2f, 5f)
+            val radius = barWidth / 2f
+            val maxH = size.height * 0.9f
+            val minH = maxH * 0.25f
 
-        for (i in 0 until count) {
-            val fraction = (i + 0.5f) / count
-            val barH = minH + (maxH - minH) * peaks[i]
-            val top = (size.height - barH) / 2f
-            val left = i * step + (step - barWidth) / 2f
-            drawRoundRect(
-                color = if (fraction <= clamped) activeColor else inactiveColor,
-                topLeft = Offset(left, top),
-                size = Size(barWidth, barH),
-                cornerRadius = CornerRadius(radius, radius),
+            for (i in 0 until count) {
+                val fraction = (i + 0.5f) / count
+                val barH = minH + (maxH - minH) * peaks[i]
+                val top = (size.height - barH) / 2f
+                val left = i * step + (step - barWidth) / 2f
+                drawRoundRect(
+                    color = if (fraction <= clamped) activeColor else inactiveColor,
+                    topLeft = Offset(left, top),
+                    size = Size(barWidth, barH),
+                    cornerRadius = CornerRadius(radius, radius),
+                )
+            }
+            val progressX = size.width * clamped
+            drawLine(
+                color = activeColor,
+                start = Offset(progressX, size.height - 1.dp.toPx()),
+                end = Offset(progressX, size.height),
+                strokeWidth = 3.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+            drawCircle(
+                color = activeColor,
+                radius = 3.dp.toPx(),
+                center = Offset(progressX, size.height - 1.dp.toPx()),
             )
         }
     }

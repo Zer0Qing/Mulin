@@ -2,6 +2,7 @@ package io.zer0.muse.miniphone.ui.forum
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material3.Icon
@@ -22,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,12 +58,13 @@ internal fun MiniPhoneForumScreen(
     commentsFor: (String) -> Flow<List<MpForumCommentEntity>>,
     currentUserId: String,
     characters: List<MpCharacter>,
-    onPublish: (String) -> Unit,
-    onComment: (String, String) -> Unit,
+    onPublish: suspend (String) -> Unit,
+    onComment: suspend (String, String) -> Unit,
     onToggleLike: (String) -> Unit,
     onDelete: (String) -> Unit,
     onComposePost: (String) -> Unit,
     onMessageAuthor: (String) -> Unit = {},
+    hidden: Set<String> = emptySet(),
     onBack: () -> Unit,
 ) {
     val colors = MiniPhoneTheme.colors
@@ -79,7 +83,9 @@ internal fun MiniPhoneForumScreen(
                 authorId = filteringBy,
                 currentUserId = currentUserId,
                 onClear = { authorId = null },
-                onMessage = onMessageAuthor,
+                onMessage = onMessageAuthor.takeIf {
+                    filteringBy !in hidden && characters.any { character -> character.id == filteringBy }
+                },
             )
         }
         if (shown.isEmpty()) {
@@ -127,16 +133,19 @@ private fun ForumHeader(onBack: () -> Unit) {
  * 点了没反应与点不动是两件事，这里选前者，用户至少知道按钮还在。
  */
 @Composable
-private fun ForumComposer(onPublish: (String) -> Unit) {
+private fun ForumComposer(onPublish: suspend (String) -> Unit) {
     val colors = MiniPhoneTheme.colors
     val dimens = MiniPhoneTheme.dimens
-    var draft by remember { mutableStateOf("") }
+    val submit = io.zer0.muse.miniphone.ui.rememberMiniWrite()
+    var draft by rememberSaveable { mutableStateOf("") }
 
     fun commit() {
         val text = draft.trim()
         if (text.isEmpty()) return
-        onPublish(text)
-        draft = ""
+        submit {
+            onPublish(text)
+            if (draft.trim() == text) draft = ""
+        }
     }
 
     Row(
@@ -174,7 +183,7 @@ private fun ForumCharacterPanel(characters: List<MpCharacter>, onComposePost: (S
             color = colors.textSecondary,
         )
         Spacer(Modifier.size(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             characters.forEach { character ->
                 ForumChip(character.name, active = false, tag = MiniPhoneForumTags.character(character.id)) {
                     onComposePost(character.id)
@@ -186,14 +195,14 @@ private fun ForumCharacterPanel(characters: List<MpCharacter>, onComposePost: (S
 
 /** 只在看某个作者的主页时才出现：点一下回到整条时间线。 */
 @Composable
-private fun ForumFilterBar(authorId: String, currentUserId: String, onClear: () -> Unit, onMessage: (String) -> Unit) {
+private fun ForumFilterBar(authorId: String, currentUserId: String, onClear: () -> Unit, onMessage: ((String) -> Unit)?) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = MiniPhoneTheme.dimens.pageMargin),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         ForumChip(stringResource(R.string.mp_forum_all), active = true, tag = MiniPhoneForumTags.ALL_AUTHORS, onClick = onClear)
         // 看自己的主页没有「私信自己」这回事，只在看别人时出现
-        if (authorId != currentUserId) {
+        if (authorId != currentUserId && onMessage != null) {
             ForumChip(
                 label = stringResource(R.string.mp_forum_message_author),
                 active = false,
@@ -223,7 +232,7 @@ private fun ForumPostList(
     rows: List<MpForumPostEntity>,
     currentUserId: String,
     commentsFor: (String) -> Flow<List<MpForumCommentEntity>>,
-    onComment: (String, String) -> Unit,
+    onComment: suspend (String, String) -> Unit,
     onToggleLike: (String) -> Unit,
     onDelete: (String) -> Unit,
     onOpenAuthor: (String) -> Unit,
@@ -252,7 +261,7 @@ private fun ForumPostRow(
     post: MpForumPostEntity,
     currentUserId: String,
     commentsFor: (String) -> Flow<List<MpForumCommentEntity>>,
-    onComment: (String, String) -> Unit,
+    onComment: suspend (String, String) -> Unit,
     onToggleLike: (String) -> Unit,
     onDelete: (String) -> Unit,
     onOpenAuthor: (String) -> Unit,
@@ -311,7 +320,7 @@ private fun ForumCommentThread(
     postId: String,
     currentUserId: String,
     commentsFor: (String) -> Flow<List<MpForumCommentEntity>>,
-    onComment: (String, String) -> Unit,
+    onComment: suspend (String, String) -> Unit,
 ) {
     val rows by commentsFor(postId).collectAsStateWithLifecycle(initialValue = emptyList())
     val colors = MiniPhoneTheme.colors
@@ -342,15 +351,18 @@ private fun ForumCommentThread(
 }
 
 @Composable
-private fun ForumCommentComposer(postId: String, onComment: (String, String) -> Unit) {
+private fun ForumCommentComposer(postId: String, onComment: suspend (String, String) -> Unit) {
     val colors = MiniPhoneTheme.colors
-    var draft by remember { mutableStateOf("") }
+    val submit = io.zer0.muse.miniphone.ui.rememberMiniWrite()
+    var draft by rememberSaveable { mutableStateOf("") }
 
     fun send() {
         val text = draft.trim()
         if (text.isEmpty()) return
-        onComment(postId, text)
-        draft = ""
+        submit {
+            onComment(postId, text)
+            if (draft.trim() == text) draft = ""
+        }
     }
 
     Row(

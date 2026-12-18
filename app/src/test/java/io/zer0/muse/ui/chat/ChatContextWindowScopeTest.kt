@@ -111,7 +111,7 @@ class ChatContextWindowScopeTest {
         )
         assertTrue(
             "预热 token 预算必须按本轮模型窗口",
-            prepareBody.contains("effectiveContextWindowTokens(effectiveModel, accessor.snapshot.contextMaxTokens)"),
+            prepareBody.contains("effectiveContextWindowTokens(effectiveModel, inputState.contextMaxTokens)"),
         )
     }
 
@@ -137,7 +137,7 @@ class ChatContextWindowScopeTest {
 
         assertTrue(
             "发送前截断必须按本轮模型窗口",
-            promptBody.contains("effectiveContextWindowTokens(effectiveModel, accessor.snapshot.contextMaxTokens)"),
+            promptBody.contains("effectiveContextWindowTokens(effectiveModel, inputState.contextMaxTokens)"),
         )
         assertFalse(
             "硬拦截不得再用全局 contextMaxTokens 直算",

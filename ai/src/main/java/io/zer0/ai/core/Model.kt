@@ -1,6 +1,8 @@
 package io.zer0.ai.core
 
+import io.zer0.ai.registry.CapabilitySupport
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /**
  * 模型标识。同一 Provider 下多个模型通过 [id] 区分,
@@ -56,14 +58,201 @@ data class Model(
      * 默认 UNVERIFIED,由 [ModelRegistry.enhanceModel] 在 listModels 流程中填充。
      */
     val verification: ModelVerification = ModelVerification.UNVERIFIED,
-    /**
-     * v2.6.1: 用户是否在设置页显式编辑过该模型的能力。
-     *
-     * 置 true 时 [io.zer0.ai.registry.ModelRegistry.enhanceModel] 直接原样返回，
-     * 不再用注册表/规格文档覆盖用户设置 —— 修复“打开多模态开关保存后又变回去”。
-     */
+    /** 旧记录只保存整行编辑标志。当时未记录逐字段来源。 */
     val userEdited: Boolean = false,
+    /** 空集合表示未改动能力。null 表示旧记录未保存逐字段来源。 */
+    val editedFields: Set<ModelEditField>? = null,
+    val userAdded: Boolean = false,
+    @Transient val catalogProviderId: String? = null,
+    @Transient val catalogModelId: String? = null,
+    @Transient val catalogSource: Model? = null,
+    @Transient val catalogEntry: ModelCatalogEntry? = null,
+    @Transient val maxInputTokens: Int? = null,
+    @Transient val catalogUnavailable: Boolean = false,
 ) {
+    val hasCatalogEntry: Boolean get() = catalogSource != null
+
+    val isLegacyUserEdited: Boolean get() = userEdited && editedFields == null
+
+    fun wasEdited(field: ModelEditField): Boolean = editedFields?.contains(field) ?: userEdited
+
+    fun catalogCapability(field: ModelEditField): CapabilitySupport {
+        val entry = catalogEntry ?: return CapabilitySupport.UNKNOWN
+        val declared = when (field) {
+            ModelEditField.TOOLS -> entry.toolUse?.supportsTools
+            ModelEditField.REASONING -> entry.reasoning
+            ModelEditField.VISION -> entry.takesModality("image")
+            ModelEditField.IMAGE_OUTPUT -> entry.declaresOutputModality("image")
+            ModelEditField.VIDEO_OUTPUT -> entry.declaresOutputModality("video")
+            ModelEditField.STREAMING, ModelEditField.CONTEXT, ModelEditField.MAX_OUTPUT -> null
+        }
+        return when (declared) {
+            true -> CapabilitySupport.SUPPORTED
+            false -> CapabilitySupport.UNSUPPORTED
+            null -> CapabilitySupport.UNKNOWN
+        }
+    }
+
+    fun effectiveCapability(field: ModelEditField): CapabilitySupport {
+        if (wasEdited(field)) {
+            val enabled = when (field) {
+                ModelEditField.TOOLS -> supportsToolCalling()
+                ModelEditField.REASONING -> supportsReasoning()
+                ModelEditField.STREAMING -> supportsStreaming
+                ModelEditField.VISION -> supportsVisionInput()
+                ModelEditField.IMAGE_OUTPUT -> supportsImageOutput()
+                ModelEditField.VIDEO_OUTPUT -> supportsVideoOutput()
+                ModelEditField.CONTEXT, ModelEditField.MAX_OUTPUT -> return CapabilitySupport.UNKNOWN
+            }
+            return if (enabled) CapabilitySupport.SUPPORTED else CapabilitySupport.UNSUPPORTED
+        }
+        if (catalogEntry != null) {
+            if (field == ModelEditField.STREAMING) {
+                return if (supportsStreaming) CapabilitySupport.SUPPORTED else CapabilitySupport.UNSUPPORTED
+            }
+            return catalogCapability(field)
+        }
+        return when (field) {
+            ModelEditField.TOOLS -> if (supportsToolCalling()) CapabilitySupport.SUPPORTED else CapabilitySupport.UNKNOWN
+            ModelEditField.REASONING -> if (supportsReasoning()) CapabilitySupport.SUPPORTED else CapabilitySupport.UNKNOWN
+            ModelEditField.STREAMING -> if (supportsStreaming) CapabilitySupport.SUPPORTED else CapabilitySupport.UNSUPPORTED
+            ModelEditField.VISION -> if (supportsVisionInput()) CapabilitySupport.SUPPORTED else CapabilitySupport.UNKNOWN
+            ModelEditField.IMAGE_OUTPUT -> if (supportsImageOutput()) CapabilitySupport.SUPPORTED else CapabilitySupport.UNKNOWN
+            ModelEditField.VIDEO_OUTPUT -> if (supportsVideoOutput()) CapabilitySupport.SUPPORTED else CapabilitySupport.UNKNOWN
+            ModelEditField.CONTEXT, ModelEditField.MAX_OUTPUT -> CapabilitySupport.UNKNOWN
+        }
+    }
+
+    fun resolvedEditedFields(): Set<ModelEditField> {
+        editedFields?.let { return it }
+        if (!userEdited) return emptySet()
+        val entry = catalogEntry
+        return buildSet {
+            fun addIfExplicitlyDifferent(field: ModelEditField, current: Boolean, catalogValue: Boolean?, defaultValue: Boolean) {
+                val differs = if (entry != null) {
+                    if (catalogValue != null) current != catalogValue else current != defaultValue
+                } else {
+                    current != defaultValue
+                }
+                if (differs) add(field)
+            }
+            addIfExplicitlyDifferent(ModelEditField.TOOLS, supportsToolCalling(), entry?.toolUse?.supportsTools, false)
+            addIfExplicitlyDifferent(ModelEditField.REASONING, supportsReasoning(), entry?.reasoning, false)
+            addIfExplicitlyDifferent(ModelEditField.STREAMING, supportsStreaming, null, true)
+            addIfExplicitlyDifferent(ModelEditField.VISION, supportsVisionInput(), entry?.takesModality("image"), false)
+            addIfExplicitlyDifferent(
+                ModelEditField.IMAGE_OUTPUT,
+                supportsImageOutput(),
+                entry?.declaresOutputModality("image"),
+                false,
+            )
+            addIfExplicitlyDifferent(
+                ModelEditField.VIDEO_OUTPUT,
+                supportsVideoOutput(),
+                entry?.declaresOutputModality("video"),
+                false,
+            )
+            val catalogContext = entry?.context?.toInt()
+            if (contextWindow != null && contextWindow != catalogContext) add(ModelEditField.CONTEXT)
+            val catalogOutput = entry?.maxOutput?.toInt()
+            if (maxOutputTokens != null && maxOutputTokens != catalogOutput) add(ModelEditField.MAX_OUTPUT)
+        }
+    }
+
+    fun editorCapabilityOverride(field: ModelEditField): ModelCapabilityOverride {
+        if (field !in resolvedEditedFields()) return ModelCapabilityOverride.FOLLOW_CATALOG
+        val enabled = when (field) {
+            ModelEditField.TOOLS -> supportsToolCalling()
+            ModelEditField.REASONING -> supportsReasoning()
+            ModelEditField.STREAMING -> supportsStreaming
+            ModelEditField.VISION -> supportsVisionInput()
+            ModelEditField.IMAGE_OUTPUT -> supportsImageOutput()
+            ModelEditField.VIDEO_OUTPUT -> supportsVideoOutput()
+            ModelEditField.CONTEXT, ModelEditField.MAX_OUTPUT -> return ModelCapabilityOverride.FOLLOW_CATALOG
+        }
+        return if (enabled) ModelCapabilityOverride.ENABLED else ModelCapabilityOverride.DISABLED
+    }
+
+    fun withCapabilityEdits(
+        tools: ModelCapabilityOverride = editorCapabilityOverride(ModelEditField.TOOLS),
+        reasoning: ModelCapabilityOverride = editorCapabilityOverride(ModelEditField.REASONING),
+        vision: ModelCapabilityOverride = editorCapabilityOverride(ModelEditField.VISION),
+        imageOutput: ModelCapabilityOverride = editorCapabilityOverride(ModelEditField.IMAGE_OUTPUT),
+        videoOutput: ModelCapabilityOverride = editorCapabilityOverride(ModelEditField.VIDEO_OUTPUT),
+        supportsStreaming: Boolean = this.supportsStreaming,
+        streamingEdited: Boolean = ModelEditField.STREAMING in resolvedEditedFields(),
+        contextWindow: Int? = this.contextWindow,
+        contextEdited: Boolean = ModelEditField.CONTEXT in resolvedEditedFields(),
+        maxOutputTokens: Int? = this.maxOutputTokens,
+        maxOutputEdited: Boolean = ModelEditField.MAX_OUTPUT in resolvedEditedFields(),
+    ): Model {
+        val entry = catalogEntry
+        fun resolveFlag(override: ModelCapabilityOverride, catalogValue: Boolean?, defaultValue: Boolean): Boolean = when (override) {
+            ModelCapabilityOverride.ENABLED -> true
+            ModelCapabilityOverride.DISABLED -> false
+            ModelCapabilityOverride.FOLLOW_CATALOG -> catalogValue ?: defaultValue
+        }
+
+        val resolvedTools = resolveFlag(tools, entry?.toolUse?.supportsTools, false)
+        val resolvedReasoning = resolveFlag(reasoning, entry?.reasoning, false)
+        val resolvedVision = resolveFlag(vision, entry?.takesModality("image"), false)
+        val resolvedImageOutput = resolveFlag(imageOutput, entry?.declaresOutputModality("image"), false)
+        val resolvedVideoOutput = resolveFlag(videoOutput, entry?.declaresOutputModality("video"), false)
+        val resolvedContext = if (contextEdited) contextWindow else entry?.context?.toInt()
+        val resolvedMaxOutput = if (maxOutputEdited) maxOutputTokens else entry?.maxOutput?.toInt()
+        val resolvedStreaming = if (streamingEdited) supportsStreaming else true
+
+        val newAbilities = buildSet {
+            addAll(abilities - setOf(ModelAbility.TOOL, ModelAbility.REASONING))
+            if (resolvedTools) add(ModelAbility.TOOL)
+            if (resolvedReasoning) add(ModelAbility.REASONING)
+        }
+        val newInput = buildSet {
+            addAll(inputModalities - "image")
+            if (resolvedVision) add("image")
+        }
+        val newOutput = buildSet {
+            addAll(outputModalities - setOf("image", "video"))
+            if (resolvedImageOutput) add("image")
+            if (resolvedVideoOutput) add("video")
+        }
+        val newEditedFields = buildSet {
+            if (tools != ModelCapabilityOverride.FOLLOW_CATALOG) add(ModelEditField.TOOLS)
+            if (reasoning != ModelCapabilityOverride.FOLLOW_CATALOG) add(ModelEditField.REASONING)
+            if (vision != ModelCapabilityOverride.FOLLOW_CATALOG) add(ModelEditField.VISION)
+            if (imageOutput != ModelCapabilityOverride.FOLLOW_CATALOG) add(ModelEditField.IMAGE_OUTPUT)
+            if (videoOutput != ModelCapabilityOverride.FOLLOW_CATALOG) add(ModelEditField.VIDEO_OUTPUT)
+            if (streamingEdited) add(ModelEditField.STREAMING)
+            if (contextEdited) add(ModelEditField.CONTEXT)
+            if (maxOutputEdited) add(ModelEditField.MAX_OUTPUT)
+        }
+        val restoredVisionCaps = when (vision) {
+            ModelCapabilityOverride.DISABLED -> null
+            ModelCapabilityOverride.ENABLED -> visionCapabilities ?: entry?.visionCapabilities
+            ModelCapabilityOverride.FOLLOW_CATALOG -> entry?.visionCapabilities?.takeIf { resolvedVision }
+                ?: visionCapabilities.takeIf { resolvedVision }
+        }
+        return copy(
+            abilities = newAbilities,
+            supportsStreaming = resolvedStreaming,
+            supportsVision = resolvedVision,
+            supportsVideo = resolvedVideoOutput,
+            inputModalities = newInput,
+            outputModalities = newOutput,
+            visionCapabilities = restoredVisionCaps,
+            contextWindow = resolvedContext,
+            maxOutputTokens = resolvedMaxOutput,
+            userEdited = newEditedFields.isNotEmpty(),
+            editedFields = newEditedFields,
+        )
+    }
+
+    fun forPersistence(): Model = catalogSource?.let { source ->
+        source.copy(providerId = providerId, userAdded = userAdded)
+            .clearReleasedOverrides(this)
+            .withModelEdits(this)
+    } ?: this
+
     /** Provider 与模型的稳定联合引用，避免同名模型跨 Provider 串路由。 */
     fun reference(): ModelReference = ModelReference.of(this)
 
@@ -72,6 +261,18 @@ data class Model(
      * v1.80 (M-CORE6): 空集(未声明)改为保守 false,避免向不支持的模型发送 tools 字段导致 400。
      */
     fun supportsToolCalling(): Boolean = ModelAbility.TOOL in abilities
+
+    fun allowsToolCalling(protocolDefault: Boolean): Boolean = when (effectiveCapability(ModelEditField.TOOLS)) {
+        CapabilitySupport.SUPPORTED -> true
+        CapabilitySupport.UNSUPPORTED -> false
+        CapabilitySupport.UNKNOWN -> protocolDefault
+    }
+
+    fun allowsReasoning(protocolDefault: Boolean = false): Boolean = when (effectiveCapability(ModelEditField.REASONING)) {
+        CapabilitySupport.SUPPORTED -> true
+        CapabilitySupport.UNSUPPORTED -> false
+        CapabilitySupport.UNKNOWN -> protocolDefault
+    }
 
     /** 便捷判断:是否支持推理。v1.80: 同 M-CORE6,空集保守 false。 */
     fun supportsReasoning(): Boolean = ModelAbility.REASONING in abilities
@@ -100,7 +301,63 @@ data class Model(
      * 完整优先级:[目录] > [硬编码表] > [默认值]。
      */
     val catalogThinkingFormat: ThinkingFormat?
-        get() = ProviderCompatRules.catalogThinkingFormat(id, providerId)
+        get() = ProviderCompatRules.catalogThinkingFormat(catalogModelId ?: id, catalogProviderId ?: providerId)
+}
+
+@Serializable
+enum class ModelEditField { TOOLS, REASONING, STREAMING, VISION, IMAGE_OUTPUT, VIDEO_OUTPUT, CONTEXT, MAX_OUTPUT }
+
+@Serializable
+enum class ModelCapabilityOverride { FOLLOW_CATALOG, ENABLED, DISABLED }
+
+private fun Model.clearReleasedOverrides(edited: Model): Model {
+    val previousFields = editedFields ?: return this
+    val released = previousFields.filterNot { edited.wasEdited(it) }.toSet()
+    if (released.isEmpty()) return this
+    var result = this
+    if (ModelEditField.TOOLS in released) result = result.copy(abilities = result.abilities - ModelAbility.TOOL)
+    if (ModelEditField.REASONING in released) result = result.copy(abilities = result.abilities - ModelAbility.REASONING)
+    if (ModelEditField.STREAMING in released) result = result.copy(supportsStreaming = true)
+    if (ModelEditField.VISION in released) {
+        result = result.copy(supportsVision = false, inputModalities = result.inputModalities - "image")
+    }
+    if (ModelEditField.IMAGE_OUTPUT in released) {
+        result = result.copy(outputModalities = result.outputModalities - "image")
+    }
+    if (ModelEditField.VIDEO_OUTPUT in released) {
+        result = result.copy(supportsVideo = false, outputModalities = result.outputModalities - "video")
+    }
+    if (ModelEditField.CONTEXT in released) result = result.copy(contextWindow = null)
+    if (ModelEditField.MAX_OUTPUT in released) result = result.copy(maxOutputTokens = null)
+    return result
+}
+
+fun Model.withModelEdits(edited: Model): Model {
+    fun manual(field: ModelEditField) = edited.wasEdited(field)
+    fun <T> Set<T>.useEditedItem(item: T, replacement: Set<T>, field: ModelEditField): Set<T> =
+        if (!manual(field)) this else (this - item) + replacement.intersect(setOf(item))
+
+    return copy(
+        userEdited = edited.userEdited,
+        editedFields = edited.editedFields,
+        visionCapabilities = visionCapabilities.takeUnless { manual(ModelEditField.VISION) && !edited.supportsVisionInput() },
+        abilities = abilities
+            .useEditedItem(ModelAbility.TOOL, edited.abilities, ModelEditField.TOOLS)
+            .useEditedItem(ModelAbility.REASONING, edited.abilities, ModelEditField.REASONING),
+        supportsStreaming = if (manual(ModelEditField.STREAMING)) edited.supportsStreaming else supportsStreaming,
+        supportsVision = if (manual(ModelEditField.VISION)) edited.supportsVisionInput() else supportsVision,
+        inputModalities = if (!manual(ModelEditField.VISION)) {
+            inputModalities
+        } else {
+            if (edited.supportsVisionInput()) inputModalities + "image" else inputModalities - "image"
+        },
+        outputModalities = outputModalities
+            .useEditedItem("image", edited.outputModalities, ModelEditField.IMAGE_OUTPUT)
+            .useEditedItem("video", edited.outputModalities, ModelEditField.VIDEO_OUTPUT),
+        supportsVideo = if (manual(ModelEditField.VIDEO_OUTPUT)) edited.supportsVideo else supportsVideo,
+        contextWindow = if (manual(ModelEditField.CONTEXT)) edited.contextWindow else contextWindow,
+        maxOutputTokens = if (manual(ModelEditField.MAX_OUTPUT)) edited.maxOutputTokens else maxOutputTokens,
+    )
 }
 
 /**

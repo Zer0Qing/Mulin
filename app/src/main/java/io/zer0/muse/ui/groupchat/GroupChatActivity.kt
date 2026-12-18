@@ -99,6 +99,8 @@ class GroupChatActivityHub {
         val startedAtMs: Long? = null,
         val durationMs: Long? = null,
         val isThinkingActive: Boolean = false,
+        val elapsedOriginMs: Long? = null,
+        val process: GroupLiveProcess? = null,
     )
 
     private val _streamingReasoning = MutableStateFlow<Map<String, StreamingReasoning>>(emptyMap())

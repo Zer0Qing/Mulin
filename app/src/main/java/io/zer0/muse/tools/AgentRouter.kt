@@ -5,9 +5,14 @@ import io.zer0.ai.core.ChatRequestMode
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
+import io.zer0.muse.data.AgentTeam
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.transformer.stripThinkTags
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -56,121 +61,8 @@ class AgentRouter(
      */
     suspend fun route(task: String, excludeAssistantId: String? = null): RouteResult {
         val assistants = assistantRepository.getAll()
-            .filter { it.id != excludeAssistantId }
-        val config = settingsRepository.multiAgentConfigCache
-
-        if (assistants.isEmpty() && config.teams.isEmpty()) {
-            return RouteResult(
-                targetType = null,
-                targetId = null,
-                targetName = null,
-                confidence = 0f,
-                reason = "当前没有其他助手或团队可委托",
-            )
-        }
-
-        val normalizedTask = task.lowercase()
-        val taskCapabilities = extractCapabilities(normalizedTask)
-
-        // 1. 先匹配团队:团队名/描述命中或团队整体能力覆盖任务
-        val teamScores = config.teams.map { team ->
-            val members = assistants.filter { it.id in team.memberIds }
-            val teamCaps = members.flatMap { AgentCapability.fromEntity(it) }.distinct()
-            val nameScore = if (team.name.isNotBlank() && normalizedTask.contains(team.name.lowercase())) 0.6f else 0f
-            val descScore = if (team.description.isNotBlank() &&
-                team.description.lowercase().splitAny(taskCapabilities).isNotEmpty()
-            ) {
-                0.3f
-            } else {
-                0f
-            }
-            val capScore = computeCoverageScore(teamCaps, taskCapabilities)
-            team to (nameScore + descScore + capScore)
-        }
-        val bestTeam = teamScores.maxByOrNull { it.second }
-
-        // 2. 再匹配单个助手
-        val assistantScores = assistants.map { assistant ->
-            val caps = AgentCapability.fromEntity(assistant)
-            val nameScore = if (assistant.name.isNotBlank() &&
-                normalizedTask.contains(assistant.name.lowercase())
-            ) {
-                0.8f
-            } else {
-                0f
-            }
-            val capScore = computeCoverageScore(caps, taskCapabilities)
-            val systemPromptScore = if (assistant.systemPrompt.isNotBlank() &&
-                assistant.systemPrompt.lowercase().splitAny(taskCapabilities).isNotEmpty()
-            ) {
-                0.2f
-            } else {
-                0f
-            }
-            assistant to (nameScore + capScore + systemPromptScore)
-        }
-        val bestAssistant = assistantScores.maxByOrNull { it.second }
-
-        // 3. 取最高分的团队或助手,需超过阈值才推荐
-        val teamResult = bestTeam?.let { (team, score) ->
-            if (score >= CONFIDENCE_THRESHOLD) {
-                RouteResult(
-                    targetType = "team",
-                    targetId = team.id,
-                    targetName = team.name,
-                    confidence = score.coerceIn(0f, 1f),
-                    reason = "团队「${team.name}」的能力覆盖该任务",
-                )
-            } else {
-                null
-            }
-        }
-
-        val assistantResult = bestAssistant?.let { (assistant, score) ->
-            if (score >= CONFIDENCE_THRESHOLD) {
-                RouteResult(
-                    targetType = "assistant",
-                    targetId = assistant.id,
-                    targetName = assistant.name,
-                    confidence = score.coerceIn(0f, 1f),
-                    reason = "助手「${assistant.name}」的能力标签匹配该任务",
-                )
-            } else {
-                null
-            }
-        }
-
-        return when {
-            teamResult != null && assistantResult != null ->
-                if (teamResult.confidence >= assistantResult.confidence) teamResult else assistantResult
-            teamResult != null -> teamResult
-            assistantResult != null -> assistantResult
-            else -> {
-                // 未命中阈值:记录日志,便于排查为何回退默认 Agent
-                val teamScore = bestTeam?.second ?: 0f
-                val assistantScore = bestAssistant?.second ?: 0f
-                val bestScore = maxOf(teamScore, assistantScore)
-                Logger.d("AgentRouter", "路由置信度 $bestScore 低于阈值 $CONFIDENCE_THRESHOLD,回退默认 Agent")
-                // 未命中阈值,返回最高分候补供上层决策
-                val fallback = assistantResult ?: assistantScores.maxByOrNull { it.second }
-                    ?.let { (assistant, score) ->
-                        RouteResult(
-                            targetType = "assistant",
-                            targetId = assistant.id,
-                            targetName = assistant.name,
-                            confidence = score.coerceIn(0f, 1f),
-                            reason = "未强匹配,候选助手「${assistant.name}」",
-                        )
-                    }
-                fallback ?: RouteResult(
-                    targetType = null,
-                    targetId = null,
-                    targetName = null,
-                    confidence = 0f,
-                    reason = "未找到合适的助手或团队",
-                )
-            }
-        }
+        val teams = settingsRepository.multiAgentConfigCache.teams
+        return withContext(Dispatchers.Default) { rank(task, assistants, teams, excludeAssistantId) }
     }
 
     /**
@@ -193,11 +85,12 @@ class AgentRouter(
         if (chatService == null) return route(task, excludeAssistantId)
 
         val assistants = assistantRepository.getAll()
-            .filter { it.id != excludeAssistantId }
+            .filter { it.enabled && it.id != excludeAssistantId }
         val config = settingsRepository.multiAgentConfigCache
+        val teams = eligibleTeams(config.teams, assistants)
 
         // 没有候选目标时直接走规则路由(route 内部会返回"无可委托目标")
-        if (assistants.isEmpty() && config.teams.isEmpty()) {
+        if (assistants.isEmpty() && teams.isEmpty()) {
             return route(task, excludeAssistantId)
         }
 
@@ -207,12 +100,13 @@ class AgentRouter(
             assistants.forEach { a ->
                 // 优先用 summary,为空时降级到 systemPrompt 前 80 字
                 val desc = a.summary.ifBlank { a.systemPrompt.take(80) }
-                append("- ${a.id} | ${a.name}${if (desc.isBlank()) "" else ": $desc"}\n")
+                appendLine("- ${a.id} | ${a.name}${if (desc.isBlank()) "" else ": $desc"}${capabilitySuffix(AgentCapability.fromEntity(a))}")
             }
-            if (config.teams.isNotEmpty()) {
+            if (teams.isNotEmpty()) {
                 append("\n可用团队:\n")
-                config.teams.forEach { t ->
-                    append("- ${t.id} | ${t.name}${if (t.description.isBlank()) "" else ": ${t.description}"}\n")
+                teams.forEach { t ->
+                    val capabilities = assistants.filter { it.id in t.memberIds }.flatMap(AgentCapability::fromEntity)
+                    appendLine("- ${t.id} | ${t.name}${if (t.description.isBlank()) "" else ": ${t.description}"}${capabilitySuffix(capabilities)}")
                 }
             }
         }
@@ -247,6 +141,7 @@ $roster
                     maxTokens = 64,
                     reasoningLevel = io.zer0.ai.core.ReasoningLevel.OFF,
                     mode = ChatRequestMode.UTILITY,
+                    utilityPurpose = io.zer0.ai.core.UtilityPurpose.AGENT_ROUTER,
                 )
             } ?: return route(task, excludeAssistantId)
             val id = stripThinkTags(completion.text)
@@ -282,7 +177,7 @@ $roster
                 )
             } else {
                 // 匹配团队
-                val matchedTeam = config.teams.find { it.id == id }
+                val matchedTeam = teams.find { it.id == id }
                 if (matchedTeam != null) {
                     RouteResult(
                         targetType = "team",
@@ -298,45 +193,105 @@ $roster
                     route(task, excludeAssistantId)
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Logger.w("AgentRouter", "LLM 路由异常,降级规则路由", e)
             route(task, excludeAssistantId)
         }
     }
 
-    /**
-     * 提取任务文本中隐含的能力需求。
-     */
-    private fun extractCapabilities(task: String): List<String> {
-        return AgentCapability.ALL_CAPABILITIES.filter { capability ->
-            KEYWORD_MAP[capability]?.any { task.contains(it) } == true
-        }
-    }
-
-    /**
-     * 计算能力覆盖分数:
-     * - 每命中一个任务所需能力 +0.25
-     * - 助手额外能力不扣分,但超过 3 个额外能力 penalize 0.05 避免过泛
-     */
-    private fun computeCoverageScore(agentCaps: List<String>, taskCaps: List<String>): Float {
-        if (taskCaps.isEmpty()) return 0.1f
-        val matched = taskCaps.count { it in agentCaps }
-        val coverage = matched.toFloat() / taskCaps.size
-        val extra = (agentCaps - taskCaps.toSet()).size
-        val penalty = (extra.coerceAtMost(5) * 0.03f)
-        return (coverage * 0.7f + matched * 0.25f - penalty).coerceIn(0f, 1f)
-    }
-
-    /**
-     * 把字符串按给定 token 集合拆分,返回命中的 token。
-     */
-    private fun String.splitAny(tokens: List<String>): List<String> {
-        return tokens.filter { this.contains(it) }
-    }
-
     companion object {
-        /** 推荐阈值,低于此值视为未命中,返回候补。 */
+        internal const val AUTO_DELEGATION_MIN_CONFIDENCE = 0.55f
         private const val CONFIDENCE_THRESHOLD = 0.35f
+
+        internal fun rank(
+            task: String,
+            assistants: List<AssistantEntity>,
+            teams: List<AgentTeam>,
+            currentAssistantId: String? = null,
+        ): RouteResult {
+            val query = RoutingText(task)
+            val enabled = assistants.filter(AssistantEntity::enabled)
+            val allCaps = enabled.associateBy(AssistantEntity::id, AgentCapability::fromEntity)
+            val customKeys = allCaps.values.asSequence().flatten().filter(AgentCapability::hasReadableLabel)
+                .map(AgentCapability::key).filterNot { it in presetKeys }.distinct().filter(query::containsKey).toList()
+            val required = KEYWORD_MAP.entries.filter { (_, aliases) -> aliases.any(query::contains) }
+                .mapTo(mutableSetOf()) { (id, _) -> AgentCapability.key(id) }
+            required.addAll(customKeys)
+
+            fun assistantScore(assistant: AssistantEntity): Float {
+                val nameScore = if (query.contains(assistant.name)) 0.8f else 0f
+                val description = RoutingText(assistant.summary.ifBlank { assistant.systemPrompt })
+                val descriptionScore = if (required.any(description::containsKey)) 0.2f else 0f
+                return nameScore + coverage(allCaps[assistant.id].orEmpty(), required) + descriptionScore
+            }
+
+            val peers = enabled.filter { it.id != currentAssistantId }
+            val selections = buildList {
+                for (assistant in peers) {
+                    add(RouteResult("assistant", assistant.id, assistant.name, assistantScore(assistant), "助手能力匹配"))
+                }
+                for (team in eligibleTeams(teams, peers)) {
+                    val memberLabels = peers.filter { it.id in team.memberIds }.flatMap { allCaps[it.id].orEmpty() }
+                    val nameScore = if (query.contains(team.name)) 0.6f else 0f
+                    val description = RoutingText(team.description)
+                    val descriptionScore = if (required.any(description::containsKey)) 0.3f else 0f
+                    add(RouteResult("team", team.id, team.name, nameScore + coverage(memberLabels, required) + descriptionScore, "团队能力匹配"))
+                }
+            }
+            val best = selections.maxByOrNull(RouteResult::confidence)
+            if (best == null || best.confidence < CONFIDENCE_THRESHOLD) {
+                return RouteResult(null, null, null, 0f, "未找到匹配的助手或团队")
+            }
+            val current = enabled.find { it.id == currentAssistantId }
+            if (current != null && assistantScore(current) >= best.confidence) {
+                return RouteResult(null, null, null, 0f, "当前助手已经匹配该任务")
+            }
+            return best.copy(confidence = best.confidence.coerceAtMost(1f))
+        }
+
+        private fun coverage(labels: List<String>, required: Set<String>): Float {
+            if (required.isEmpty()) return 0f
+            val capabilities = labels.filter(AgentCapability::hasReadableLabel).mapTo(mutableSetOf(), AgentCapability::key)
+            val matched = required.count { it in capabilities }
+            if (matched == 0) return 0f
+            val extra = (capabilities - required).size.coerceAtMost(5)
+            return (matched.toFloat() / required.size * 0.7f + matched * 0.25f - extra * 0.03f).coerceIn(0f, 1f)
+        }
+
+        private fun eligibleTeams(teams: List<AgentTeam>, assistants: List<AssistantEntity>): List<AgentTeam> {
+            val ids = assistants.mapTo(mutableSetOf(), AssistantEntity::id)
+            return teams.filter { team -> team.memberIds.any(ids::contains) }
+        }
+
+        private fun capabilitySuffix(labels: List<String>): String = AgentCapability.promptLabels(labels)
+            .takeIf(String::isNotEmpty)?.let { " | 能力: $it" }.orEmpty()
+
+        private class RoutingText(text: String) {
+            private val haystack = AgentCapability.key(text)
+
+            fun contains(term: String): Boolean = containsKey(AgentCapability.key(term))
+
+            fun containsKey(term: String): Boolean {
+                if (term.isEmpty()) return false
+                var offset = haystack.indexOf(term)
+                while (offset >= 0) {
+                    val end = offset + term.length
+                    val before = haystack.getOrNull(offset - 1)
+                    val after = haystack.getOrNull(end)
+                    if ((!term.first().isAsciiWordCharacter() || before?.isAsciiWordCharacter() != true) &&
+                        (!term.last().isAsciiWordCharacter() || after?.isAsciiWordCharacter() != true)
+                    ) return true
+                    offset = haystack.indexOf(term, offset + 1)
+                }
+                return false
+            }
+
+            private fun Char.isAsciiWordCharacter(): Boolean = this in 'a'..'z' || this in '0'..'9'
+        }
+
+        private val presetKeys = AgentCapability.ALL_CAPABILITIES.mapTo(mutableSetOf(), AgentCapability::key)
 
         /** 能力 → 关键词映射。 */
         private val KEYWORD_MAP = mapOf(
@@ -345,8 +300,8 @@ $roster
             AgentCapability.RESEARCH to listOf("调研", "研究", "research", "搜索", "search", "调查", "分析", "竞品", "市场"),
             AgentCapability.WRITING to listOf("写作", "写文章", "write", "文案", "essay", "draft", "润色", "改写", "邮件", "report", "故事"),
             AgentCapability.CREATIVE to listOf("创意", "brainstorm", "idea", "创意", "灵感", "设计", "plot", "角色"),
-            AgentCapability.TRANSLATION to listOf("翻译", "translate", "translation", "英文", "中文", "日文", "语言"),
-            AgentCapability.REVIEW to listOf("审阅", "review", "检查", "校对", " critique", "评估", "评分"),
+            AgentCapability.TRANSLATION to listOf("翻译", "译成", "英译", "互译", "translate", "translation"),
+            AgentCapability.REVIEW to listOf("审阅", "review", "检查", "校对", "critique", "评估", "评分"),
             AgentCapability.DATA to listOf("数据", "data", "csv", "json", "表格", "统计", "可视化", "chart", "分析"),
             AgentCapability.LEGAL to listOf("法律", "legal", "合同", "law", "条款", "合规"),
             AgentCapability.MEDICAL to listOf("医疗", "医学", "medical", "健康", "症状", "药", "诊断"),
@@ -354,9 +309,9 @@ $roster
             AgentCapability.EDUCATION to listOf("教育", "学习", "teach", "tutorial", "解释", "课程", "知识点"),
             AgentCapability.IMAGE to listOf("图片", "图像", "image", "画图", "生成图", "插画", "photo", "dall"),
             AgentCapability.VIDEO to listOf("视频", "video", "生成视频", "剪辑", "动画"),
-            AgentCapability.WEB_SEARCH to listOf("联网", "搜索", "最新", "新闻", "web", "search", "资讯"),
+            AgentCapability.WEB_SEARCH to listOf("联网", "网上", "最新", "新闻", "web", "online", "资讯"),
             AgentCapability.MEMORY to listOf("记忆", "整理", "memory", "归档", "回顾", "总结"),
-            AgentCapability.SCHEDULE to listOf("日程", "定时", "schedule", "提醒", "任务", "todo", "计划", "闹钟"),
+            AgentCapability.SCHEDULE to listOf("日程", "定时", "schedule", "提醒", "待办", "todo", "闹钟"),
             AgentCapability.KNOWLEDGE to listOf("知识库", "文档", "knowledge", "pdf", "笔记", "资料"),
             AgentCapability.CHAT to listOf("聊天", "闲聊", "chat", "对话", "谈心"),
             AgentCapability.REASONING to listOf("推理", "逻辑", "reasoning", "逻辑题", "证明", "推导"),

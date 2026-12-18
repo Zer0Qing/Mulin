@@ -4,8 +4,8 @@
     <string name="automation_tasker_desc">Permite que otras aplicaciones activen una generación de texto mediante un broadcast. No concede acceso a herramientas, pero puede consumir cuota del modelo.</string>
 
     <string name="automation_master_title">Permitir automatización de pantalla</string>
-    <string name="automation_master_desc">Interruptor general. Al desactivarlo, ninguna herramienta de lectura de pantalla, pulsación, entrada de texto o tareas de varios pasos se ejecutará hasta que lo vuelvas a activar.</string>
-    <string name="automation_master_off_banner">Actualmente desactivado: ninguna herramienta de lectura de pantalla, pulsación, entrada de texto o tareas de varios pasos se ejecutará hasta que vuelvas a activar el interruptor de arriba.</string>
+    <string name="automation_master_desc">Permite que Mulin lea la pantalla y controle el dispositivo. Al desactivarlo, se bloquean de inmediato las solicitudes de lectura de pantalla, toques, escritura y tareas de varios pasos.</string>
+    <string name="automation_master_off_banner">Actualmente desactivado: ninguna herramienta de lectura de pantalla, pulsación, entrada de texto o tareas de varios pasos se ejecutará hasta que vuelvas a activar el interruptor de automatización de pantalla.</string>
     <string name="automation_a11y_off_banner">El servicio de accesibilidad no está conectado (es posible que el sistema lo haya detenido). La lectura de pantalla y las pulsaciones fallarán.</string>
     <string name="automation_a11y_off_action">Activar accesibilidad</string>
     <string name="automation_autonomous_title">Accesibilidad autónoma por horario</string>

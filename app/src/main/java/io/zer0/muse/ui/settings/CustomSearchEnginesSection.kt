@@ -25,7 +25,7 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseAnchoredMenu
-import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MusePropertyOptions
 import io.zer0.muse.ui.common.form.MuseSecretTextField
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
@@ -39,6 +39,7 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.web.CustomSearchEngine
 import io.zer0.muse.web.WebSearchConfig
+import io.zer0.muse.web.withCustomEngines
 import kotlinx.coroutines.launch
 
 /**
@@ -55,9 +56,17 @@ internal fun CustomSearchEnginesSection(webSearchConfig: WebSearchConfig, settin
     var deleting by remember { mutableStateOf<CustomSearchEngine?>(null) }
     val engines = webSearchConfig.customEngines
 
-    fun persist(next: List<CustomSearchEngine>) {
+    val failedMessage = stringResource(R.string.common_save_failed)
+    fun persist(onSaved: () -> Unit = {}, change: (List<CustomSearchEngine>) -> List<CustomSearchEngine>) {
         scope.launch {
-            settings.saveWebSearchConfig(webSearchConfig.copy(customEngines = next))
+            try {
+                settings.updateWebSearchConfig { it.withCustomEngines(change(it.customEngines)) }
+                onSaved()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                MuseToast.show(failedMessage)
+            }
         }
     }
 
@@ -81,9 +90,9 @@ internal fun CustomSearchEnginesSection(webSearchConfig: WebSearchConfig, settin
                     engine = engine,
                     enabled = engine.enabled,
                     onToggle = { enabled ->
-                        persist(
-                            engines.map { if (it.id == engine.id) it.copy(enabled = enabled) else it },
-                        )
+                        persist { current ->
+                            current.map { if (it.id == engine.id) it.copy(enabled = enabled) else it }
+                        }
                     },
                     onEdit = { editing = engine },
                     onDelete = { deleting = engine },
@@ -113,14 +122,17 @@ internal fun CustomSearchEnginesSection(webSearchConfig: WebSearchConfig, settin
             initial = draft,
             onDismiss = { editing = null },
             onSave = { saved ->
-                val updated =
-                    engines.toMutableList().also { list ->
-                        val at = list.indexOfFirst { it.id == saved.id }
-                        if (at >= 0) list[at] = saved else list.add(saved)
+                persist(onSaved = {
+                    if (editing == draft) editing = null
+                    MuseToast.show(savedMessage)
+                }) { current ->
+                    val previous = current.firstOrNull { it.id == saved.id }
+                    if (previous == null) {
+                        current + saved
+                    } else {
+                        current.map { if (it.id == saved.id) saved.copy(enabled = it.enabled) else it }
                     }
-                persist(updated)
-                scope.launch { MuseToast.show(savedMessage) }
-                editing = null
+                }
             },
         )
     }
@@ -139,8 +151,9 @@ internal fun CustomSearchEnginesSection(webSearchConfig: WebSearchConfig, settin
             confirmText = stringResource(R.string.common_delete),
             destructive = true,
             onConfirm = {
-                deleting = null
-                persist(engines.filterNot { it.id == target.id })
+                persist(onSaved = { if (deleting == target) deleting = null }) { current ->
+                    current.filterNot { it.id == target.id }
+                }
             },
             dismissText = stringResource(R.string.common_cancel),
             onDismiss = { deleting = null },
@@ -245,6 +258,7 @@ private fun CustomEngineRow(
             )
         }
         MuseSwitch(
+            contentDescription = engine.name.ifBlank { engine.endpoint },
             checked = enabled,
             onCheckedChange = onToggle,
         )
@@ -370,21 +384,19 @@ private fun CustomEngineFields(
 /** GET / POST 二选一。 */
 @Composable
 private fun MethodPicker(method: String, onMethodChange: (String) -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-    ) {
+    val label = stringResource(R.string.search_custom_engine_method)
+    val methods = listOf("GET", "POST")
+    Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
         Text(
-            text = stringResource(R.string.search_custom_engine_method),
+            text = label,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        listOf("GET", "POST").forEach { m ->
-            MuseChip(
-                selected = method.equals(m, ignoreCase = true),
-                onClick = { onMethodChange(m) },
-                label = m,
-            )
-        }
+        MusePropertyOptions(
+            title = label,
+            options = methods,
+            selectedIndex = methods.indexOfFirst { it.equals(method, ignoreCase = true) },
+            onSelect = { onMethodChange(methods[it]) },
+        )
     }
 }

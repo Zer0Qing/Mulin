@@ -165,7 +165,7 @@ class CloudBackupScheduler(
             syncStartedAt = lockNow
             Logger.i(TAG, "Auto backup due (${(lockNow - config.lastSyncAt) / 3600000}h elapsed, interval=${intervalHours}h), uploading...")
             try {
-                val outcome = backupService.exportToCloud()
+                val outcome = backupService.exportToCloud(expected = config)
                 when (outcome) {
                     io.zer0.muse.backup.BackupService.CloudBackupOutcome.SUCCESS ->
                         Logger.i(TAG, "Auto backup succeeded")
@@ -175,6 +175,8 @@ class CloudBackupScheduler(
                         Logger.w(TAG, "Auto backup failed: read-back verification failed")
                     io.zer0.muse.backup.BackupService.CloudBackupOutcome.NOT_CONFIGURED ->
                         Logger.d(TAG, "Auto backup skipped: not configured")
+                    io.zer0.muse.backup.BackupService.CloudBackupOutcome.DEVICE_CONFIRMATION_PENDING ->
+                        Logger.d(TAG, "Auto backup skipped: a device backup awaits confirmation")
                     // B-9: 备份密码失效(Keystore 丢失)时按失败处理并告警
                     io.zer0.muse.backup.BackupService.CloudBackupOutcome.PASSWORD_UNAVAILABLE ->
                         Logger.w(TAG, "Auto backup failed: backup password unavailable, please re-set it in cloud backup settings")

@@ -57,7 +57,22 @@ data class BotEventEntity(
 /** 事件类型。新增类型要同步 [BotEventKind.all]，否则"未知类型"会被静默忽略。 */
 object BotEventKind {
     const val USER_INPUT_RECEIVED = "UserInputReceived"
+    const val CONTEXT_RESTARTED = "ContextRestarted"
+    const val CONVERSATION_TASK_DISMISSED = "ConversationTaskDismissed"
     const val TASK_ACCEPTED = "TaskAccepted"
+    const val EXPLICIT_DELEGATION = "ExplicitDelegation"
+    const val HANDOFF_REQUEST = "MessageHandoffRequest"
+    const val HANDOFF_TASK = "MessageHandoffTask"
+
+
+    const val GOAL_PLAN_ACCEPTED = "GoalPlanAccepted"
+    const val GOAL_PLAN_CONTROL = "GoalPlanControl"
+    const val GOAL_PLAN_STEP = "GoalPlanStep"
+    const val GOAL_PLAN_RECEIPT = "GoalPlanReceipt"
+    const val GOAL_PLAN_DOCK_HIDDEN = "GoalPlanDockHidden"
+    const val GOAL_PLAN_RELATED = "GoalPlanRelated"
+    const val GOAL_PLAN_RELATED_REMOVED = "GoalPlanRelatedRemoved"
+    const val WATCHER_OBSERVATION = "WatcherObservation"
     const val TASK_PROGRESSED = "TaskProgressed"
     const val TASK_RESULT_READY = "TaskResultReady"
 
@@ -75,13 +90,30 @@ object BotEventKind {
     const val REVIEW_READY = "ReviewReady"
     const val RESOURCE_CHANGED = "ResourceChanged"
     const val TASK_STEERED = "TaskSteered"
+    const val TASK_STEERING_RECEIVED = "TaskSteeringReceived"
     const val TASK_USER_DECISION = "TaskUserDecision"
     const val STEP_UPDATED = "StepUpdated"
     const val COMPUTE_EXEC_OWNER = "ComputeExecOwner"
+    const val TASK_DEVICE_SELECTION = "TaskDeviceSelection"
+    const val TASK_DEVICE_RECEIPT = "TaskDeviceReceipt"
+    const val TASK_EXECUTION_TARGET = "TaskExecutionTarget"
 
     val all: Set<String> = setOf(
         USER_INPUT_RECEIVED,
+        CONTEXT_RESTARTED,
+        CONVERSATION_TASK_DISMISSED,
         TASK_ACCEPTED,
+        EXPLICIT_DELEGATION,
+        HANDOFF_REQUEST,
+        HANDOFF_TASK,
+        GOAL_PLAN_ACCEPTED,
+        GOAL_PLAN_CONTROL,
+        GOAL_PLAN_STEP,
+        GOAL_PLAN_RECEIPT,
+        GOAL_PLAN_DOCK_HIDDEN,
+        GOAL_PLAN_RELATED,
+        GOAL_PLAN_RELATED_REMOVED,
+        WATCHER_OBSERVATION,
         TASK_PROGRESSED,
         TASK_RESULT_READY,
         TASK_PUBLICATION_READY,
@@ -92,8 +124,12 @@ object BotEventKind {
         REVIEW_READY,
         RESOURCE_CHANGED,
         TASK_STEERED,
+        TASK_STEERING_RECEIVED,
         TASK_USER_DECISION,
         STEP_UPDATED,
         COMPUTE_EXEC_OWNER,
+        TASK_DEVICE_SELECTION,
+        TASK_DEVICE_RECEIPT,
+        TASK_EXECUTION_TARGET,
     )
 }

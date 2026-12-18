@@ -5,6 +5,12 @@ import kotlinx.serialization.json.Json
 
 internal const val CHECKLIST_ARTIFACT_TYPE = "checklist"
 
+internal fun replyChecklistId(messageId: String): String = "checklist:$messageId"
+
+private val replyListPattern = Regex("""^\s*(?:(?:[-*+]|[0-9]{1,9}[.)])\s+|(?:[0-9]{1,9}、|（[0-9]{1,9}）|•)\s*)(\S.*)$""")
+
+internal fun replyListItem(line: String): String? = replyListPattern.matchEntire(line)?.groupValues?.get(1)
+
 @Serializable
 internal data class ArtifactChecklistItem(val text: String, val checked: Boolean = false) {
     fun markdown(): String {
@@ -33,9 +39,20 @@ internal data class ArtifactChecklistVersion(
                 }
             }
         }
+        val unmatchedPrevious = difference(previous.items, items)
+        val remainingPrevious = unmatchedPrevious.groupingBy { it }.eachCount().toMutableMap()
+        val (changedStatus, added) = difference(items, previous.items).partition { item ->
+            val oldStatus = item.copy(checked = !item.checked)
+            val count = remainingPrevious[oldStatus] ?: 0
+            if (count > 0) remainingPrevious[oldStatus] = count - 1
+            count > 0
+        }
+        val (completed, reopened) = changedStatus.partition { it.checked }
         return ArtifactChecklistChanges(
-            added = difference(items, previous.items),
-            removed = difference(previous.items, items),
+            added = added,
+            removed = difference(unmatchedPrevious, changedStatus.map { it.copy(checked = !it.checked) }),
+            completed = completed,
+            reopened = reopened,
         )
     }
 }
@@ -43,16 +60,21 @@ internal data class ArtifactChecklistVersion(
 internal data class ArtifactChecklistChanges(
     val added: List<ArtifactChecklistItem>,
     val removed: List<ArtifactChecklistItem>,
-)
+    val completed: List<ArtifactChecklistItem>,
+    val reopened: List<ArtifactChecklistItem>,
+) {
+    val hasItemChanges: Boolean
+        get() = added.isNotEmpty() || removed.isNotEmpty() || completed.isNotEmpty() || reopened.isNotEmpty()
+}
 
 @Serializable
 internal data class ArtifactChecklist(val versions: List<ArtifactChecklistVersion>) {
     fun encode(): String = Json.encodeToString(serializer(), this)
 
     companion object {
-        private val listItem = Regex("""^\s*(?:[-*+]|[0-9]{1,9}[.)])\s+(.+)$""")
         private val taskItem = Regex("""^\[([ xX])\]\s+(.+)$""")
         private val fence = Regex("""^\s*(\x60{3,}|~{3,})(.*)$""")
+        private val heading = Regex("""^#{1,6}(?:\s|$)""")
 
         fun decode(content: String): ArtifactChecklist? = try {
             Json.decodeFromString(serializer(), content).takeIf { checklist ->
@@ -88,8 +110,8 @@ internal data class ArtifactChecklist(val versions: List<ArtifactChecklistVersio
                     continue
                 }
                 val text = line.trim()
-                if (text.isBlank() || text.startsWith("#")) continue
-                val item = listItem.matchEntire(line)?.groupValues?.get(1)
+                if (text.isBlank() || heading.containsMatchIn(text)) continue
+                val item = replyListItem(line)
                 if (item == null) prose += text else listed += parseItem(item)
             }
             return listed.ifEmpty { prose.map { ArtifactChecklistItem(it) } }
@@ -98,7 +120,7 @@ internal data class ArtifactChecklist(val versions: List<ArtifactChecklistVersio
         fun editedItems(input: String): List<ArtifactChecklistItem> = input.lineSequence()
             .map(String::trim)
             .filter(String::isNotEmpty)
-            .map { line -> parseItem(listItem.matchEntire(line)?.groupValues?.get(1) ?: line) }
+            .map { line -> parseItem(replyListItem(line) ?: line) }
             .toList()
 
         private fun parseItem(text: String): ArtifactChecklistItem {

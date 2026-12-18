@@ -80,8 +80,6 @@ class BotResourceGovernor(
      * 主动搭话晚一点无所谓，任务卡住是用户能感觉到的。
      */
     fun admit(runningCount: Int, kind: Kind): Verdict {
-        val ts = now()
-        pruneOldDispatches(ts)
         if (runningCount >= maxConcurrent) {
             return Verdict.Queue(
                 "已经有 $runningCount 个任务在跑（上限 $maxConcurrent）",
@@ -125,6 +123,14 @@ class BotResourceGovernor(
         if (startedAt <= 0) return false
         return now() - startedAt > maxTaskDurationMs
     }
+
+    internal fun claimLimits(concurrency: Int) = ClaimLimits(
+        maxConcurrent = minOf(maxConcurrent, concurrency),
+        maxPerHour = maxTasksPerHour,
+        since = now() - ONE_HOUR_MS,
+    )
+
+    internal data class ClaimLimits(val maxConcurrent: Int, val maxPerHour: Int, val since: Long)
 
     /** 当前配额状态（诊断与设置页展示用）。 */
     fun snapshot(runningCount: Int): Snapshot {

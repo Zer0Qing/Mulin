@@ -10,6 +10,7 @@ import io.zer0.muse.miniphone.data.db.entity.MpMomentEntity
 import io.zer0.muse.miniphone.data.db.entity.MpMomentLikeEntity
 import io.zer0.muse.miniphone.data.moment.MP_LOCAL_ACTOR_ID
 import io.zer0.muse.miniphone.data.moment.decodeMomentImages
+import io.zer0.muse.miniphone.data.settings.MpMomentReadingPosition
 
 /**
  * 朋友圈页要展示的全部状态。
@@ -23,6 +24,10 @@ data class MomentsUiState(
     val selfName: String = "",
     val selfAvatarUri: String? = null,
     val moments: List<MomentUi> = emptyList(),
+    /** 发布页选「指定角色」时用;作者头像也从这里补。 */
+    val characters: List<MpCharacter> = emptyList(),
+    /** 上次离开这一页时的阅读位置;null = 从顶部开始。 */
+    val readingPosition: MpMomentReadingPosition? = null,
     val hasMore: Boolean = false,
     val isLoadingMore: Boolean = false,
     val isRefreshing: Boolean = false,

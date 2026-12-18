@@ -101,9 +101,30 @@ class PluginCommandHostTest {
     @Test
     fun `command name matching ignores case`() = runBlocking {
         coEvery { registry.find("daily") } returns entry
-        coEvery { mediaTools.invokePluginCommand(any(), any(), any()) } returns "ok"
+        coEvery { mediaTools.invokePluginCommand("pnl", "makeDaily", "本周") } returns "ok"
         val h = host()
 
-        assertTrue(h.handle("/DAILY"))
+        assertTrue(h.handle("/DAILY\t本周"))
+        assertEquals("ok", input)
+    }
+
+    @Test
+    fun `late result leaves the new draft untouched`() = runBlocking {
+        coEvery { registry.find("daily") } returns entry
+        var current = true
+        coEvery { mediaTools.invokePluginCommand("pnl", "makeDaily", "") } answers {
+            current = false
+            input = "New draft"
+            "Late plugin result"
+        }
+        assertTrue(host().handle("/daily", owner = "chat-a", isCurrent = { current }))
+        assertEquals("New draft", input)
+    }
+
+    @Test
+    fun `a command found after leaving a conversation never starts`() = runBlocking {
+        coEvery { registry.find("daily") } returns entry
+        assertTrue(host().handle("/daily", owner = "chat-a", isCurrent = { false }))
+        coVerify(exactly = 0) { mediaTools.invokePluginCommand(any(), any(), any()) }
     }
 }

@@ -56,6 +56,25 @@ class ToolTraceProjectionTest {
     }
 
     @Test
+    fun `redacts credentials before folding a successful round`() {
+        val call = ToolCall("call-secret", "fetch", "{}")
+        val messages =
+            listOf(
+                UIMessage(role = MessageRole.ASSISTANT, content = "", toolCalls = listOf(call)),
+                UIMessage(role = MessageRole.TOOL, content = "api_key=sk-abcdef123456 ok", toolCallId = call.id),
+                UIMessage(role = MessageRole.USER, content = "next"),
+                UIMessage(role = MessageRole.ASSISTANT, content = "", toolCalls = listOf(ToolCall("call-new", "fetch", "{}"))),
+                UIMessage(role = MessageRole.TOOL, content = "new", toolCallId = "call-new"),
+            )
+
+        val projected = ToolTraceProjection.project(messages)
+
+        assertFalse(projected.first().content.contains("sk-abcdef123456"))
+        assertTrue(projected.first().content.contains("[REDACTED]"))
+        assertEquals("token=[REDACTED]", ToolTraceProjection.redactSecrets("token: abcdef123456"))
+    }
+
+    @Test
     fun `keeps failed tool round complete`() {
         val call = ToolCall("failed-call", "delete_file", "{\"path\":\"/tmp/a\"}")
         val messages =

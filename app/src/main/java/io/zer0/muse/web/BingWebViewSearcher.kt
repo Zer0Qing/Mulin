@@ -370,7 +370,9 @@ class BingWebViewSearcher(private val appContext: Context) {
         // 设置必应 cookie(语言/安全搜索/结果数)
         runCatching {
             val cookieManager = CookieManager.getInstance()
-            cookieManager.setAcceptCookie(true)
+            val accept = io.zer0.muse.tools.BrowserSettingsStore.of(appContext).acceptCookies.value
+            cookieManager.setAcceptCookie(accept)
+            if (!accept) return@runCatching
             BING_COOKIE.split(";").forEach { c ->
                 val trimmed = c.trim()
                 if (trimmed.isNotEmpty()) {

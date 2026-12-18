@@ -5,6 +5,8 @@ package io.zer0.muse.ui.memory
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.memory.ai.MemoryLinkDao
 import io.zer0.memory.fact.FactDbProvider
 import io.zer0.memory.fact.FactStore
@@ -13,6 +15,8 @@ import io.zer0.memory.runtime.DeleteMemoryResult
 import io.zer0.memory.runtime.FactPinResult
 import io.zer0.memory.runtime.MemoryScopeKey
 import io.zer0.memory.runtime.MemoryUseCases
+import io.zer0.muse.R
+import io.zer0.muse.ui.common.feedback.MuseToast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -60,21 +64,33 @@ class MemoryGraphViewModel(
     private fun storeForScope(scope: String?): FactStore = if (scope.isNullOrBlank() || scope == "main") {
         factStore
     } else {
-        factDbProvider?.getFactStore(scope) ?: factStore
+        requireNotNull(factDbProvider).getFactStore(scope)
     }
 
     private fun linksForScope(scope: String?): MemoryLinkDao = if (scope.isNullOrBlank() || scope == "main") {
         memoryLinkDao
     } else {
-        factDbProvider?.getFactDb(scope)?.memoryLinkDao() ?: memoryLinkDao
+        requireNotNull(factDbProvider).getFactDb(scope).memoryLinkDao()
     }
 
     private val _state = MutableStateFlow(GraphState(isLoading = true))
     val state: StateFlow<GraphState> = _state.asStateFlow()
     private var loadJob: Job? = null
+    private val graphIds = mutableMapOf<Pair<String, Long>, Long>()
 
     private fun reloadCurrentScope(scope: String?, spaceId: String) {
-        if (_state.value.scope == scope && _state.value.spaceId == spaceId) load(scope, spaceId)
+        val current = _state.value
+        if (current.spaceId == spaceId && (current.scope == null || current.scope == scope)) load(current.scope, spaceId)
+    }
+
+    private fun graphScopes(scope: String?): List<String> = if (scope != null) {
+        listOf(scope)
+    } else {
+        (listOf("main") + factDbProvider?.listAssistantDbIds().orEmpty()).distinct()
+    }
+
+    private fun failure(message: Int) {
+        MuseToast.show(getApplication<Application>().getString(message))
     }
 
     fun load(scope: String?, spaceId: String) {
@@ -82,23 +98,47 @@ class MemoryGraphViewModel(
         _state.value = GraphState(isLoading = true, scope = scope, spaceId = spaceId)
         loadJob = viewModelScope.launch {
             try {
-                val scopedStore = storeForScope(scope)
-                val scopedLinks = linksForScope(scope)
-                val facts = withContext(Dispatchers.IO) {
-                    if (scope == null) scopedStore.getBySpace(spaceId) else scopedStore.getByScopeAndSpace(scope, spaceId)
+                val (nodeFacts, nodeEdges, owners) = withContext(Dispatchers.IO) {
+                    val nodes = mutableListOf<FactStore.Fact>()
+                    val edges = mutableListOf<io.zer0.memory.ai.MemoryLinkEntity>()
+                    val originals = mutableMapOf<Long, Long>()
+                    val linked = mutableSetOf<Long>()
+                    for (owner in graphScopes(scope)) {
+                        val rows = storeForScope(owner).getByScopeAndSpace(owner, spaceId)
+                        val ids = rows.associate { fact ->
+                            val key = if (scope == null) {
+                                synchronized(graphIds) {
+                                    graphIds.getOrPut(owner to fact.id) { -(graphIds.size.toLong() + 1) }
+                                }
+                            } else {
+                                fact.id
+                            }
+                            originals[key] = fact.id
+                            nodes += fact.copy(id = key)
+                            fact.id to key
+                        }
+                        linksForScope(owner).linkedFactIds(spaceId, owner).mapNotNullTo(linked) { ids[it] }
+                    }
+                    val selected = selectGraphFacts(nodes, linked, MAX_NODES)
+                    for ((owner, group) in selected.groupBy { it.scope }) {
+                        val remaining = MAX_EDGES - edges.size
+                        if (remaining <= 0) break
+                        val ids = group.associate { originals.getValue(it.id) to it.id }
+                        if (ids.size < 2) continue
+                        linksForScope(owner).visibleEdges(spaceId, owner, ids.keys.toList(), remaining).forEach { edge ->
+                            val source = ids[edge.sourceFactId] ?: return@forEach
+                            val target = ids[edge.targetFactId] ?: return@forEach
+                            edges += edge.copy(sourceFactId = source, targetFactId = target)
+                        }
+                    }
+                    Triple(selected, edges, originals)
                 }
-                val links = withContext(Dispatchers.IO) {
-                    if (scope == null) scopedLinks.listBySpace(spaceId) else scopedLinks.listBySpaceAndScope(spaceId, scope)
-                }
-                val factIdsInLinks = links.flatMapTo(mutableSetOf()) { setOf(it.sourceFactId, it.targetFactId) }
-                // 普通事实也必须可见；关系/重要度/置顶只用于排序优先级。
-                val nodeFacts = selectGraphFacts(facts, factIdsInLinks, MAX_NODES)
-                val nodeIdSet = nodeFacts.map { it.id }.toSet()
-                val nodeEdges = links.filter { it.sourceFactId in nodeIdSet && it.targetFactId in nodeIdSet }.take(MAX_EDGES)
 
                 val nodes = nodeFacts.map { fact ->
                     MemoryGraphNode(
                         factId = fact.id,
+                        localId = owners.getValue(fact.id),
+                        owner = fact.scope,
                         title = fact.fact.take(NODE_TITLE_MAX_LENGTH),
                         category = fact.category,
                         importance = fact.importance,
@@ -107,9 +147,11 @@ class MemoryGraphViewModel(
                         isExpired = false,
                     )
                 }
-                val edges = nodeEdges.map { link ->
+                val edges = nodeEdges.mapIndexed { index, link ->
                     MemoryGraphEdge(
-                        id = link.id,
+                        id = if (scope == null) -(index.toLong() + 1) else link.id,
+                        localId = link.id,
+                        owner = link.scope,
                         sourceFactId = link.sourceFactId,
                         targetFactId = link.targetFactId,
                         relationType = link.linkType,
@@ -143,8 +185,8 @@ class MemoryGraphViewModel(
      */
     fun deleteNode(factId: Long, scope: String?, spaceId: String) {
         viewModelScope.launch {
-            val deleted = withContext(Dispatchers.IO) { deleteFactScoped(factId, scope, spaceId) }
-            if (deleted) reloadCurrentScope(scope, spaceId)
+            val deleted = resultOf { deleteFactScoped(factId, scope, spaceId) }.getOrNull() == true
+            if (deleted) reloadCurrentScope(scope, spaceId) else failure(R.string.memory_remove_retry)
         }
     }
 
@@ -160,9 +202,7 @@ class MemoryGraphViewModel(
                 val key = MemoryScopeKey(assistantIdForScope(fact.scope), fact.scope, fact.spaceId)
                 when (memoryUseCases.delete(DeleteMemoryRequest(key, factId))) {
                     is DeleteMemoryResult.Deleted -> true
-                    // 历史数据里子助手 scope 的行可能物理上就在默认库(分库迁移之前写入),
-                    // 按 scope 路由的分库找不到它。这种行本页确实读到了,就该能删。
-                    is DeleteMemoryResult.Missing -> store.delete(factId, store.assistantId, fact.scope, fact.spaceId)
+                    is DeleteMemoryResult.Missing -> false
                     is DeleteMemoryResult.Rejected -> false
                 }
             }
@@ -176,38 +216,58 @@ class MemoryGraphViewModel(
      */
     fun loadFactContent(factId: Long, scope: String?, onLoaded: (String?) -> Unit) {
         viewModelScope.launch {
-            val content = withContext(Dispatchers.IO) { storeForScope(scope).getById(factId)?.fact }
+            val space = _state.value.spaceId
+            val content = resultOf {
+                storeForScope(scope).getById(factId)?.takeIf {
+                    it.scope == (scope ?: "main") && it.spaceId == space
+                }?.fact
+            }.getOrNull()
             onLoaded(content)
         }
     }
 
-    fun editNode(factId: Long, newContent: String, scope: String?, spaceId: String, onResult: (Boolean) -> Unit = {}) {
+    fun editNode(
+        factId: Long,
+        newContent: String,
+        scope: String?,
+        spaceId: String,
+        expected: String? = null,
+        onResult: (Boolean) -> Unit = {},
+    ) {
         viewModelScope.launch {
-            val saved = withContext(Dispatchers.IO) {
+            val saved = resultOf {
                 val store = storeForScope(scope)
                 val fact = store.getById(factId)
-                if (fact == null || fact.spaceId != spaceId || (scope != null && fact.scope != scope)) return@withContext false
+                if (fact == null || fact.spaceId != spaceId || (scope != null && fact.scope != scope)) return@resultOf false
                 val current = fact.fact
+                if (expected != null && current != expected) return@resultOf false
                 // v2.6.11: 兜底护栏 —— 传入内容若正好是现存全文的截断标题，说明调用方
                 // 拿的是显示用标题而不是全文，落库会把长事实截断，这里直接拒写。
                 val looksTruncated =
                     current.length > NODE_TITLE_MAX_LENGTH &&
                         newContent == current.take(NODE_TITLE_MAX_LENGTH)
-                if (looksTruncated) false else store.update(factId, newContent, scope)
-            }
-            if (saved) reloadCurrentScope(scope, spaceId)
+                val owner = MemoryScopeKey(assistantIdForScope(fact.scope), fact.scope, spaceId)
+                if (looksTruncated) false else store.correctFact(factId, owner, current, newContent)
+            }.onError { _, error ->
+                Logger.w("MemoryGraphViewModel", "Could not correct graph memory", error)
+            }.getOrNull() == true
+            if (saved) reloadCurrentScope(scope, spaceId) else failure(R.string.memory_audit_save_failed)
             onResult(saved)
         }
     }
 
     fun togglePin(factId: Long, scope: String? = null, spaceId: String = "default") {
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { toggleFactPin(factId, scope, spaceId) }
+            val result = resultOf { withContext(Dispatchers.IO) { toggleFactPin(factId, scope, spaceId) } }.getOrNull()
+            if (result !is FactPinResult.Changed) {
+                failure(R.string.memory_pin_failed)
+                return@launch
+            }
             // 只有确实改了事实行才动 UI —— 先翻图标再写库,失败时用户会以为已置顶。
-            if (result is FactPinResult.Changed && _state.value.scope == scope && _state.value.spaceId == spaceId) {
+            if ((_state.value.scope == scope || _state.value.scope == null) && _state.value.spaceId == spaceId) {
                 _state.value = _state.value.copy(
                     nodes = _state.value.nodes.map {
-                        if (it.factId == factId) it.copy(isPinned = result.pinned) else it
+                        if (it.localId == factId && it.owner == scope) it.copy(isPinned = result.pinned) else it
                     },
                 )
             }
@@ -249,7 +309,8 @@ class MemoryGraphViewModel(
     // ── 阶段 3: 关系操作 ──
     fun deleteEdge(edgeId: Long, scope: String?, spaceId: String) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { linksForScope(scope).deleteById(edgeId) }
+            val result = resultOf { linksForScope(scope).deleteOwned(edgeId, scope ?: "main", spaceId) }
+            if (result.getOrNull() != 1) failure(R.string.memory_remove_retry)
             reloadCurrentScope(scope, spaceId)
         }
     }
@@ -264,32 +325,34 @@ class MemoryGraphViewModel(
     fun addManualEdge(sourceFactId: Long, targetFactId: Long, relationType: String, scope: String?, spaceId: String) {
         if (sourceFactId == targetFactId) return
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
+            val saved = resultOf<Unit> {
                 val scopedLinks = linksForScope(scope)
                 // 无向去重：已有同对边时跳过
-                val existing = scopedLinks.listBySpaceAndScope(spaceId, scope ?: "main")
-                val dup = existing.any {
-                    (it.sourceFactId == sourceFactId && it.targetFactId == targetFactId) ||
-                        (it.sourceFactId == targetFactId && it.targetFactId == sourceFactId)
-                }
-                if (dup) return@withContext
+                if (targetFactId in scopedLinks.neighborIds(spaceId, scope ?: "main", sourceFactId)) return@resultOf
                 val scopedStore = storeForScope(scope)
                 val src = scopedStore.getById(sourceFactId)
                 val tgt = scopedStore.getById(targetFactId)
+                val owner = scope ?: "main"
+                check(
+                    src != null && tgt != null && src.scope == owner && tgt.scope == owner &&
+                        src.spaceId == spaceId && tgt.spaceId == spaceId,
+                )
+
                 scopedLinks.insert(
                     io.zer0.memory.ai.MemoryLinkEntity(
                         sourceFactId = sourceFactId,
                         targetFactId = targetFactId,
-                        sourceTitle = src?.fact?.take(60) ?: sourceFactId.toString(),
-                        targetTitle = tgt?.fact?.take(60) ?: targetFactId.toString(),
+                        sourceTitle = src.fact.take(60),
+                        targetTitle = tgt.fact.take(60),
                         linkType = relationType,
                         weight = 0.7f,
                         spaceId = spaceId,
-                        scope = scope ?: "main",
+                        scope = owner,
                         createdAt = java.time.Instant.now().toString(),
                     ),
                 )
             }
+            if (saved.isError) failure(R.string.memory_audit_save_failed)
             reloadCurrentScope(scope, spaceId)
         }
     }
@@ -298,41 +361,46 @@ class MemoryGraphViewModel(
      * v2.6.2（用户反馈）: 手动重建关联 —— 对当前 scope+space 的全部事实跑一次补边。
      * 供星座设置面板的“立即重建关联”按钮调用。
      */
-    fun rebuildEdges(scope: String?, spaceId: String) {
+    fun rebuildEdges(scope: String?, spaceId: String, enhance: Boolean = false) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                val scopedStore = storeForScope(scope)
-                val all = if (scope == null) scopedStore.getBySpace(spaceId) else scopedStore.getByScopeAndSpace(scope, spaceId)
-                if (all.isEmpty()) return@withContext
-                // 全部事实当作“新事实”跑一遍补边（已有边会去重跳过）。
-                edgeBuilder?.buildEdges(
-                    newFacts = all,
-                    existingFacts = all,
-                    scope = scope ?: "main",
-                    spaceId = spaceId,
-                    semanticProvider = semanticProvider,
-                )
+            val result = resultOf {
+                withContext(Dispatchers.IO) {
+                    for (owner in graphScopes(scope)) {
+                        val store = storeForScope(owner)
+                        val version = store.scopedMutationVersion(owner, spaceId)
+                        val all = store.getByScopeAndSpace(owner, spaceId)
+                        if (all.size < 2) continue
+                        val dao = linksForScope(owner)
+                        val allowed = { store.scopedMutationVersion(owner, spaceId) == version }
+                        edgeBuilder?.buildEdges(
+                            io.zer0.memory.ai.MemoryEdgeBuilder.BuildRequest(
+                                newFacts = all, existingFacts = all, scope = owner, spaceId = spaceId,
+                                semanticProvider = semanticProvider, llmEnhance = enhance,
+                                assistantId = assistantIdForScope(owner), mayWrite = allowed,
+                                commit = { edges ->
+                                    store.runAuthorizedMutation(allowed) {
+                                        dao.insertBatch(edges)
+                                        true
+                                    } == true
+                                },
+                            ),
+                            targetDao = dao,
+                        )
+                    }
+                }
             }
+            if (result.isError) failure(R.string.memory_graph_load_failed)
             reloadCurrentScope(scope, spaceId)
         }
     }
 
     fun confirmEdge(edgeId: Long, scope: String? = null, spaceId: String = "default") {
         viewModelScope.launch {
-            // 当前 MemoryLinkEntity 没有 userConfirmed 字段,暂时用 weight 提升模拟确认
-            // v2.6.2（记忆审计）: 按当前 scope/Space 路由 —— 否则其他 Space 点击确认时
-            // 找不到边，或 edgeId 相同就误改默认图谱。
-            val scopedLinks = linksForScope(scope)
-            val edges = scopedLinks.listBySpaceAndScope(spaceId, scope ?: "main")
-            val edge = edges.find { it.id == edgeId } ?: return@launch
-            val updated = edge.copy(weight = (edge.weight + 0.2f).coerceAtMost(1.0f))
-            withContext(Dispatchers.IO) { scopedLinks.insert(updated) }
-            // 局部刷新
-            if (_state.value.scope == scope && _state.value.spaceId == spaceId) {
-                _state.value = _state.value.copy(
-                    edges = _state.value.edges.map { if (it.id == edgeId) it.copy(weight = updated.weight) else it },
-                )
+            val result = resultOf {
+                linksForScope(scope).strengthenOwned(edgeId, scope ?: "main", spaceId)
             }
+            if (result.getOrNull() != 1) failure(R.string.memory_audit_save_failed)
+            reloadCurrentScope(scope, spaceId)
         }
     }
 
@@ -365,6 +433,8 @@ data class MemoryGraphNode(
     val confidence: Float,
     val isPinned: Boolean,
     val isExpired: Boolean,
+    val localId: Long = factId,
+    val owner: String = "main",
 )
 
 data class MemoryGraphEdge(
@@ -375,6 +445,8 @@ data class MemoryGraphEdge(
     val weight: Float,
     val sourceTitle: String,
     val targetTitle: String,
+    val localId: Long = id,
+    val owner: String = "main",
 )
 
 /**

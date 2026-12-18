@@ -5,7 +5,7 @@ import android.content.SharedPreferences
 import io.zer0.ai.ProviderConfigStore
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
-import io.zer0.ai.core.ProviderSpecificConfig
+import io.zer0.ai.core.hasProviderCredentials
 import io.zer0.ai.registry.ModelRegistry
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
@@ -60,7 +60,9 @@ class AgentModelRouter(context: Context) {
             editor.putString(role.prefKey, "${providerId.trim()}|${modelId.trim()}")
         }
         editor.apply()
-        _snapshot.value = readSnapshot()
+        val next = readSnapshot()
+        if (next.foreground != _snapshot.value.foreground) io.zer0.muse.tools.DelegationPermission.invalidate()
+        _snapshot.value = next
     }
 
     fun clearBinding(role: Role) {
@@ -145,14 +147,14 @@ class AgentModelRouter(context: Context) {
             if (!provider.enabled) return Route.Unavailable(RouteIssue.PROVIDER_DISABLED)
             val model = provider.models.firstOrNull { it.id == binding.modelId }
                 ?: return Route.Unavailable(RouteIssue.MODEL_MISSING)
-            if (!hasCredentials(provider)) return Route.Unavailable(RouteIssue.CREDENTIALS_MISSING)
+            if (!provider.hasProviderCredentials(binding.modelId)) return Route.Unavailable(RouteIssue.CREDENTIALS_MISSING)
             val enhanced = ModelRegistry.enhanceModel(model)
             if (!matchesRole(role, enhanced)) return Route.Unavailable(RouteIssue.CAPABILITY)
             return Route.Selected(provider, enhanced)
         }
 
         internal fun choices(role: Role, providers: List<ProviderConfig>): List<Route.Selected> = providers
-            .filter { it.enabled && hasCredentials(it) }
+            .filter { it.enabled && it.hasProviderCredentials() }
             .flatMap { provider ->
                 provider.models.mapNotNull { raw ->
                     val model = ModelRegistry.enhanceModel(raw)
@@ -164,13 +166,6 @@ class AgentModelRouter(context: Context) {
             Role.FOREGROUND, Role.BACKGROUND -> model.canCheckTextReply()
             Role.VISION -> model.id.isNotBlank() && model.supportsVisionInput() &&
                 model.outputModalities.any { it.equals("text", ignoreCase = true) }
-        }
-
-        private fun hasCredentials(provider: ProviderConfig): Boolean {
-            if (provider.apiKey.isNotBlank() || provider.allowMissingApiKey) return true
-            val vertex = provider.resolvedSpecific() as? ProviderSpecificConfig.Gemini ?: return false
-            return vertex.useVertexAI && vertex.useServiceAccount && vertex.projectId.isNotBlank() &&
-                vertex.serviceAccountEmail.isNotBlank() && vertex.privateKey.isNotBlank()
         }
     }
 }

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui106_mini_title">小手机</string>
+    <string name="ui106_mini_recent">最近</string>
+    <string name="ui106_mini_search_messages">搜索会话</string>
+    <string name="ui106_mini_search_contacts">搜索联系人</string>
+    <string name="ui106_mini_clear_search">清除搜索</string>
+    <string name="ui106_mini_no_message_matches">没有找到匹配的会话</string>
+    <string name="ui106_mini_no_contact_matches">没有找到匹配的联系人</string>
+    <string name="ui106_mini_other_features">更多功能</string>
+    <string name="ui106_mini_moments_hint">浏览动态、点赞或留言</string>
+    <string name="ui106_mini_messages_and_moments">消息与动态</string>
+    <string name="ui106_mini_management">管理</string>
+    <string name="ui106_mini_proactive_hint">角色可以主动给你发消息，静默时段除外</string>
+    <string name="ui106_mini_decrease_hour">%1$s提前一小时</string>
+    <string name="ui106_mini_increase_hour">%1$s推迟一小时</string>
+    <string name="ui106_mini_pinned">已置顶</string>
+</resources>

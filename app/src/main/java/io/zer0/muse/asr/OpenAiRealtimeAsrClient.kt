@@ -17,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -142,6 +143,38 @@ class OpenAiRealtimeAsrController(
     private fun asrError(res: Int, vararg args: Any): String =
         if (args.isEmpty()) appContext.getString(res) else appContext.getString(res, *args)
 
+    private var committedAudio: ByteArray? = null
+
+    internal suspend fun transcribeCommitted(pcm: ByteArray): String? {
+        committedAudio = pcm
+        start()
+        return withTimeoutOrNull(30_000L) {
+            state.first { it.status == ASRStatus.Idle || it.status == ASRStatus.Error }
+                .takeIf { it.status == ASRStatus.Idle }?.transcript?.takeIf(String::isNotBlank)
+        }
+    }
+
+    private suspend fun captureOrReplay() {
+        val pcm = committedAudio
+        if (pcm == null) {
+            startRecordingInternal()
+            return
+        }
+        val frame = (config.sampleRate / 10) * 2
+        for (offset in pcm.indices step frame) {
+            val chunk = pcm.copyOfRange(offset, minOf(pcm.size, offset + frame))
+            while ((webSocket?.queueSize() ?: 0L) > 128_000L && state.value.status == ASRStatus.Listening) {
+                delay(20L)
+            }
+            if (state.value.status != ASRStatus.Listening) {
+                _state.update { it.copy(status = ASRStatus.Error) }
+                return
+            }
+            sendAudioFrame(chunk, chunk.size)
+        }
+        stop()
+    }
+
     override fun start(onTranscriptChange: ((String) -> Unit)?) {
         // dispose 后必须保持终态；否则 scope 已取消但 start 仍会把 state 改成 Connecting，造成 UI 永久假连接。
         if (isDisposed.get()) return
@@ -160,7 +193,12 @@ class OpenAiRealtimeAsrController(
             recordJob?.cancel()
             try {
                 audioRecord?.stop()
-            } catch (_: Throwable) { /* 已停止或未初始化 */ }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // 已停止或未初始化；只记异常类型
+                Logger.d(TAG, "start: 清理旧录音时 AudioRecord.stop 忽略异常 (${e.javaClass.simpleName})")
+            }
             audioRecord?.release()
             audioRecord = null
         }
@@ -187,7 +225,7 @@ class OpenAiRealtimeAsrController(
     private suspend fun connectAndRecord() {
         val success = establishConnection(isInitial = true)
         if (success) {
-            startRecordingInternal()
+            captureOrReplay()
         } else if (_state.value.status == ASRStatus.Connecting) {
             // establishConnection 已 cleanupConnection,state 仍为 Connecting,这里转 Error
             _state.update { it.copy(status = ASRStatus.Error, errorMessage = asrError(R.string.asr_error_connect_failed)) }
@@ -581,7 +619,12 @@ class OpenAiRealtimeAsrController(
         // 先停 AudioRecord(解除 read 阻塞),再取消录音协程,最后释放
         try {
             audioRecord?.stop()
-        } catch (_: Throwable) { /* 已停止或未初始化 */ }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // 已停止或未初始化；只记异常类型
+            Logger.d(TAG, "stop: AudioRecord.stop 忽略异常 (${e.javaClass.simpleName})")
+        }
         recordJob?.cancel()
         val recorder = audioRecord
         audioRecord = null
@@ -612,7 +655,12 @@ class OpenAiRealtimeAsrController(
         recordJob?.cancel()
         try {
             audioRecord?.stop()
-        } catch (_: Throwable) { /* 已停止或未初始化 */ }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // 已停止或未初始化；只记异常类型
+            Logger.d(TAG, "dispose: AudioRecord.stop 忽略异常 (${e.javaClass.simpleName})")
+        }
         audioRecord?.release()
         audioRecord = null
         webSocket?.close(1000, "disposed")
@@ -652,7 +700,12 @@ class OpenAiRealtimeAsrController(
         recordJob = null
         try {
             audioRecord?.stop()
-        } catch (_: Throwable) { /* 已停止或未初始化 */ }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // 已停止或未初始化；只记异常类型
+            Logger.d(TAG, "releaseAudioRecord: AudioRecord.stop 忽略异常 (${e.javaClass.simpleName})")
+        }
         audioRecord?.release()
         audioRecord = null
     }

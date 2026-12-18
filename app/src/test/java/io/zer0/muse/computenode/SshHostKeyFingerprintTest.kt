@@ -2,7 +2,10 @@ package io.zer0.muse.computenode
 
 import io.zer0.muse.data.SecureKeyCipher
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -54,5 +57,16 @@ class SshHostKeyFingerprintTest {
 
         assertTrue(failure is SshBootstrapException)
         assertEquals("SSH host key fingerprint is missing or invalid", failure?.message)
+    }
+
+    @Test
+    fun tunnelDeadlineIsAConnectionFailureButParentCancellationPropagates() = runTest {
+        val waiting = MutableStateFlow<SshTunnelState>(SshTunnelState.Connecting)
+        val timeout = runCatching { waiting.awaitTunnelResult(100) }.exceptionOrNull()
+        assertTrue(timeout is SshBootstrapException)
+        val parent = runCatching { withTimeout(50) { waiting.awaitTunnelResult(100) } }.exceptionOrNull()
+        assertTrue(parent is TimeoutCancellationException)
+        waiting.value = SshTunnelState.Idle
+        assertEquals(SshTunnelState.Idle, waiting.awaitTunnelResult(100))
     }
 }

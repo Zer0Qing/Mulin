@@ -47,6 +47,7 @@ class TaskCardTerminalStatusTest {
             ),
         )
         assertTrue(card.isAllDone)
+        assertFalse(card.allSucceeded)
         assertTrue(card.hasFailedSteps)
         assertEquals(1, card.timedOutSteps)
         assertEquals(0, card.cancelledSteps)
@@ -64,6 +65,7 @@ class TaskCardTerminalStatusTest {
             ),
         )
         assertTrue(card.isAllDone)
+        assertFalse(card.allSucceeded)
         assertFalse(card.hasFailedSteps)
         assertEquals(2, card.cancelledSteps)
         assertEquals(0, card.timedOutSteps)

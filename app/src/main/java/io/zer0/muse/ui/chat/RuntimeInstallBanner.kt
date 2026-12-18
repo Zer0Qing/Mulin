@@ -1,7 +1,5 @@
 package io.zer0.muse.ui.chat
 
-import io.zer0.muse.ui.common.state.MuseIndeterminateProgressBar
-import io.zer0.muse.ui.common.state.MuseProgressBar
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,6 +17,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -28,6 +29,9 @@ import io.zer0.muse.runtime.RuntimeInstaller
 import io.zer0.muse.runtime.RuntimeState
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.state.MuseIndeterminateProgressBar
+import io.zer0.muse.ui.common.state.MuseProgressBar
+import io.zer0.muse.ui.runtime.installedRuntimeCapabilityLabel
 import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
@@ -46,12 +50,19 @@ fun RuntimeInstallBanner(onInstall: () -> Unit, onDismiss: () -> Unit, modifier:
     val state by RuntimeInstallStatus.state.collectAsStateWithLifecycle()
     val error by RuntimeInstallStatus.lastError.collectAsStateWithLifecycle()
     val scheme = MaterialTheme.colorScheme
-
-    LaunchedEffect(Unit) {
-        RuntimeInstallStatus.refresh(context)
+    val installed = state as? RuntimeState.Ready
+    val statusTitle = when {
+        installed != null -> R.string.runtime_notif_done
+        progress != null -> R.string.runtime_notif_installing
+        state is RuntimeState.Broken -> R.string.onboarding_runtime_needs_repair
+        else -> R.string.runtime_card_title
     }
 
-    if (collapsed && progress == null && state !is RuntimeState.Ready) {
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { RuntimeInstallStatus.refresh(context) }
+    }
+
+    if (collapsed && progress == null && installed == null) {
         Surface(
             color = scheme.surfaceVariant.copy(alpha = 0.72f),
             shape = MuseShapes.medium,
@@ -71,7 +82,7 @@ fun RuntimeInstallBanner(onInstall: () -> Unit, onDismiss: () -> Unit, modifier:
                     tint = scheme.onSurfaceVariant,
                 )
                 Text(
-                    text = stringResource(R.string.runtime_card_title),
+                    text = stringResource(statusTitle),
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
@@ -108,11 +119,7 @@ fun RuntimeInstallBanner(onInstall: () -> Unit, onDismiss: () -> Unit, modifier:
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
             ) {
                 Text(
-                    text = when {
-                        state is RuntimeState.Ready -> stringResource(R.string.runtime_notif_done)
-                        progress != null -> stringResource(R.string.runtime_notif_installing)
-                        else -> stringResource(R.string.runtime_card_title)
-                    },
+                    text = stringResource(statusTitle),
                     style = MaterialTheme.typography.titleSmall,
                     color = scheme.onSurface,
                     modifier = Modifier.weight(1f),
@@ -128,18 +135,14 @@ fun RuntimeInstallBanner(onInstall: () -> Unit, onDismiss: () -> Unit, modifier:
                 )
             }
 
-            if (state is RuntimeState.Ready) {
+            if (installed != null) {
                 Text(
-                    text = stringResource(R.string.runtime_notif_done),
+                    text = stringResource(installedRuntimeCapabilityLabel(installed)),
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             } else {
-                Text(
-                    text = stringResource(R.string.runtime_card_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                )
                 val downloading = progress as? RuntimeInstaller.Progress.Downloading
                 if (downloading != null && downloading.total > 0) {
                     val fraction = (downloading.downloaded.toFloat() / downloading.total.toFloat()).coerceIn(0f, 1f)
@@ -160,6 +163,7 @@ fun RuntimeInstallBanner(onInstall: () -> Unit, onDismiss: () -> Unit, modifier:
                         text = stringResource(R.string.runtime_card_failed_detail, message),
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )

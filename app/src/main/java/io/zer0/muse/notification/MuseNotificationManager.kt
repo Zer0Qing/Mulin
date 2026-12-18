@@ -1,5 +1,6 @@
 package io.zer0.muse.notification
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -16,13 +17,16 @@ import coil.Coil
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import io.zer0.common.Logger
+import io.zer0.common.avatarInitial
 import io.zer0.common.resultOf
 import io.zer0.muse.MainActivity
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
+import io.zer0.muse.intent.TaskerNotice
 import io.zer0.muse.proactive.ProactiveDismissProtocol
 import io.zer0.muse.proactive.ProactiveDismissReceiver
-import io.zer0.muse.ui.theme.presets.WarmPaperTheme
+import io.zer0.muse.ui.theme.presets.MonoTheme
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +37,20 @@ import kotlinx.coroutines.launch
 
 internal fun isMuseProactiveNotificationId(id: Int): Boolean = MuseNotificationIdPolicy.isProactiveId(id)
 
+internal enum class ReminderNotificationAccess { AVAILABLE, APP_BLOCKED, CHANNEL_BLOCKED }
+
+internal fun reminderNotificationAccess(context: Context): ReminderNotificationAccess {
+    val manager = context.getSystemService(NotificationManager::class.java)
+    if (manager?.areNotificationsEnabled() != true) return ReminderNotificationAccess.APP_BLOCKED
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val channel = manager.getNotificationChannel(MuseNotificationManager.CHANNEL_PROACTIVE_MESSAGE)
+        if (channel == null || channel.importance <= NotificationManager.IMPORTANCE_NONE) {
+            return ReminderNotificationAccess.CHANNEL_BLOCKED
+        }
+    }
+    return ReminderNotificationAccess.AVAILABLE
+}
+
 /**
  * Phase 8.10: 消息生成通知管理器。
  *
@@ -42,7 +60,6 @@ internal fun isMuseProactiveNotificationId(id: Int): Boolean = MuseNotificationI
  *  - [CHANNEL_WEB_SERVER]: Phase 8.11 Web 服务器运行状态通知(常驻)
  *
  * 设计:
- *  - 所有渠道 LOW importance(不发声,仅状态栏 + 横幅)
  *  - 渠道在 [MuseApp.onCreate] 通过 [ensureChannels] 一次性创建
  *  - PendingIntent 始终指向 [MainActivity],再按通知目标进入对应功能
  *  - 前台时不发 chat_completed 通知(避免干扰),仅后台生成完成才发
@@ -150,6 +167,9 @@ class MuseNotificationManager(private val context: Context) {
             },
         )
         channels.forEach { nm.createNotificationChannel(it) }
+        ToolAlertPriority.entries.forEach { level ->
+            nm.createNotificationChannel(NotificationChannel(level.channel, context.getString(level.label), level.importance))
+        }
         Logger.i(TAG, "Notification channels ensured")
     }
 
@@ -159,53 +179,108 @@ class MuseNotificationManager(private val context: Context) {
      * @param preview 预览文本(消息前 50 字)
      */
     fun notifyChatCompleted(sessionTitle: String, preview: String, target: MuseNotificationTarget = MuseNotificationTarget.Chat) {
-        val notif = NotificationCompat.Builder(context, CHANNEL_CHAT_COMPLETED)
+        if (target is MuseNotificationTarget.AgentTaskCompletion && !taskCompletionDelivery(true).shouldPostSystemNotification) return
+        val notification = buildChatCompletionNotice(sessionTitle, preview, target)
+        resultOf {
+            if (target is MuseNotificationTarget.AgentTaskCompletion) {
+                nm.notify(target.requestKey, NOTIF_ID_CHAT_COMPLETED, notification)
+            } else {
+                nm.notify(NOTIF_ID_CHAT_COMPLETED, notification)
+            }
+        }
+            .onError { msg, t ->
+                Logger.w(TAG, "notifyChatCompleted failed: $msg")
+                if (t is SecurityException) NotificationPermissionBus.needed.value = true
+            }
+    }
+
+    internal fun postToolAlert(title: String, body: String, level: ToolAlertPriority): Boolean {
+        if (!notificationsAllowed()) return false
+        val channel = nm.getNotificationChannel(level.channel) ?: return false
+        if (channel.importance == NotificationManager.IMPORTANCE_NONE) return false
+        val notification = NotificationCompat.Builder(context, level.channel)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body.take(NOTIF_PREVIEW_MAX_LEN))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(buildMainActivityPendingIntent(MuseNotificationTarget.Chat))
+            .setPriority(level.priority)
+            .setAutoCancel(true)
+            .build()
+        nm.notify("tool:${java.util.UUID.randomUUID()}", NOTIF_ID_CHAT_COMPLETED, notification)
+        return true
+    }
+
+    internal fun postTaskerCompletionNotice(policy: String, runId: String, sessionId: String, title: String, reply: String): TaskerNotice {
+        val decision = taskCompletionDelivery(shouldPostCompletionNotice(policy))
+        if (!decision.shouldPostSystemNotification) {
+            return if (
+                decision.explanation.primaryReason == io.zer0.muse.proactive.DeliveryReasonCode.SUPPRESSED_TASK_COMPLETION_NOTICE_OFF
+            ) TaskerNotice.POLICY_SUPPRESSED else TaskerNotice.SYSTEM_BLOCKED
+        }
+        val notification = buildChatCompletionNotice(title, reply, MuseNotificationTarget.Session(sessionId))
+        return try {
+            nm.notify("tasker:$runId", NOTIF_ID_CHAT_COMPLETED, notification)
+            TaskerNotice.POSTED
+        } catch (denied: SecurityException) {
+            NotificationPermissionBus.needed.value = true
+            Logger.w(TAG, "Tasker 结果通知未获系统授权")
+            TaskerNotice.SYSTEM_BLOCKED
+        }
+    }
+
+    private fun buildChatCompletionNotice(sessionTitle: String, preview: String, target: MuseNotificationTarget): Notification {
+        val contentIntent = buildMainActivityPendingIntent(target)
+        return NotificationCompat.Builder(context, CHANNEL_CHAT_COMPLETED)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(context.getString(R.string.notif_chat_completed_title, sessionTitle))
             .setContentText(preview.take(NOTIF_PREVIEW_MAX_LEN))
             .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
-            .setContentIntent(buildMainActivityPendingIntent(target))
+            .setContentIntent(contentIntent)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(target is MuseNotificationTarget.AgentTaskCompletion)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(buildLockScreenPublicVersion(CHANNEL_CHAT_COMPLETED, contentIntent))
             .build()
-        // M2-1: 改用 resultOf{}
-        resultOf { nm.notify(NOTIF_ID_CHAT_COMPLETED, notif) }
-            .onError { msg, t ->
-                Logger.w(TAG, "notifyChatCompleted failed: $msg")
-                // 权限被拒不是普通失败:记下来,让前台界面在合适的时机提出授权请求
-                if (t is SecurityException) NotificationPermissionBus.needed.value = true
-            }
     }
 
     /**
-     * v2.0.1: "等待批准"通知 — 审批请求挂起且应用不在前台时提醒用户
-     * （对齐 Meta Muse 的"需要批准时回来找你"；前台时静默，避免打扰）。
+     * 锁屏公开版：只保留通用标题与同一条受控深链，不带会话名、正文或任务参数。
+     *
+     * 隐藏渠道会由系统直接遮蔽，公开版用于「锁屏显示内容」以外的默认隐私设置下也不泄露正文。
      */
-    fun notifyChatPendingApproval(toolLabel: String) {
-        if (isAppInForeground()) return
+    private fun buildLockScreenPublicVersion(channelId: String, contentIntent: PendingIntent): Notification =
+        NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(context.getString(R.string.finish_j_notification_public_title))
+            .setContentIntent(contentIntent)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
+    internal fun notifyChatPendingApproval(target: MuseNotificationTarget.ToolApproval): Boolean = resultOf {
         val notif = NotificationCompat.Builder(context, CHANNEL_CHAT_COMPLETED)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(context.getString(R.string.notif_chat_pending_approval_title))
-            .setContentText(context.getString(R.string.notif_chat_pending_approval_text, toolLabel))
-            .setContentIntent(buildMainActivityPendingIntent(MuseNotificationTarget.Chat))
+            .setContentIntent(buildMainActivityPendingIntent(target))
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
-        resultOf { nm.notify(NOTIF_ID_CHAT_PENDING_APPROVAL, notif) }
-            .onError { msg, t ->
-                Logger.w(TAG, "notifyChatPendingApproval failed: $msg")
-                // 权限被拒不是普通失败:记下来,让前台界面在合适的时机提出授权请求
-                if (t is SecurityException) NotificationPermissionBus.needed.value = true
-            }
+        nm.notify(target.requestKey, NOTIF_ID_CHAT_PENDING_APPROVAL, notif)
+    }.onError { msg, t ->
+        Logger.w(TAG, "notifyChatPendingApproval failed: $msg")
+        if (t is SecurityException) NotificationPermissionBus.needed.value = true
+    }.isSuccess
+
+    fun cancelChatPendingApproval(target: MuseNotificationTarget.ToolApproval) {
+        resultOf { nm.cancel(target.requestKey, NOTIF_ID_CHAT_PENDING_APPROVAL) }
+            .onError { _, error -> Logger.w(TAG, "Could not close the approval notification", error) }
     }
 
     /** A task decision is a prompt, not a completion. Never expose its contents on the lock screen. */
-    fun notifyAgentDecision(
-        policy: String,
-        target: MuseNotificationTarget.AgentDecision,
-        title: String,
-        text: String,
-    ) {
+    fun notifyAgentDecision(policy: String, target: MuseNotificationTarget.AgentDecision, title: String, text: String) {
         if (policy == "never") return
         val unlocked = context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked != true
         val interactive = context.getSystemService(android.os.PowerManager::class.java)?.isInteractive != false
@@ -231,6 +306,10 @@ class MuseNotificationManager(private val context: Context) {
             .onError { msg, _ -> Logger.w(TAG, "cancelAgentDecision failed: $msg") }
     }
 
+    internal fun cancelProactiveNotification(id: Int) {
+        resultOf { nm.cancel(id) }.onError { _, error -> Logger.w(TAG, "Could not cancel proactive notification", error) }
+    }
+
     /**
      * v0.32: 带策略的"回复完成"通知。
      *
@@ -249,6 +328,12 @@ class MuseNotificationManager(private val context: Context) {
         preview: String,
         target: MuseNotificationTarget = MuseNotificationTarget.Chat,
     ) {
+        if (target is MuseNotificationTarget.AgentTaskCompletion) {
+            if (taskCompletionDelivery(shouldPostCompletionNotice(policy)).shouldPostSystemNotification) {
+                notifyChatCompleted(sessionTitle, preview, target)
+            }
+            return
+        }
         when (policy) {
             "never" -> return
             "always" -> notifyChatCompleted(sessionTitle, preview, target)
@@ -261,8 +346,13 @@ class MuseNotificationManager(private val context: Context) {
         }
     }
 
-    internal fun shouldPostCompletionNotice(policy: String): Boolean =
-        policy != "never" && (policy == "always" || !isAppInForeground())
+    internal fun shouldPostCompletionNotice(policy: String): Boolean = policy != "never" && (policy == "always" || !isAppInForeground())
+
+    private fun taskCompletionDelivery(enabled: Boolean): io.zer0.muse.proactive.ProactiveDeliveryDecision {
+        val channel = nm.getNotificationChannel(CHANNEL_CHAT_COMPLETED)
+        val permitted = notificationsAllowed() && channel != null && channel.importance != NotificationManager.IMPORTANCE_NONE
+        return io.zer0.muse.proactive.taskNoticeDelivery(enabled, permitted)
+    }
 
     internal fun postWorkflowCompletionNotice(
         policy: String,
@@ -292,7 +382,12 @@ class MuseNotificationManager(private val context: Context) {
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .build()
-        if (resultOf { nm.notify(tag, NOTIF_ID_CHAT_COMPLETED, notification) }
+        if (resultOf {
+                NotificationPostReceipts.post(context, tag) {
+                    nm.notify(tag, NOTIF_ID_CHAT_COMPLETED, notification)
+                    true
+                }
+            }
                 .onError { _, error ->
                     if (error is SecurityException) NotificationPermissionBus.needed.value = true
                     Logger.w(TAG, "Workflow notification failed: ${error?.javaClass?.simpleName}")
@@ -387,16 +482,19 @@ class MuseNotificationManager(private val context: Context) {
         // 用户可能没盯着会话(在看别的页面/别的 app),即时消息式通知不能被前台判断拦截。
         // 原 B-15 前台拦截导致:设置页"测试主动消息"时 App 必然前台,通知永远不发,
         // 用户无法验证(反馈:主动消息有了但通知栏没有)。主动消息有每日上限+评分引擎,不会高频打扰。
-        val safeAssistantName = assistantName.ifBlank { "muse" }
+        val safeAssistantName = assistantName.ifBlank { BUILT_IN_ASSISTANT_NAME }
         val avatar = avatarAssistant?.let { loadAssistantAvatar(it) }
+        val contentIntent = buildMainActivityPendingIntent(target)
         val builder = NotificationCompat.Builder(context, CHANNEL_PROACTIVE_MESSAGE)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(context.getString(R.string.notif_proactive_message_title, safeAssistantName))
             .setContentText(preview.take(NOTIF_PREVIEW_MAX_LEN))
             .setStyle(NotificationCompat.BigTextStyle().bigText(preview))
-            .setContentIntent(buildMainActivityPendingIntent(target))
+            .setContentIntent(contentIntent)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(buildLockScreenPublicVersion(CHANNEL_PROACTIVE_MESSAGE, contentIntent))
         // v0.44: 头像加载成功才设 largeIcon,否则用默认小图标
         if (avatar != null) builder.setLargeIcon(avatar)
         // 「这次不用」：通知被划掉只是「现在不想看」，点这个按钮才是「这条不该发」。
@@ -446,7 +544,7 @@ class MuseNotificationManager(private val context: Context) {
      * 优先级:① 图片头像(avatarImageUrl,Coil 加载)→ ② Emoji 头像(Canvas 画)→ ③ 名称首字母(Canvas 画)。
      * 任一失败返回 null,调用方回退到默认小图标。
      *
-     * 颜色取自默认暖纸主题(WarmPaperTheme.lightScheme)的 primary / surfaceVariant / onSurfaceVariant,
+     * 颜色取自默认墨白主题(MonoTheme.lightScheme)的 primary / surfaceVariant / onSurfaceVariant,
      * 通知栏不依赖 Compose 运行时,故直接取静态预设主题的色值。
      */
     private suspend fun loadAssistantAvatar(assistant: AssistantEntity): Bitmap? {
@@ -468,16 +566,16 @@ class MuseNotificationManager(private val context: Context) {
                 // ② Emoji 头像:Canvas 画到 AVATAR_SIZE x AVATAR_SIZE,背景圆形 primary 色
                 assistant.avatarEmoji.isNotBlank() -> renderTextAvatar(
                     text = assistant.avatarEmoji,
-                    bgColor = WarmPaperTheme.lightScheme.primary.toArgb(),
-                    textColor = WarmPaperTheme.lightScheme.onPrimary.toArgb(),
+                    bgColor = MonoTheme.lightScheme.primary.toArgb(),
+                    textColor = MonoTheme.lightScheme.onPrimary.toArgb(),
                 )
                 // ③ 名称首字母:Canvas 画到 AVATAR_SIZE x AVATAR_SIZE,背景圆形 surfaceVariant 色,文字 onSurfaceVariant 色
                 else -> {
-                    val initial = assistant.name.firstOrNull()?.toString()?.ifBlank { "A" } ?: "A"
+                    val initial = assistant.name.avatarInitial().ifBlank { "A" }
                     renderTextAvatar(
                         text = initial,
-                        bgColor = WarmPaperTheme.lightScheme.surfaceVariant.toArgb(),
-                        textColor = WarmPaperTheme.lightScheme.onSurfaceVariant.toArgb(),
+                        bgColor = MonoTheme.lightScheme.surfaceVariant.toArgb(),
+                        textColor = MonoTheme.lightScheme.onSurfaceVariant.toArgb(),
                     )
                 }
             }
@@ -556,6 +654,9 @@ class MuseNotificationManager(private val context: Context) {
         .setPriority(NotificationCompat.PRIORITY_LOW)
         .build()
 
+    internal fun taskStageText(tool: String, waiting: Boolean): String =
+        context.getString(if (waiting) R.string.home_tool_waiting else R.string.home_tool_running, tool)
+
     /**
      * 工具阶段投影（对比清单 P2-03）：把"正在执行哪个工具"投到系统通知。
      *
@@ -566,18 +667,12 @@ class MuseNotificationManager(private val context: Context) {
      * 这是"没有通知"而不是"任务失败"，静默跳过才符合预期。
      */
     fun updateTaskStage(text: String?, target: MuseNotificationTarget = MuseNotificationTarget.Chat) {
+        val stage = target as? MuseNotificationTarget.ToolStage
         if (text.isNullOrBlank()) {
-            resultOf { nm.cancel(NOTIF_ID_TASK_STAGE) }
+            resultOf { nm.cancel(stage?.requestKey, NOTIF_ID_TASK_STAGE) }
             return
         }
         if (!notificationsAllowed()) return
-        val stopIntent = PendingIntent.getBroadcast(
-            context,
-            0,
-            android.content.Intent(context, TaskStageActionReceiver::class.java)
-                .setAction(TaskStageActionReceiver.ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
         val notif = NotificationCompat.Builder(context, CHANNEL_CHAT_LIVE_UPDATE)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(context.getString(R.string.notif_task_stage_title))
@@ -586,10 +681,20 @@ class MuseNotificationManager(private val context: Context) {
             .setOnlyAlertOnce(true)
             .setProgress(0, 0, true)
             .setContentIntent(buildMainActivityPendingIntent(target))
-            .addAction(0, context.getString(R.string.notif_task_stage_stop), stopIntent)
+            .apply {
+                if (stage != null && stage.stoppable) {
+                    val stopIntent = PendingIntent.getBroadcast(
+                        context,
+                        0,
+                        TaskStageActionReceiver.stopIntent(context, stage.stageId),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    )
+                    addAction(0, context.getString(R.string.notif_task_stage_stop), stopIntent)
+                }
+            }
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
-        resultOf { nm.notify(NOTIF_ID_TASK_STAGE, notif) }
+        resultOf { nm.notify(stage?.requestKey, NOTIF_ID_TASK_STAGE, notif) }
             .onError { msg, t ->
                 Logger.w(TAG, "updateTaskStage failed: $msg")
                 // 权限被拒不是普通失败:记下来,让前台界面在合适的时机提出授权请求
@@ -639,20 +744,23 @@ class MuseNotificationManager(private val context: Context) {
         notificationId: Int,
         target: MuseNotificationTarget = MuseNotificationTarget.Home,
     ): Boolean {
+        val contentIntent = buildMainActivityPendingIntent(target)
         val notif = NotificationCompat.Builder(context, CHANNEL_PROACTIVE_MESSAGE)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(message.take(NOTIF_PREVIEW_MAX_LEN))
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
-            .setContentIntent(buildMainActivityPendingIntent(target))
+            .setContentIntent(contentIntent)
+            .setOnlyAlertOnce(true)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(buildLockScreenPublicVersion(CHANNEL_PROACTIVE_MESSAGE, contentIntent))
             .build()
         return resultOf {
-            nm.notify(notificationId, notif)
-            val channelEnabled = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-                nm.getNotificationChannel(CHANNEL_PROACTIVE_MESSAGE)?.let { it.importance > NotificationManager.IMPORTANCE_NONE } == true
-            nm.areNotificationsEnabled() && channelEnabled
+            if (target is MuseNotificationTarget.ReminderOccurrence) nm.notify(target.requestKey, 0, notif)
+            else nm.notify(notificationId, notif)
+            reminderNotificationAccess(context) == ReminderNotificationAccess.AVAILABLE
         }
             .onError { msg, t ->
                 Logger.w(TAG, "notifyReminder failed: $msg")
@@ -672,7 +780,6 @@ class MuseNotificationManager(private val context: Context) {
      * 复用 [notifyReminder] 的通用渠道与点击进入云备份页行为,固定通知 ID 便于覆盖。
      */
     fun notifyAutoBackup(outcome: io.zer0.muse.backup.BackupService.CloudBackupOutcome) {
-        if (outcome == io.zer0.muse.backup.BackupService.CloudBackupOutcome.NOT_CONFIGURED) return
         val (titleRes, textRes) = when (outcome) {
             io.zer0.muse.backup.BackupService.CloudBackupOutcome.SUCCESS ->
                 R.string.notif_auto_backup_success_title to R.string.notif_auto_backup_success_text
@@ -680,9 +787,9 @@ class MuseNotificationManager(private val context: Context) {
                 R.string.notif_auto_backup_failed_title to R.string.notif_auto_backup_failed_write_text
             io.zer0.muse.backup.BackupService.CloudBackupOutcome.VERIFY_FAILED ->
                 R.string.notif_auto_backup_failed_title to R.string.notif_auto_backup_failed_verify_text
-            io.zer0.muse.backup.BackupService.CloudBackupOutcome.NOT_CONFIGURED ->
-                // 不可达(上方已 return),保留分支以满足 when 穷尽
-                return
+            io.zer0.muse.backup.BackupService.CloudBackupOutcome.NOT_CONFIGURED,
+            io.zer0.muse.backup.BackupService.CloudBackupOutcome.DEVICE_CONFIRMATION_PENDING,
+            -> return
             // B-9: 备份密码失效,复用失败提醒文案
             io.zer0.muse.backup.BackupService.CloudBackupOutcome.PASSWORD_UNAVAILABLE ->
                 R.string.notif_auto_backup_failed_title to R.string.notif_auto_backup_failed_write_text
@@ -700,6 +807,7 @@ class MuseNotificationManager(private val context: Context) {
         resultOf {
             nm.cancel(NOTIF_ID_CHAT_COMPLETED)
             nm.cancel(NOTIF_ID_CHAT_PENDING_APPROVAL)
+            nm.cancel(NOTIF_ID_TASK_STAGE)
             nm.cancel(NOTIF_ID_LIVE_UPDATE)
             nm.cancel(NOTIF_ID_WEB_SERVER)
             // 旧版本使用固定 ID,保留兼容清理。
@@ -707,7 +815,10 @@ class MuseNotificationManager(private val context: Context) {
             nm.cancel(NOTIF_ID_AUTO_BACKUP)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 nm.activeNotifications
-                    .filter { isMuseProactiveNotificationId(it.id) || it.tag?.startsWith("agent-decision:") == true }
+                    .filter {
+                        isMuseProactiveNotificationId(it.id) || it.tag?.startsWith("agent-decision:") == true ||
+                            it.tag?.startsWith("tool-approval:") == true || it.tag?.startsWith("tool-stage:") == true
+                    }
                     .forEach { nm.cancel(it.tag, it.id) }
             }
         }.onError { msg, _ -> Logger.w(TAG, "cancelAll failed: $msg") }
@@ -715,9 +826,17 @@ class MuseNotificationManager(private val context: Context) {
 
     /** 构建带受控深链目标的 MainActivity PendingIntent。 */
     fun buildMainActivityPendingIntent(target: MuseNotificationTarget): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        val activity = if (target is MuseNotificationTarget.QuickTask) {
+            io.zer0.muse.quicktask.QuickTaskActivity::class.java
+        } else {
+            MainActivity::class.java
+        }
+        val intent = Intent(context, activity).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             data = target.deepLink
+            if (target is MuseNotificationTarget.QuickTask) {
+                putExtra(io.zer0.muse.quicktask.QuickTaskActivity.EXTRA_RECEIPT_ID, target.receiptId)
+            }
         }
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -756,7 +875,7 @@ class MuseNotificationManager(private val context: Context) {
         private const val NOTIF_ID_LIVE_UPDATE = 1002
 
         /** 工具阶段通知：与流式进度分开，避免互相覆盖。 */
-        private const val NOTIF_ID_TASK_STAGE = 1005
+        private const val NOTIF_ID_TASK_STAGE = TaskStageActionReceiver.NOTIF_ID_TASK_STAGE
 
         // v2.0: 流式进度通知最小发送间隔(毫秒)
         private const val LIVE_PROGRESS_MIN_INTERVAL_MS = 900L
@@ -774,4 +893,13 @@ class MuseNotificationManager(private val context: Context) {
         // L2-2: 文字头像中文字字号占头像尺寸的比例
         private const val TEXT_SIZE_RATIO = 0.5f
     }
+}
+
+internal enum class ToolAlertPriority(val label: Int, val importance: Int, val priority: Int) {
+    URGENT(R.string.schedule_alert_urgent, NotificationManager.IMPORTANCE_HIGH, NotificationCompat.PRIORITY_HIGH),
+    NORMAL(R.string.schedule_alert_normal, NotificationManager.IMPORTANCE_DEFAULT, NotificationCompat.PRIORITY_DEFAULT),
+    LOW(R.string.schedule_alert_low, NotificationManager.IMPORTANCE_LOW, NotificationCompat.PRIORITY_LOW),
+    ;
+
+    val channel: String get() = "assistant_alert_${name.lowercase()}"
 }
