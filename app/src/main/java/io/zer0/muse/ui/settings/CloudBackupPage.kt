@@ -80,6 +80,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
+import io.zer0.muse.data.primaryLocale
 
 internal class CloudBackupEditorState(initial: CloudBackupConfig = CloudBackupConfig()) : ViewModel() {
     var adopted by mutableStateOf(initial)
@@ -557,7 +558,7 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit, onOpenD
                 }
                 if (cloudConfig.lastSyncAt > 0L) {
                     content(key = "cloud_backup_last_sync") {
-                        val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+                        val locale = androidx.compose.ui.platform.LocalConfiguration.current.primaryLocale()
                         val formatted = remember(cloudConfig.lastSyncAt, locale) {
                             java.text.DateFormat.getDateTimeInstance(
                                 java.text.DateFormat.MEDIUM,

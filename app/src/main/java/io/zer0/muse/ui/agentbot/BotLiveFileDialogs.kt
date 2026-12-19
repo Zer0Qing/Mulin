@@ -41,6 +41,7 @@ import io.zer0.muse.ui.theme.MuseSpacing
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun BotLiveFileImportDialog(
@@ -319,7 +320,7 @@ private fun BotLiveFileSource(evidence: BotLiveDeliveryEvidence, findings: Boole
     }
     Text(stringResource(label), style = MaterialTheme.typography.labelMedium)
     if (!findings) evidence.approvedOrigin?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val verifiedAt = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, locale)
         .format(Date(evidence.verifiedAtMs))
     Text(stringResource(R.string.bot_live_file_verified_at, verifiedAt), style = MaterialTheme.typography.bodySmall)

@@ -60,6 +60,7 @@ import io.zer0.muse.ui.theme.rememberChatWallpaperIsDark
 import io.zer0.muse.ui.theme.resolveChatTextPaint
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import io.zer0.muse.data.primaryLocale
 
 internal data class BubblePreviewEnvironment(
     val skin: BubbleSkin? = null,
@@ -96,7 +97,7 @@ internal fun BubblePreviewPanel(
     val backgroundIsDark = rememberChatWallpaperIsDark(loadedWallpaper, gradient, conversationId = null)
         ?: (gradient?.isDark() ?: (background.luminance() < 0.5f))
     val timePattern = if (prefs.use24Hour) "HH:mm" else "h:mm a"
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val animate = animateGeometry && !MuseMotion.isReducedMotion()
     val motion = MuseMotion.tween<IntSize>(MuseAnimation.FAST_NORMAL_MS)
     BoxWithConstraints(

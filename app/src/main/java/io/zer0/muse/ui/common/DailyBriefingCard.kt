@@ -80,6 +80,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import io.zer0.muse.data.primaryLocale
 
 @Immutable
 internal data class DailyBriefing(
@@ -272,7 +273,7 @@ private fun BriefingPaperHeading(
     colors: BriefingPaperColors,
     onOpenMenu: (() -> Unit)? = null,
 ) {
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val canShowMetadata = available != null || entry.source == null
     val assistant = entry.assistantName?.takeIf { canShowMetadata && it.isNotBlank() }
     val time = entry.observedAt?.takeIf { available != null }?.let {

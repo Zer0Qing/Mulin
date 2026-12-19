@@ -43,6 +43,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 import kotlin.coroutines.coroutineContext
+import io.zer0.muse.data.primaryLocale
 
 /** All entry points, including UI callbacks, use the same signed package and live permission ledger. */
 internal class ToolPkgHost(
@@ -1047,7 +1048,7 @@ internal class ToolPkgHost(
                         context.packageName, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
                     )
                     "toolpkg_context" -> buildJsonObject {
-                        put("language", context.resources.configuration.locales[0].toLanguageTag())
+                        put("language", context.resources.primaryLocale().toLanguageTag())
                         put("callId", callId)
                         put("runtime", runtime)
                         put("runtimeKey", runtimeKey)

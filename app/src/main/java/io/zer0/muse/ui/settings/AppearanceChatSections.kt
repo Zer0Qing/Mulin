@@ -58,6 +58,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.text.NumberFormat
 import kotlin.math.roundToInt
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun ChatTypographySection(
@@ -72,7 +73,7 @@ internal fun ChatTypographySection(
     var spacingRevision by remember { mutableIntStateOf(0) }
     val font = fontDraft ?: prefs.messageFontScale.coerceIn(ChatBodyTypography.fontScaleRange)
     val spacing = spacingDraft ?: prefs.messageLetterSpacingEm.coerceIn(ChatBodyTypography.spacingRange)
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val percent = remember(locale) { NumberFormat.getPercentInstance(locale) }
     val spacingValue = stringResource(R.string.settings_chat_spacing_value, String.format(locale, "%.2f", spacing))
     val saveFailure = stringResource(R.string.settings_appearance_save_failed)

@@ -1,5 +1,6 @@
 package io.zer0.muse.data
 
+import android.content.res.Configuration
 import android.content.res.Resources
 import java.util.Locale
 
@@ -22,10 +23,13 @@ internal object LegacyDisplayText {
 private val AUDIT_LOCALIZED_LANGUAGES = setOf("es", "en")
 
 /** Safely returns the active primary locale, falling back to [Locale.getDefault]. */
-internal fun Resources.primaryLocale(): Locale {
-    val locales = configuration.locales
-    return if (!locales.isEmpty) locales[0] else Locale.getDefault()
+internal fun Configuration.primaryLocale(): Locale {
+    val localeList = locales
+    return if (!localeList.isEmpty) localeList[0] else Locale.getDefault()
 }
+
+/** Safely returns the active primary locale, falling back to [Locale.getDefault]. */
+internal fun Resources.primaryLocale(): Locale = configuration.primaryLocale()
 
 /** True when the active locale should resolve dynamic audit resources instead of raw source text. */
 internal fun Resources.usesAuditLocalization(): Boolean =

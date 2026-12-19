@@ -19,6 +19,7 @@ import io.zer0.muse.ui.settings.SettingsDownloadProgress
 import io.zer0.muse.ui.settings.rememberSettingsFeedback
 import io.zer0.muse.ui.settings.settingsFeedback
 import java.text.NumberFormat
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun RuntimeInstallProgress(progress: RuntimeInstaller.Progress?, showRoute: Boolean = false) {
@@ -33,7 +34,7 @@ internal fun RuntimeInstallProgress(progress: RuntimeInstaller.Progress?, showRo
     ResourceActivityStage(label)
     if (progress is RuntimeInstaller.Progress.Downloading && progress.total > 0) {
         val fraction = (progress.downloaded.toDouble() / progress.total).coerceIn(0.0, 1.0)
-        val locale = LocalConfiguration.current.locales[0]
+        val locale = LocalConfiguration.current.primaryLocale()
         val percent = remember(locale) { NumberFormat.getPercentInstance(locale) }
         SettingsDownloadProgress(fraction.toFloat(), Modifier.fillMaxWidth())
         Text(

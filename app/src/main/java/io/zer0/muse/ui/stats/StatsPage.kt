@@ -93,6 +93,7 @@ import java.time.format.TextStyle
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlin.math.roundToInt
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 fun StatsScreen(onBack: () -> Unit, onOpenSession: (String) -> Unit = {}, viewModel: StatsViewModel = koinViewModel()) {
@@ -269,7 +270,7 @@ private fun HeatmapCard(messagesPerDay: Map<LocalDate, Int>, modifier: Modifier 
     var showDailyDetails by rememberSaveable { mutableStateOf(false) }
     val today = LocalDate.now()
     val firstDate = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY)).minusWeeks(52)
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val dateFormatter = remember(locale) { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale) }
     val detailsTitle = stringResource(R.string.stats_daily_details)
 
@@ -372,7 +373,7 @@ private fun Ui106StatsDailyDetails(
     onDismiss: () -> Unit,
     onSelect: (LocalDate) -> Unit,
 ) {
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val dateFormatter = remember(locale) { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale) }
     val days = remember(firstDate, lastDate) { lastDate.toEpochDay() downTo firstDate.toEpochDay() }
     MuseBottomSheet(
@@ -428,7 +429,7 @@ private fun CanvasHeatmap(messagesPerDay: Map<LocalDate, Int>, today: LocalDate,
     val gridHeightDp = (7 * (cellSize.value + cellSpacing.value) - cellSpacing.value).dp
 
     // 周几标签:只显示 Mon/Wed/Fri 节省空间(Sun=0 索引)
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val dowLabels = List(7) { offset ->
         if (offset == 1 || offset == 3 || offset == 5) {
             startSunday.plusDays(offset.toLong()).dayOfWeek.getDisplayName(TextStyle.NARROW, locale)
@@ -569,7 +570,7 @@ private fun CanvasHeatmap(messagesPerDay: Map<LocalDate, Int>, today: LocalDate,
  */
 @Composable
 private fun TrendCard(messagesPerDay: Map<LocalDate, Int>, modifier: Modifier = Modifier) {
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     var windowDays by rememberSaveable { mutableStateOf(7) }
     var selectedDay by rememberSaveable { mutableStateOf<Long?>(null) }
     var showDailyDetails by rememberSaveable { mutableStateOf(false) }
