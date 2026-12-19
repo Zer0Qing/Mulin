@@ -1353,5 +1353,5 @@
     <string name="followup_detach_action">Convertir en conversación independiente</string>
     <string name="followup_detach_hint">Se conservarán todos los mensajes. Al desvincularla, ya no podrás llevar conclusiones desde aquí al texto original.</string>
     <string name="vision_helper_none_allowed">La imagen no se envió. Elige un modelo que admita imágenes, permite el reconocimiento visual auxiliar o añade una descripción.</string>
+    <string name="chat_image_gen_prompt_prefix">[Imagen] %1$s</string>
 </resources>
-

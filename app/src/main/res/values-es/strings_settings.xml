@@ -2463,6 +2463,7 @@ Toca actualizar para obtener la lista</string>
     <string name="settings_provider_free_ready_title">Los modelos gratuitos integrados ya están listos</string>
     <string name="settings_provider_images_path">Ruta de imágenes</string>
     <string name="settings_provider_import_failed">Error de importación: %1$s</string>
+    <string name="settings_provider_file_too_large">El archivo es demasiado grande (supera el límite de %1$d MB)</string>
     <string name="settings_provider_import_from_json">Importar credenciales desde un archivo JSON</string>
     <string name="settings_provider_imported_from_json">Credenciales de cuenta de servicio importadas desde JSON</string>
     <string name="settings_provider_include_history_reasoning">Incluir razonamiento en los mensajes históricos.</string>

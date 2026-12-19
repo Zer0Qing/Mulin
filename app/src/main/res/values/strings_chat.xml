@@ -1377,4 +1377,5 @@
     <string name="followup_detach_action">改为独立会话</string>
     <string name="followup_detach_hint">保留所有消息，解除关联后就不能从这里带结论回原文了。</string>
     <string name="vision_helper_none_allowed">图片未发送。请选择能看图的模型、允许辅助识图，或补充文字。</string>
+    <string name="chat_image_gen_prompt_prefix">[绘图] %1$s</string>
 </resources>
