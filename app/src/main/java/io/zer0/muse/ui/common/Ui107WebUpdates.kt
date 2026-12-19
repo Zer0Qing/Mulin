@@ -82,6 +82,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import io.zer0.muse.data.primaryLocale
 
 private data class WebConfirmation(val approval: Ui107WebApproval, val automatic: Boolean)
 
@@ -289,7 +290,7 @@ private fun WebUpdateList(
 
     if (updates.isEmpty()) return
 
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val date = remember(locale) { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale) }
     val dateTime = remember(locale) { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).withLocale(locale) }
     val colors = MaterialTheme.colorScheme

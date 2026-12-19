@@ -281,7 +281,7 @@ class ImageGenCoordinator(
         onPersisted: suspend () -> Unit = {},
     ) {
         if (owner in jobs || !isCurrent()) return
-        val user = UIMessage(role = MessageRole.USER, content = "[绘图] $prompt", parentMessageId = parentId)
+        val user = UIMessage(role = MessageRole.USER, content = appContext.getString(R.string.chat_image_gen_prompt_prefix, prompt), parentMessageId = parentId)
         val assistant = UIMessage(
             role = MessageRole.ASSISTANT,
             content = "",

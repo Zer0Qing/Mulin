@@ -82,6 +82,7 @@ import java.util.Date
 import java.util.Locale
 import android.icu.text.DateFormat as IcuDateFormat
 import kotlin.math.roundToInt
+import io.zer0.muse.data.primaryLocale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -96,7 +97,7 @@ internal fun HomeSummaryCard(
     deviceContext: DeviceContextStore = koinInject(),
 ) {
     val resources = LocalResources.current
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val storedRecords by settings.homeSummariesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val briefings by settings.dailyBriefingsFlow.collectAsStateWithLifecycle(initialValue = emptyList())

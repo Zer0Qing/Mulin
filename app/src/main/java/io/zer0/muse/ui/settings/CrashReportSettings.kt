@@ -53,6 +53,7 @@ import java.util.Locale
 import okhttp3.OkHttpClient
 import org.koin.compose.koinInject
 import org.koin.core.qualifier.named
+import io.zer0.muse.data.primaryLocale
 
 /**
  * 崩溃上报页 — 一个按钮，没有需要用户填的东西。
@@ -367,6 +368,6 @@ private sealed interface LocalCrashSelection {
 
 @Composable
 private fun localCrashTime(time: Long): String {
-    val locale = LocalResources.current.configuration.locales[0] ?: Locale.getDefault()
+    val locale = LocalResources.current.primaryLocale()
     return MuseDateFormats.format(MuseDateFormats.DATE_TIME_FULL_SEC, time, locale)
 }

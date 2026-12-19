@@ -73,6 +73,7 @@ import io.zer0.muse.ui.theme.MuseSpacing
 import java.util.UUID
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import io.zer0.muse.data.primaryLocale
 
 /**
  * v0.32: 媒体设置页。
@@ -649,7 +650,7 @@ internal fun CloudVoiceSelectionSheet(
     onDismiss: () -> Unit,
 ) {
     MuseSelectionSheet(title = title, onDismissRequest = onDismiss) {
-        val locale = LocalConfiguration.current.locales[0]
+        val locale = LocalConfiguration.current.primaryLocale()
         voices.forEach { voice ->
             val nameRes = voice.localizedName?.takeIf { locale.language == "zh" || voice.id.isEmpty() }
             val voiceName = nameRes?.let { stringResource(it) } ?: voice.name

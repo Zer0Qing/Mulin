@@ -44,6 +44,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.format.TextStyle
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun ClassicConversationSectionTitle(@StringRes label: Int, icon: ImageVector? = null) {
@@ -144,7 +145,7 @@ internal fun ClassicConversationRow(
 
 @Composable
 private fun classicConversationTime(timestamp: Long): String {
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val zone = ZoneId.systemDefault()
     val updated = Instant.ofEpochMilli(timestamp).atZone(zone)
     val date = updated.toLocalDate()

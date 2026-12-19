@@ -27,6 +27,7 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.scaledBy
 import java.text.NumberFormat
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun InterfaceFontSizeSection(fontSizeScale: String, saveFontSizeScale: suspend (String) -> Unit) {
@@ -37,7 +38,7 @@ internal fun InterfaceFontSizeSection(fontSizeScale: String, saveFontSizeScale: 
     var draft by rememberSaveable { mutableStateOf<Float?>(null) }
     var pending by rememberSaveable { mutableStateOf<Float?>(null) }
     val shown = draft ?: saved
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val percentage = NumberFormat.getPercentInstance(locale).apply { maximumFractionDigits = 1 }.format(shown.toDouble())
     val label = stringResource(R.string.settings_theme_font_size)
 

@@ -39,6 +39,7 @@ import io.zer0.muse.ui.theme.rememberBubbleColors
 import io.zer0.muse.ui.theme.resolveChatTextPaint
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import io.zer0.muse.data.primaryLocale
 
 private const val PREVIEW_MODEL = "Qwen3-8B"
 private val previewTime = LocalTime.of(14, 30)
@@ -52,7 +53,7 @@ internal fun SettingsModelNamePreview(prefs: ChatPreferences, assistantChat: Boo
     )
     val time = if (prefs.showTimestamp) {
         val pattern = if (prefs.use24Hour) MuseDateFormats.TIME_SHORT else MuseDateFormats.TIME_12H
-        previewTime.format(DateTimeFormatter.ofPattern(pattern, LocalConfiguration.current.locales[0]))
+        previewTime.format(DateTimeFormatter.ofPattern(pattern, LocalConfiguration.current.primaryLocale()))
     } else {
         null
     }

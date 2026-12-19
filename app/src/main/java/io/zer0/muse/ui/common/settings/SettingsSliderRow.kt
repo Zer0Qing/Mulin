@@ -35,6 +35,7 @@ import io.zer0.muse.ui.theme.MuseSettingsSizes
 import io.zer0.muse.ui.theme.labelLargeStrong
 import java.text.NumberFormat
 import java.text.ParsePosition
+import io.zer0.muse.data.primaryLocale
 
 /**
  * 带滑块的设置项行 — 左侧图标 + 标题 + 副标题 + 右侧数值,下方全宽滑块。
@@ -94,7 +95,7 @@ fun SettingsSliderRow(
     // P2-1: 手动输入对话框
     var showInput by rememberSaveable { mutableStateOf(false) }
     if (showInput && onValueInput != null) {
-        val locale = LocalConfiguration.current.locales[0]
+        val locale = LocalConfiguration.current.primaryLocale()
         val formatter = remember(locale) {
             NumberFormat.getNumberInstance(locale).apply {
                 maximumFractionDigits = 6

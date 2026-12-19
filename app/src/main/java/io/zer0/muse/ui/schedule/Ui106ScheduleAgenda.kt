@@ -66,6 +66,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun Ui106ScheduleAgenda(
@@ -207,7 +208,7 @@ internal fun Ui106ScheduleCalendar(
     onOpen: (ScheduledTaskEntity) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val locale = LocalResources.current.configuration.locales[0]
+    val locale = LocalResources.current.primaryLocale()
     val month = YearMonth.from(date)
     val zone = ZoneId.systemDefault()
     val previousMonthFocus = remember { FocusRequester() }
@@ -347,7 +348,7 @@ private fun ui106ScheduleDate(date: LocalDate, locale: Locale, skeleton: String)
 
 @Composable
 internal fun ui106ScheduleDateTime(at: Long): String {
-    val locale = LocalResources.current.configuration.locales[0]
+    val locale = LocalResources.current.primaryLocale()
     val date = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate()
     val formatted = ui106ScheduleDate(date, locale, "MMMEd")
     val time = DateFormat.getTimeFormat(LocalContext.current).format(java.util.Date(at))

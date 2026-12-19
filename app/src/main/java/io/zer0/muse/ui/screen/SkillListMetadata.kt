@@ -44,6 +44,7 @@ internal val builtInSkillPurposeStrings = mapOf(
 
 internal fun SkillEntity.matchesListQuery(query: String, resources: Resources): Boolean {
     if (query.isEmpty() || name.contains(query, ignoreCase = true) ||
+        resources.spanishSkillTitle(id)?.contains(query, ignoreCase = true) == true ||
         id.contains(query, ignoreCase = true) || description.contains(query, ignoreCase = true)
     ) {
         return true

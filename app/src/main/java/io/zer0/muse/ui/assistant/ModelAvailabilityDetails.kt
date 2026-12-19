@@ -49,6 +49,7 @@ import java.util.Date
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun ModelAvailabilityDetails(
@@ -79,7 +80,7 @@ internal fun ModelAvailabilityDetails(
             is CapabilityAxisStatus.ProbeFailed -> result.messageRes()
         }
         val summary = stringResource(R.string.model_probe_axis_status, stringResource(stage), stringResource(status))
-        val locale = LocalConfiguration.current.locales[0]
+        val locale = LocalConfiguration.current.primaryLocale()
         val date = remember(observedAt, locale) {
             observedAt?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, locale).format(Date(it)) }
         }

@@ -173,6 +173,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import io.zer0.muse.data.primaryLocale
 
 /** Only describe patterns that can be rendered without losing any part of the rule. */
 private fun describeCron(expr: String, res: Resources): String? {
@@ -223,7 +224,7 @@ private fun describeCron(expr: String, res: Resources): String? {
         val days = dow.split(",")
         val dayNames = days.mapNotNull { weekdayName(it) }
         if (dayNames.size == days.size) {
-            val formattedDays = ListFormatter.getInstance(res.configuration.locales[0]).format(dayNames)
+            val formattedDays = ListFormatter.getInstance(res.primaryLocale()).format(dayNames)
             return res.getString(R.string.schedule_cron_weekdays, formattedDays, fmtTime(hour, minute))
         }
     }

@@ -28,10 +28,11 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.pill
 import java.text.NumberFormat
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun PendingImageNumber(index: Int, modifier: Modifier = Modifier) {
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val label = remember(locale, index) { NumberFormat.getIntegerInstance(locale).format(index + 1) }
     Surface(
         modifier = modifier.clearAndSetSemantics { },

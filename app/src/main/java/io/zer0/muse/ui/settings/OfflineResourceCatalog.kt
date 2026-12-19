@@ -54,6 +54,7 @@ import io.zer0.muse.ui.theme.MuseSettingsSizes
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.pill
 import java.text.NumberFormat
+import io.zer0.muse.data.primaryLocale
 
 internal enum class OfflineModelFilter(@StringRes val label: Int) {
     ALL(R.string.common_all),
@@ -267,7 +268,7 @@ private fun ResourceRowStatus(option: DownloadOption, announce: Boolean) {
         )
         option.status.fraction?.let { fraction ->
             SettingsDownloadProgress(fraction)
-            val locale = LocalConfiguration.current.locales[0]
+            val locale = LocalConfiguration.current.primaryLocale()
             val percent = remember(locale) { NumberFormat.getPercentInstance(locale) }
             Text(percent.format(fraction))
         }

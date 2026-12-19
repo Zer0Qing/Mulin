@@ -23,11 +23,12 @@ import io.zer0.muse.util.TokenEstimator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.NumberFormat
+import io.zer0.muse.data.primaryLocale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TokenStatsBar(message: UIMessage, streaming: Boolean = false, modifier: Modifier = Modifier) {
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val numbers = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     val input = message.promptTokens?.takeIf { it >= 0 }
     val output = message.completionTokens?.takeIf { it >= 0 }

@@ -2699,6 +2699,7 @@ Tap refresh to fetch the list upstream</string>
     <string name="settings_provider_free_ready_title">Built-in free models are ready</string>
     <string name="settings_provider_images_path">Images Path</string>
     <string name="settings_provider_import_failed">Import failed: %1$s</string>
+    <string name="settings_provider_file_too_large">File is too large (exceeds the %1$d MB limit)</string>
     <string name="settings_provider_import_from_json">Import credentials from JSON file</string>
     <string name="settings_provider_imported_from_json">Service account credentials imported from JSON</string>
     <string name="settings_provider_include_history_reasoning">Include reasoning in history messages</string>
@@ -4524,4 +4525,5 @@ Tap refresh to fetch the list upstream</string>
     <string name="finish_n_account_delete_action">Got it</string>
     <string name="finish_n_collab_room_error_locked">The device is locked. Pending actions are kept until you unlock it.</string>
     <string name="finish_n_collab_room_error_revoked">This room was revoked or removed. Pending actions were cancelled.</string>
+    <string name="assistant_repo_default_name">Xiaoling</string>
 </resources>

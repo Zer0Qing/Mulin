@@ -44,6 +44,7 @@ import org.koin.compose.koinInject
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import io.zer0.muse.data.primaryLocale
 
 private const val GREETING_NOTIFY_ID = 1010
 private const val BRIEFING_CLOCK_REFRESH_MS = 30_000L
@@ -132,7 +133,7 @@ internal fun rememberDailyBriefing(
 ): DailyBriefing {
     val context = LocalContext.current
     val resources = LocalResources.current
-    val languageTag = LocalConfiguration.current.locales[0].toLanguageTag()
+    val languageTag = LocalConfiguration.current.primaryLocale().toLanguageTag()
     var now by remember { mutableStateOf(LocalDateTime.now()) }
     LaunchedEffect(Unit) {
         while (isActive) {

@@ -48,6 +48,7 @@ import io.zer0.muse.ui.theme.MuseSpacing
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun BotLiveTaskDetails(
@@ -340,7 +341,7 @@ internal fun botLiveTime(timestamp: Long): String = botLiveTime(timestamp, inclu
 
 @Composable
 internal fun botLiveTime(timestamp: Long, includeSeconds: Boolean): String {
-    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val locale = LocalConfiguration.current.primaryLocale()
     return remember(timestamp, locale, includeSeconds) {
         val timeStyle = if (includeSeconds) DateFormat.MEDIUM else DateFormat.SHORT
         DateFormat.getDateTimeInstance(DateFormat.SHORT, timeStyle, locale).format(Date(timestamp))
