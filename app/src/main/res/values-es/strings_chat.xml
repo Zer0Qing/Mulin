@@ -1012,4 +1012,5 @@
     <string name="favorite_retained">Originales guardados</string>
     <string name="favorite_retained_empty">No hay originales sin marcar</string>
     <string name="favorite_legacy_copy">Este original se guardó desde Mini Phone. El chat ya no está disponible.</string>
+    <string name="chat_image_gen_prompt_prefix">[Imagen] %1$s</string>
 </resources>
