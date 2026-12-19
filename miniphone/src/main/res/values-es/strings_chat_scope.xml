@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_hide_chat_entry">Ocultar acceso al chat</string>
+    <string name="mp_show_chat_entry">Mostrar acceso al chat con %1$s</string>
+    <string name="mp_local_picture_hint">La imagen se guarda en el historial de chat de este dispositivo y no se envía al modelo. Si permites consultarla después, aparecerá en la lista de imágenes de este chat.</string>
+    <string name="mp_use_once">Usar solo esta vez</string>
+    <string name="mp_allow_lookup">Permitir consultas posteriores</string>
+    <string name="mp_lookup_images">Buscar imágenes de este chat</string>
+    <string name="mp_lookup_empty">Aún no hay imágenes que hayas permitido consultar</string>
+</resources>

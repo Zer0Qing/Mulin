@@ -4,3 +4,4 @@
     <string name="mp_access_pick_failed">No se pudo abrir el selector de fotos. Inténtalo más tarde.</string>
     <string name="mp_access_pick_limit">Se conservaron las primeras %1$d imágenes.</string>
 </resources>
+

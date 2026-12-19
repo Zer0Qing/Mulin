@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_chat_entries_failed">No se pudieron leer los ajustes de acceso al chat. Los chats se ocultaron temporalmente.</string>
+    <string name="mp_chat_entries_retry">Reintentar</string>
+    <string name="mp_chat_schedule_off">Los mensajes privados proactivos y las publicaciones automáticas aún no están disponibles</string>
+</resources>
