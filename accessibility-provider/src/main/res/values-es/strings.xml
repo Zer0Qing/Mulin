@@ -3,3 +3,4 @@
     <string name="a11y_provider_app_name">@string/standalone_accessibility_service_name</string>
     <string name="a11y_provider_service_label">@string/standalone_accessibility_service_name</string>
 </resources>
+
