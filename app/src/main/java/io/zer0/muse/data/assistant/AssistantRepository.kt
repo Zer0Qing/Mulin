@@ -707,12 +707,13 @@ class AssistantRepository(
             return
         }
 
-        // Role revisions also travel with backups. A different historical name is evidence of a rename.
+        // Role revisions also travel with backups. Only a non-default historical name is evidence of a user rename.
         val profiles = database?.assistantRoleRevisionDao()?.profilesFor(current.id).orEmpty()
         if (profiles.any { encoded ->
-                resultOf { AppJson.decodeFromString<AssistantRoleProfile>(encoded).name }
+                val historicalName = resultOf { AppJson.decodeFromString<AssistantRoleProfile>(encoded).name }
                     .onError { _, error -> Logger.w("AssistantRepo", "Unable to verify the previous assistant name", error) }
-                    .getOrNull() != current.name
+                    .getOrNull()
+                historicalName == null || historicalName !in LEGACY_DEFAULT_NAMES
             }
         ) {
             return

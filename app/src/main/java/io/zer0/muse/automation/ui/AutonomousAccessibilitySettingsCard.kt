@@ -389,6 +389,7 @@ private fun AutonomousPackagesSection(
                 fillWidth = false,
             )
         }
+        Spacer(Modifier.height(MuseSpacing.smTight))
         Text(
             text = stringResource(R.string.automation_guard_packages),
             style = MaterialTheme.typography.bodySmall,

@@ -1,6 +1,7 @@
 package io.zer0.muse.data
 
 import android.content.res.Resources
+import java.util.Locale
 
 /** Matches stored text and legacy diagnostic messages before localization in the UI. */
 internal object LegacyDisplayText {
@@ -20,8 +21,12 @@ internal object LegacyDisplayText {
 
 private val AUDIT_LOCALIZED_LANGUAGES = setOf("es", "en")
 
-/** True when the active locale should resolve dynamic audit resources instead of raw source text. */
-internal fun Resources.usesAuditLocalization(): Boolean {
+/** Safely returns the active primary locale, falling back to [Locale.getDefault]. */
+internal fun Resources.primaryLocale(): Locale {
     val locales = configuration.locales
-    return !locales.isEmpty && locales[0].language in AUDIT_LOCALIZED_LANGUAGES
+    return if (!locales.isEmpty) locales[0] else Locale.getDefault()
 }
+
+/** True when the active locale should resolve dynamic audit resources instead of raw source text. */
+internal fun Resources.usesAuditLocalization(): Boolean =
+    primaryLocale().language in AUDIT_LOCALIZED_LANGUAGES

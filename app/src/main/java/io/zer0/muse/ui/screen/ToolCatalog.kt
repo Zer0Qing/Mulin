@@ -8,6 +8,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalResources
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
+import io.zer0.muse.data.primaryLocale
 import io.zer0.muse.mcp.McpRegistry
 import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.ui.chat.ToolCallVisuals
@@ -26,7 +27,7 @@ internal data class ToolCatalogEntry(
 @Composable
 internal fun rememberToolCatalog(registry: ToolRegistry): List<ToolCatalogEntry> {
     val resources = LocalResources.current
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = resources.primaryLocale()
     val revision by registry.revision.collectAsStateWithLifecycle()
     val servers = rememberToolServerNames()
     return remember(registry, revision, resources, locale, servers) {
