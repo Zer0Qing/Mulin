@@ -115,7 +115,7 @@ fun SkillScreen(onBack: () -> Unit, skillRepository: SkillRepository = koinInjec
     val unnamedText = stringResource(R.string.skill_unnamed)
     val nameCounts = remember(skills) { skills.orEmpty().groupingBy { it.name.trim().lowercase() }.eachCount() }
     fun displayTitle(skill: SkillEntity): String {
-        val name = skill.name.ifBlank { unnamedText }
+        val name = localizedResources.spanishSkillTitle(skill.id) ?: skill.name.ifBlank { unnamedText }
         val sameNameCount = nameCounts[skill.name.trim().lowercase()] ?: 0
         return if (skill.name.isBlank() || sameNameCount > 1) {
             localizedResources.getString(R.string.skill_list_name_with_id, name, skill.id)
@@ -692,9 +692,12 @@ private fun SkillDetailDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 DetailLine(label = stringResource(R.string.skill_label_source), value = sourceLabel)
-                if (skill.description.isNotEmpty()) {
+                val description = if (isBuiltIn && LocalResources.current.configuration.locales[0].language == "es") {
+                    builtInSkillPurposeStrings[skill.id]?.let { stringResource(it) } ?: skill.description
+                } else skill.description
+                if (description.isNotEmpty()) {
                     Text(
-                        text = skill.description,
+                        text = description,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )

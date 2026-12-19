@@ -4525,4 +4525,5 @@ Tap refresh to fetch the list upstream</string>
     <string name="finish_n_account_delete_action">Got it</string>
     <string name="finish_n_collab_room_error_locked">The device is locked. Pending actions are kept until you unlock it.</string>
     <string name="finish_n_collab_room_error_revoked">This room was revoked or removed. Pending actions were cancelled.</string>
+    <string name="assistant_repo_default_name">Xiaoling</string>
 </resources>

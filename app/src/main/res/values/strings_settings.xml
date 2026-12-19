@@ -329,7 +329,7 @@
     <string name="assistant_regex_sample">试用文本</string>
     <string name="assistant_regex_toggle">启停规则 %1$s</string>
     <string name="assistant_regex_unreadable">现有规则无法读取，暂时无法编辑。</string>
-    <string name="assistant_repo_default_name" translatable="false">小聆</string>
+    <string name="assistant_repo_default_name">小聆</string>
     <string name="assistant_screen_title">助手</string>
     <string name="assistant_section_actions">添加或导入</string>
     <string name="assistant_section_my_assistants">我的助手</string>

@@ -57,10 +57,11 @@ internal fun ToolRegistry.ToolDef.catalogEntry(resources: Resources, serverNames
         "skill" -> R.string.connection_skills_title
         else -> R.string.tools_category_other
     }
+    val builtIn = origin == null && category != "plugin" && category != "skill"
     return ToolCatalogEntry(
         tool = this,
-        title = origin?.toolName ?: ToolCallVisuals.labelFor(name, resources),
-        description = origin?.description ?: description,
+        title = origin?.toolName ?: (if (builtIn) resources.spanishToolTitle(name) else null) ?: ToolCallVisuals.labelFor(name, resources),
+        description = origin?.description ?: (if (builtIn) resources.spanishToolDescription(name) else null) ?: description,
         category = resources.getString(categoryLabel),
         source = origin?.let { serverNames[it.serverId] ?: it.serverId },
         configuredServerId = origin?.serverId?.takeIf(serverNames::containsKey),

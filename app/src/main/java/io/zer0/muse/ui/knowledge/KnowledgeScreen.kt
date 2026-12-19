@@ -44,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -200,6 +201,7 @@ internal fun KnowledgeScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val localizedResources = LocalResources.current
     val metadataEditor = remember(database, dao) { KnowledgeDocumentMetadataEditor(database, dao) }
     val imports = koinInject<KnowledgeImportService>()
     val tasks by remember(imports) { imports.observeTasks() }.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -313,8 +315,13 @@ internal fun KnowledgeScreen(
     // 选完文件、还没决定导入到哪个库的那一批（普通文件才需要走这一步；压缩包直接开始）
     var pendingImportUris by rememberSaveable { mutableStateOf(arrayListOf<Uri>()) }
     val observedLibraries by kbDao.observeAll().collectAsStateWithLifecycle(initialValue = null)
-    val kbs = remember(observedLibraries, sortMode) {
-        sortLibraries(observedLibraries.orEmpty(), sortMode)
+    val kbs = remember(observedLibraries, sortMode, localizedResources) {
+        sortLibraries(observedLibraries.orEmpty().map { kb ->
+            kb.copy(
+                name = localizedResources.defaultLibraryName(kb.id, kb.name),
+                description = localizedResources.defaultLibraryDescription(kb.id, kb.description),
+            )
+        }, sortMode)
     }
     val normalizedQuery = searchQuery.trim()
     val folderScopePath = searchFolderPath
@@ -590,7 +597,11 @@ internal fun KnowledgeScreen(
                 browsingKbId = kb.id
                 currentFolderPath = ""
             },
-            onEdit = { editingKb = KnowledgeLibraryEdit(kb.id, kb.name, kb.description) },
+            onEdit = {
+                observedLibraries?.firstOrNull { it.id == kb.id }?.let { original ->
+                    editingKb = KnowledgeLibraryEdit(original.id, original.name, original.description)
+                }
+            },
             onDelete = { deletingKb = LibraryDeleteRequest(kb.id, kb.name) },
             onReindex = { if (reindexing) reindexDialogVisible = true else reindexConfirmKb = kb },
             onAddDocument = { launchImportPicker(kb.id) },

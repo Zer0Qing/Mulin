@@ -4520,5 +4520,6 @@ Toca actualizar para obtener la lista</string>
     <string name="finish_n_account_delete_action">Entendido</string>
     <string name="finish_n_collab_room_error_locked">La pantalla está bloqueada. Las acciones pendientes se han guardado temporalmente; desbloquéala para continuar.</string>
     <string name="finish_n_collab_room_error_revoked">La sala se revocó o se eliminó. Las acciones pendientes se cancelaron.</string>
+    <string name="assistant_repo_default_name">Xiaoling</string>
 </resources>
 

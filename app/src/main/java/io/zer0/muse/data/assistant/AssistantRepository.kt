@@ -1,6 +1,8 @@
 package io.zer0.muse.data.assistant
 
 import android.content.Context
+import io.zer0.muse.R
+import io.zer0.muse.util.withAppLanguage
 import android.net.Uri
 import androidx.room.withTransaction
 import androidx.datastore.preferences.core.edit
@@ -637,7 +639,7 @@ class AssistantRepository(
             dao.insertIgnore(
                 AssistantEntity(
                     id = BUILT_IN_ASSISTANT_ID,
-                    name = BUILT_IN_ASSISTANT_NAME,
+                    name = builtInDisplayName(),
                     avatarEmoji = "",
                     avatarImageUrl = "android.resource://${context.packageName}/$BUILT_IN_ASSISTANT_AVATAR_PATH",
                     systemPrompt = loadDefaultPrompt(),
@@ -698,7 +700,8 @@ class AssistantRepository(
 
     private suspend fun migrateDefaultDisplayName() {
         val current = dao.getById(BUILT_IN_ASSISTANT_ID) ?: return
-        if (current.name !in LEGACY_DEFAULT_NAMES ||
+        val displayName = builtInDisplayName()
+        if (current.name == displayName || current.name !in LEGACY_DEFAULT_NAMES ||
             namePreferences.getLong(KEY_DEFAULT_NAME_EDITED_AT_CREATION, Long.MIN_VALUE) == current.createdAt
         ) {
             return
@@ -714,7 +717,16 @@ class AssistantRepository(
         ) {
             return
         }
-        dao.renameUneditedDefault(current.name, current.createdAt, BUILT_IN_ASSISTANT_NAME)
+        dao.renameUneditedDefault(current.name, current.createdAt, displayName)
+    }
+
+    private fun builtInDisplayName(): String {
+        val resources = context.withAppLanguage(settings?.getLanguageSync().orEmpty()).resources
+        return if (resources.configuration.locales[0].language == "es") {
+            resources.getString(R.string.assistant_repo_default_name)
+        } else {
+            BUILT_IN_ASSISTANT_NAME
+        }
     }
 
     fun loadDefaultPrompt(): String = loadDefaultPrompt(
@@ -771,6 +783,8 @@ class AssistantRepository(
         internal const val BUILT_IN_ASSISTANT_AVATAR_PATH = "drawable/default_assistant_avatar"
         private const val KEY_DEFAULT_NAME_EDITED_AT_CREATION = "default_assistant_name_edited_creation"
         private val LEGACY_DEFAULT_NAMES = setOf(
+            BUILT_IN_ASSISTANT_NAME,
+            "Xiaoling",
             "默认助手",
             "Default Assistant",
             "デフォルトのアシスタント",
