@@ -302,7 +302,7 @@ internal fun ProviderEditPage(
                                 if (read <= 0) break
                                 total += read
                                 if (total > MAX_READ_BYTES) {
-                                    error("文件过大,超过 ${MAX_READ_BYTES / 1024 / 1024}MB 限制")
+                                    error(context.getString(R.string.settings_provider_file_too_large, (MAX_READ_BYTES / 1024 / 1024).toInt()))
                                 }
                                 sb.append(buffer, 0, read)
                             }

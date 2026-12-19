@@ -2707,6 +2707,7 @@
     <string name="settings_provider_free_ready_title">内置免费模型已就绪</string>
     <string name="settings_provider_images_path">Images 路径</string>
     <string name="settings_provider_import_failed">导入失败：%1$s</string>
+    <string name="settings_provider_file_too_large">文件过大，超过 %1$dMB 限制</string>
     <string name="settings_provider_import_from_json">从 JSON 文件导入凭证</string>
     <string name="settings_provider_imported_from_json">已从 JSON 导入服务账号凭证</string>
     <string name="settings_provider_include_history_reasoning">历史消息包含推理内容</string>

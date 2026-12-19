@@ -62,6 +62,8 @@
     <string name="audit_plan_default_title">Plan de tareas</string>
     <string name="audit_resume_approval_pending">Había %1$d llamadas a herramientas pendientes de aprobación antes de que finalizara el proceso. Se bloqueó la recuperación automática; descártalas y envía una nueva solicitud.</string>
     <string name="audit_retry_cancelled">Se canceló el reintento de %1$s</string>
+    <string name="audit_retry_cancelled_prefix">[Cancelado]</string>
+    <string name="audit_retry_timeout_prefix">[Tiempo agotado]</string>
     <string name="audit_retry_execution_error">Error al ejecutar el reintento: %1$s</string>
     <string name="audit_retry_manual_required">La herramienta de alto riesgo %1$s no se reintentará automáticamente. Envía una nueva solicitud para volver a confirmar</string>
     <string name="audit_retry_timeout">El reintento de %1$s no respondió en %2$d segundos y se interrumpió</string>

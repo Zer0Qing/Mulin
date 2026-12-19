@@ -1381,4 +1381,5 @@
     <string name="followup_detach_action">Make independent</string>
     <string name="followup_detach_hint">All messages will stay here. You will lose the shortcut to return a conclusion to the original chat.</string>
     <string name="vision_helper_none_allowed">Images were not sent. Choose a model that accepts images, allow the vision helper, or add text.</string>
+    <string name="chat_image_gen_prompt_prefix">[Image] %1$s</string>
 </resources>
