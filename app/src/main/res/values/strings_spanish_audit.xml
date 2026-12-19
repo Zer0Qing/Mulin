@@ -250,7 +250,7 @@
     <string name="audit_tool_workspace_read_description">Reads the contents of a file in the workspace.</string>
     <string name="audit_tool_unpin_memory_description">Removes a memory from the pinned list.</string>
     <string name="audit_tool_pin_memory_description">Pins an important memory so it stays active in conversations.</string>
-    <string name="audit_tool_save_memory_description">Saves a fact to the user's long-term memory.</string>
+    <string name="audit_tool_save_memory_description">Saves a fact to the user\'s long-term memory.</string>
     <string name="audit_tool_update_calendar_event_description">Updates an existing calendar event.</string>
     <string name="audit_tool_delete_calendar_event_description">Deletes a calendar event.</string>
     <string name="audit_tool_add_calendar_event_description">Creates a new calendar event.</string>
@@ -297,7 +297,7 @@
     <string name="audit_tool_call_connector_description">Invokes an action on a configured external connector.</string>
     <string name="audit_tool_assistant_manage_create_description">Creates a new custom assistant.</string>
     <string name="audit_tool_assistant_manage_delete_description">Deletes an existing custom assistant.</string>
-    <string name="audit_tool_assistant_manage_update_persona_description">Updates an assistant's persona and instructions.</string>
+    <string name="audit_tool_assistant_manage_update_persona_description">Updates an assistant\'s persona and instructions.</string>
     <string name="audit_tool_app_clear_data_description">Clears stored data for an installed app.</string>
     <string name="audit_tool_app_force_stop_description">Force-stops a running app.</string>
     <string name="audit_tool_app_uninstall_description">Uninstalls an Android application.</string>
@@ -365,7 +365,7 @@
     <string name="audit_tool_get_display_info_description">Returns screen resolution, density, and refresh rate.</string>
     <string name="audit_tool_get_memory_info_description">Returns device RAM usage and availability.</string>
     <string name="audit_tool_get_network_info_description">Returns active network interfaces and connectivity info.</string>
-    <string name="audit_tool_get_public_ip_description">Looks up the device's current public IP address.</string>
+    <string name="audit_tool_get_public_ip_description">Looks up the device\'s current public IP address.</string>
     <string name="audit_tool_get_battery_info_description">Returns battery level, charging state, and health.</string>
     <string name="audit_tool_get_bluetooth_devices_description">Lists paired and nearby Bluetooth devices.</string>
     <string name="audit_tool_get_brightness_description">Reads the current screen brightness level.</string>

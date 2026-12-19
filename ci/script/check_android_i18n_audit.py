@@ -102,6 +102,13 @@ def audit_resource_parity(res_dir: Path, locales: list[str]) -> list[dict]:
                     "file": f"{loc_dir}/{lname}:{k}",
                     "detail": f"CJK characters left in values-{loc}",
                 })
+            if re.search(r"(?<!\\)'", lv) and not (lv.startswith('"') and lv.endswith('"')):
+                findings.append({
+                    "check": "unescaped_apostrophe",
+                    "severity": "ERROR",
+                    "file": f"{loc_dir}/{lname}:{k}",
+                    "detail": "Unescaped apostrophe breaks Android aapt2 resource compilation",
+                })
     return findings
 
 
