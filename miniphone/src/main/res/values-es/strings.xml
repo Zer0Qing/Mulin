@@ -17,11 +17,11 @@
     <string name="mp_msgs_empty_hint">Busca un personaje en Contactos para empezar</string>
     <string name="mp_msgs_empty_preview">Sin mensajes aún</string>
     <string name="mp_msgs_go_contacts">Ir a Contactos</string>
-    <string name="mp_contacts_empty_title">Contactos vacíos</string>
+    <string name="mp_contacts_empty_title">Aún no hay contactos</string>
     <string name="mp_contacts_empty_hint">Tus contactos aparecerán aquí ordenados alfabéticamente</string>
     <string name="mp_room_entry">Casita</string>
     <string name="mp_room_title">Casita</string>
-    <string name="mp_room_back">Volver de la casita</string>
+    <string name="mp_room_back">Volver a la lista de habitaciones</string>
     <string name="mp_room_hint">Toca un mueble para ir allí.</string>
     <string name="mp_room_living_room">Salón</string>
     <string name="mp_room_bedroom">Dormitorio</string>
@@ -50,7 +50,7 @@
     <string name="mp_me_version">Información de versión</string>
     <string name="mp_me_version_label">Datos de Mini Phone v%1$d / aplicación %2$s</string>
     <string name="mp_me_clear_dialog_title">¿Borrar el historial de chats?</string>
-    <string name="mp_me_clear_dialog_hint">Se eliminarán todos los chats y mensajes sin recuperación. Los momentos no se tocan.</string>
+    <string name="mp_me_clear_dialog_hint">Se eliminarán todos los chats y mensajes y no se podrán recuperar. Las publicaciones de Momentos se conservarán.</string>
     <string name="mp_cancel">Cancelar</string>
     <string name="mp_clear">Borrar</string>
     <string name="mp_delete">Eliminar</string>
@@ -69,14 +69,14 @@
     <string name="mp_chat_stop">Terminar</string>
     <string name="mp_chat_transcribing">Transcribiendo…</string>
     <string name="mp_chat_empty_transcript">No te escuché bien, repítelo</string>
-    <string name="mp_chat_start_failed">No se pudo iniciar la grabación; revisa si otra app usa el micrófono</string>
+    <string name="mp_chat_start_failed">No se pudo iniciar la grabación. Comprueba si otra aplicación está usando el micrófono.</string>
     <string name="mp_chat_mic_permission">Se necesita permiso del micrófono para mensajes de voz</string>
     <string name="mp_chat_voice_unsupported">El motor de voz actual no admite grabación; elige en Ajustes uno que admita transcripción</string>
     <string name="mp_chat_expand">Desplegar</string>
     <string name="mp_chat_collapse">Plegar</string>
     <string name="mp_chat_sending">Enviando</string>
     <string name="mp_chat_send_failed">No enviado; toca para reintentar</string>
-    <string name="mp_chat_typing">El otro está escribiendo…</string>
+    <string name="mp_chat_typing">La otra persona está escribiendo…</string>
     <string name="mp_chat_delete_title">¿Eliminar este mensaje?</string>
     <string name="mp_chat_delete_hint">Se elimina solo del historial de este dispositivo; el chat sigue igual.</string>
     <string name="mp_voice_unavailable">No se puede reproducir el audio</string>
@@ -112,9 +112,9 @@
     <string name="mp_moment_reply_prefix">Responder a %1$s</string>
     <string name="mp_activity_searching">Buscando algo…</string>
     <string name="mp_activity_remembering">Le ha venido algo a la memoria…</string>
-    <string name="mp_activity_calendar">Revisa el calendario…</string>
+    <string name="mp_activity_calendar">Consultando el calendario…</string>
     <string name="mp_activity_weather">Ha mirado por la ventana…</string>
-    <string name="mp_activity_notes">Revisa sus notas…</string>
+    <string name="mp_activity_notes">Revisando sus notas…</string>
     <string name="mp_activity_other">Ocupado con otra cosa…</string>
     <string name="mp_time_just_now">Ahora mismo</string>
     <string name="mp_time_yesterday_at">Ayer %1$s</string>
@@ -136,7 +136,7 @@
     <string name="mp_members_add_empty_hint">Todos los de Contactos ya están en el grupo</string>
     <string name="mp_members_disband">Eliminar y salir</string>
     <string name="mp_members_disband_title">¿Eliminar y salir?</string>
-    <string name="mp_members_disband_hint">El grupo entero y todos sus mensajes se eliminan de este dispositivo sin recuperación.</string>
+    <string name="mp_members_disband_hint">Se eliminarán de este dispositivo el grupo y todos sus mensajes. No se podrán recuperar.</string>
     <string name="mp_members_remove">Quitar del grupo</string>
     <string name="mp_members_remove_title">¿Quitar a %1$s del grupo?</string>
     <string name="mp_members_remove_hint">Lo que dijo antes permanece en el grupo.</string>
@@ -160,7 +160,7 @@
     <string name="mp_shell_untitled_group">Chat grupal</string>
     <string name="mp_shell_group_preview_mark">[Grupo]</string>
     <string name="mp_msg_image">[Foto]</string>
-    <string name="mp_msg_no_reply">Nadie respondió</string>
+    <string name="mp_msg_no_reply">La otra persona no respondió</string>
     <string name="mp_msg_voice">[Audio]</string>
     <string name="mp_discover_memo">Notas</string>
     <string name="mp_memo_title">Notas</string>
@@ -190,16 +190,16 @@
     <string name="mp_checkup_in">Me revisa</string>
     <string name="mp_checkup_no_summary">Aún sin conclusión</string>
     <string name="mp_checkup_seconds">%1$d s</string>
-    <string name="mp_me_quiet_hours">Horario silencioso</string>
+    <string name="mp_me_quiet_hours">Horario de silencio</string>
     <string name="mp_me_quiet_hours_desc">%1$d:00–%2$d:00, sin publicaciones ni mensajes proactivos</string>
     <string name="mp_me_quiet_start">Inicio</string>
     <string name="mp_me_quiet_end">Fin</string>
     <string name="mp_me_hour_value">%1$02d:00</string>
-    <string name="mp_me_interactive_characters">Personajes interactivos</string>
+    <string name="mp_me_interactive_characters">Personajes con iniciativa</string>
     <string name="mp_me_interactive_characters_desc">%1$d de %2$d personajes pueden iniciar publicaciones o mensajes</string>
-    <string name="mp_me_interactive_characters_dialog_hint">Elige quién puede iniciar publicaciones o mensajes; todos marcados sigue a los contactos</string>
+    <string name="mp_me_interactive_characters_dialog_hint">Selecciona los personajes que podrán publicar o enviarte mensajes por iniciativa propia. Si seleccionas todos, se incluirán también los que añadas a Contactos.</string>
     <string name="mp_me_interactive_no_characters">Aún no hay personajes en los contactos</string>
-    <string name="mp_me_quiet_hours_dialog_hint">Sin publicaciones ni mensajes proactivos en el horario silencioso; inicio y fin iguales lo desactivan</string>
+    <string name="mp_me_quiet_hours_dialog_hint">Durante el horario de silencio no se publicará ni se enviarán mensajes por iniciativa propia. Usa la misma hora de inicio y fin para desactivarlo.</string>
     <string name="mp_me_settings_done">Listo</string>
     <string name="mp_moment_audience_title">Quién puede ver</string>
     <string name="mp_moment_audience_public">Público</string>
@@ -208,3 +208,4 @@
     <string name="mp_moment_audience_unnamed_character">Personaje sin nombre</string>
     <string name="mp_moment_visible_selected">Visible para personajes seleccionados</string>
 </resources>
+
