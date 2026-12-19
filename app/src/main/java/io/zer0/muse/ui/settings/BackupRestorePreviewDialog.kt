@@ -51,6 +51,7 @@ import java.text.DateFormat
 import java.util.Date
 import javax.crypto.BadPaddingException
 import kotlinx.coroutines.launch
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun BackupRestorePreviewDialog(
@@ -417,7 +418,7 @@ internal fun AutoBackupPreviewContents(preview: AutoBackupRestorePreview, export
 
 @Composable
 private fun BackupPreviewDate(time: Long) {
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val formatted = remember(time, locale) {
         DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale).format(Date(time))
     }

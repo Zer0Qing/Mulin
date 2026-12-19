@@ -77,6 +77,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.koin.compose.koinInject
+import io.zer0.muse.data.primaryLocale
 
 /**
  * P2-4: 审计日志页 — 展示应用内关键操作日志,并支持类别筛选 / 关键词搜索 / JSON 导出。
@@ -110,7 +111,7 @@ fun AuditLogPage(onBack: () -> Unit, onOpenProxy: (() -> Unit)? = null) {
     var selectedSource by rememberSaveable { mutableStateOf("") }
     var searchQuery by rememberSaveable { mutableStateOf("") }
 
-    val locale = localizedResources.configuration.locales[0] ?: Locale.getDefault()
+    val locale = localizedResources.primaryLocale()
     val dateFormat = remember(locale) { SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL_SEC, locale) }
     val dayFormat = remember(locale) { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale) }
     val zone = ZoneId.systemDefault()

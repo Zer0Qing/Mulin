@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="automation_settings_title">Automatización de UI</string>
+    <string name="automation_settings_title">Automatización de la interfaz</string>
     <string name="automation_sub_access">Acceso y permisos</string>
-    <string name="automation_sub_access_desc">Asistente, servicio de accesibilidad y cesión de pantalla virtual</string>
+    <string name="automation_sub_access_desc">Asistente de permisos, servicio de accesibilidad y transferencia del control de pantallas virtuales</string>
     <string name="automation_sub_autonomous">Acciones autónomas</string>
     <string name="automation_sub_autonomous_desc">Franja horaria, lista de acciones y límite diario</string>
     <string name="automation_sub_orchestration">Orquestación y prueba</string>
     <string name="automation_sub_orchestration_desc">Orquestación de tareas programadas y autoprueba de lectura de pantalla</string>
     <string name="accessibility_service_description">Permite que Mulin lea el contenido de la pantalla de cualquier aplicación (incluida la información sensible que muestran otras aplicaciones, como códigos de verificación o mensajes de chat) y simule toques, deslizamientos y otros gestos para automatizar tareas entre aplicaciones. Activa este servicio solo si confías en él; Mulin no ejecutará acciones de alto riesgo sin tu confirmación.</string>
-    <string name="automation_permission_a11y">Automatización UI de Mulin</string>
+    <string name="automation_permission_a11y">Automatización de la interfaz de Mulin</string>
     <string name="automation_settings_unavailable">No se pueden abrir los ajustes del sistema. Ábrelos manualmente para activar el permiso.</string>
     <!-- Página de permisos de automatización de UI (v1.x): tarjetas de nivel, solicitud de Root y autoprueba -->
     <string name="automation_tier_level">Nivel %1$d</string>
@@ -17,12 +17,12 @@
     <string name="automation_tier_shell">Shell (Shizuku)</string>
     <string name="automation_tier_shell_desc">Comandos a nivel de sistema, capturas de pantalla e instalación silenciosa.</string>
     <string name="automation_tier_root">Acceso Root</string>
-    <string name="automation_tier_root_desc">Control total del sistema y acceso a los datos de otras apps. Requiere un dispositivo rooteado.</string>
+    <string name="automation_tier_root_desc">Control total del sistema y acceso a los datos de otras aplicaciones. Requiere acceso root en el dispositivo.</string>
     <string name="automation_action_enable">Activar</string>
     <string name="automation_status_enabled">Activado</string>
     <string name="automation_root_action_request">Solicitar acceso Root</string>
     <string name="automation_root_requesting">Solicitando…</string>
-    <string name="automation_root_fallback_action">Abrir Magisk / Ajustes de la app</string>
+    <string name="automation_root_fallback_action">Abrir Magisk o los ajustes de la aplicación</string>
     <string name="automation_root_granted">Acceso Root concedido</string>
     <string name="automation_root_no_su">No se detectó el binario su en el dispositivo; el acceso Root no está disponible</string>
     <string name="automation_root_timeout">Se agotó el tiempo de espera de la autorización Root. Inténtalo de nuevo</string>
@@ -31,7 +31,7 @@
     <string name="automation_test_action">Probar lectura de pantalla</string>
     <string name="automation_test_running">Probando…</string>
     <string name="automation_test_no_channel">✗ No hay ningún canal de automatización disponible. Activa primero Accesibilidad, Shizuku o Root</string>
-    <string name="automation_test_current_app">✓ App actual: %1$s</string>
+    <string name="automation_test_current_app">✓ Aplicación actual: %1$s</string>
     <string name="automation_test_node_count">✓ Controles: %1$d</string>
     <string name="automation_test_resolution">✓ Resolución: %1$dx%2$d</string>
     <string name="automation_test_source">✓ Origen: %1$s</string>

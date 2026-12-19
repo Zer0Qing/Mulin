@@ -95,6 +95,7 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import java.util.UUID
+import io.zer0.muse.data.primaryLocale
 
 private sealed interface StudyLoad<out T> {
     data object Loading : StudyLoad<Nothing>
@@ -269,7 +270,7 @@ private fun StudyTopicPage(
         store.observeTopic(id).withStudyLoadState()
     }.collectAsStateWithLifecycle(StudyLoad.Loading)
     val scope = rememberCoroutineScope()
-    val language = LocalConfiguration.current.locales[0].toLanguageTag()
+    val language = LocalConfiguration.current.primaryLocale().toLanguageTag()
     var editing by rememberSaveable(id) { mutableStateOf(false) }
     val topicScroll = rememberLazyListState()
     val reviewScroll = rememberLazyListState()

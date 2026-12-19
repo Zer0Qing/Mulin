@@ -77,12 +77,16 @@ internal fun KnowledgeLibraryDialogs(
         key(target) {
             val creating = target.name == null
             val editor = remember(database, kbDao) { KnowledgeLibraryEditor(database, kbDao) }
+            val displayName = target.name?.let { resources.defaultLibraryName(target.id, it) }.orEmpty()
+            val displayDescription = resources.defaultLibraryDescription(target.id, target.description)
             KbEditDialog(
                 title = stringResource(if (creating) R.string.kb_manage_create else R.string.kb_manage_edit),
-                initialName = target.name.orEmpty(),
-                initialDescription = target.description,
+                initialName = displayName,
+                initialDescription = displayDescription,
                 onSave = { name, description ->
-                    when (val result = resultOf { editor.save(target, name, description) }) {
+                    val storedName = if (name == displayName) target.name ?: name else name
+                    val storedDescription = if (description == displayDescription) target.description else description
+                    when (val result = resultOf { editor.save(target, storedName, storedDescription) }) {
                         is io.zer0.common.Result.Success -> {
                             val message = if (creating) R.string.kb_manage_created else R.string.kb_manage_updated
                             MuseToast.show(resources.getString(message, name))

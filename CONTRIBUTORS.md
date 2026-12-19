@@ -4,7 +4,7 @@ Mulin 的代码与文案来自这些人的贡献。
 
 ## 本地化
 
-- **joselofarias-byte**（José Luis Farías）— 西班牙语本地化：Android 全量文案、Web 控制台文案，以及配套的字符串抽取与 4 个回归测试。合并于 PR #14。
+- **joselofarias-byte**（José Luis Farías）— 西班牙语本地化：Android 全量文案、Web 控制台文案，以及配套的字符串抽取与 4 个回归测试。合并于 PR #14。PR #21 继续完成西班牙语资源、动态审查文案、英语审查资源和本地化回归检查。
 - **PedroFlores199**（Pedro Flores）— 西班牙语校对：补齐 SenseVoice 本地语音识别 26 条文案（`asr_*`），修正 1107 条既有翻译——截断的补全、品牌与技术名误译（SOCKS5 / Whisper / Agnes 曾被当作普通词翻译）、按钮词纠正、敬语 usted 统一为 tú、重音符与 ñ 补回、全角标点改为 « »。合并于 PR #15。
 
 ## 缺陷修复

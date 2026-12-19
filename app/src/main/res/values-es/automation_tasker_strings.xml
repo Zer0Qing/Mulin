@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="automation_tasker_title">Tasker / activación de automatización externa</string>
-    <string name="automation_tasker_desc">Permite que otras aplicaciones activen una generación de texto mediante un broadcast. No concede acceso a herramientas, pero puede consumir cuota del modelo.</string>
+    <string name="automation_tasker_desc">Permite que otras aplicaciones activen una generación de texto mediante un mensaje de difusión (broadcast). No concede permisos de herramientas, pero puede consumir cuota del modelo.</string>
 
     <string name="automation_master_title">Permitir automatización de pantalla</string>
     <string name="automation_master_desc">Permite que Mulin lea la pantalla y controle el dispositivo. Al desactivarlo, se bloquean de inmediato las solicitudes de lectura de pantalla, toques, escritura y tareas de varios pasos.</string>
@@ -15,7 +15,7 @@
     <string name="automation_autonomous_start">Hora de inicio</string>
     <string name="automation_autonomous_end">Hora de fin</string>
     <string name="automation_autonomous_packages">Paquetes de aplicaciones permitidos</string>
-    <string name="automation_autonomous_packages_desc">Un paquete por línea. El paquete predeterminado de Xiaohongshu es com.xingin.xhs.</string>
+    <string name="automation_autonomous_packages_desc">Un paquete por línea. De forma predeterminada, solo se permite Xiaohongshu: com.xingin.xhs.</string>
     <string name="automation_autonomous_read">Leer pantalla</string>
     <string name="automation_autonomous_click">Pulsar</string>
     <string name="automation_autonomous_scroll">Desplazar</string>

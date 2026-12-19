@@ -7,6 +7,7 @@ import io.zer0.muse.data.agentbot.BotLiveStatusTitleFilter
 import io.zer0.muse.ui.theme.MuseDateFormats
 import java.util.Date
 import java.util.Locale
+import io.zer0.muse.data.primaryLocale
 
 internal data class BotLiveStatusItem(
     val title: String,
@@ -26,7 +27,7 @@ internal fun formatBotLiveStatus(
     selectedIndex: Int,
 ): String {
     if (items.isEmpty()) return context.getString(R.string.agent_task_details_unavailable)
-    val locale = context.resources.configuration.locales[0] ?: Locale.getDefault()
+    val locale = context.resources.primaryLocale()
     val dateFormat = MuseDateFormats.dateTimeShort(locale)
     val selected = items.size == 1 && candidateTitles.size > 1 && selectedIndex in candidateTitles.indices
     val titles = when {

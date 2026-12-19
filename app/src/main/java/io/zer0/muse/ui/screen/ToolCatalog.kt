@@ -8,6 +8,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalResources
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
+import io.zer0.muse.data.primaryLocale
 import io.zer0.muse.mcp.McpRegistry
 import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.ui.chat.ToolCallVisuals
@@ -26,7 +27,7 @@ internal data class ToolCatalogEntry(
 @Composable
 internal fun rememberToolCatalog(registry: ToolRegistry): List<ToolCatalogEntry> {
     val resources = LocalResources.current
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = resources.primaryLocale()
     val revision by registry.revision.collectAsStateWithLifecycle()
     val servers = rememberToolServerNames()
     return remember(registry, revision, resources, locale, servers) {
@@ -57,10 +58,11 @@ internal fun ToolRegistry.ToolDef.catalogEntry(resources: Resources, serverNames
         "skill" -> R.string.connection_skills_title
         else -> R.string.tools_category_other
     }
+    val builtIn = origin == null && category != "plugin" && category != "skill"
     return ToolCatalogEntry(
         tool = this,
-        title = origin?.toolName ?: ToolCallVisuals.labelFor(name, resources),
-        description = origin?.description ?: description,
+        title = origin?.toolName ?: (if (builtIn) resources.spanishToolTitle(name) else null) ?: ToolCallVisuals.labelFor(name, resources),
+        description = origin?.description ?: (if (builtIn) resources.spanishToolDescription(name) else null) ?: description,
         category = resources.getString(categoryLabel),
         source = origin?.let { serverNames[it.serverId] ?: it.serverId },
         configuredServerId = origin?.serverId?.takeIf(serverNames::containsKey),

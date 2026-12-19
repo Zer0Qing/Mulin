@@ -26,10 +26,11 @@ import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseSpacing
 import java.util.Date
 import java.util.Locale
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 fun MessageInfoSheet(msg: UIMessage, onDismiss: () -> Unit) {
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val numbers = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     val timeText = MuseDateFormats.dateTimeShort().format(Date(msg.createdAt))
     val isAssistant = msg.role == MessageRole.ASSISTANT

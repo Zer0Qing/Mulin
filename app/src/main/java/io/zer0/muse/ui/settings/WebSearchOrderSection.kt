@@ -23,6 +23,7 @@ import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.web.WebSearchConfig
 import io.zer0.muse.web.WebSearchProviderCatalog
 import java.text.NumberFormat
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun WebSearchOrderSection(
@@ -31,7 +32,7 @@ internal fun WebSearchOrderSection(
     onMove: ((String, Int) -> Unit)? = null,
 ) {
     val order = webSearchConfig.ui106SearchOrder()
-    val numberFormat = NumberFormat.getIntegerInstance(LocalConfiguration.current.locales[0])
+    val numberFormat = NumberFormat.getIntegerInstance(LocalConfiguration.current.primaryLocale())
 
     Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
         val orderNote = if (webSearchConfig.fallbackEnabled) {

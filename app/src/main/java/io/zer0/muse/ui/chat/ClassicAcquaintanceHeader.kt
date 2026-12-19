@@ -72,6 +72,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun useMuseClassicHeader(settings: SettingsRepository?): Boolean {
@@ -173,7 +174,7 @@ private fun AcquaintanceDatePicker(
     onSave: (LocalDate?) -> Unit,
 ) {
     val today = day.date
-    val locale = LocalResources.current.configuration.locales[0]
+    val locale = LocalResources.current.primaryLocale()
     var selectedDay by rememberSaveable { mutableStateOf(initialSelection.toEpochDay()) }
     val selection = LocalDate.ofEpochDay(selectedDay).coerceAtMost(today)
     var visible by rememberSaveable { mutableStateOf(YearMonth.from(selection)) }

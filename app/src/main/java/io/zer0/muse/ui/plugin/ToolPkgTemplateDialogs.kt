@@ -43,6 +43,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import org.koin.compose.koinInject
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 private fun rememberToolPkgTemplates(): ToolPkgTemplates {
@@ -59,7 +60,7 @@ internal fun ToolPkgPackageOptions(plugin: PluginManager.InstalledPlugin, manage
     val templates = rememberToolPkgTemplates()
     val scope = rememberCoroutineScope()
     val resources = LocalResources.current
-    val locale = resources.configuration.locales[0].toLanguageTag()
+    val locale = resources.primaryLocale().toLanguageTag()
     var parts by remember(plugin) { mutableStateOf(emptyList<Pair<io.zer0.muse.data.plugin.ToolPkgSubpackage, Boolean>>()) }
     var kinds by remember(plugin) { mutableStateOf(emptyList<Kind>()) }
     var working by remember(plugin.id) { mutableStateOf(false) }
@@ -109,7 +110,7 @@ internal fun ToolPkgTemplateGallery(
     onDismiss: () -> Unit,
 ) {
     val service = rememberToolPkgTemplates()
-    val locale = LocalResources.current.configuration.locales[0].toLanguageTag()
+    val locale = LocalResources.current.primaryLocale().toLanguageTag()
     var entries by remember(kind, packageId, sessionId) { mutableStateOf<List<ToolPkgTemplates.Entry>?>(null) }
     var selected by remember(kind, packageId, sessionId) { mutableStateOf<ToolPkgTemplates.Entry?>(null) }
     var failed by remember(kind, packageId, sessionId) { mutableStateOf(false) }

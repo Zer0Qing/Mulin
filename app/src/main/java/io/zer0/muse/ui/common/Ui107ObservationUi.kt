@@ -51,6 +51,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import io.zer0.muse.data.primaryLocale
 
 private sealed interface ObservationState {
     data object Loading : ObservationState
@@ -217,7 +218,7 @@ private fun ObservationForm(
 @Composable
 private fun ObservationReading(reading: Ui107ObservationReading) {
     val colors = MaterialTheme.colorScheme
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, locale)
         .format(Date(reading.timeMillis))
     MuseSurface(

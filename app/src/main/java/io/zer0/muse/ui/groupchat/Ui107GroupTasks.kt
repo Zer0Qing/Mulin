@@ -80,6 +80,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun Ui107GroupTasks(
@@ -297,7 +298,7 @@ private fun GroupTaskEditor(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val locale = LocalResources.current.configuration.locales[0]
+    val locale = LocalResources.current.primaryLocale()
     val zone = ZoneId.systemDefault()
     val defaultStart = remember(id) {
         val now = System.currentTimeMillis()

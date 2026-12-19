@@ -1,6 +1,8 @@
 package io.zer0.muse.data.assistant
 
 import android.content.Context
+import io.zer0.muse.R
+import io.zer0.muse.util.withAppLanguage
 import android.net.Uri
 import androidx.room.withTransaction
 import androidx.datastore.preferences.core.edit
@@ -637,7 +639,7 @@ class AssistantRepository(
             dao.insertIgnore(
                 AssistantEntity(
                     id = BUILT_IN_ASSISTANT_ID,
-                    name = BUILT_IN_ASSISTANT_NAME,
+                    name = builtInDisplayName(),
                     avatarEmoji = "",
                     avatarImageUrl = "android.resource://${context.packageName}/$BUILT_IN_ASSISTANT_AVATAR_PATH",
                     systemPrompt = loadDefaultPrompt(),
@@ -698,23 +700,35 @@ class AssistantRepository(
 
     private suspend fun migrateDefaultDisplayName() {
         val current = dao.getById(BUILT_IN_ASSISTANT_ID) ?: return
-        if (current.name !in LEGACY_DEFAULT_NAMES ||
+        val displayName = builtInDisplayName()
+        if (current.name == displayName || current.name !in LEGACY_DEFAULT_NAMES ||
             namePreferences.getLong(KEY_DEFAULT_NAME_EDITED_AT_CREATION, Long.MIN_VALUE) == current.createdAt
         ) {
             return
         }
 
-        // Role revisions also travel with backups. A different historical name is evidence of a rename.
+        // Role revisions also travel with backups. Only a non-default historical name is evidence of a user rename.
         val profiles = database?.assistantRoleRevisionDao()?.profilesFor(current.id).orEmpty()
         if (profiles.any { encoded ->
-                resultOf { AppJson.decodeFromString<AssistantRoleProfile>(encoded).name }
+                val historicalName = resultOf { AppJson.decodeFromString<AssistantRoleProfile>(encoded).name }
                     .onError { _, error -> Logger.w("AssistantRepo", "Unable to verify the previous assistant name", error) }
-                    .getOrNull() != current.name
+                    .getOrNull()
+                historicalName == null || historicalName !in LEGACY_DEFAULT_NAMES
             }
         ) {
             return
         }
-        dao.renameUneditedDefault(current.name, current.createdAt, BUILT_IN_ASSISTANT_NAME)
+        dao.renameUneditedDefault(current.name, current.createdAt, displayName)
+    }
+
+    private fun builtInDisplayName(): String {
+        val language = settings?.getLanguageSync().orEmpty()
+        if (language.isBlank() || language.equals("system", ignoreCase = true) ||
+            language.startsWith("zh", ignoreCase = true)
+        ) {
+            return BUILT_IN_ASSISTANT_NAME
+        }
+        return context.withAppLanguage(language).resources.getString(R.string.assistant_repo_default_name)
     }
 
     fun loadDefaultPrompt(): String = loadDefaultPrompt(
@@ -771,6 +785,8 @@ class AssistantRepository(
         internal const val BUILT_IN_ASSISTANT_AVATAR_PATH = "drawable/default_assistant_avatar"
         private const val KEY_DEFAULT_NAME_EDITED_AT_CREATION = "default_assistant_name_edited_creation"
         private val LEGACY_DEFAULT_NAMES = setOf(
+            BUILT_IN_ASSISTANT_NAME,
+            "Xiaoling",
             "默认助手",
             "Default Assistant",
             "デフォルトのアシスタント",

@@ -65,6 +65,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import org.koin.compose.koinInject
+import io.zer0.muse.data.primaryLocale
 
 internal data class LibraryAskTarget(val libraryId: String, val label: String, val documentId: String? = null, val folder: String = "") {
     fun contains(document: KnowledgeDocEntity): Boolean =
@@ -171,7 +172,7 @@ internal fun LibraryAskDialog(
                     if (!busy && recipient != null && question.isNotBlank()) {
                         val query = question.trim()
                         val generation = ProcessWriteGate.generation
-                        val language = resources.configuration.locales[0].toLanguageTag()
+                        val language = resources.primaryLocale().toLanguageTag()
                         busy = true
                         error = null
                         answer = null

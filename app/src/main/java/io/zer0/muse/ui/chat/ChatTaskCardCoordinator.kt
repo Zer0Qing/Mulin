@@ -298,7 +298,7 @@ class ChatTaskCardCoordinator(
             if (completed == null) {
                 finish(
                     TaskStepStatus.TIMED_OUT,
-                    "[超时] " + auditStateString(
+                    (localizeString?.invoke(R.string.audit_retry_timeout_prefix, emptyArray()) ?: "[Timed out]") + " " + auditStateString(
                         localizeString, R.string.audit_retry_timeout, "重试 %1\$s 超过 %2\$d 秒未响应", name, timeout / 1000,
                     ),
                 )
@@ -307,7 +307,7 @@ class ChatTaskCardCoordinator(
         } catch (cancelled: CancellationException) {
             finish(
                 TaskStepStatus.CANCELLED,
-                "[取消] " + auditStateString(localizeString, R.string.audit_retry_cancelled, "重试 %1\$s 已取消", name),
+                (localizeString?.invoke(R.string.audit_retry_cancelled_prefix, emptyArray()) ?: "[Cancelled]") + " " + auditStateString(localizeString, R.string.audit_retry_cancelled, "重试 %1\$s 已取消", name),
             )
             throw cancelled
         } catch (error: Exception) {

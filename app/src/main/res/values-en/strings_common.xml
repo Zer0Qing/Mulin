@@ -62,6 +62,8 @@
     <string name="audit_plan_default_title">Task plan</string>
     <string name="audit_resume_approval_pending">%1$d tool calls were awaiting approval before the process ended. Automatic recovery was blocked; discard them and submit a new request.</string>
     <string name="audit_retry_cancelled">Retry of %1$s cancelled</string>
+    <string name="audit_retry_cancelled_prefix">[Cancelled]</string>
+    <string name="audit_retry_timeout_prefix">[Timed out]</string>
     <string name="audit_retry_execution_error">Retry execution error: %1$s</string>
     <string name="audit_retry_manual_required">High-risk tool %1$s will not be retried automatically. Submit a new request to confirm again</string>
     <string name="audit_retry_timeout">Retry of %1$s did not respond within %2$d seconds and was terminated</string>
