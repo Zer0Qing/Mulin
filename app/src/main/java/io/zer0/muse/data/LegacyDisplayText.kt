@@ -1,5 +1,7 @@
 package io.zer0.muse.data
 
+import android.content.res.Resources
+
 /** Matches stored text and legacy diagnostic messages before localization in the UI. */
 internal object LegacyDisplayText {
     const val processStop = "Process ON_STOP: 释放 ChatViewModel 资源 + 停止 MemoryTicker"
@@ -14,4 +16,12 @@ internal object LegacyDisplayText {
     const val proactiveDisabled = "主动消息未开启"
     const val catalogExpired = "目录已过期，请刷新"
     val memoryStart = Regex("""v3 已启动\(turn-based,daily check timer (\d+)min\)""")
+}
+
+private val AUDIT_LOCALIZED_LANGUAGES = setOf("es", "en")
+
+/** True when the active locale should resolve dynamic audit resources instead of raw source text. */
+internal fun Resources.usesAuditLocalization(): Boolean {
+    val locales = configuration.locales
+    return !locales.isEmpty && locales[0].language in AUDIT_LOCALIZED_LANGUAGES
 }

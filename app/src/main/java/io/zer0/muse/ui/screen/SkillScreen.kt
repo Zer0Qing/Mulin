@@ -48,6 +48,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.AppJson
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.data.usesAuditLocalization
 import io.zer0.muse.data.skill.SkillEntity
 import io.zer0.muse.data.skill.SkillPackageImporter
 import io.zer0.muse.data.skill.SkillPackageResources
@@ -692,7 +693,7 @@ private fun SkillDetailDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 DetailLine(label = stringResource(R.string.skill_label_source), value = sourceLabel)
-                val description = if (isBuiltIn && LocalResources.current.configuration.locales[0].language == "es") {
+                val description = if (isBuiltIn && LocalResources.current.usesAuditLocalization()) {
                     builtInSkillPurposeStrings[skill.id]?.let { stringResource(it) } ?: skill.description
                 } else skill.description
                 if (description.isNotEmpty()) {

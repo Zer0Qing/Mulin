@@ -3,6 +3,7 @@ package io.zer0.muse.ui.memory
 import android.content.res.Resources
 import io.zer0.muse.R
 import io.zer0.muse.data.LegacyDisplayText
+import io.zer0.muse.data.usesAuditLocalization
 
 private val sectionLabels = mapOf(
     LegacyDisplayText.memoryFacts to R.string.audit_memory_facts,
@@ -16,7 +17,7 @@ private val sectionLabels = mapOf(
 )
 
 internal fun localizedMemorySummary(markdown: String, resources: Resources): String {
-    if (resources.configuration.locales[0].language != "es") return markdown
+    if (!resources.usesAuditLocalization()) return markdown
     return markdown.lineSequence().joinToString("\n") { line ->
         val heading = sectionLabels[line]
         when {

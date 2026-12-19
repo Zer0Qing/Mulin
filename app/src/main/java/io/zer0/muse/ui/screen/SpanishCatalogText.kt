@@ -2,6 +2,7 @@ package io.zer0.muse.ui.screen
 
 import android.content.res.Resources
 import io.zer0.muse.R
+import io.zer0.muse.data.usesAuditLocalization
 
 private val builtInSkillTitles = mapOf(
     "read_file" to R.string.audit_skill_read_file,
@@ -54,7 +55,7 @@ private val toolDescriptions = mapOf(
 )
 
 internal fun Resources.spanishSkillTitle(id: String): String? =
-    if (configuration.locales[0].language == "es") builtInSkillTitles[id]?.let(::getString) else null
+    if (usesAuditLocalization()) builtInSkillTitles[id]?.let(::getString) else null
 
 private val toolTitles = mapOf(
     "dns_lookup" to R.string.audit_tool_dns_lookup,
@@ -241,7 +242,7 @@ private val toolTitles = mapOf(
 )
 
 internal fun Resources.spanishToolTitle(id: String): String? =
-    if (configuration.locales[0].language == "es") toolTitles[id]?.let(::getString) else null
+    if (usesAuditLocalization()) toolTitles[id]?.let(::getString) else null
 
 internal fun Resources.spanishToolDescription(id: String): String? =
-    if (configuration.locales[0].language == "es") toolDescriptions[id]?.let(::getString) else null
+    if (usesAuditLocalization()) toolDescriptions[id]?.let(::getString) else null

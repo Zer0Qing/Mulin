@@ -722,11 +722,7 @@ class AssistantRepository(
 
     private fun builtInDisplayName(): String {
         val resources = context.withAppLanguage(settings?.getLanguageSync().orEmpty()).resources
-        return if (resources.configuration.locales[0].language == "es") {
-            resources.getString(R.string.assistant_repo_default_name)
-        } else {
-            BUILT_IN_ASSISTANT_NAME
-        }
+        return resources.getString(R.string.assistant_repo_default_name)
     }
 
     fun loadDefaultPrompt(): String = loadDefaultPrompt(

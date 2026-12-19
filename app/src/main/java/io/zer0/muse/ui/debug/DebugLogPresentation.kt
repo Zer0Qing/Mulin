@@ -3,11 +3,12 @@ package io.zer0.muse.ui.debug
 import android.content.res.Resources
 import io.zer0.muse.R
 import io.zer0.muse.data.LegacyDisplayText
+import io.zer0.muse.data.usesAuditLocalization
 import io.zer0.muse.debug.DebugLogEntry
 
 
 internal fun DebugLogEntry.localizedMessage(resources: Resources): String {
-    if (resources.configuration.locales[0].language != "es") return message
+    if (!resources.usesAuditLocalization()) return message
     return when (tag) {
         "MuseApp" -> if (message == LegacyDisplayText.processStop) {
             resources.getString(R.string.audit_debug_process_stop)
