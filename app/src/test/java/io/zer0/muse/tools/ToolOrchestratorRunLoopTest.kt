@@ -34,6 +34,8 @@ import io.zer0.muse.chat.PendingToolCallStore
 import io.zer0.muse.data.SecureKeyCipher
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.chat.ConversationTree
+import io.zer0.muse.data.chat.rewrite.MessageCommit
+import io.zer0.muse.data.chat.rewrite.MessageCommitResult
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.data.skill.SkillRepository
 import io.zer0.muse.ui.chat.ChatErrorType
@@ -324,6 +326,9 @@ class ToolOrchestratorRunLoopTest {
         every { chat.chatService } returns modelService
         every { chat.chatGenerationManager } returns manager
         every { chat.appContext } returns context
+        every { chat.sessionRepository } returns sessionRepository
+        every { chat.messageCommit } returns MessageCommit(sessionRepository)
+        coEvery { sessionRepository.commitConversationMessage(any()) } returns MessageCommitResult.Committed
         every { chat.accessor } returns accessor
         every { chat.taskCardCoordinator } returns coordinator
         every { chat.toolOrchestrator } returns orchestrator()
@@ -383,7 +388,14 @@ class ToolOrchestratorRunLoopTest {
             }
 
             // Keep the timeout on the test thread even if a runner child stops suspending.
-            val completed = withTimeout(10_000L) { withContext(Dispatchers.Default) { ChatToolLoopRunner(chat).run(state) } }
+            val completed = withTimeout(10_000L) {
+                withContext(Dispatchers.Default) {
+                    // Shadow writes are children of this run and finish before the next fixture.
+                    val runScope = this
+                    every { chat.coroutineScope } returns runScope
+                    ChatToolLoopRunner(chat).run(state)
+                }
+            }
             assertTrue(completed)
             assertEquals(2, requests.size)
             val first = requests.first()
@@ -593,6 +605,7 @@ class ToolOrchestratorRunLoopTest {
 
     @Test
     fun `independent MCP call executes after three script failures`() = runBlocking {
+        every { registry.parseArgumentsLenient(any()) } answers { parseToolArguments(firstArg<String>()) }
         val scripts = listOf("execute_javascript", "execute_node_script", "execute_python_script")
         val failedCalls = scripts.mapIndexed { i, tool ->
             ToolCall("script-$i", tool, """{"code":"fixture-$i"}""")
