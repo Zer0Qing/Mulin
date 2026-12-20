@@ -160,7 +160,7 @@ internal class ScopedBackupContent(
                 drafts.getValue(category).add(record)
             }
         }
-        val sourceDigest = Hashing.sha256Hex(file)
+        val sourceDigest = file.validatedBackupInput().use { Hashing.sha256Hex(it) }
         return drafts.mapValues { (category, rows) ->
             if (category == SelectiveBackupCategory.PREFERENCES) return@mapValues preferences(rows, sourceDigest)
             val entries = when (category) {

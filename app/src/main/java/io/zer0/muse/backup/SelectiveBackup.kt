@@ -266,7 +266,7 @@ internal class SelectiveBackupRestore(private val db: MuseDb) {
     private suspend fun inspect(file: File): Inspection {
         val chats = linkedMapOf<String, Chat>()
         val notes = linkedMapOf<String, NoteMatch>()
-        val sourceFingerprint = Hashing.sha256Hex(file)
+        val sourceFingerprint = file.validatedBackupInput().use { Hashing.sha256Hex(it) }
         val chatTitles = localTitles("SELECT title FROM sessions WHERE deletedAt IS NULL AND assistantId = 'default' AND isAgentSession = 0 AND external_a2a_session = 0")
         val noteTitles = localNoteTargets()
         readScopedRecords(file) { type, record ->

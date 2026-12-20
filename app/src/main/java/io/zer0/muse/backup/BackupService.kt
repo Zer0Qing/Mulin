@@ -400,7 +400,8 @@ class BackupService(
         // P0-1: 密码失效(Keystore 丢失)时拒绝降级为明文导出,提示重新设置而非静默明文写盘
         requireBackupPasswordAvailable(context)
         withContext(Dispatchers.IO) { ArchivePrivacy.requireReplaceable(context.filesDir) }
-        val backup = buildBackup(includeSecrets)
+        val cutoff = sessionRepository.trashRetentionCutoff()
+        val backup = buildBackup(includeSecrets, cutoff)
         val text = json.encodeToString(Backup.serializer(), backup)
         // F-28: 本地导出在配置了备份密码时使用与云备份相同的加密格式(MENC),兑现
         // "备份文件加密,只有你的密码能解开"的产品承诺;未配置密码时保持明文兼容旧流程。
@@ -418,6 +419,7 @@ class BackupService(
             check(withinConfigurableLimit(payload.size.toLong(), 0)) { "文件超出恢复限制，请改用流式备份。" }
             payload.inputStream().use { publishArchive(context, uri, it) }
         }
+        sessionRepository.purgeOldDeletedSessions(cutoff)
         return backup.sessions.size to backup.messages.size
     }
 
@@ -933,6 +935,7 @@ class BackupService(
                     wrote
                 }
             }
+            result.retentionCutoff?.let { sessionRepository.purgeOldDeletedSessions(it) }
             ExportReport(
                 sessions = result.sessions,
                 messages = result.messages,
@@ -970,6 +973,7 @@ class BackupService(
                 else writeSelectiveBackup(writer, categories, protectedOutput = password.isNotEmpty())
             }
         }
+        summary.retentionCutoff?.let { sessionRepository.purgeOldDeletedSessions(it) }
         ExportReport(summary.sessions, summary.messages, summary.skippedBinaryFiles.skippedFiles, summary.skippedBinaryFiles.skippedBytes)
     }
 
@@ -1193,6 +1197,7 @@ class BackupService(
                 quickNotes = counts["quickNotes"] ?: 0,
                 groupChatMessages = counts["groupChatMessages"] ?: 0,
                 skippedBinaryFiles = BackupBinaryFiles.SkipStats(),
+                retentionCutoff = cutoff,
             )
         } finally {
             if (!file.delete()) Logger.w("BackupService", "无法清除便携备份临时文件")
@@ -1521,6 +1526,7 @@ class BackupService(
         val groupChatMessages: Int,
         val skippedBinaryFiles: BackupBinaryFiles.SkipStats,
         val scopedEntries: Int = 0,
+        val retentionCutoff: Long? = null,
     )
 
     /**
@@ -4309,8 +4315,7 @@ class BackupService(
             )
         }
 
-    private suspend fun buildBackup(includeSecrets: Boolean = false): Backup {
-        val cutoff = sessionRepository.trashRetentionCutoff()
+    private suspend fun buildBackup(includeSecrets: Boolean, cutoff: Long): Backup {
         prepareGroupAttachments()
         // B-23: MuseDb 读取包事务,避免与并发写交织产生 torn 快照(回滚 recovery point 一致性)。
         // memory/fact 各库读取量小且为单表,由上层 recoverIncompleteRestore 分层处理跨库一致性。
@@ -4595,7 +4600,8 @@ class BackupService(
             return 0 to 0
         }
         // 问题7.2: 版本迁移(v1/v2 → v3),Backup data class 字段都有默认值,补 version 即可
-        val migrated = isolateLegacyJsonFavorites(migrateBackup(backup))
+        val isolated = isolateLegacyJsonFavorites(migrateBackup(backup))
+        val migrated = if (backup.version < 5) isolated.withoutMalformedLegacyDraftImages() else isolated
         // Check legacy limits before writing any files or opening a destructive restore transaction.
         val planned = BackupBinaryFiles.restore(migrated.binaryFiles, context.filesDir) { _, _ -> Unit }
         check(planned.skippedFiles == 0) { "原备份含无法恢复的附件，已保留本机数据。" }
@@ -4767,6 +4773,39 @@ class BackupService(
             backup.copy(version = 5)
         }
         else -> error("不支持的备份版本：${backup.version}")
+    }
+
+    private fun Backup.withoutMalformedLegacyDraftImages(): Backup {
+        if (binaryFiles.isEmpty()) return this
+        val drafts = mutableSetOf<String>()
+        sessions.forEach { imageTransfer.register("inputDraft", it.inputDraft, drafts) }
+        if (drafts.none(binaryFiles::containsKey)) return this
+
+        val required = mutableSetOf<String>()
+        messages.forEach {
+            imageTransfer.register("imageUrlsJson", it.imageUrlsJson, required)
+            imageTransfer.register("imageBase64Json", it.imageBase64Json, required)
+        }
+        groupChatMessages.forEach { imageTransfer.register("imageBase64Json", it.imageBase64Json, required) }
+        messageOutboxes.forEach {
+            imageTransfer.register("imageBase64Json", it.imageBase64Json, required)
+            imageTransfer.register("payloadJson", it.payloadJson, required)
+        }
+        val discarded = binaryFiles.filter { (path, encoded) ->
+            path in drafts && path !in required &&
+                BackupBinaryFiles.resolveTarget(context.filesDir, path) != null && malformedBase64(encoded)
+        }.keys
+        if (discarded.isEmpty()) return this
+        // Binding only published files drops these historical draft references without reusing local bytes.
+        Logger.w("BackupService", "已跳过 ${discarded.size} 个旧备份中无法解码的草稿图片")
+        return copy(binaryFiles = binaryFiles - discarded)
+    }
+
+    private fun malformedBase64(encoded: String): Boolean = try {
+        java.util.Base64.getDecoder().decode(encoded)
+        false
+    } catch (_: IllegalArgumentException) {
+        true
     }
 
     /**
