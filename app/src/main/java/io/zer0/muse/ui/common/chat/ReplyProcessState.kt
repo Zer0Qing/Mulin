@@ -157,6 +157,7 @@ internal fun rememberReplyProcessExpansionState(key: String? = null): ReplyProce
 /** 过程时间线的测试标记。 */
 internal object ReplyProcessTags {
     const val HEADER = "reply-process-header"
+    const val GLYPH = "reply-process-glyph"
     const val TIMELINE = "reply-process-timeline"
     const val REASONING_BODY = "reply-process-reasoning-body"
     fun reasoning(id: String): String = "reply-process-reasoning-$id"

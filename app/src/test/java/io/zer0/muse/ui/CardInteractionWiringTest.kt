@@ -4,7 +4,9 @@ import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.ToolCallInfo
 import io.zer0.ai.core.UIMessage
 import io.zer0.muse.ui.chat.SHOW_CARD_TOOL_NAME
+import io.zer0.muse.ui.chat.buildChatReplyTraceIndex
 import io.zer0.muse.ui.chat.inlineDeliverableMessageIds
+import io.zer0.muse.ui.chat.isRenderableChatWindowMessage
 import io.zer0.muse.ui.chat.isInlineDeliverableTool
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -153,17 +155,51 @@ class CardInteractionWiringTest {
 
     @Test
     fun `show card is never folded into a grouped tool run card`() {
-        val screen = readUi("ChatScreen.kt")
-        val grouping = screen.substringAfter("val traceOwnerByHiddenReceipt =")
-            .substringBefore("val latestMessageId")
-        val predicate = readUi("chat/ChatReplyTrace.kt")
-            .substringAfter("internal fun isReplyTraceOnlyReceipt(")
-            .substringBefore("internal fun projectChatReplyTrace(")
-        assertTrue("只隐藏被归入回复过程的回执", grouping.contains("receipts.filter(::isReplyTraceOnlyReceipt)"))
-        assertTrue(
-            "组卡默认折叠，把交付物收进去等于又让卡片藏起来",
-            predicate.contains("!isInlineDeliverableTool(info.toolName)"),
+        val screen = readUi("ChatScreen.kt").codeOnly()
+        val window = screen.substringAfter("val traceReceipts =").substringBefore("val visibleMessages =")
+        assertTrue(window.contains("buildChatReplyTraceIndexFromParents("))
+        assertTrue(window.contains("receiptsByOwner = traceReceipts"))
+        assertTrue(window.contains("pinnedReceiptIds = nonNullPlanMessageIds + multiBranchIds"))
+        assertTrue(window.contains("traceIndex = traceIndex"))
+        assertTrue(screen.contains("traceIndex.receiptsByOwner[msg.id.toString()]"))
+
+        val owner = UIMessage(role = MessageRole.ASSISTANT, content = "")
+        val tool = toolMessage(owner, "read_file")
+        val shownCard = toolMessage(owner, SHOW_CARD_TOOL_NAME)
+        val renderedData = toolMessage(owner, "render_data")
+        val plan = toolMessage(owner, "read_file")
+        val branch = toolMessage(owner, "read_file")
+        val ownerId = owner.id.toString()
+        val planId = plan.id.toString()
+        val branchId = branch.id.toString()
+        val grouped = buildChatReplyTraceIndex(
+            listOf(owner, tool, shownCard, renderedData, plan, branch),
+            includeOperations = true,
+            includeReasoning = true,
+            pinnedReceiptIds = setOf(planId, branchId),
         )
+
+        assertEquals(mapOf(tool.id.toString() to ownerId), grouped.ownerByHiddenReceipt)
+        assertTrue(tool in grouped.receiptsByOwner.getValue(ownerId))
+        assertFalse(plan in grouped.receiptsByOwner.getValue(ownerId))
+        assertFalse(branch in grouped.receiptsByOwner.getValue(ownerId))
+        fun renderable(msg: UIMessage, baseVisible: Boolean) = isRenderableChatWindowMessage(
+            message = msg,
+            showToolCallDetails = true,
+            showProcess = true,
+            planMessageIds = setOf(planId),
+            traceIndex = grouped,
+            taskCardOwnerIds = emptySet(),
+            hasMultipleBranches = msg.id == branch.id,
+            baseRenderable = { baseVisible },
+        )
+
+        assertTrue("A process-only assistant row remains visible", renderable(owner, baseVisible = false))
+        assertFalse("An ordinary grouped tool receipt has no duplicate row", renderable(tool, baseVisible = true))
+        assertTrue("A show_card delivery remains directly reachable", renderable(shownCard, baseVisible = true))
+        assertTrue("A render_data delivery remains directly reachable", renderable(renderedData, baseVisible = true))
+        assertTrue(renderable(plan, baseVisible = false))
+        assertTrue(renderable(branch, baseVisible = false))
     }
 
     @Test

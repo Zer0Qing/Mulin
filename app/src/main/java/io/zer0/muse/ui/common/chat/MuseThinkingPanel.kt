@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.common.chat
 
-import androidx.lifecycle.repeatOnLifecycle
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
@@ -38,7 +37,10 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -53,8 +55,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.repeatOnLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.transformer.InternalMarkupSanitizer
+import io.zer0.muse.ui.common.animation.MuseInkGlyph
+import io.zer0.muse.ui.common.animation.MuseThinkingGlyphSize
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseAnimation
@@ -65,6 +73,7 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.accentColors
+import io.zer0.muse.ui.theme.readableTextColor
 import io.zer0.muse.ui.theme.tiny
 import kotlinx.coroutines.delay
 
@@ -105,10 +114,10 @@ internal fun rememberReplyElapsed(active: Boolean, elapsedOriginMs: Long?, froze
     var elapsed by remember(active, elapsedOriginMs) {
         mutableStateOf(measuredReplyElapsed(elapsedOriginMs, SystemClock.elapsedRealtime()))
     }
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(active, elapsedOriginMs, lifecycle) {
         if (!active) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 val current = measuredReplyElapsed(elapsedOriginMs, SystemClock.elapsedRealtime()) ?: break
                 elapsed = current
@@ -143,17 +152,39 @@ private fun ReplyReasoningBody(entry: ReplyProcessEntry, colors: MoodCardColors)
     }
 }
 
-private enum class ProcessDotState { Idle, Active, Error }
+@Composable
+private fun ProcessSummaryGlyph(active: Boolean, needsAttention: Boolean, colors: MoodCardColors) {
+    val tint = when {
+        active -> MaterialTheme.accentColors.accent
+        needsAttention -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val inset = if (colors.contentBackdrop.isSpecified) {
+        Modifier.background(colors.contentBackdrop, CircleShape).padding(MuseSpacing.xxs)
+    } else {
+        Modifier
+    }
+    // 只跟踪活动摘要。列表预留的离屏项和被裁掉的图标都不启动循环。
+    val track = active && !MuseMotion.isReducedMotion() &&
+        LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.RESUMED)
+    var visible by remember(track) { mutableStateOf(false) }
+    val visibility = if (track) {
+        Modifier.onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }
+    } else {
+        Modifier
+    }
+    MuseInkGlyph(
+        modifier = inset.size(MuseThinkingGlyphSize).testTag(ReplyProcessTags.GLYPH).then(visibility),
+        color = readableTextColor(tint, colors.textSurface),
+        animate = track && visible,
+    )
+}
 
 @Composable
-private fun ProcessPulseDot(state: ProcessDotState) {
-    val color = when (state) {
-        ProcessDotState.Active -> MaterialTheme.accentColors.accent
-        ProcessDotState.Error -> MaterialTheme.colorScheme.error
-        ProcessDotState.Idle -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-    }
-    val dotSize = if (state == ProcessDotState.Idle) 6.dp else 7.dp
-    if (state == ProcessDotState.Active && !MuseMotion.isReducedMotion()) {
+private fun ProcessPulseDot() {
+    val color = MaterialTheme.accentColors.accent
+    val dotSize = 7.dp
+    if (!MuseMotion.isReducedMotion()) {
         val transition = rememberInfiniteTransition(label = "process-dot")
         val pulse by transition.animateFloat(
             initialValue = 0.35f,
@@ -269,6 +300,7 @@ internal fun ReplyProcessPanel(
         null
     }
     val headlineText: AnnotatedString = when {
+        thinking && current == null && LocalChatThinkingInHeader.current -> idleText
         active -> AnnotatedString(activeText)
         fallbackActionText != null -> AnnotatedString(fallbackActionText)
         idleText.isBlank() -> AnnotatedString(stringResource(R.string.ux91_traceui_operation))
@@ -281,11 +313,6 @@ internal fun ReplyProcessPanel(
         if (failedLabel != null && !headlineText.text.contains(failedLabel)) add(failedLabel)
         add(disclosureState)
     }.joinToString(" · ")
-    val dotState = when {
-        active || process.roundActive -> ProcessDotState.Active
-        summary.failedCount > 0 || needsAttention -> ProcessDotState.Error
-        else -> ProcessDotState.Idle
-    }
     val headlineColor = if (active && current != null) {
         MaterialTheme.colorScheme.onSurface
     } else {
@@ -304,7 +331,13 @@ internal fun ReplyProcessPanel(
                 expanded = expanded,
                 actionLabel = stringResource(if (expanded) R.string.ux91_traceui_collapse else R.string.ux91_traceui_expand),
                 onToggle = onToggle,
-                leading = { ProcessPulseDot(dotState) },
+                leading = {
+                    ProcessSummaryGlyph(
+                        active = active || process.roundActive,
+                        needsAttention = summary.failedCount > 0 || needsAttention,
+                        colors = colors,
+                    )
+                },
                 meta = durationLabel,
                 stateLabel = stateLabel,
                 primary = headlineColor,
@@ -421,7 +454,9 @@ private fun ReasoningTimelineItem(
     onToggle: () -> Unit,
     colors: MoodCardColors,
 ) {
-    val label = stringResource(if (segment.active) R.string.chat_thinking_active else R.string.ux91_traceui_thinking)
+    val label = stringResource(
+        if (segment.active && !LocalChatThinkingInHeader.current) R.string.chat_thinking_active else R.string.ux91_traceui_thinking,
+    )
     val duration = segment.durationMs?.let { replyDurationLabel(it) }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val accent = MaterialTheme.accentColors.accent
@@ -463,7 +498,7 @@ private fun ReasoningTimelineItem(
                         .rotate(chevronRotation),
                     tint = muted,
                 )
-                if (segment.active) ProcessPulseDot(ProcessDotState.Active)
+                if (segment.active) ProcessPulseDot()
                 ReplyBackdropText(
                     text = label,
                     style = MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic),

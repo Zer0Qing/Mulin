@@ -1,14 +1,30 @@
 package io.zer0.muse.ui.common.chat
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
@@ -19,6 +35,12 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.ToolCallInfo
 import io.zer0.ai.core.ToolProcessEvidence
@@ -28,7 +50,12 @@ import io.zer0.muse.ui.chat.ChatReplyTrace
 import io.zer0.muse.ui.chat.ToolDetailTags
 import io.zer0.muse.ui.chat.ToolRunCard
 import io.zer0.muse.ui.chat.projectChatReplyTrace
+import io.zer0.muse.ui.common.animation.MuseInkGlyph
+import io.zer0.muse.ui.common.animation.MuseThinkingGlyphSize
+import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
+import io.zer0.muse.ui.theme.readableTextColor
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -339,5 +366,164 @@ class ReplyProcessCollapsibleComposeTest {
         compose.onAllNodesWithTag(ToolDetailTags.HEADER).assertCountEquals(2)
         assertFalse(expansion.isGroupExpanded("missing"))
         assertTrue(expansion.expandedGroupIds.isNotEmpty())
+    }
+
+    // Robolectric 没有可靠的窗口帧回调，直接绘制真实 Compose 根视图并裁到图标边界。
+    private fun glyphPixels(tag: String = ReplyProcessTags.GLYPH): Bitmap {
+        val bounds = compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        return compose.runOnIdle {
+            val root = compose.activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+            val bitmap = Bitmap.createBitmap(bounds.width.toInt(), bounds.height.toInt(), Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            canvas.translate(-bounds.left, -bounds.top)
+            root.draw(canvas)
+            bitmap
+        }
+    }
+
+    @Test
+    fun failedSummaryUsesStaticInkAndKeepsOneAccessibleDisclosure() {
+        compose.setContent {
+            MaterialTheme {
+                Column {
+                    var expanded by remember { mutableStateOf(false) }
+                    ReplyProcessPanel(
+                        process = sampleProcess(),
+                        expanded = expanded,
+                        onToggle = { expanded = !expanded },
+                        translucentBackground = false,
+                    )
+                    MuseInkGlyph(
+                        Modifier.size(MuseThinkingGlyphSize).testTag("reference-ink"),
+                        color = readableTextColor(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.background),
+                        animate = false,
+                    )
+                }
+            }
+        }
+        val headline = listOf(
+            label(R.string.chat_process_summary_thinking, 2),
+            compose.activity.resources.getQuantityString(R.plurals.chat_process_ops, 5, 5),
+            label(R.string.chat_process_failed_items, 1),
+        ).joinToString(" · ")
+        val header = compose.onNodeWithTag(ReplyProcessTags.HEADER)
+        header.assert(hasClickAction()).assertHeightIsAtLeast(MuseIconSizes.touchTarget)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .assert(hasText(headline))
+            .assert(hasStateDescription("$headline · " + label(R.string.ux91_traceui_collapsed)))
+        val icon = compose.onNodeWithTag(ReplyProcessTags.GLYPH, useUnmergedTree = true)
+        icon.assertIsDisplayed().assertHasNoClickAction()
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
+        val expected = glyphPixels("reference-ink")
+        val pixels = IntArray(expected.width * expected.height)
+        expected.getPixels(pixels, 0, expected.width, 0, 0, expected.width, expected.height)
+        assertTrue(pixels.distinct().size > 1)
+        assertTrue(expected.sameAs(glyphPixels()))
+        header.performClick()
+        header.assert(hasStateDescription("$headline · " + label(R.string.ux91_traceui_expanded)))
+        compose.onNodeWithTag(ReplyProcessTags.operation("read-fail")).assertExists()
+    }
+
+    @Test
+    fun activeInkMovesButReducedMotionAndFinishedRoundsStayStill() {
+        var scale by mutableStateOf(1f)
+        var active by mutableStateOf(true)
+        // 自动时钟会在等待空闲时取消无限动画，从首帧开始手动推进。
+        compose.mainClock.autoAdvance = false
+        val owner = compose.runOnUiThread {
+            object : LifecycleOwner {
+                override val lifecycle = LifecycleRegistry(this).apply { currentState = Lifecycle.State.RESUMED }
+            }
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                MuseMotion.WithAnimatorScale(scale) {
+                    ReplyProcessPanel(
+                        process = ReplyProcess(
+                            entries = listOf(ReplyProcessEntry.Reasoning(ReplyReasoningSegment("a", "text", 900))),
+                            roundActive = active,
+                        ),
+                        expanded = false,
+                        onToggle = {},
+                        translucentBackground = true,
+                    )
+                }
+            }
+        }
+        fun moves(): Boolean {
+            compose.mainClock.advanceTimeBy(100)
+            val start = glyphPixels()
+            // 叶形会停留前 34% 周期，跨半周期采样才能比较叶与星。
+            compose.mainClock.advanceTimeBy(MuseAnimation.GLYPH_CYCLE_MS / 2L)
+            return !start.sameAs(glyphPixels())
+        }
+        assertTrue(moves())
+        compose.runOnIdle { scale = 0f }
+        assertFalse(moves())
+        compose.runOnIdle { scale = 1f }
+        assertTrue(moves())
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.STARTED }
+        assertFalse(moves())
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        assertTrue(moves())
+        compose.runOnIdle { active = false }
+        assertFalse(moves())
+    }
+
+    @Test
+    fun twoToolLookupsShareOneCollapsedHeaderAndOpenBothReceipts() {
+        val owner = UIMessage(role = MessageRole.ASSISTANT, content = "")
+        val receipts = listOf("a", "b").map {
+            readReceipt(owner.id.toString(), it, """{"query":"fixture-$it"}""", "fixture", "find_tools")
+        }
+        val projection = projectChatReplyTrace(
+            owner, ChatReplyTrace(receipts, false, false, null), emptyList(), true, null, false,
+        )
+        compose.setContent {
+            MaterialTheme {
+                var expanded by remember { mutableStateOf(false) }
+                ToolRunCard(projection, expanded, { expanded = !expanded }, false, modifier = Modifier.testTag("lookup-card"))
+            }
+        }
+        val header = compose.onNodeWithTag(ReplyProcessTags.HEADER)
+        val collapsedHeight = header.fetchSemanticsNode().size.height
+        compose.onAllNodesWithTag(ToolDetailTags.HEADER).assertCountEquals(0)
+        header.performClick()
+        compose.onNode(hasClickAction() and hasText(label(R.string.chat_process_group_count, 2))).performClick()
+        compose.onAllNodesWithTag(ToolDetailTags.HEADER).assertCountEquals(2)
+        compose.onAllNodesWithText(label(R.string.tool_label_find_tools), substring = true).assertCountEquals(2)
+        header.performClick()
+        compose.onNodeWithTag(ReplyProcessTags.TIMELINE).assertDoesNotExist()
+        assertTrue(collapsedHeight == header.fetchSemanticsNode().size.height)
+        assertTrue(collapsedHeight == compose.onNodeWithTag("lookup-card").fetchSemanticsNode().size.height)
+    }
+
+    @Test
+    fun darkLargeTextAndSplitPanelsKeepEachGlyphAndFailureVisible() {
+        compose.setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                CompositionLocalProvider(
+                    LocalDensity provides Density(1f, fontScale = 1.8f),
+                    LocalMoodCardHasCustomBackdrop provides true,
+                ) {
+                    ConversationReplyProcess(
+                        process = sampleProcess(),
+                        combineThinkingAndOperations = false,
+                        expanded = false,
+                        onToggle = {},
+                        translucentBackground = false,
+                        modifier = Modifier.width(280.dp),
+                    )
+                }
+            }
+        }
+        val headers = compose.onAllNodesWithTag(ReplyProcessTags.HEADER)
+        headers.assertCountEquals(2)
+        headers[0].assert(hasText(label(R.string.chat_process_summary_thinking, 2)))
+        headers[1].assert(hasText(label(R.string.chat_process_failed_items, 1), substring = true)).assertIsDisplayed()
+        val glyphs = compose.onAllNodesWithTag(ReplyProcessTags.GLYPH, useUnmergedTree = true)
+        glyphs.assertCountEquals(2)
+        glyphs[0].assertIsDisplayed()
+        glyphs[1].assertIsDisplayed()
     }
 }

@@ -4,7 +4,12 @@ import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.ToolCallInfo
 import io.zer0.ai.core.ToolProcessEvidence
 import io.zer0.ai.core.UIMessage
+import io.zer0.common.AppJson
 import io.zer0.muse.tools.APPROVAL_WAIT_LABEL
+import io.zer0.muse.ui.common.chat.ReplyOperationKind
+import io.zer0.muse.ui.common.chat.ReplyTimelineBlock
+import io.zer0.muse.ui.common.chat.groupReplyProcessEntries
+import io.zer0.muse.ui.common.chat.summarizeReplyProcess
 import io.zer0.muse.ui.common.chat.ReplyOperationStatus
 import io.zer0.muse.ui.common.chat.ReplyProcessEntry
 import io.zer0.muse.ui.taskcard.TaskStep
@@ -242,6 +247,88 @@ class ChatReplyTraceTest {
             thinkingActive = false,
         ).process.entries
         assertEquals(1, entries.filterIsInstance<ReplyProcessEntry.Reasoning>().size)
+    }
+
+    @Test
+    fun toolLookupsFollowTheirParentAcrossInterjectionReentryAndLateReceipts() {
+        val owner = reply.copy(content = "")
+        val next = UIMessage(role = MessageRole.ASSISTANT, content = "Next")
+        val steering = UIMessage(role = MessageRole.USER, content = "Another point", parentMessageId = parentId)
+        val first = receipt("a", name = "find_tools", start = 1_000, finish = 1_200)
+        val late = receipt("b", name = "find_tools", start = 1_300, finish = 1_600)
+            .copy(parentMessageId = null, parentGroupId = parentId)
+        val other = first.copy(id = kotlin.uuid.Uuid.random(), parentMessageId = next.id.toString())
+        val orphan = late.copy(id = kotlin.uuid.Uuid.random(), parentMessageId = "absent")
+        val messages = listOf(first, owner, steering, next, other, late, orphan)
+        val restored = AppJson.decodeFromString<List<UIMessage>>(AppJson.encodeToString(messages))
+        for (snapshot in listOf(messages, restored)) {
+            val index = buildChatReplyTraceIndex(snapshot, includeOperations = true, includeReasoning = true)
+            assertEquals(listOf(first, late), index.receiptsByOwner[parentId])
+            assertEquals(listOf(other), index.receiptsByOwner[next.id.toString()])
+            assertEquals(parentId, index.ownerByHiddenReceipt[late.id.toString()])
+            assertFalse(orphan.id.toString() in index.ownerByHiddenReceipt)
+            val trace = project(owner, index.receiptsByOwner.getValue(parentId))
+            assertEquals(2, trace.detailsById.size)
+            val group = groupReplyProcessEntries(trace.process.entries).single() as ReplyTimelineBlock.OperationGroup
+            assertEquals(ReplyOperationKind.SEARCH, group.kind)
+            assertEquals(2, group.operations.size)
+            assertEquals(0, summarizeReplyProcess(trace.process).failedCount)
+            assertEquals(600L, trace.process.toolSpanMs)
+        }
+    }
+
+    @Test
+    fun liveLookupResolvesOnceAcrossTaskLateCompletionAndContinuation() {
+        val pending = receipt("a", name = "find_tools", status = "APPROVAL_PENDING")
+        val done = receipt("a", name = "find_tools", start = 50, finish = 80).copy(id = pending.id)
+        val running = step("a", TaskStepStatus.RUNNING).copy(toolName = "find_tools", traceDispatchedAt = 50)
+        val initial = project(reply, emptyList(), listOf(running), active = true).process.operations.single()
+        assertEquals(ReplyOperationStatus.RUNNING, initial.status)
+        val live = project(reply, listOf(pending, done, pending), listOf(running), active = true)
+        assertEquals(ReplyOperationStatus.SUCCEEDED, live.process.operations.single().status)
+        assertEquals(done, live.detailsById.values.single())
+        assertEquals(1, summarizeReplyProcess(live.process).operationCount)
+        val resumed = receipt("a", name = "find_tools", generation = "continued")
+        val mixed = project(reply, listOf(done, receipt("read", name = "read_file", start = 80, finish = 90), resumed))
+        assertEquals(3, summarizeReplyProcess(mixed.process).operationCount)
+        assertEquals(3, groupReplyProcessEntries(mixed.process.entries).size)
+        assertNull(mixed.process.toolSpanMs)
+    }
+
+    @Test
+    fun lookupApprovalsFailuresDeliverablesAndPinnedRowsKeepTheirOwnSurface() {
+        val success = receipt("one", name = "find_tools")
+        val failure = receipt("failed", name = "find_tools", status = "FAILED", start = 20, finish = 30)
+        val approval = receipt("pending", name = "find_tools", status = "APPROVAL_PENDING")
+        val artifact = success.copy(id = kotlin.uuid.Uuid.random(), artifactIds = listOf("preview"))
+        val index = buildChatReplyTraceIndex(
+            listOf(reply, success, failure, approval, artifact), true, true,
+            pinnedReceiptIds = setOf(success.id.toString()),
+        )
+        assertTrue(index.ownerByHiddenReceipt.isEmpty())
+        assertFalse(success in index.receiptsByOwner.getValue(parentId))
+        assertEquals(1, summarizeReplyProcess(project(reply, listOf(failure)).process).failedCount)
+        assertTrue(buildChatReplyTraceIndex(listOf(reply, success), true, true, selectionMode = true).ownerIds.isEmpty())
+        assertTrue(buildChatReplyTraceIndex(listOf(reply, success), false, true).ownerIds.isEmpty())
+    }
+
+    @Test
+    fun undispatchedCancellationAndHiddenStepsDoNotCreateEmptyRows() {
+        val owner = reply.copy(content = "")
+        val placeholder = receipt("stop", name = "find_tools", status = "INTERRUPTED")
+        val cancelled = placeholder.copy(toolCallInfo = requireNotNull(placeholder.toolCallInfo).copy(result = ""))
+        val silent = receipt("poll", name = "terminal_poll", reasoning = "Hidden thought")
+        val index = buildChatReplyTraceIndex(listOf(owner, silent, cancelled), true, false)
+        assertTrue(index.ownerIds.isEmpty())
+        assertFalse(
+            isRenderableChatWindowMessage(cancelled, true, true, emptySet(), index, emptySet(), false) { true },
+        )
+        val task = step("stop", TaskStepStatus.CANCELLED).copy(toolName = "find_tools")
+        assertTrue(project(owner, listOf(cancelled), listOf(task)).process.entries.isEmpty())
+        val dispatched = task.copy(traceDispatchedAt = 50)
+        val real = project(owner, emptyList(), listOf(dispatched)).process
+        assertEquals(ReplyOperationStatus.CANCELLED, real.operations.single().status)
+        assertEquals(0, summarizeReplyProcess(real).failedCount)
     }
 
     private fun project(

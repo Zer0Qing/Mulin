@@ -146,6 +146,9 @@ private fun toolPayloadShowing(toolName: String, showToolCallDetails: Boolean): 
  * 三个否决条件各自独立:静默工具(表情包/列表情包)、开关关闭(show_card 除外)、
  * 以及产物已由父消息的任务卡画过(否则同一张卡在屏幕上出现两遍)。
  */
+internal fun isSilentChatTool(info: io.zer0.ai.core.ToolCallInfo?): Boolean =
+    info?.toolName == "send_sticker" || info?.toolName == "list_stickers"
+
 private fun shouldRenderStandaloneToolCard(
     toolInfo: io.zer0.ai.core.ToolCallInfo?,
     isSilentTool: Boolean,
@@ -592,7 +595,7 @@ internal fun MessageBubble(
             MessageMarkers.localize(collapsed, interruptedNote, truncatedNote).trim()
         }
     // 失败/恢复后的空 assistant 不能渲染成没有内容的白色长条。
-    // 流式等待反馈由 ChatScreen 的独立 ThinkingBubble 负责。
+    // 等待首个 token 时只显示顶部状态。
     // v2.4.5 fix: toolCallInfo 不能无条件充当“可见载重”——关闭「显示工具调用过程」时
     //   该载荷不渲染,只剩空白正文会变成一条“空消息栏”。此时只有正文/图/视频/产物/
     //   思考/心情/反思/引用/任务卡 才能让消息可渲染。
@@ -625,7 +628,11 @@ internal fun MessageBubble(
             onCardAction = cardAction,
         )
     }
-    val toolPayloadVisible = (showToolCallDetails && msg.toolCallInfo != null) || msg.toolCallInfo?.delegationReceipt != null
+    val standaloneTool = shouldRenderStandaloneToolCard(
+        msg.toolCallInfo, isSilentChatTool(msg.toolCallInfo), showToolCallDetails, cardRenderedByTaskCard,
+    )
+    val toolPayloadVisible = standaloneTool || msg.toolCallInfo?.delegationReceipt != null ||
+        !msg.toolCallInfo?.delegationMembers.isNullOrEmpty()
     // v2.6.0: show_card 是内容卡片(非调试信息),不受「显示工具调用详情」开关控制。
     val isShowCardMessage = msg.toolCallInfo?.toolName == SHOW_CARD_TOOL_NAME
     // v2.6.16: 语音消息 — 有语音引用时渲染语音条，纯占位语音消息隐藏正文并用转文字承载；
@@ -648,9 +655,10 @@ internal fun MessageBubble(
         toolPayloadVisible ||
         isShowCardMessage ||
         hasTrace ||
-        (chatPrefs.showReasoning && msg.reasoning?.isNotBlank() == true) ||
+        (replyTrace == null && chatPrefs.showReasoning && !msg.reasoning.isNullOrBlank() &&
+            InternalMarkupSanitizer.stripForDisplay(msg.reasoning.orEmpty()).isNotBlank()) ||
         (chatPrefs.showMoodBlock && msg.mood?.isNotBlank() == true) ||
-        msg.reflection?.isNotBlank() == true ||
+        (chatPrefs.showReflectionBlock && msg.reflection?.isNotBlank() == true) ||
         msg.ragCitations.isNotEmpty() ||
         taskCard != null ||
         artifacts.isNotEmpty()
@@ -725,6 +733,32 @@ internal fun MessageBubble(
                             modifier = Modifier.padding(2.dp),
                         )
                     }
+                }
+            }
+            // v0.48: AI 头像 — 消息分组时连续同角色消息压缩头像(showAvatar=false 时跳过)
+            if (!isUser && rendersHeader && showAvatar) {
+                val identityModifier = Modifier.fillMaxWidth(outerLayout.widthFraction).padding(
+                    start = MusePaddings.screen,
+                    end = MusePaddings.screen,
+                    bottom = MusePaddings.tinyGap,
+                )
+                val timestamp = if (showTimestamp && chatPrefs.showTimestamp) {
+                    formatMessageTime(msg.createdAt, use24Hour = chatPrefs.use24Hour)
+                } else {
+                    null
+                }
+                if (msg.role == MessageRole.TOOL) {
+                    Column(modifier = identityModifier) {
+                        ChatWallpaperLabel(stringResource(R.string.favorites_role_tool), MaterialTheme.typography.labelLarge)
+                        if (timestamp != null) ChatWallpaperLabel(timestamp, MaterialTheme.typography.labelSmall)
+                    }
+                } else {
+                    Ui106AssistantMessageIdentity(
+                        assistant = assistant,
+                        showName = chatPrefs.showAssistantName,
+                        timestamp = timestamp,
+                        modifier = identityModifier,
+                    )
                 }
             }
             // v2.7: MOOD 块重写 —— 结构化分段 + 本地化摘要行 + 标题收进卡内。
@@ -1202,11 +1236,10 @@ internal fun MessageBubble(
                     }
                 }
             } else {
-                // v1.0.54: 空 assistant 消息(content 空 + 无图片/卡片/思考/反思/情绪)不渲染 —
-                //   工具轮占位消息 updateAssistant 不更新 toolCalls(恒为 null),无法按工具轮判断;
-                //   流式期间保留(ThinkingIndicator 是正常生成反馈),结束后/加载时空消息隐藏。
-                // C-22: 含产物卡(artifactIds)/任务卡(经 taskCardInfo)的消息即使正文为空也不隐藏
-                val isToolRoundPlaceholder = !isStreaming && !hasTrace &&
+                // An empty assistant body may still own a task, attachment or recovery notice.
+                val isToolRoundPlaceholder = !isStreaming && !hasTrace && taskCard == null &&
+                    msg.videoFileUri.isNullOrBlank() && artifacts.isEmpty() && msg.ragCitations.isEmpty() &&
+                    !wasInterrupted && !wasTruncated &&
                     body.isBlank() &&
                     msg.imageUrls.isEmpty() && msg.imageBase64List.isEmpty() &&
                     msg.artifactIds.isEmpty() &&
@@ -1234,32 +1267,6 @@ internal fun MessageBubble(
                             rendersBody = rendersBody,
                             taskCard = taskCard,
                         )
-                // v0.48: AI 头像 — 消息分组时连续同角色消息压缩头像(showAvatar=false 时跳过)
-                if (rendersHeader && showAvatar && !isToolRoundPlaceholder) {
-                    val identityModifier = Modifier.fillMaxWidth(outerLayout.widthFraction).padding(
-                        start = MusePaddings.screen,
-                        end = MusePaddings.screen,
-                        bottom = MusePaddings.tinyGap,
-                    )
-                    val timestamp = if (showTimestamp && chatPrefs.showTimestamp) {
-                        formatMessageTime(msg.createdAt, use24Hour = chatPrefs.use24Hour)
-                    } else {
-                        null
-                    }
-                    if (msg.role == MessageRole.TOOL) {
-                        Column(modifier = identityModifier) {
-                            ChatWallpaperLabel(stringResource(R.string.favorites_role_tool), MaterialTheme.typography.labelLarge)
-                            if (timestamp != null) ChatWallpaperLabel(timestamp, MaterialTheme.typography.labelSmall)
-                        }
-                    } else {
-                        Ui106AssistantMessageIdentity(
-                            assistant = assistant,
-                            showName = chatPrefs.showAssistantName,
-                            timestamp = timestamp,
-                            modifier = identityModifier,
-                        )
-                    }
-                }
                 val colorRole = if (msg.role == MessageRole.ASSISTANT) BubbleRole.ASSISTANT else BubbleRole.SYSTEM
                 val assistantColors = rememberBubbleColors(chatPrefs, colorRole, resolvedSkin?.style)
                 val isLongFormBubble = !isPureToolBubble && resolvedSkin == null && assistantColors.customSurface == null &&
@@ -1515,11 +1522,6 @@ internal fun MessageBubble(
                             // v1.112 (C1): 任务清单与工具调用胶囊拆分布局
                             // 展开态:TaskCard 占满宽度垂直堆叠(步骤列表需要空间),ToolCallCard 在下方
                             val toolInfo = msg.toolCallInfo
-                            // v1.0.53: 静默工具(send_sticker)— 表情包是趣味交互,不展示工具调用卡片,
-                            //   避免"调用工具"的提示破坏贴纸体验。贴纸图片本身照常渲染。
-                            // v1.0.54: list_stickers 同样静默(列表情包是内部工作)。
-                            val isSilentTool = toolInfo?.toolName == "send_sticker" ||
-                                toolInfo?.toolName == "list_stickers"
                             if (taskCard != null && !nativeTaskInsideTrace) taskCardContent(taskCard)
                             if (taskCard == null && toolInfo?.let { it.delegationReceipt != null || it.delegationMembers.isNotEmpty() } == true) {
                                 io.zer0.muse.ui.taskcard.DelegationReceiptsCard(
@@ -1527,12 +1529,7 @@ internal fun MessageBubble(
                                 )
                             } else if (
                                 taskCard == null && toolInfo != null && !hasTrace &&
-                                shouldRenderStandaloneToolCard(
-                                    toolInfo,
-                                    isSilentTool,
-                                    showToolCallDetails,
-                                    cardRenderedByTaskCard,
-                                )
+                                standaloneTool
                             ) {
                                 // 孤立工具调用(不在任何任务里)——保持单卡展示
                                 // v2.6.0: show_card 卡片即使关闭「显示工具调用详情」也渲染(它是内容)。

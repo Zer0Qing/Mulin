@@ -24,16 +24,19 @@ class ChatToolVisibilityWiringTest {
         assertTrue(source.contains("val messagePreferences = remember(preferences) { preferences.forReading() }"))
         assertTrue(source.contains("val showToolCallDetails = messagePreferences.showToolCallDetails"))
         // 开关必须门控任务卡与过程回执，并透传给 MessageBubble，否则气泡内路径仍然不受控。
+        assertTrue(source.contains("(role == MessageRole.ASSISTANT || !showProcess) && hasEssentialToolResult()"))
+        assertTrue(source.contains("pinnedReceiptIds = nonNullPlanMessageIds + multiBranchIds + requiredCards"))
         assertTrue(source.contains("val showToolDetailsForMessage = showToolCallDetails ||"))
-        assertTrue(source.contains("(!preferences.showProcess && msg.hasEssentialToolResult())"))
+        assertTrue(source.contains("msg.needsToolCard(preferences.showProcess)"))
         assertTrue(source.contains("state.taskCards[msg.id.toString()].takeIf { showToolDetailsForMessage }"))
         assertTrue(source.contains("if (state.selectionMode || (!showToolCallDetails && !showReasoning)) emptyMap()"))
-        assertTrue(source.contains("toolReceiptParents(messages, includeOperations = showToolCallDetails)"))
+        assertTrue(source.contains("toolReceiptParents(messages, includeOperations = showToolCallDetails, includeReasoning = showReasoning)"))
         assertTrue(
             source.contains(
-                "isRenderableChatMessage(message, showToolCallDetails || (!preferences.showProcess && message.hasEssentialToolResult()))",
+                "isRenderableChatMessage(message, showToolCallDetails || message.needsToolCard(preferences.showProcess), messagePreferences)",
             ),
         )
+        assertTrue(source.contains("val aggregated = traceIndex.receiptsByOwner[msg.id.toString()].orEmpty()"))
         assertTrue(source.contains("showToolCallDetails = showToolDetailsForMessage"))
         assertTrue(source.contains("chatPrefs = messagePreferences,"))
         assertFalse(source.contains("chatPrefs = state.chatPreferences,"))

@@ -84,7 +84,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalFocusManager
@@ -261,6 +263,13 @@ internal class ChatMessageViewport(
     }
 }
 
+/** Empty rows may carry a stable key for navigation, but never a message gap. */
+internal fun Modifier.chatMessageGap(): Modifier = layout { measurable, constraints ->
+    val child = measurable.measure(constraints)
+    val gap = if (child.height == 0) 0 else MusePaddings.messageGap.roundToPx()
+    layout(child.width, constraints.constrainHeight(child.height + gap)) { child.placeRelative(0, 0) }
+}
+
 private suspend fun androidx.compose.foundation.lazy.LazyListState.snapToAbsoluteBottom() {
     val lastIndex = (layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
     if (lastIndex > 0) {
@@ -295,11 +304,11 @@ private const val MESSAGE_GROUP_INTERVAL_MS = 5 * 60 * 1000L
 /**
  * 只让真正有内容或有业务载荷的消息进入聊天列表。
  *
- * 流式等待阶段由独立的 ThinkingBubble 表示，空 assistant 占位不能继续作为
+ * 流式等待反馈由会话顶部状态显示，空 assistant 占位不能继续作为
  * 普通气泡渲染；否则全局 isStreaming=true 时，历史空壳也会被画成细长白框。
  */
 /** v2.5.0: 非正文载荷是否足以渲染（工具/思考/图片/产物/引用等）。 */
-private fun UIMessage.hasRenderablePayload(showToolCallDetails: Boolean): Boolean {
+private fun UIMessage.hasRenderablePayload(showToolCallDetails: Boolean, preferences: io.zer0.muse.data.ChatPreferences?): Boolean {
     // toolCalls 是发给模型的内部协议，不代表用户可见内容；真正的工具 UI
     // 由 toolCallInfo / taskCard 承载。
     // v2.5.0 fix: toolCallInfo 受「显示工具调用过程」开关门控 —— 此前过滤层
@@ -312,9 +321,12 @@ private fun UIMessage.hasRenderablePayload(showToolCallDetails: Boolean): Boolea
     // （MessageBubble.isShowCardMessage），而列表层先把它滤掉了 —— 豁免写在了
     // 到不了的地方，开关一关卡片彻底消失。
     val isShowCardMessage = toolCallInfo?.toolName == SHOW_CARD_TOOL_NAME
-    val toolPayloadVisible = (showToolCallDetails && toolCallInfo != null) || isShowCardMessage || toolCallInfo?.delegationReceipt != null
+    val toolPayloadVisible = (showToolCallDetails && toolCallInfo != null && !isSilentChatTool(toolCallInfo)) ||
+        isShowCardMessage || toolCallInfo?.delegationReceipt != null || !toolCallInfo?.delegationMembers.isNullOrEmpty()
     return toolPayloadVisible ||
-        reasoning?.isNotBlank() == true ||
+        (preferences?.showReasoning != false && !reasoning.isNullOrBlank() &&
+            InternalMarkupSanitizer.stripForDisplay(reasoning.orEmpty()).isNotBlank()) ||
+        !voiceUri.isNullOrBlank() ||
         imageUrls.isNotEmpty() ||
         imageBase64List.isNotEmpty() ||
         !videoFileUri.isNullOrBlank() ||
@@ -322,22 +334,29 @@ private fun UIMessage.hasRenderablePayload(showToolCallDetails: Boolean): Boolea
         citationUrls.isNotEmpty() ||
         ragCitations.isNotEmpty() ||
         attachments.isNotEmpty() ||
-        !mood.isNullOrBlank() ||
-        !reflection.isNullOrBlank()
+        (preferences?.showMoodBlock != false && !mood.isNullOrBlank()) ||
+        (preferences?.showReflectionBlock != false && !reflection.isNullOrBlank())
 }
 
-@Suppress("ReturnCount")
 private fun UIMessage.hasEssentialToolResult(): Boolean {
     val tool = toolCallInfo
-    return tool?.isSuccess == false || tool?.delegationReceipt != null ||
+    return tool?.isSuccess == false || tool?.budgetBlocked == true || tool?.processEvidence?.status == "APPROVAL_PENDING" ||
+        tool?.delegationReceipt != null || !tool?.delegationMembers.isNullOrEmpty() ||
         tool?.toolName == "show_card" || tool?.toolName == "render_data" || artifactIds.isNotEmpty()
 }
+
+internal fun UIMessage.needsToolCard(showProcess: Boolean): Boolean =
+    (role == MessageRole.ASSISTANT || !showProcess) && hasEssentialToolResult()
 
 internal fun startsChatMessageGroup(previous: UIMessage?, current: UIMessage): Boolean =
     previous == null || previous.role != current.role ||
         (current.role == MessageRole.USER && current.createdAt - previous.createdAt > MESSAGE_GROUP_INTERVAL_MS)
 
-internal fun isRenderableChatMessage(message: UIMessage, showToolCallDetails: Boolean = true): Boolean {
+internal fun isRenderableChatMessage(
+    message: UIMessage,
+    showToolCallDetails: Boolean = true,
+    preferences: io.zer0.muse.data.ChatPreferences? = null,
+): Boolean {
     if (message.callReceipt != null) return true
     if (message.role == MessageRole.SYSTEM) return false
     // v2.6.0（用户反馈）: TOOL 结果消息（knowledge_search 检索出的文档全文等）
@@ -354,7 +373,7 @@ internal fun isRenderableChatMessage(message: UIMessage, showToolCallDetails: Bo
                 MessageMarkers.isInterrupted(message.content) ||
                 MessageMarkers.isTruncated(message.content, legacyMarker = "")
             )
-    return hasVisibleContent || message.hasRenderablePayload(showToolCallDetails)
+    return hasVisibleContent || message.hasRenderablePayload(showToolCallDetails, preferences)
 }
 
 /** 图片作品条提示词最多展示多少字，超出截断。 */
@@ -494,6 +513,7 @@ fun ChatScreen(
         surface ?: if (isAgentMode) ChatSurface.AGENT else ChatSurface.FULL
     val isAgentMode: Boolean = resolvedSurface == ChatSurface.AGENT
     val isMiniPhoneSurface: Boolean = resolvedSurface.isMiniPhone
+    val ordinaryChat = resolvedSurface == ChatSurface.FULL || resolvedSurface == ChatSurface.HOME_DRAWER_TASK
     val showsConversationTopBar = !isMiniPhoneSurface && (!resolvedSurface.hidesOwnTopBar || onBack != null)
     val hasConversationMenu = showsConversationTopBar || externalConversationMenu != null
 
@@ -1171,16 +1191,19 @@ fun ChatScreen(
     val taskCardOwnerIds = state.taskCards.keys
     val traceReceipts = remember(messages, showToolCallDetails, showReasoning, state.selectionMode) {
         if (state.selectionMode || (!showToolCallDetails && !showReasoning)) emptyMap()
-        else toolReceiptParents(messages, includeOperations = showToolCallDetails)
+        else toolReceiptParents(messages, includeOperations = showToolCallDetails, includeReasoning = showReasoning)
     }
-    val traceIndex = remember(traceReceipts, nonNullPlanMessageIds, branchIndex, state.selectionMode) {
+    val traceIndex = remember(traceReceipts, nonNullPlanMessageIds, branchIndex, state.selectionMode, showToolCallDetails) {
         val multiBranchIds = branchIndex.value.entries
             .asSequence()
             .filter { it.value.branchCount > 1 }
             .mapTo(hashSetOf()) { it.key }
+        // When operations are hidden, a visible thought cannot take an actionable receipt with it.
+        val requiredCards = if (showToolCallDetails) emptySet() else traceReceipts.values.asSequence()
+            .flatten().filter { it.hasEssentialToolResult() }.mapTo(hashSetOf()) { it.id.toString() }
         buildChatReplyTraceIndexFromParents(
             receiptsByOwner = traceReceipts,
-            pinnedReceiptIds = nonNullPlanMessageIds + multiBranchIds,
+            pinnedReceiptIds = nonNullPlanMessageIds + multiBranchIds + requiredCards,
         )
     }
     val traceOwnerByHiddenReceipt = traceIndex.ownerByHiddenReceipt
@@ -1197,6 +1220,7 @@ fun ChatScreen(
         contextDividerExpanded,
         showToolCallDetails,
         preferences.showProcess,
+        messagePreferences,
         traceIndex,
         taskCardOwnerIds,
     ) {
@@ -1226,7 +1250,7 @@ fun ChatScreen(
                         taskCardOwnerIds = taskCardOwnerIds,
                         hasMultipleBranches = (branchIndex.value[message.id.toString()]?.branchCount ?: 1) > 1,
                         baseRenderable = {
-                            isRenderableChatMessage(message, showToolCallDetails || (!preferences.showProcess && message.hasEssentialToolResult()))
+                            isRenderableChatMessage(message, showToolCallDetails || message.needsToolCard(preferences.showProcess), messagePreferences)
                         },
                     )
                 },
@@ -1364,7 +1388,7 @@ fun ChatScreen(
             isAgentMode,
             standaloneAssistantIds,
             branchIndex,
-            traceReceipts,
+            traceIndex,
         ) {
             derivedStateOf {
                 val lastVisibleMessageId = visibleMessages.lastOrNull()?.id
@@ -1373,7 +1397,7 @@ fun ChatScreen(
                     val hasRichContent =
                         message.toolCallInfo != null ||
                             !message.toolCalls.isNullOrEmpty() ||
-                            state.taskCards[message.id.toString()] != null || message.id.toString() in traceReceipts
+                            state.taskCards[message.id.toString()] != null || message.id.toString() in traceIndex.receiptsByOwner
                     ChatMessageRenderRows.project(
                         message = message,
                         isStreaming = isStreaming,
@@ -2048,12 +2072,27 @@ fun ChatScreen(
         )
     }
     var showProcessSheet by rememberSaveable(effectiveSessionId) { mutableStateOf(false) }
-    val currentRequest = messages.lastOrNull { it.role == MessageRole.USER }?.id
+    val currentRequest = state.streamState.replyProcessGenerationId?.takeIf { isStreaming && it.isNotBlank() }
+        ?: messages.lastOrNull { it.role == MessageRole.USER }?.id?.toString()
+    val browserEvent = if (ordinaryChat && !changingConversation && currentBrowserManager != null) {
+        key(currentBrowserManager) { chatBrowserStatus(currentBrowserManager) }
+    } else null
+    val scrollToBottomScope = key(effectiveSessionId, changingConversation) { rememberCoroutineScope() }
+    val jumpToBottom: () -> Unit = {
+        if (latestVisibleMessages.isNotEmpty()) {
+            historyDemand.navigate()
+            favoriteReturn = null
+            userScrolledUp = false
+            scrollToBottomScope.launch {
+                if (!userScrolledUp && latestVisibleMessages.isNotEmpty()) listState.snapToAbsoluteBottom()
+            }
+        }
+    }
     val conversationStatus = rememberConversationStatus(
         conversationId = effectiveSessionId.orEmpty(),
         events = buildList {
             if (!changingConversation) {
-                state.pendingToolApprovals.filter { it.sessionId == effectiveSessionId }.forEach { approval ->
+                state.pendingToolApprovals.filter { it.sessionId == effectiveSessionId }.distinctBy { it.requestId }.forEach { approval ->
                     add(ConversationStatusEvent("approval:${approval.requestId}", ConversationStatusKind.ACTION,
                         stringResource(R.string.chat_status_action)))
                 }
@@ -2061,11 +2100,12 @@ fun ChatScreen(
                     add(ConversationStatusEvent("thinking:$currentRequest", ConversationStatusKind.THINKING,
                         stringResource(R.string.chat_status_thinking), stringResource(R.string.chat_status_stop_reply), viewModel::stop))
                 }
-                if (!subagentActivity.isEmpty || state.toolProgressMessage != null) {
+                if (!subagentActivity.isEmpty || (isStreaming && !state.toolProgressMessage.isNullOrBlank())) {
                     add(ConversationStatusEvent("activity:$currentRequest", ConversationStatusKind.COLLABORATION,
                         stringResource(R.string.chat_status_collaboration),
                         stringResource(R.string.chat_status_open_activity), { showProcessSheet = true }))
                 }
+                if (browserEvent != null) add(browserEvent)
             }
         },
         hiddenKinds = state.chatPreferences.hiddenConversationStatusKinds,
@@ -2434,6 +2474,7 @@ fun ChatScreen(
             io.zer0.muse.ui.markdown.LocalCardSourceSession provides effectiveSessionId,
             LocalChatLinkConsent provides rememberChatLinkConsent(effectiveSessionId.takeUnless { state.isSwitchingSession }),
             LocalConversationSelection provides pageSelection,
+            io.zer0.muse.ui.common.chat.LocalChatThinkingInHeader provides ordinaryChat,
             io.zer0.muse.ui.common.chat.LocalReadingCount provides readingCount,
             io.zer0.muse.ui.common.chat.LocalMessageMultiSelect provides state.selectionMode,
             LocalChatMessageCanvas provides MaterialTheme.colorScheme.background.takeIf {
@@ -2529,14 +2570,11 @@ fun ChatScreen(
                                         )
                                     }
                                 }
-
-                                ConversationStatusLine(
-                                    conversationStatus,
-                                    Modifier.padding(horizontal = MuseIconSizes.touchTarget + MusePaddings.screen + MuseSpacing.sm),
-                                )
                             }
-                        } else if (!isMiniPhoneSurface) {
-                            ConversationStatusLine(conversationStatus, Modifier.padding(horizontal = MusePaddings.screen))
+                        }
+                        if (!ordinaryChat && !isMiniPhoneSurface) {
+                            val inset = if (showsConversationTopBar) MuseIconSizes.touchTarget + MuseSpacing.sm else 0.dp
+                            ConversationStatusLine(conversationStatus, Modifier.padding(horizontal = MusePaddings.screen + inset))
                         }
                         // Keep search in the measured header so model and task notices
                         // cannot intercept a tap intended for the query field.
@@ -3214,7 +3252,6 @@ fun ChatScreen(
                     androidx.compose.ui.graphics.Color.Transparent
                 },
             ) { innerPadding ->
-                val scrollToBottomScope = rememberCoroutineScope()
                 // P2-13: 桌面端快捷键拦截 — Ctrl+Shift+C 复制最后一条 AI 回复
                 // Enter/Shift+Enter 由 InputBar 自身处理(已在 v0.31 实现 enterToSend 逻辑),
                 // 此处不重复拦截,避免破坏既有用户设置("回车发送" / "Shift+回车发送")。
@@ -3235,7 +3272,7 @@ fun ChatScreen(
                 }
                 val floatingBlurHeader = showsConversationTopBar && !museClassic && !isMiniPhoneSurface
                 val messageViewport = remember(innerPadding, resolvedSurface, floatingBlurHeader) {
-                    ChatMessageViewport(innerPadding, resolvedSurface, floatingBlurHeader = floatingBlurHeader)
+                    ChatMessageViewport(innerPadding, resolvedSurface, floatingBlurHeader)
                 }
                 val processPadding = remember(innerPadding) {
                     ChatContentPadding(bottom = { innerPadding.calculateBottomPadding() + MusePaddings.messageGap })
@@ -3264,6 +3301,17 @@ fun ChatScreen(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
+                    if (ordinaryChat && !state.selectionMode) {
+                        val showJump = (userScrolledUp || !state.chatPreferences.autoScrollToBottom) &&
+                            listState.canScrollForward && visibleMessages.isNotEmpty()
+                        ChatStatusAnchor(
+                            sessionId = effectiveSessionId,
+                            switching = changingConversation,
+                            presentation = conversationStatus,
+                            onJumpToBottom = jumpToBottom.takeIf { showJump },
+                            modifier = Modifier.align(Alignment.TopCenter).padding(topPadding).zIndex(8f),
+                        )
+                    }
                     // B7-01: 多选操作条
                     if (state.selectionMode) {
                         val userLabel = stringResource(R.string.favorites_role_user)
@@ -3611,7 +3659,7 @@ fun ChatScreen(
                                                     onToggleContextDivider = remember {
                                                         { contextDividerExpanded = !contextDividerExpanded }
                                                     },
-                                                    modifier = Modifier.padding(bottom = MusePaddings.messageGap).then(locationOutline),
+                                                    modifier = locationOutline,
                                                 )
                                                 return@itemsIndexed
                                             }
@@ -3678,7 +3726,7 @@ fun ChatScreen(
                                             // 不会传进已存在的 LazyColumn item,页面看起来像“工具没有调用”。
                                             val expandedState = state.messageExpandedStates[msg.id.toString()]
                                             val showToolDetailsForMessage = showToolCallDetails ||
-                                                (!preferences.showProcess && msg.hasEssentialToolResult())
+                                                msg.needsToolCard(preferences.showProcess)
                                             val taskCard = state.taskCards[msg.id.toString()].takeIf { showToolDetailsForMessage }
                                             // v1.100: isTranslating/isSpeaking 精确到 msg.id,用 derivedStateOf 收窄
                                             val isTranslating = state.isTranslating && state.translatingMessageId == msg.id
@@ -3821,7 +3869,7 @@ fun ChatScreen(
                                             // 消息列表直接由 LazyColumn 管理位置。放置动画会在
                                             // 长对话滚动时持续参与布局，主对话帧率优先。
                                             Column(
-                                                modifier = Modifier.padding(bottom = MusePaddings.messageGap).then(locationOutline),
+                                                modifier = Modifier.chatMessageGap().then(locationOutline),
                                             ) {
                                                 if (row.kind == ChatMessageRenderRowKind.Complete) {
                                                     // 日期分隔线渲染在消息上方
@@ -3998,7 +4046,7 @@ fun ChatScreen(
                                                     // Phase 8.8: 任务卡
                                                     taskCard = taskCard,
                                                     replyTrace = if (msg.role == MessageRole.ASSISTANT && row.rendersMessageBody) {
-                                                        val aggregated = traceReceipts[msg.id.toString()].orEmpty()
+                                                        val aggregated = traceIndex.receiptsByOwner[msg.id.toString()].orEmpty()
                                                         val ownReceipt = listOf(msg).filter {
                                                             showToolCallDetails && isReplyTraceOnlyReceipt(it)
                                                         }
@@ -4257,7 +4305,7 @@ fun ChatScreen(
                     // v1.0.29: 滚动到底部按钮 — 改为 GPT 风格小圆形透明按钮,
                     // 仅在用户主动上滑(userScrolledUp)后显示,位于输入栏上方。
                     AnimatedVisibility(
-                        visible = (userScrolledUp || !state.chatPreferences.autoScrollToBottom) &&
+                        visible = !ordinaryChat && (userScrolledUp || !state.chatPreferences.autoScrollToBottom) &&
                             listState.canScrollForward && visibleMessages.isNotEmpty(),
                         enter = MuseMotion.verticalSlideFadeEnter(),
                         exit = MuseMotion.verticalSlideFadeExit(),
@@ -4271,15 +4319,7 @@ fun ChatScreen(
                             modifier =
                             Modifier
                                 .size(MuseIconSizes.touchTarget)
-                                .clickable {
-                                    if (latestVisibleMessages.isEmpty()) return@clickable
-                                    historyDemand.navigate()
-                                    favoriteReturn = null
-                                    userScrolledUp = false
-                                    scrollToBottomScope.launch {
-                                        if (!userScrolledUp && latestVisibleMessages.isNotEmpty()) listState.snapToAbsoluteBottom()
-                                    }
-                                },
+                                .clickable(onClick = jumpToBottom),
                             contentAlignment = Alignment.Center,
                         ) {
                             Surface(
@@ -4454,12 +4494,12 @@ fun ChatScreen(
                 }
             } // Scaffold
 
-            // 浏览器入口统一放在顶栏之外。
+            // 非普通会话保留原来的浏览器浮层。
             //
             // 此前它画在 topBar 内部，而顶栏外岛是一整条玻璃 —— 胶囊位于玻璃之下，
             // 背景模糊会把它的颜色透上来，表现为「玻璃里透出一块绿色」。
             // 移到 content 层后就不再处于玻璃岛范围内。
-            if (currentBrowserManager != null) {
+            if (!ordinaryChat && currentBrowserManager != null) {
                 val measuredTopBarDp = with(androidx.compose.ui.platform.LocalDensity.current) { topBarHeightPx.toDp() }.coerceAtLeast(topBarVisualHeight)
                 androidx.compose.runtime.key(currentBrowserManager) {
                     BrowserStatusCapsule(

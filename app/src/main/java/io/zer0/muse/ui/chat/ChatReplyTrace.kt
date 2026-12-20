@@ -10,6 +10,7 @@ import io.zer0.muse.tools.APPROVAL_WAIT_LABEL
 import io.zer0.muse.tools.ToolResultJudge
 import io.zer0.muse.transformer.InternalMarkupSanitizer
 import io.zer0.muse.ui.common.chat.ReplyOperation
+import io.zer0.muse.ui.common.chat.ReplyOperationKind
 import io.zer0.muse.ui.common.chat.ReplyOperationStatus
 import io.zer0.muse.ui.common.chat.ReplyProcess
 import io.zer0.muse.ui.common.chat.ReplyProcessEntry
@@ -50,16 +51,18 @@ internal fun buildChatReplyTraceIndexFromParents(
     pinnedReceiptIds: Set<String> = emptySet(),
 ): ChatReplyTraceIndex {
     val ownerByHiddenReceipt = linkedMapOf<String, String>()
-    receiptsByOwner.forEach { (ownerId, receipts) ->
-        receipts.forEach { receipt ->
+    val grouped = receiptsByOwner.mapValues { (ownerId, receipts) ->
+        receipts.filter { receipt ->
             val receiptId = receipt.id.toString()
-            if (isReplyTraceOnlyReceipt(receipt) && receiptId !in pinnedReceiptIds) {
-                ownerByHiddenReceipt[receiptId] = ownerId
-            }
+            // 计划与多版本回执在原位展示自己的摘要，父项不再重复计数。
+            val traceOnly = isReplyTraceOnlyReceipt(receipt)
+            if (traceOnly && receiptId in pinnedReceiptIds) return@filter false
+            if (traceOnly) ownerByHiddenReceipt[receiptId] = ownerId
+            true
         }
-    }
+    }.filterValues { it.isNotEmpty() }
     return ChatReplyTraceIndex(
-        receiptsByOwner = receiptsByOwner,
+        receiptsByOwner = grouped,
         ownerByHiddenReceipt = ownerByHiddenReceipt,
     )
 }
@@ -75,7 +78,7 @@ internal fun buildChatReplyTraceIndex(
         return ChatReplyTraceIndex(emptyMap(), emptyMap())
     }
     return buildChatReplyTraceIndexFromParents(
-        receiptsByOwner = toolReceiptParents(messages, includeOperations = includeOperations),
+        receiptsByOwner = toolReceiptParents(messages, includeOperations, includeReasoning),
         pinnedReceiptIds = pinnedReceiptIds,
     )
 }
@@ -96,25 +99,55 @@ internal fun isRenderableChatWindowMessage(
     if (id in planMessageIds || hasMultipleBranches) return true
     if (id in traceIndex.ownerIds) return true
     if (showToolCallDetails && id in taskCardOwnerIds) return true
+    if (message.toolCallInfo?.isUndispatchedCancellation() == true &&
+        isReplyTraceOnlyReceipt(message) && message.visibleReasoning().isBlank()
+    ) return false
     return baseRenderable(message)
 }
 
-internal fun toolReceiptParents(messages: List<UIMessage>, includeOperations: Boolean = true): Map<String, List<UIMessage>> {
+internal fun toolReceiptParents(
+    messages: List<UIMessage>,
+    includeOperations: Boolean = true,
+    includeReasoning: Boolean = true,
+): Map<String, List<UIMessage>> {
     val owners = messages.filter { it.role == MessageRole.ASSISTANT && it.toolCallInfo == null }
         .mapTo(hashSetOf()) { it.id.toString() }
     return messages.asSequence()
         .filter { it.role == MessageRole.ASSISTANT && it.toolCallInfo != null }
-        .filter { includeOperations || it.visibleReasoning().isNotBlank() }
+        .filter { includeOperations || (includeReasoning && it.visibleReasoning().isNotBlank()) }
         .mapNotNull { message ->
-            val parent = message.parentMessageId ?: message.parentGroupId
+            val parent = message.parentMessageId?.takeIf { it.isNotBlank() } ?: message.parentGroupId
             parent?.takeIf { it in owners }?.let { it to message }
         }
         .groupBy({ it.first }, { it.second })
+        // 静默工具没有可见步骤，不能仅因存在回执就保留一行空的助手占位。
+        .filterValues { receipts ->
+            receipts.any { receipt ->
+                (includeOperations && receipt.toolCallInfo?.operationKind() != null) ||
+                    (includeReasoning && receipt.visibleReasoning().isNotBlank())
+            }
+        }
 }
+
+// 普通聊天保存了查找回执，可以在时间线中展开查看。群聊的记录策略保持不变。
+private fun chatOperationKind(toolName: String): ReplyOperationKind? =
+    if (toolName == "find_tools") ReplyOperationKind.SEARCH else visibleReplyOperationKind(toolName)
+
+private fun ToolCallInfo.isUndispatchedCancellation(): Boolean =
+    (processEvidence?.status == "INTERRUPTED" || processEvidence?.status == "CANCELLED") &&
+        processEvidence?.startedAt == null && result.isBlank() && delegationReceipt == null
+
+private fun ToolCallInfo.operationKind(): ReplyOperationKind? =
+    if (isUndispatchedCancellation()) null else chatOperationKind(toolName)
 
 internal fun isReplyTraceOnlyReceipt(message: UIMessage): Boolean {
     val info = message.toolCallInfo ?: return false
-    return visibleReplyOperationKind(info.toolName) != null &&
+    if (message.role != MessageRole.ASSISTANT) return false
+    if (info.toolName == "find_tools" && !info.isUndispatchedCancellation()) {
+        if (!info.isSuccess || info.budgetBlocked || info.processEvidence?.status == "APPROVAL_PENDING") return false
+    }
+    return chatOperationKind(info.toolName) != null &&
+        message.callReceipt == null && message.ragCitations.isEmpty() && message.citationUrls.isEmpty() &&
         !isInlineDeliverableTool(info.toolName) && info.toolName != "render_data" && info.delegationReceipt == null && info.delegationMembers.isEmpty() &&
         InternalMarkupSanitizer.displayContent(message.content).isBlank() &&
         message.mood.isNullOrBlank() && message.reflection.isNullOrBlank() &&
@@ -170,7 +203,8 @@ internal fun projectChatReplyTrace(
         observedTasks
     }
     val taskById = taskOperations.associateBy { it.id }
-    val orderedReceipts = trace.receipts.distinctBy { it.id }
+    // 同一消息的终态可能迟到，先按调用选择回执。思考分段仍按消息 ID 去重。
+    val orderedReceipts = trace.receipts
     val latestReceiptByCall = linkedMapOf<String, UIMessage>()
     orderedReceipts.filter { trace.showOperations }.forEach { message ->
         val info = message.toolCallInfo ?: return@forEach
@@ -255,9 +289,9 @@ private fun preferReceipt(candidate: ToolCallInfo, previous: ToolCallInfo?): Boo
 }
 
 private fun receiptOperation(message: UIMessage, info: ToolCallInfo, trace: ChatReplyTrace): ReplyOperation? {
-    val kind = visibleReplyOperationKind(info.toolName) ?: return null
+    val kind = info.operationKind() ?: return null
     val evidence = info.processEvidence
-    val active = trace.active && (evidence?.generationId.isNullOrBlank() || evidence?.generationId == trace.generationId)
+    val active = trace.active && (evidence?.generationId.isNullOrBlank() || evidence.generationId == trace.generationId)
     val delegation = info.delegationReceipt
     val status = if (delegation != null) {
         when (delegation.state) {
@@ -288,6 +322,7 @@ private fun receiptOperation(message: UIMessage, info: ToolCallInfo, trace: Chat
     }
     val started = when {
         evidence?.startedAt != null -> true
+        info.toolName == "find_tools" && status == ReplyOperationStatus.SUCCEEDED -> true
         delegation != null ->
             delegation.state == DelegationCallState.RUNNING ||
                 delegation.state == DelegationCallState.COMPLETED
@@ -315,7 +350,8 @@ private fun receiptOperation(message: UIMessage, info: ToolCallInfo, trace: Chat
 
 private fun TaskStep.toTraceOperation(active: Boolean, includePending: Boolean = false): ReplyOperation? {
     val id = traceCallId.ifBlank { toolCallId }.takeIf(String::isNotBlank) ?: return null
-    val kind = visibleReplyOperationKind(toolName) ?: return null
+    if (status == TaskStepStatus.CANCELLED && traceDispatchedAt == null && result.isBlank()) return null
+    val kind = chatOperationKind(toolName) ?: return null
     val status = when (status) {
         TaskStepStatus.PENDING -> if (includePending) ReplyOperationStatus.PREPARING else return null
         TaskStepStatus.RUNNING -> when {
