@@ -313,7 +313,12 @@ class AgentStreamCoordinatorTest {
             return toolResult
         }
 
+        // Tool policies are shared across tests using this Robolectric sandbox.
+        val previousMode = settings.defaultSessionPermissionModeFlow.first()
+        val previousSavePolicy = config.getConfiguredPolicy("save_memory")
         try {
+            settings.setDefaultSessionPermissionMode(io.zer0.muse.tools.SessionPermissionMode.ASK)
+            config.setPolicy("save_memory", null)
             val save = "记住我不吃花生"
             check("Error:" in turn(save, "unsupported", 0, "save_memory"))
             check("Error:" in turn("你记得我什么", "wrongOwner", 0))
@@ -345,7 +350,13 @@ class AgentStreamCoordinatorTest {
             provider.release(owner.id)
             check(provider.getFactStore(owner.id).getByScopeAndSpace("main", "work").single().fact == "用户不吃花生")
         } finally {
-            provider.releaseAll()
+            try {
+                config.setPolicy("save_memory", previousSavePolicy)
+                settings.setDefaultSessionPermissionMode(previousMode)
+            } finally {
+                settings.shutdown()
+                provider.releaseAll()
+            }
         }
     }
 
