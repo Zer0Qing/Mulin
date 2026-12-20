@@ -59,6 +59,7 @@ internal object ToolDataPrivacy {
         ) {
             return true
         }
+        if (name == "notify" && parsedArguments(raw)?.let(::protectedNotification) == true) return true
         if ('\\' !in raw) return false
         val decoded = runCatching { AppJson.parseToJsonElement(raw) }.getOrNull()?.toString() ?: return true
         return VerificationPrivacy.refuseTool(decoded) || io.zer0.muse.mcp.McpLoginPolicy.protectedArguments(name, decoded)
@@ -68,15 +69,34 @@ internal object ToolDataPrivacy {
         if (rejectsArguments(call.name.trim(), call.arguments)) call.copy(arguments = REJECTED) else call
 
     fun safeArgumentsForPersistence(toolName: String, arguments: String): String {
+        if (toolName == "notify") {
+            val payload = parsedArguments(arguments)
+            if (payload is JsonObject && protectedNotification(payload)) {
+                val projected = JsonObject(payload.mapValues { (key, value) ->
+                    if (key == "title" || key == "body") JsonPrimitive(REDACTED) else redactJson(toolName, value, key)
+                })
+                return VerificationPrivacy.readableDiagnostic(projected.toString())
+            }
+        }
         val protected = toolName.startsWith("mcp_") && rejectsArguments(toolName, arguments)
         if (arguments == REJECTED || protected || VerificationPrivacy.containsChallenge(arguments) ||
             io.zer0.muse.mcp.McpLoginPolicy.protectedArguments(toolName, arguments)
         ) {
             return REDACTED
         }
-        val parsed = runCatching { AppJson.parseToJsonElement(arguments) }.getOrNull()
+        val parsed = parsedArguments(arguments)
             ?: return "[REDACTED malformed arguments length=${arguments.length}]"
         return VerificationPrivacy.forOutput(redactJson(toolName, parsed, parentKey = null).toString())
+    }
+
+    private fun parsedArguments(raw: String): JsonElement? =
+        runCatching { AppJson.parseToJsonElement(raw) }.getOrNull()
+
+    private fun protectedNotification(args: JsonElement): Boolean {
+        val payload = args as? JsonObject ?: return false
+        val title = (payload["title"] as? JsonPrimitive)?.content.orEmpty().trim()
+        val body = (payload["body"] as? JsonPrimitive)?.content.orEmpty().trim()
+        return NotifyTool.protectedContent(title, body)
     }
 
     fun safeArgumentsForPreview(toolName: String, arguments: String, maxChars: Int = 200): String =
@@ -124,8 +144,7 @@ internal object ToolDataPrivacy {
     private val cookieHeader = Regex("""(?im)^(\s*(?:set-)?cookie\s*:\s*)[^\r\n]+""")
 
     internal fun redactText(text: String): String {
-        if (VerificationPrivacy.containsChallenge(text)) return REDACTED
-        var value = quotedCredential.replace(text) { "${it.groupValues[1]}\"$REDACTED\"" }
+        var value = quotedCredential.replace(VerificationPrivacy.readableDiagnostic(text)) { "${it.groupValues[1]}\"$REDACTED\"" }
         value = authorizationHeader.replace(value) { "${it.groupValues[1]}$REDACTED" }
         value = cookieHeader.replace(value) { "${it.groupValues[1]}$REDACTED" }
         value = Regex(

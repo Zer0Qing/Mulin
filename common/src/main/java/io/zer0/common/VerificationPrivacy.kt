@@ -2,6 +2,12 @@ package io.zer0.common
 
 import java.text.Normalizer
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** Classify before truncation, serialization or splitting a title from its body. */
 object VerificationPrivacy {
@@ -327,6 +333,30 @@ object VerificationPrivacy {
     }
 
     fun forOutput(text: String): String = if (sensitive(text)) HIDDEN else text
+
+    /** Diagnostic records can carry a labeled value as a JSON leaf or within its decoded text. */
+    fun readableDiagnostic(text: String): String {
+        val first = text.firstOrNull { !it.isWhitespace() }
+        if (first != '{' && first != '[') return readable(text)
+        val parsed = runCatching { Json.parseToJsonElement(text) }.getOrNull() ?: return readable(text)
+        val safe = diagnosticValue(parsed)
+        return if (safe == parsed) text else safe.toString()
+    }
+
+    private fun diagnosticValue(value: JsonElement): JsonElement = when (value) {
+        is JsonObject -> JsonObject(value.mapValues { (key, child) ->
+            val label = normalized(key)
+            if (child is JsonPrimitive && child != JsonNull &&
+                (challenge.matches(label) || credentialHint.matches("$label="))
+            ) {
+                JsonPrimitive(HIDDEN)
+            } else {
+                diagnosticValue(child)
+            }
+        })
+        is JsonArray -> JsonArray(value.map(::diagnosticValue))
+        is JsonPrimitive -> if (value.isString) JsonPrimitive(readable(value.content)) else value
+    }
 
     fun refuseInput(text: String): Boolean = sensitive(text) ||
         (active && bare.matches(text.trim()) && text.any(Char::isDigit))

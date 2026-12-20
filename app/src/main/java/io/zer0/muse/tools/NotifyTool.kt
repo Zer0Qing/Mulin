@@ -1,5 +1,6 @@
 package io.zer0.muse.tools
 
+import io.zer0.common.VerificationPrivacy
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.notification.ToolAlertPriority
 
@@ -15,6 +16,10 @@ object NotifyTool {
     internal const val UNAVAILABLE = "[失败] [notify_unavailable] 不能发布系统通知，请在原任务查看待处理事项。"
 
     fun needsTaskFollowUp(result: String): Boolean = result == UNAVAILABLE
+
+    internal fun protectedContent(title: String, body: String): Boolean =
+        VerificationPrivacy.refuseTool(title) || VerificationPrivacy.refuseTool(body) ||
+            VerificationPrivacy.sensitive("$title: $body") || VerificationPrivacy.sensitive("$body: $title")
 
     internal fun preflight(priority: String?, check: ((ToolAlertPriority) -> Boolean)?): ToolChannelPreflight.Result.Blocked? {
         val level = ToolAlertPriority.entries.firstOrNull { it.name.equals(priority?.trim() ?: "normal", ignoreCase = true) }
@@ -52,6 +57,7 @@ object NotifyTool {
         if (title.isEmpty() || body.isEmpty()) {
             return "Error: title and body cannot be empty."
         }
+        if (protectedContent(title, body)) return "Error: ${VerificationPrivacy.USER_ONLY}"
         val priority = args["priority"]?.trim()?.lowercase() ?: "normal"
         val level = ToolAlertPriority.entries.firstOrNull { it.name.equals(priority, ignoreCase = true) }
             ?: return "Error: priority must be urgent, normal or low."

@@ -312,9 +312,8 @@ object PiiEngine {
      * 并保留引号与分隔符；裸值不吃结构分隔符，重复清洗保持幂等。
      */
     fun scrubForLogs(text: String): String {
-        if (VerificationPrivacy.containsChallenge(text)) return VerificationPrivacy.HIDDEN
         if (text.isEmpty()) return text
-        var current = scrubPrivateKeyBlocks(text)
+        var current = VerificationPrivacy.readableDiagnostic(scrubPrivateKeyBlocks(text))
         current = current
             .replace(BARE_API_KEY, "[密钥]")
             .replace(BOT_PATH_TOKEN, "/bot<已隐藏>/")
