@@ -95,6 +95,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -2959,7 +2960,12 @@ fun ChatScreen(
                                 headlineContent = { Text(stringResource(R.string.audio_receipt_failed)) },
                                 trailingContent = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(stringResource(R.string.common_retry))
+                                        Text(
+                                            text = stringResource(R.string.common_retry),
+                                            modifier = Modifier.weight(1f, fill = false),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                         IconButton(onClick = { viewModel.dismissFailedCallReceipt(item) }) {
                                             Icon(
                                                 imageVector = MuseIcons.x,

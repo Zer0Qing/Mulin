@@ -321,7 +321,7 @@ internal fun HomeAppUpdateCard(
                         }
                         IconButton(
                             onClick = onCancelDownload,
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.size(MuseIconSizes.touchTarget),
                         ) {
                             Icon(
                                 imageVector = MuseIcons.x,
@@ -602,16 +602,21 @@ internal fun InAppUpdateSheetDialog(
                                 text = currentVersion,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
+                                modifier = Modifier.weight(1f, fill = false),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = "→",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
+                                maxLines = 1,
                             )
                             UpdateStatusChip(
                                 label = release.tagName,
                                 containerColor = accentBg,
                                 contentColor = accent,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                         }
                     }
@@ -981,8 +986,10 @@ private fun UpdateStatusChip(
     label: String,
     containerColor: Color,
     contentColor: Color,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
+        modifier = modifier,
         shape = MuseShapes.pill,
         color = containerColor,
     ) {

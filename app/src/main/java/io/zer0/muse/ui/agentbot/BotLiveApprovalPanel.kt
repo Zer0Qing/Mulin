@@ -370,6 +370,8 @@ private fun BotLiveApprovalOutcomeCard(
                 text = stringResource(outcome.messageRes()),
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
             )
             androidx.compose.material3.IconButton(onClick = onDismiss) {
