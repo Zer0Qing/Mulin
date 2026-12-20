@@ -586,6 +586,8 @@ class BackupService(
         prepared: PreparedBackupImport,
         choice: BackupRestoreChoice,
     ): Pair<Int, Int> {
+        val progress = currentCoroutineContext()[RestoreProgress]
+        progress?.report(0)
         val file = prepared.claimFile()
         val mode = choice.mode
         try {
@@ -620,6 +622,7 @@ class BackupService(
                     resultOf { io.zer0.muse.widget.MuseWidgetRefresher.refreshAll(context) }
                         .onError { _, error -> Logger.w("BackupService", "Could not refresh widgets after scoped restore", error) }
                 }
+                progress?.report(100)
                 imported
             }
         } finally {
@@ -799,15 +802,21 @@ class BackupService(
         val file = File.createTempFile("portable-restore-", ".ndjson", context.cacheDir)
         try {
             val scratch = BackupScratch(file)
+            val progress = currentCoroutineContext()[RestoreProgress]?.takeUnless { allowEmpty }
+            progress?.expected = readPortableManifest(decodeBackupRecord(firstLine)).counts.values.sumOf { it.toLong() }
+            var validatedLines = 0L
             val manifest = scratch.writeText { writer ->
                 BackupStreamFiles.Staging(context.cacheDir, context.filesDir).use { staged ->
                     validatePortableRecords(firstLine, records, staged, allowEmpty) { line ->
+                        progress?.part(++validatedLines, 0, 34)
                         check(context.cacheDir.usableSpace >= BACKUP_FREE_SPACE_RESERVE) { "备份缓存空间不足" }
                         writer.write(line)
                         writer.newLine()
                     }
                 }
             }
+            progress?.expected = validatedLines
+            progress?.report(35)
             return scratch.consume { apply(manifest, it) }
         } finally {
             if (!file.delete()) Logger.w("BackupService", "无法清除备份预检临时文件")
@@ -1545,12 +1554,19 @@ class BackupService(
      *
      * @return 导入的会话数 + 消息数
      */
-    private suspend fun inspectLegacyNdJson(file: File): LegacyMiniFavoriteRestore {
+    private suspend fun inspectLegacyNdJson(file: File, version: Int): LegacyMiniFavoriteRestore {
         val isolated = LegacyMiniFavoriteRestore(imageTransfer)
         val contextOnlySources = mutableSetOf<String>()
+        val progress = currentCoroutineContext()[RestoreProgress]
+        var scanned = 0L
         forEachMergeRecord(file) { type, record ->
+            progress?.part(++scanned, 35, 49)
             when (type) {
                 "session" -> isolated.register(json.decodeFromJsonElement(SessionEntity.serializer(), record.getValue("data")))
+                "conversationTurn" -> if (version in 1..7) {
+                    val turn = json.decodeFromJsonElement(ConversationTurnEntity.serializer(), record.getValue("data"))
+                    isolated.inspectLegacyTurn(turn.turnId, turn.sessionId)
+                }
                 "message" -> {
                     val data = record["data"] as? JsonObject
                     if ((data?.get("contextOnly") as? JsonPrimitive)?.contentOrNull == "true") {
@@ -1562,6 +1578,7 @@ class BackupService(
                 else -> Unit
             }
         }
+        if (version in 1..7) isolated.enableLegacyLinkRepair()
         contextOnlySources.forEach(isolated::requireContextOnlySource)
         if (isolated.hasIsolatedSources) {
             forEachMergeRecord(file) { type, record ->
@@ -1613,10 +1630,12 @@ class BackupService(
         importer: NdJsonMuseImporter,
         backfillInbox: Boolean,
     ) {
+        val progress = currentCoroutineContext()[RestoreProgress]
         val skippedContextCounts = mutableMapOf<String, Int>()
         db.withTransaction {
             importer.clearAllTables()
             remaining.forEachIndexed { index, line ->
+                progress?.part(index.toLong(), 55, 89)
                 processNdJsonLine(
                     line = line,
                     index = index,
@@ -1657,7 +1676,9 @@ class BackupService(
         val type = (obj["type"] as? JsonPrimitive)?.contentOrNull ?: error("备份第 ${index + 1} 行缺少记录类型")
         stagedFiles.read(type, obj)
         updateNdJsonCounts(type, obj, typeToMetaKey, actualCounts)
-        if (type != "session" && type != "message" && type != "scopedFact" && importer.shouldSkipContext(obj["data"])) {
+        if (importer.skipLegacyLink(type, obj["data"]) ||
+            (type != "session" && type != "message" && type != "scopedFact" && importer.shouldSkipContext(obj["data"]))
+        ) {
             typeToMetaKey[type]?.let { key -> skippedContextCounts[key] = skippedContextCounts.getOrDefault(key, 0) + 1 }
             return
         }
@@ -1807,6 +1828,7 @@ class BackupService(
                 backfillInbox = !allowEmptyBackup && "includesUserInbox" !in json.decodeFromString(JsonObject.serializer(), firstLineValue),
             )
 
+            if (!allowEmptyBackup) currentCoroutineContext()[RestoreProgress]?.report(90)
             // C-10: memory/fact 依赖独立数据库,无法与 MuseDb 跨库原子。
             // 只在 MuseDb 事务成功(走到这里)后,各自在单一事务内"先清空旧数据再插入新数据",
             // 避免旧实现"插入→再清空→缓冲已空无法二次插入"导致的 memory/fact 数据丢失,
@@ -1877,6 +1899,7 @@ class BackupService(
             stagedFiles.publish { isolated.shouldRestoreFile(it) && (!isolated.hasIsolatedSources || includedInboxFile(it, inboxFiles)) }
         }
 
+        if (!allowEmptyBackup) currentCoroutineContext()[RestoreProgress]?.report(96)
         if (!allowEmptyBackup) imageTransfer.bindPublished(db) { path ->
             path in written || (stagedFiles.containsFile(path) && isolated.shouldRestoreFile(path))
         }
@@ -1889,6 +1912,7 @@ class BackupService(
             quickTaskMaterials = restoredQuickTasks?.materials?.size ?: 0,
             skippedMiniPhoneSessions = museImporter.skippedMiniPhoneSessions,
             skippedMiniPhoneMessages = museImporter.skippedMiniPhoneMessages,
+            skippedLegacyLinks = isolated.skippedLegacyLinks,
         )
 
         Logger.i("BackupService", "流式导入完成: ${museImporter.sessionCount} 会话, ${museImporter.messageCount} 消息")
@@ -2093,6 +2117,8 @@ class BackupService(
             if (ingestPrimaryRecord(type, obj)) return
             ingestExtendedRecord(type, obj)
         }
+
+        fun skipLegacyLink(type: String, data: JsonElement?): Boolean = isolated.skipLegacyLink(type, data)
 
         fun shouldSkipContext(data: JsonElement?): Boolean = isolated.hasIsolatedSources && isolated.hasPrivateContext(data)
 
@@ -3003,7 +3029,8 @@ class BackupService(
     }
 
     private suspend fun applyNdJsonStreamingWithImageCleanup(file: File, version: Int): Pair<Int, Int> {
-        val isolated = inspectLegacyNdJson(file)
+        val isolated = inspectLegacyNdJson(file, version)
+        currentCoroutineContext()[RestoreProgress]?.report(50)
         verifyRestoreIndexes()
         return restoreAndPruneMessageImages(
             imageStore = messageImageStore,
@@ -3040,6 +3067,7 @@ class BackupService(
             }
             currentJournal = restoreJournal.advance(currentJournal, RestoreJournal.Phase.VALIDATING)
             currentJournal = restoreJournal.advance(currentJournal, RestoreJournal.Phase.COMMITTING)
+            currentCoroutineContext()[RestoreProgress]?.report(55)
             val result = applyNdJsonStreaming(file, isolated)
             currentJournal = restoreJournal.advance(
                 currentJournal,

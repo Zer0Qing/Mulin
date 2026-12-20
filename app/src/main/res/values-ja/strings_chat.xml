@@ -217,7 +217,7 @@
     <string name="chat_message_context_open">前後を表示</string>
     <string name="chat_message_context_title">メッセージの前後</string>
     <string name="chat_message_delete_failed">削除できませんでした。もう一度お試しください。</string>
-    <string name="chat_mic_permission_granted">マイクの権限が許可されました。もう一度マイクを長押しして録音を開始してください。</string>
+    <string name="chat_mic_permission_granted">マイクの使用が許可されました。録音をもう一度開始してください。</string>
     <string name="chat_model_not_configured_hint">モデルサービスがまだ設定されていません。先に API Key を設定してください</string>
     <string name="chat_mood_collapse_cd">ムードを崩壊させる</string>
     <string name="chat_mood_expand_cd">気分を拡張する</string>
@@ -465,14 +465,14 @@
     <string name="link_preview_failed">取得に失敗しました</string>
     <string name="link_preview_loading">リンクプレビューを取得中:%1$s</string>
     <string name="link_preview_no_title">タイトルなし</string>
-    <string name="live_access_error">OpenAI がリクエストを拒否しました。API キー、モデルの利用権限、使用量を確認してください。</string>
+    <string name="live_access_error">ログイン状態、モデルの権限、利用枠を確認してください。</string>
     <string name="live_audio_error">音声を利用できません。マイクの権限と音声機器を確認してください。</string>
     <string name="live_automatic">ハンズフリー</string>
     <string name="live_checklist_item">%1$d. %2$s</string>
     <string name="live_checklist_review">チェックリストを確認</string>
-    <string name="live_configure">プロバイダー設定で公式 OpenAI を有効にし、Realtime を利用できる API キーを入力してください。</string>
+    <string name="live_configure">リアルタイム音声モデルを有効にするか、利用可能なチャットモデルを選択してください。</string>
     <string name="live_connecting">接続中…</string>
-    <string name="live_consent">Live は音声とこのチャットの最近のメッセージを OpenAI に送信します。画面画像は共有を開始したときだけ送信します。</string>
+    <string name="live_consent">Live は音声とこのチャットの最近のメッセージを 選択したプロバイダー に送信します。画面画像は共有を開始したときだけ送信します。</string>
     <string name="live_continuous_consent">画面を共有し続けている間は、別のアプリに切り替えても Live が続きます。システム通知から共有を停止できます。</string>
     <string name="live_create_checklist">チェックリストを作成</string>
     <string name="live_disconnected">接続が切れました</string>
@@ -1033,4 +1033,5 @@
     <string name="chat_restart_needs_approval">直前の操作には確認が必要です。どう進めるか教えてください。</string>
     <string name="chat_restart_wrong_space">この会話を始めたスペースに戻ってください。</string>
     <string name="chat_restart_missing_scope">元のスペースを確認できません。何を続けたいか教えてください。</string>
+    <string name="live_chat_voice_consent">音声を文字に変換して現在のチャットモデルに送り、返答を読み上げます。画面は共有しません。</string>
 </resources>

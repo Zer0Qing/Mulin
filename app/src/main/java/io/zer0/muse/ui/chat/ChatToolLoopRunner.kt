@@ -63,7 +63,6 @@ import io.zer0.muse.transformer.TransformContext
 import io.zer0.muse.ui.artifact.RichCardArtifacts
 import io.zer0.muse.ui.chat.render.mergeFinalAssistantMedia
 import io.zer0.muse.tools.RunningToolReply
-import io.zer0.muse.ui.common.chat.CONVERSATION_PROGRESS_PROMPT
 import io.zer0.muse.ui.common.chat.ConversationProgress
 import io.zer0.muse.ui.common.chat.VisibleReplyPolicy
 import io.zer0.muse.ui.common.feedback.MuseToast
@@ -902,11 +901,11 @@ internal class ChatToolLoopRunner(
                         ) {
                             val systemIndex = history.indexOfLast { it.role == MessageRole.SYSTEM }
                             if (systemIndex < 0) {
-                                listOf(UIMessage(role = MessageRole.SYSTEM, content = CONVERSATION_PROGRESS_PROMPT)) + history
+                                listOf(UIMessage(role = MessageRole.SYSTEM, content = progress.instruction)) + history
                             } else {
                                 history.toMutableList().apply {
                                     val system = this[systemIndex]
-                                    this[systemIndex] = system.copy(content = system.content + "\n\n" + CONVERSATION_PROGRESS_PROMPT)
+                                    this[systemIndex] = system.copy(content = system.content + "\n\n" + progress.instruction)
                                 }
                             }
                         } else history
@@ -2210,7 +2209,15 @@ internal class ChatToolLoopRunner(
                     storeInterruptedBody(snapshotBody)
                     state.reasoningBuilder.setLength(0)
                     state.reasoningBuilder.append(params.reasoningBuilder)
+                    val continueAfterOpening = params.round == 1 && !hasToolCalls && eligibleForHandoff &&
+                        !params.forceFinalResponse && !params.preservePartialContent && !params.handoffHasAnswer &&
+                        !pluginOwnsReply && !safetyStopped && !interruptedWithoutBody && citationUrls.isEmpty() &&
+                        !state.inputState.chatPreferences.pauseToolExecution && canRunTools &&
+                        !state.isReplyContinuation && !submittedImages && reactionEmoji == null &&
+                        (offeredTools.orEmpty().any { it != AssistantReactionTool.NAME } || nativeSearchForRound && tools.isNotEmpty()) &&
+                        sourceIsCurrent(params.currentAssistantId) && progress.continueOpening(assistantMessage.content)
                     val result = StreamRoundResult.Success(
+                        continueAfterOpening = continueAfterOpening,
                         assistantMessage = assistantMessage.copy(
                             reasoningDurationMs = state.reasoningTimer.frozenMs,
                             reasoningReceiptJson = requestCapture.receipt(reasoningSelection)?.encode(),
@@ -2227,7 +2234,7 @@ internal class ChatToolLoopRunner(
                         toolCallsTruncated = toolCallsTruncated,
                         missingVisibleReply = missingVisibleReply,
                     )
-                    if (usesToolModel && roundModel != effectiveModel && eligibleForHandoff &&
+                    if (!continueAfterOpening && usesToolModel && roundModel != effectiveModel && eligibleForHandoff &&
                         sourceIsCurrent(params.currentAssistantId)
                     ) {
                         // Keep the tool model's usable answer as the fallback if the configured final model fails.

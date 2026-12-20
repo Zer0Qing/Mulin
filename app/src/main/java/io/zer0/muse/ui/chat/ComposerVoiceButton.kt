@@ -87,6 +87,8 @@ internal fun ComposerVoiceButton(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    tapToRecord: Boolean = false,
+    tapRecording: androidx.compose.runtime.MutableState<Boolean> = remember { mutableStateOf(false) },
 ) {
     val haptic = LocalHapticFeedback.current
     val hint = stringResource(R.string.chat_hold_to_record_hint)
@@ -104,39 +106,47 @@ internal fun ComposerVoiceButton(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val lifecycleState by lifecycle.currentStateAsState()
     var pressed by remember { mutableStateOf(false) }
-    var accessibilityRecording by remember { mutableStateOf(false) }
+    val tapMode by rememberUpdatedState(tapToRecord)
 
     fun canInteract(): Boolean = window.isWindowFocused && lifecycle.currentState == Lifecycle.State.RESUMED
 
     LaunchedEffect(isRecording, status) {
-        if (!status.showsVoiceStatus(isRecording)) accessibilityRecording = false
+        if (!status.showsVoiceStatus(isRecording)) tapRecording.value = false
     }
     DisposableEffect(focused, lifecycleState) {
         onDispose {
-            if (accessibilityRecording) {
-                accessibilityRecording = false
+            if (tapRecording.value) {
+                tapRecording.value = false
                 cancel()
             }
         }
     }
     fun activate(): Boolean = when {
         pressed || !canInteract() -> false
-        accessibilityRecording -> {
-            accessibilityRecording = false
+        tapRecording.value -> {
+            tapRecording.value = false
             stop()
             true
         }
-        canStart -> start().also { accessibilityRecording = it }
+        canStart -> start().also { tapRecording.value = it }
         else -> false
     }
 
     fun cancelRecording(): Boolean {
-        if (!accessibilityRecording) return false
-        accessibilityRecording = false
+        if (!tapRecording.value) return false
+        tapRecording.value = false
         cancel()
         return true
     }
 
+    val activateTap by rememberUpdatedState(::activate)
+    androidx.activity.compose.BackHandler(enabled = tapRecording.value) { cancelRecording() }
+    LaunchedEffect(tapRecording.value) {
+        if (tapRecording.value) {
+            kotlinx.coroutines.delay(MAX_HOLD_MS)
+            cancelRecording()
+        }
+    }
     val busy = status == ASRStatus.Connecting || status == ASRStatus.Reconnecting || status == ASRStatus.Stopping
     val capturing = status == ASRStatus.Listening
     val label = stringResource(
@@ -145,7 +155,9 @@ internal fun ComposerVoiceButton(
             status == ASRStatus.Connecting -> R.string.voice_connecting
             status == ASRStatus.Reconnecting -> R.string.voice_reconnecting
             status == ASRStatus.Stopping -> R.string.chat_recognizing_cd
+            tapRecording.value -> R.string.chat_voice_send_accessible
             capturing -> R.string.chat_recording_cd
+            tapToRecord -> R.string.chat_voice_start_accessible
             else -> R.string.chat_hold_to_record_cd
         },
     )
@@ -154,12 +166,12 @@ internal fun ComposerVoiceButton(
             .semantics {
                 role = Role.Button
                 contentDescription = label
-                if (enabled || accessibilityRecording) {
-                    onClick(if (accessibilityRecording) sendLabel else startLabel) { activate() }
+                if (enabled || tapRecording.value) {
+                    onClick(if (tapRecording.value) sendLabel else startLabel) { activate() }
                 } else {
                     disabled()
                 }
-                if (accessibilityRecording) {
+                if (tapRecording.value) {
                     customActions = listOf(CustomAccessibilityAction(cancelLabel) { cancelRecording() })
                 }
             }
@@ -167,7 +179,12 @@ internal fun ComposerVoiceButton(
             .pointerInput(focused, lifecycleState) {
                 if (!focused || lifecycleState != Lifecycle.State.RESUMED) return@pointerInput
                 detectVoiceHold(
-                    canStart = { canStart && !accessibilityRecording && canInteract() },
+                    tapMode = { tapRecording.value || tapMode },
+                    onToggle = { wasRecording ->
+                        if (wasRecording == tapRecording.value && activateTap()) MuseHaptics.light(haptic)
+                    },
+                    recording = { tapRecording.value },
+                    canStart = { canStart && !tapRecording.value && canInteract() },
                     onPress = { pressed = it },
                     onTap = { if (canInteract()) MuseToast.show(hint) },
                     onStart = {
@@ -203,6 +220,9 @@ internal fun ComposerVoiceButton(
 }
 
 private suspend fun PointerInputScope.detectVoiceHold(
+    tapMode: () -> Boolean,
+    recording: () -> Boolean,
+    onToggle: (Boolean) -> Unit,
     canStart: () -> Boolean,
     onPress: (Boolean) -> Unit,
     onTap: () -> Unit,
@@ -212,6 +232,18 @@ private suspend fun PointerInputScope.detectVoiceHold(
     val threshold = MuseIconSizes.touchTarget.toPx()
     awaitEachGesture {
         val down = awaitFirstDown()
+        // Freeze the gesture on down. Hiding the keyboard during capture must not change its release action.
+        if (tapMode()) {
+            val stopping = recording()
+            if (!stopping && !canStart()) return@awaitEachGesture
+            down.consume()
+            val up = awaitVoiceTap(down)
+            if (up != null) {
+                up.consume()
+                onToggle(stopping)
+            }
+            return@awaitEachGesture
+        }
         if (!canStart()) return@awaitEachGesture
         down.consume()
         val swipe = VoiceCancelSwipe(threshold)
@@ -236,6 +268,15 @@ private suspend fun PointerInputScope.detectVoiceHold(
         } finally {
             onPress(false)
         }
+    }
+}
+
+private suspend fun AwaitPointerEventScope.awaitVoiceTap(down: PointerInputChange): PointerInputChange? {
+    while (true) {
+        val change = awaitVoicePointer(down.id) ?: return null
+        if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) return null
+        if (change.changedToUp()) return change
+        if (wasVoicePointerConsumed(down.id)) return null
     }
 }
 

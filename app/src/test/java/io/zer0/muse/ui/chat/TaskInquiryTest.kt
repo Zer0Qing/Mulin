@@ -195,6 +195,21 @@ class TaskInquiryTest {
     }
 
     @Test
+    fun progressOpeningIsNotTheAnswerAndCannotLoop() {
+        val intro = "我先去看一下 AgentPhone 的官方仓库和 SKILL.md 的当前状态，确认注册入口是否重新开放。"
+        val request = "查阅文档并按流程操作，只用赠送额度"
+        val progress = io.zer0.muse.ui.common.chat.ConversationProgress(true, request)
+        assertTrue(progress.continueOpening(intro))
+        assertEquals(intro, progress.text)
+        assertFalse(progress.continueOpening(intro))
+        assertEquals(intro + "\n\n入口已关闭。", progress.present("入口已关闭。"))
+        for (stop in listOf("查完了，入口已关闭。", "我先查一下，可以吗？", "我先查了资料。需要你确认。", "我已经处理了。")) {
+            assertFalse(io.zer0.muse.ui.common.chat.ConversationProgress(true, request).continueOpening(stop))
+        }
+        assertFalse(io.zer0.muse.ui.common.chat.ConversationProgress(false, request).continueOpening(intro))
+    }
+
+    @Test
     fun t9NoAutomaticRetryOfUnreplayableWork() {
         assertFalse(ChatRoundRetryBoundary(true, false).mayRetry(false))
         assertFalse(ChatRoundRetryBoundary(false, false).mayRetry(true))

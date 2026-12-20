@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.ui.theme.BaseThemeMode
 import io.zer0.muse.ui.theme.CustomTheme
 import io.zer0.muse.ui.theme.CustomThemeFile
@@ -59,9 +60,14 @@ class AppearanceSettingsStore(private val context: Context) {
     val dynamicColorFlow: Flow<Boolean> = store.data.mapDistinct { prefs -> prefs[KEY_DYNAMIC_COLOR] ?: false }
     val fontSizeScaleFlow: Flow<String> = store.data.mapDistinct { prefs -> prefs[KEY_FONT_SIZE_SCALE] ?: "medium" }
     internal val homeLaunchPreferencesFlow: Flow<HomeLaunchPreferences> = store.data.mapDistinct { prefs ->
+        val layout = HomeLayoutMode.fromWire(prefs[KEY_HOME_LAYOUT_MODE])
         HomeLaunchPreferences(
-            layout = HomeLayoutMode.fromWire(prefs[KEY_HOME_LAYOUT_MODE]),
+            layout = layout,
             defaultPage = (prefs[KEY_DEFAULT_HOME_PAGE] ?: 0).coerceIn(0, 2),
+            spaceId = prefs[SettingsRepository.KEY_CURRENT_SPACE_ID] ?: "default",
+            drawerHistory = if (layout == HomeLayoutMode.DRAWER) {
+                decodePrefsOrNull(prefs[KEY_DRAWER_HISTORY], DrawerHistory.serializer(), "DrawerHistory")
+            } else null,
         )
     }.catch { error ->
         if (error !is IOException) throw error
@@ -142,6 +148,15 @@ class AppearanceSettingsStore(private val context: Context) {
     }
     suspend fun saveDefaultHomePage(page: Int) {
         store.edit { it[KEY_DEFAULT_HOME_PAGE] = page.coerceIn(0, 2) }
+    }
+    internal suspend fun saveDrawerHistory(history: DrawerHistory, generation: Long) {
+        store.edit { prefs ->
+            if (ProcessWriteGate.restoring || generation != ProcessWriteGate.generation ||
+                HomeLayoutMode.fromWire(prefs[KEY_HOME_LAYOUT_MODE]) != HomeLayoutMode.DRAWER ||
+                (prefs[SettingsRepository.KEY_CURRENT_SPACE_ID] ?: "default") != history.spaceId
+            ) return@edit
+            prefs[KEY_DRAWER_HISTORY] = AppJson.encodeToString(DrawerHistory.serializer(), history)
+        }
     }
     suspend fun saveHomeLayoutMode(mode: HomeLayoutMode) {
         store.edit { it[KEY_HOME_LAYOUT_MODE] = mode.normalized().wireValue }
@@ -344,6 +359,7 @@ class AppearanceSettingsStore(private val context: Context) {
         internal val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         private val KEY_FONT_SIZE_SCALE = stringPreferencesKey("font_size_scale")
         private val KEY_DEFAULT_HOME_PAGE = intPreferencesKey("default_home_page")
+        private val KEY_DRAWER_HISTORY = stringPreferencesKey("drawer_chat_history")
         internal val KEY_HOME_LAYOUT_MODE = stringPreferencesKey("home_layout_mode")
         private val KEY_ONBOARDING_SHOWN = booleanPreferencesKey("onboarding_shown")
         private val KEY_ASR_TIP_SHOWN = booleanPreferencesKey("asr_tip_shown")

@@ -42,6 +42,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -54,6 +55,7 @@ import io.zer0.muse.data.DailyBriefingRecord
 import io.zer0.muse.data.HomeLaunchPreferences
 import io.zer0.muse.data.HomeLayoutMode
 import io.zer0.muse.data.HomeSummaryRecord
+import io.zer0.muse.data.PageDisplaySettings
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.agentbot.AgentBotScopeState
 import io.zer0.muse.data.agentbot.AgentBotUiState
@@ -72,6 +74,7 @@ import io.zer0.muse.data.groupchat.GroupChatListPreview
 import io.zer0.muse.data.knowledge.KnowledgeDocDao
 import io.zer0.muse.data.session.FolderEntity
 import io.zer0.muse.data.session.SessionEntity
+import io.zer0.muse.data.session.TaskNotes
 import io.zer0.muse.data.todo.SessionTodoRepository
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.schedule.DailySummaryService
@@ -86,6 +89,7 @@ import io.zer0.muse.ui.agentbot.AgentForegroundStatus
 import io.zer0.muse.ui.agentbot.AgentProfileDestination
 import io.zer0.muse.ui.agentbot.AgentReconnectFeedback
 import io.zer0.muse.ui.agentbot.AgentWatcherFeedback
+import io.zer0.muse.ui.agentbot.BotLiveConversation
 import io.zer0.muse.ui.agentbot.ComputeNodeSetupUiState
 import io.zer0.muse.ui.agentbot.ComputeRemoteFilesUiState
 import io.zer0.muse.ui.agentbot.ComputeRemoteTerminalUiState
@@ -170,11 +174,24 @@ class ClassicHomeNavigationTest {
                 HomeSummaryRecord("today-fixture", "default", "Assistant", System.currentTimeMillis(), "Inline daily summary"),
             ),
         )
+        val display = mockk<PageDisplaySettings> {
+            every { briefingUnreadMarkers } returns flowOf(PageDisplaySettings.DEFAULT_VISIBLE)
+            every { drawerTitleModelName } returns flowOf(PageDisplaySettings.Option.DRAWER_TITLE_MODEL_NAME.defaultVisible)
+        }
         val appearance = mockk<AppearanceSettingsStore>(relaxed = true) {
             every { homeLaunchPreferencesFlow } returns homeLaunch
+            every { pageDisplay } returns display
         }
         val settings = mockk<SettingsRepository>(relaxed = true) {
             every { this@mockk.appearance } returns appearance
+            every { proactiveMessageConfigFlow } returns flowOf(io.zer0.muse.data.ProactiveMessageConfig())
+            every { currentSpaceIdFlow } returns flowOf("default")
+            every { chatPreferencesFlow } returns flowOf(io.zer0.muse.data.ChatPreferences())
+            every { chatBackgroundFlow } returns flowOf(null)
+            every { chatBackgroundDarkFlow } returns flowOf(null)
+            every { assistantChatBackgroundFlow } returns flowOf(emptyMap())
+            every { sessionChatBackgroundFlow } returns flowOf(emptyMap())
+            every { chatGradientFlow } returns flowOf(null)
             every { homeLayoutModeFlow } returns homeLaunch.map { it.layout }
             every { latestReleaseInfoFlow } returns flowOf(null)
             every { ignoredUpdateVersionFlow } returns flowOf(null)
@@ -211,6 +228,7 @@ class ClassicHomeNavigationTest {
                 ),
                 agentState = ChatAgentState(
                     assistants = assistants,
+                    isAssistantsLoading = false,
                     currentAssistant = assistants.first(),
                 ),
             ),
@@ -219,6 +237,11 @@ class ClassicHomeNavigationTest {
             every { state } returns uiState
             every { pendingHomeTab } returns MutableStateFlow(null)
             every { pendingAgentTask } returns MutableStateFlow(null)
+            coEvery { openDrawerAssistant(any()) } answers {
+                val target = assistants.single { it.id == firstArg<String>() }
+                uiState.value = uiState.value.copy(isAgentMode = true, currentAssistant = target, agentSessionId = "bound-${target.id}")
+                true
+            }
             every { conversationListActions } returns ConversationListActions(
                 { _, _ -> true },
                 { _, _ -> true },
@@ -227,7 +250,20 @@ class ClassicHomeNavigationTest {
                 { true },
             )
         }
+        val notes = mockk<TaskNotes> {
+            every { observe(any(), any(), "default", true, any()) } returns flowOf(emptyMap())
+        }
+        val live = mockk<BotLiveConversation> {
+            every { tasks } returns MutableStateFlow(emptyList())
+        }
         val botVm = mockk<AgentBotViewModel>(relaxed = true) {
+            every { taskNoteSpace } returns MutableStateFlow<String?>("default")
+            every { taskNotes } returns notes
+            every { currentStatusTurn(any(), any()) } returns null
+            every { foregroundStopCheck } returns MutableStateFlow<kotlinx.coroutines.Job?>(null)
+            every { liveConversation } returns live
+            every { observeSessionMemoryEnabled(any()) } returns flowOf(null)
+            every { observeGoalPlans() } returns flowOf(emptyList())
             every { botActionGate } returns io.zer0.muse.data.agentbot.BotActionGate()
             every { composer } returns composerFlow
             every { handoffNavigation } returns MutableStateFlow<io.zer0.muse.data.agentbot.HandoffDestination?>(null)
@@ -446,6 +482,41 @@ class ClassicHomeNavigationTest {
     }
 
     @Test
+    fun drawerShortcutOpensTheBoundAssistantWithoutCreatingATaskOrOpeningSettings() = mockkObject(GlobalContext) {
+        val fixture = buildFixture(HomeLayoutMode.DRAWER, phaseFour = true)
+        every { GlobalContext.getOrNull() } returns fixture.app.koin
+        var openedSettings = false
+        compose.setContent {
+            MuseTheme {
+                KoinIsolatedContext(fixture.app) {
+                    HomeScreen(
+                        onOpenSettings = {},
+                        onOpenAssistants = { openedSettings = true },
+                        onOpenAgentProfileDestination = { _, _ -> openedSettings = true },
+                    )
+                }
+            }
+        }
+        val open = compose.onNode(
+            hasContentDescription(label(R.string.home_drawer_open_cd)) or
+                hasContentDescription(label(R.string.daily_briefing_open_drawer_unread)),
+        )
+        open.performClick()
+        val drawer = hasAnyAncestor(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, label(R.string.search_section_sessions)))
+        val name = "代码架构师"
+        compose.onNode(hasScrollAction() and drawer).performScrollToNode(hasText(name))
+        compose.onNode(hasText(name) and drawer).performClick()
+        compose.onNodeWithContentDescription(label(R.string.home_drawer_close_cd)).assertDoesNotExist()
+        open.performClick()
+        compose.onNode(hasScrollAction() and drawer).performScrollToNode(hasText(name))
+        compose.onNode(hasText(name) and drawer).assertIsSelected().performClick()
+        compose.onNodeWithContentDescription(label(R.string.home_drawer_close_cd)).assertDoesNotExist()
+        coVerify(exactly = 2) { fixture.chatVm.openDrawerAssistant("assistant-architect") }
+        verify(exactly = 0) { fixture.chatVm.createNewSession() }
+        assertTrue(!openedSettings)
+    }
+
+    @Test
     fun drawerFavoritesReturnsToTheSameAgentDraft() = mockkObject(GlobalContext) {
         val fixture = buildFixture(HomeLayoutMode.DRAWER, phaseFour = true)
         every { GlobalContext.getOrNull() } returns fixture.app.koin
@@ -650,11 +721,15 @@ class ClassicHomeNavigationTest {
         }
         tab(R.string.home_drawer_navigation_title).assertIsSelected()
         assertEquals(2, fixture.homeLaunch.value.defaultPage)
+        // The widget only opens the drawer. A conversation already active behind it is left intact.
+        kotlinx.coroutines.runBlocking { assertTrue(fixture.chatVm.openDrawerAssistant(BUILT_IN_ASSISTANT_ID)) }
         compose.runOnIdle {
             fixture.homeLaunch.value = HomeLaunchPreferences(layout = HomeLayoutMode.DRAWER, defaultPage = 1)
         }
         compose.onNodeWithText(compose.activity.getString(R.string.home_summary_title)).assertIsDisplayed()
         assertEquals(1, fixture.homeLaunch.value.defaultPage)
+        coVerify(exactly = 1) { fixture.chatVm.openDrawerAssistant(any()) }
+        verify(exactly = 0) { fixture.chatVm.createNewSession() }
     }
 
     @Test

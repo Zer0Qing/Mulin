@@ -82,6 +82,7 @@ Usa cualquiera de estas fuentes oficiales. Para actualizar, instala un APK con l
 - **Dos diseños de inicio**: 3 pestañas clásicas o cajón minimalista directo al chat.
 - **Streaming resistente**: pausar/reanudar SSE, respaldo automático sin streaming ante flujos vacíos y niveles de razonamiento (`OFF` a `XHIGH`).
 - **Tipografía cuidada y lector**: espaciado limpio entre texto CJK, palabras latinas, números y código en línea (sin romper URLs ni fórmulas `$...$`), resaltado en más de 20 idiomas, KaTeX, Mermaid y lector de artefactos a pantalla completa.
+- **Miniaplicaciones** Abre **+ → Aplicaciones** en el chat del asistente para ver el resumen diario o usar el temporizador de concentración. Fija una tarjeta y vuelve a abrirla en **Más → Aplicaciones**.
 - **Tarjetas silenciosas**: las tarjetas HTML/SVG consultan al asistente en segundo plano (`window.muse.ask` / `saveState`) sin llenar el chat de mensajes por cada clic.
 - **Enrutado multimodelo y visión**: modelos separados para chat, títulos, compresión y memoria; descripción automática en 8 dimensiones al enviar imágenes a modelos sin visión.
 - **Búsqueda, voz y archivos**: búsqueda web configurable, navegador por sesión, ASR en streaming, TTS local/nube + clonación de voz, y lectura de PDF / DOCX / EPUB / OCR sin conexión.

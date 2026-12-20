@@ -3,7 +3,6 @@ package io.zer0.muse.live
 import androidx.annotation.StringRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -44,7 +43,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -52,10 +50,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -74,7 +69,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
-import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_AVATAR_PATH
 import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_ID
 import io.zer0.muse.ui.common.form.voiceControlKeys
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -100,6 +94,7 @@ internal data class LiveCallSetup(
     val microphoneNeedsSettings: Boolean = false,
     /** 模型或播报不可用时，给出一条真正可用的听写退路。 */
     val offerDictationFallback: Boolean = false,
+    val conversationMode: Boolean = false,
 )
 
 internal data class LiveCallActions(
@@ -334,26 +329,13 @@ private fun PortraitRing(portraitSize: Dp, track: Color, accent: Color, sweep: F
 
 @Composable
 private fun CallPortrait(assistant: AssistantEntity?, size: Dp) {
-    val packageName = LocalContext.current.packageName
-    val builtInPortrait = "android.resource://$packageName/$BUILT_IN_ASSISTANT_AVATAR_PATH"
-    val customAvatar = assistant?.takeUnless {
-        it.id == BUILT_IN_ASSISTANT_ID && (it.avatarImageUrl.isBlank() || it.avatarImageUrl == builtInPortrait) && it.avatarEmoji.isBlank()
-    }
-    if (customAvatar == null) {
-        Image(
-            painterResource(R.drawable.xiaomu_bot_avatar),
-            contentDescription = null,
-            modifier = Modifier.size(size).clip(CircleShape),
-            contentScale = ContentScale.Crop,
-        )
-    } else {
-        val portrait = if (customAvatar.id == BUILT_IN_ASSISTANT_ID && customAvatar.avatarImageUrl == builtInPortrait) {
-            customAvatar.copy(avatarImageUrl = "")
-        } else {
-            customAvatar
-        }
-        AssistantAvatar(portrait, Modifier.clearAndSetSemantics {}, avatarSize = size)
-    }
+    val portrait = assistant ?: remember { AssistantEntity(BUILT_IN_ASSISTANT_ID, "") }
+    AssistantAvatar(
+        portrait,
+        Modifier.clearAndSetSemantics {},
+        avatarSize = size,
+        fallbackToAssistantPortrait = true,
+    )
 }
 
 @Composable
@@ -533,6 +515,10 @@ private fun CallSetup(setup: LiveCallSetup, actions: LiveCallActions) {
                         }
                     }
                 }
+            }
+            if (setup.conversationMode) {
+                Text(stringResource(R.string.live_chat_voice_consent), style = MaterialTheme.typography.bodyMedium)
+                return@Column
             }
             Text(stringResource(R.string.live_consent), style = MaterialTheme.typography.bodyMedium)
             val material = setup.materials.firstOrNull { it.id == setup.materialId }

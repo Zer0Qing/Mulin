@@ -391,7 +391,6 @@
     <string name="memory_sync_set_importance_cd">设置重要程度</string>
     <string name="memory_sync_stale">最近记忆已整理于 %1$d 分钟前；继续对话会持续更新</string>
     <string name="memory_timeline_filter_fact">元事实</string>
-    <string name="memory_timeline_filter_milestone">里程碑</string>
     <string name="memory_timeline_filter_summary">摘要</string>
     <string name="memory_unpin_failed">取消置顶失败，请重试</string>
     <string name="mermaid_copy_conflict">副本已更新。复制当前内容，再重新打开编辑。</string>
@@ -404,10 +403,6 @@
     <string name="mermaid_move_right">右移</string>
     <string name="mermaid_save_copy">保存副本</string>
     <string name="mermaid_source_too_long">源码过长。请缩短后再保存。</string>
-    <string name="milestone_source_conversation">查看来源对话</string>
-    <string name="milestone_source_deleted">原对话或消息已移除</string>
-    <string name="milestone_source_heading">对话里程碑</string>
-    <string name="milestone_source_message">查看来源消息</string>
     <string name="search_command_failed">命令执行失败，请重试。</string>
     <string name="search_command_run">执行命令</string>
     <string name="search_command_unavailable">此处无法执行该命令。</string>

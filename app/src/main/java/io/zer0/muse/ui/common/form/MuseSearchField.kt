@@ -57,7 +57,7 @@ fun MuseSearchField(
     placeholder: String,
     modifier: Modifier = Modifier,
     onSearch: (() -> Unit)? = null,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     minHeight: Dp = MuseIconSizes.touchTarget,
     searchActionLabel: String? = null,
     clearActionLabel: String = stringResource(R.string.audit_log_clear_search),
@@ -70,7 +70,11 @@ fun MuseSearchField(
         shape = MaterialTheme.shapes.pill,
         color = containerColor,
         contentColor = colors.onSurface,
-        border = if (focused) BorderStroke(MuseBorderWidth.thin, colors.onSurfaceVariant) else null,
+        border = when {
+            focused -> BorderStroke(MuseBorderWidth.thin, colors.inputOutline(true))
+            containerColor.alpha == 0f -> null
+            else -> BorderStroke(MuseBorderWidth.hairline, colors.inputOutline(false))
+        },
         modifier = modifier.fillMaxWidth(),
     ) {
         BasicTextField(

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="drawer_title_model_name">标题下显示模型名</string>
+    <string name="drawer_title_model_name_scope">仅用于极简抽屉中的普通对话</string>
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="drawer_title_model_name">Mostrar o nome do modelo abaixo do título</string>
+    <string name="drawer_title_model_name_scope">Só nas conversas comuns com a gaveta minimalista</string>
+    <string name="home_drawer_switch_model_cd">Trocar de modelo</string>
+</resources>

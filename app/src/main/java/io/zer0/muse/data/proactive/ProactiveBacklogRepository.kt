@@ -32,7 +32,11 @@ class ProactiveBacklogRepository(
         val alreadyDispatched = backlog.getAll().mapTo(mutableSetOf(), ProactiveBacklogDispatchEntity::thoughtId)
         var inserted = 0
         eligible.forEach { thought ->
-            if (thought.id in alreadyDispatched || CompanionshipMilestones.isRetired(thought)) return@forEach
+            if (thought.id in alreadyDispatched) return@forEach
+            if (CompanionshipMilestones.isRetired(thought)) {
+                backlog.retireForThought(thought.id, now)
+                return@forEach
+            }
             val id = UUID.nameUUIDFromBytes("muse-backlog:${thought.id}".toByteArray()).toString()
             val rowId = backlog.insertIfAbsent(
                 ProactiveBacklogDispatchEntity(

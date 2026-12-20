@@ -3,7 +3,6 @@ package io.zer0.muse.miniphone.ui.roleplay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -37,6 +36,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.material3.MuseDropdownAnchor
 import io.zer0.material3.MuseDropdownMenu
 import io.zer0.material3.MuseDropdownOption
 import io.zer0.muse.miniphone.R
@@ -384,8 +384,8 @@ private fun RoleplaySaveRow(
 @Composable
 private fun RoleplayForkMenu(save: MpRpSaveEntity, state: MpRoleplayState, onFork: (String, Int, String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
-        RoleplayChip(stringResource(R.string.mp_rp_fork), MiniPhoneRoleplayTags.fork(save.id)) { expanded = true }
+    MuseDropdownAnchor(onOpen = { expanded = true }) { open ->
+        RoleplayChip(stringResource(R.string.mp_rp_fork), MiniPhoneRoleplayTags.fork(save.id), onClick = open)
         MuseDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             val points = listOf(0) + state.turns.map { it.turn }
             points.asReversed().forEach { turn ->

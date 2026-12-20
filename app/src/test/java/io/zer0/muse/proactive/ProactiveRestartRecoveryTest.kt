@@ -39,6 +39,9 @@ import org.robolectric.annotation.Config
 class ProactiveRestartRecoveryTest {
     private lateinit var context: Context
     private lateinit var db: MuseDb
+    private fun thoughts() = io.zer0.muse.data.proactive.ProactiveThoughtRepository(
+        db.pendingThoughtDao(), db.pendingThoughtWriteDao(), db,
+    )
 
     @Before
     fun setUp() {
@@ -131,7 +134,7 @@ class ProactiveRestartRecoveryTest {
             generations = mockk<ChatGenerationManager>(),
             proactiveSessionPreferences = ProactiveSessionPreferenceRepository(db.sessionProactivePreferenceDao()),
         )
-        val recovery = ProactiveNotificationRecovery(outcomes, runtime)
+        val recovery = ProactiveNotificationRecovery(outcomes, runtime, thoughts())
         assertEquals(0, recovery.recover(now + 1L))
         assertEquals(ProactiveNotificationState.PENDING, db.proactiveOutcomeDao().getById(outcomeId)?.notificationState)
         every { runtime.settings.proactiveMessageConfigFlow } returns kotlinx.coroutines.flow.flowOf(
@@ -179,7 +182,7 @@ class ProactiveRestartRecoveryTest {
             )
         } returns true
         val runtime = runtime(notifier, ProactiveSessionPreferenceRepository(db.sessionProactivePreferenceDao()))
-        val recovery = ProactiveNotificationRecovery(outcomes(), runtime)
+        val recovery = ProactiveNotificationRecovery(outcomes(), runtime, thoughts())
 
         assertEquals(1, recovery.recover(now))
         assertEquals(0, recovery.recover(now))
@@ -204,7 +207,7 @@ class ProactiveRestartRecoveryTest {
         val notifier = mockk<MuseNotificationManager>()
         every { notifier.proactiveNotificationBlocker() } returns null
         val runtime = runtime(notifier, preferences)
-        val recovery = ProactiveNotificationRecovery(outcomes(), runtime)
+        val recovery = ProactiveNotificationRecovery(outcomes(), runtime, thoughts())
 
         assertEquals(0, recovery.recover(now))
         val outbox = db.proactiveOutcomeDao()
@@ -273,7 +276,7 @@ class ProactiveRestartRecoveryTest {
         val target = io.mockk.slot<MuseNotificationTarget>()
         coEvery { notifier.notifyProactiveMessage("Synthetic", "Hello", capture(target), id, any()) } returns true
 
-        val recovery = ProactiveNotificationRecovery(outcomes(), runtime)
+        val recovery = ProactiveNotificationRecovery(outcomes(), runtime, thoughts())
         assertEquals(1, recovery.recover(now + 1))
         assertEquals(initial.deepLink, target.captured.deepLink)
         assertEquals(initial.requestKey, target.captured.requestKey)

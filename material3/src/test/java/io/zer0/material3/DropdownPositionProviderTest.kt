@@ -12,6 +12,62 @@ class DropdownPositionProviderTest {
     private var pivot = Offset.Zero
     private val provider = DropdownPositionProvider(gap = 6, margin = 48) { pivot = it }
 
+    private fun position(
+        anchor: IntRect,
+        pressX: Float?,
+        direction: LayoutDirection = LayoutDirection.Ltr,
+        window: IntSize = IntSize(400, 640),
+        menu: IntSize = IntSize(184, 160),
+    ): IntOffset {
+        val placement = DropdownPositionProvider(gap = 6, margin = 48, sideMargin = 8, pressX = pressX) { pivot = it }
+        return placement.calculatePosition(anchor, window, direction, menu)
+    }
+
+    @Test
+    fun tapsOnOneWideRowUsePhysicalEdgesAndScaleFromTheDownPoint() {
+        val anchor = IntRect(16, 100, 384, 148)
+        for (direction in listOf(LayoutDirection.Ltr, LayoutDirection.Rtl)) {
+            assertEquals(IntOffset(16, 154), position(anchor, 40.5f, direction))
+            assertEquals(Offset(24.5f, 0f), pivot)
+            assertEquals(IntOffset(200, 154), position(anchor, 359f, direction))
+            assertEquals(Offset(159f, 0f), pivot)
+            assertEquals(IntOffset(200, 154), position(anchor, 200f, direction))
+            assertEquals(Offset.Zero, pivot)
+        }
+    }
+
+    @Test
+    fun narrowLandscapeTriggersUseTheWindowHalfEvenWhenTappedOnTheirInnerEnd() {
+        val window = IntSize(900, 400)
+        val right = IntRect(600, 320, 690, 368)
+        assertEquals(IntOffset(506, 154), position(right, 605f, window = window))
+        assertEquals(Offset(99f, 160f), pivot)
+        val left = IntRect(210, 60, 300, 108)
+        assertEquals(IntOffset(210, 114), position(left, 295f, LayoutDirection.Rtl, window))
+        assertEquals(Offset(85f, 0f), pivot)
+    }
+
+    @Test
+    fun noPointerUsesTheAnchorCenterAndLayoutStartForACenteredAnchor() {
+        val centered = IntRect(16, 100, 384, 148)
+        assertEquals(IntOffset(16, 154), position(centered, null))
+        assertEquals(IntOffset(200, 154), position(centered, null, LayoutDirection.Rtl))
+        assertEquals(IntOffset(176, 154), position(IntRect(310, 100, 360, 148), null))
+        assertEquals(Offset(159f, 0f), pivot)
+        assertEquals(IntOffset(40, 154), position(IntRect(40, 100, 90, 148), null, LayoutDirection.Rtl))
+    }
+
+    @Test
+    fun edgeInsetsShrinkForWideMenusAndKeepTheOriginInsideThePopup() {
+        val fullWidth = IntRect(0, 100, 400, 148)
+        assertEquals(IntOffset(8, 154), position(fullWidth, 1f))
+        assertEquals(Offset.Zero, pivot)
+        assertEquals(IntOffset(208, 154), position(fullWidth, 399f))
+        assertEquals(Offset(184f, 0f), pivot)
+        assertEquals(IntOffset(3, 154), position(fullWidth, 399f, menu = IntSize(394, 160)))
+        assertEquals(Offset(394f, 0f), pivot)
+    }
+
     @Test
     fun opensBelowTheAnchorAtTheStartEdge() {
         val position = provider.calculatePosition(

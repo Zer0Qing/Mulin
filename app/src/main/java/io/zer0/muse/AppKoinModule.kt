@@ -258,7 +258,6 @@ val appModule = module {
     single { get<MuseDb>().groupChatDao() } // v1.30: 群聊
     single { get<MuseDb>().groupChatMessageDao() } // v1.30: 群聊消息
     single { get<MuseDb>().groupChatMemoryDao() } // v2.x: 群聊记忆隔离(独立 fact store)
-    single { get<MuseDb>().milestoneDao() } // Phase 2 2B: milestone
     single { get<MuseDb>().agentMessageDao() } // 既有工具系统 port: agent DM
     single { get<MuseDb>().auditLogDao() } // P2-4: 审计日志
     single { get<MuseDb>().quickNoteDao() } // v1.0.17: 快速记录
@@ -373,7 +372,6 @@ val appModule = module {
             dbProvider = { get<MuseDb>().openHelper.writableDatabase },
         )
     }
-    single { io.zer0.muse.data.milestone.MilestoneChecker(get(), get()) } // Phase 2 2B: milestone checker
     // Dream 计划生成器：memory 模块只认接口，实现放在 app 层（要调 ChatService）。
     single<io.zer0.memory.dream.MemoryDreamPlanner> {
         io.zer0.muse.memory.LlmMemoryDreamPlanner(get())
@@ -526,7 +524,6 @@ val appModule = module {
     single {
         io.zer0.muse.proactive.ProactiveSources(
             factStore = get(),
-            milestoneDao = get(),
             factDbProvider = get(),
         )
     }

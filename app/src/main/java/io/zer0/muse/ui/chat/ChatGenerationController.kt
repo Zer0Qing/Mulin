@@ -2947,7 +2947,6 @@ internal class ChatGenerationController(
                     executionRegistry?.finish(generationExecutionId)
                 }
                 deps.sessionMemoryCache.remove(sessionId)
-                state.assistant?.let { deps.milestoneChecker?.checkAndTrigger(sessionId, it.id) }
             }
         }.also { job ->
             job.invokeOnCompletion {

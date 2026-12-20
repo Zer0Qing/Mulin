@@ -82,6 +82,7 @@ Use uma das fontes oficiais acima. Para atualizar, faça backup dos dados locais
 - **Dois layouts de início**: 3 abas clássicas ou gaveta minimalista direto para o chat.
 - **Streaming resiliente**: pausar/retomar SSE, fallback automático sem streaming em fluxos vazios e níveis de raciocínio (`OFF` a `XHIGH`).
 - **Tipografia limpa e leitor**: espaçamento entre CJK, texto latino, números e código inline (preservando URLs e matemática `$...$`), destaque para 20+ idiomas, KaTeX, Mermaid e leitor de artefatos em tela cheia.
+- **Miniaplicativos** Abra **+ → Spaces** na conversa com o assistente para ver o resumo do dia ou usar o temporizador de foco. Fixe um cartão e volte a ele em **Mais → Spaces**.
 - **Cartões silenciosos**: cartões HTML/SVG consultam o assistente em segundo plano (`window.muse.ask` / `saveState`) sem encher o chat de mensagens.
 - **Roteamento multimodelo e visão**: modelos distintos para chat, títulos, compressão e memória; descrição visual automática em 8 dimensões ao enviar imagens para modelos sem visão.
 - **Busca, voz e arquivos**: busca web configurável, navegador por sessão, ASR em streaming, TTS local/nuvem + clonagem de voz, e leitura de PDF / DOCX / EPUB / OCR offline.

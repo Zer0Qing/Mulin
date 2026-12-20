@@ -68,6 +68,7 @@ fun AssistantAvatar(
     modifier: Modifier = Modifier,
     avatarSize: Dp = MuseAvatarSize.list,
     showBuiltInBotPortrait: Boolean = false,
+    fallbackToAssistantPortrait: Boolean = false,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -80,7 +81,7 @@ fun AssistantAvatar(
     val colors = MaterialTheme.colorScheme
     var loadFailed by remember(imageUrl) { mutableStateOf(false) }
     val photo = imageUrl.isNotBlank() && imageUrl != silhouetteUrl && !loadFailed
-    val builtInPortrait = !photo && (builtIn || showBuiltInBotPortrait && imageUrl == silhouetteUrl)
+    val builtInPortrait = !photo && (fallbackToAssistantPortrait || builtIn || showBuiltInBotPortrait && imageUrl == silhouetteUrl)
     val darkTheme = LocalIsDarkTheme.current
     val background = when {
         !builtInPortrait -> colors.surfaceContainer

@@ -7,7 +7,6 @@ import io.zer0.muse.ui.common.chat.TaskInquiry
 import android.view.KeyEvent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -105,7 +104,6 @@ import io.zer0.muse.ui.common.media.PendingImagesShelf
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseAnimation
-import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseComposerSizes
 import io.zer0.muse.ui.theme.MuseCornerRadius
 import io.zer0.muse.ui.theme.MuseElevation
@@ -116,7 +114,6 @@ import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.composer
 
 /**
  * v1.131: @mention 高亮正则 — 文件级常量,避免每次 [MentionHighlightTransformation.filter]
@@ -129,7 +126,7 @@ private val MENTION_HIGHLIGHT_REGEX = Regex("@[\\u4e00-\\u9fa5\\w]+")
  * v0.22 极简胶囊输入栏 — 极简胶囊设计。
  *
  * 输入栏把附件入口、编辑区和提交动作放在同一块区域。
- *  - 整体:浅色圆角长条(圆角 24dp),背景 surfaceVariant
+ *  - 整体与助手共用 [ComposerSurface]，由外层容器显示焦点。
  *  - 左侧:圆形 + 号按钮 → 展开附件/图片/绘图/联网搜索菜单
  *  - 中间:无边框 TextField,占位文字"发送消息…"
  *  - 右侧:麦克风(空文本时) / 发送按钮(有文本时)
@@ -149,6 +146,7 @@ internal fun InputBar(
     host: ComposerHostOptions = ComposerHostOptions(),
     voiceAmplitudes: State<List<Float>>? = null,
     useTonalContainer: Boolean = false,
+    sendDisclosure: (@Composable (Modifier) -> Unit)? = null,
 ) {
     val hapticFeedback = LocalHapticFeedback.current
     // B7-07: 从聚合状态/回调中解包,保持函数体原有逻辑不变
@@ -379,6 +377,7 @@ internal fun InputBar(
             .padding(bottom = MusePaddings.inputIslandBottomGap),
         verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
     ) {
+        sendDisclosure?.invoke(Modifier.align(Alignment.CenterHorizontally).composerWidth(composerExpansion, voiceWidthExpansion))
         if (showReasoningSelector && canSelectReasoning) {
             state.reasoningDecision?.let { decision ->
                 io.zer0.muse.ui.common.chat.ReasoningSelector(
@@ -748,31 +747,14 @@ internal fun InputBar(
         }
 
         val colors = MaterialTheme.colorScheme
-        val containerColor = if (useTonalContainer) colors.surfaceContainer else colors.surface
-        val glassEnabled = state.glassActive && state.glassConfig.enabled
-        val placeholderColor = when {
-            glassEnabled -> colors.onSurface
-            useTonalContainer -> colors.onSurfaceVariant
-            else -> colors.outline
-        }
-        val islandModifier: Modifier = if (glassEnabled) {
-            io.zer0.muse.ui.theme.glassSurfaceModifier(
-                shape = MuseShapes.composer,
-                surfaceColor = containerColor,
-                config = state.glassConfig,
-                role = io.zer0.muse.ui.theme.GlassRole.COMPOSER,
-            )
-        } else {
-            Modifier
-        }
+        val glass = state.glassConfig.takeIf { state.glassActive && it.enabled }
+        val placeholderColor = if (glass != null) colors.onSurface else colors.onSurfaceVariant
         ComposerWidth(composerExpansion, voiceExpansion = voiceWidthExpansion) { width ->
-            Surface(
-                color = if (glassEnabled) Color.Transparent else containerColor,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                shape = MuseShapes.composer,
-                border = if (glassEnabled) null else BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
-                shadowElevation = if (glassEnabled) MuseElevation.none else MuseElevation.medium,
-                modifier = width.then(islandModifier),
+            ComposerSurface(
+                modifier = width,
+                focused = composerFocused.value && !voiceStatusActive,
+                glassConfig = glass,
+                useTonalContainer = useTonalContainer,
             ) {
                 // v0.52: @mention 高亮转换(把 @文档名 染为 primary 色,提示引用了知识库)
                 val mentionColor = MaterialTheme.colorScheme.primary
@@ -782,6 +764,7 @@ internal fun InputBar(
                     if (voiceStatusActive) showToolSheet = false
                 }
                 host.anchoredContent?.invoke()
+                val tapRecording = remember(recordingAmplitudes) { mutableStateOf(false) }
                 ComposerLayout(
                     expanded = composerExpanded,
                     expansion = composerExpansion,
@@ -798,6 +781,7 @@ internal fun InputBar(
                             asrStatus = asrStatus,
                             amplitudes = recordingAmplitudes,
                             isSlideCancelling = isSlideCancelling,
+                            tapRecording = tapRecording.value,
                             cancelApproach = { voiceCancelApproach },
                             modifier = Modifier.composerSlot(ComposerSlot.Input),
                         )
@@ -1198,6 +1182,8 @@ internal fun InputBar(
                                     isSlideCancelling = cancelling
                                     voiceCancelApproach = progress
                                 },
+                                tapToRecord = composerExpanded,
+                                tapRecording = tapRecording,
                                 onStart = onStartRecording,
                                 onStop = onStopRecording,
                                 onCancel = onCancelRecording,

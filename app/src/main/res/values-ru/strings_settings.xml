@@ -4061,4 +4061,5 @@
     <string name="settings_reminder_pick_sender">Выберите отправителя напоминаний</string>
     <string name="settings_chat_loading_failed">Не удалось загрузить настройки чата. Повторите попытку.</string>
     <string name="settings_backup_summary_providers_missing">В резервной копии нет поставщиков. Снова введите ключи API в разделе «Настройки → Поставщики и модели».</string>
+    <string name="backup_legacy_links_skipped">Пропущено записей без исходного чата в старой копии — %1$d.</string>
 </resources>

@@ -293,7 +293,6 @@
     <string name="memory_sync_set_importance_cd">重要度を設定する</string>
     <string name="memory_sync_stale">最後にコンパイルされたのは %1$d 分前ですが、最近の会話はまだメモリにない可能性があります。</string>
     <string name="memory_timeline_filter_fact">事実</string>
-    <string name="memory_timeline_filter_milestone">マイルストーン</string>
     <string name="memory_timeline_filter_summary">要約</string>
     <string name="memory_unpin_failed">ピン留めの解除に失敗しました。もう一度お試しください。</string>
     <string name="mermaid_copy_conflict">コピーが更新されました。変更をコピーし、エディターを開き直してください。</string>
@@ -451,7 +450,6 @@
     <string name="worldbook_unnamed">無名</string>
     <string name="worldbook_unsaved_content">未保存の変更があります。</string>
     <string name="worldbook_unsaved_title">未保存の変更</string>
-    <string name="milestone_source_conversation">元の会話を表示</string>
     <string name="knowledge_replace_source">元のファイルを置き換える</string>
     <string name="knowledge_import_tasks">インポート履歴</string>
     <string name="memory_hub_filter_reset">リセット</string>

@@ -330,7 +330,7 @@
     <string name="quick_task_inbox_empty">テキスト、画像、PDF を Mulin に共有すると、ここに表示されます。</string>
     <string name="quick_task_inbox_full">受信トレイがいっぱいです。資料を削除してから再試行してください。</string>
     <string name="quick_task_inbox_live_clear">資料を外す</string>
-    <string name="quick_task_inbox_live_consent">開始すると「%1$s」のテキストを OpenAI に送信します。</string>
+    <string name="quick_task_inbox_live_consent">開始すると「%1$s」のテキストを 選択したプロバイダー に送信します。</string>
     <string name="quick_task_inbox_live_saved">受信トレイに保存しました</string>
     <string name="quick_task_inbox_map">地図で開く</string>
     <string name="quick_task_inbox_material_unavailable">この資料は削除されたか、開けませんでした。</string>

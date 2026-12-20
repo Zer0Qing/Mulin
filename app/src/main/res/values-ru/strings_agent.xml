@@ -333,7 +333,7 @@
     <string name="quick_task_inbox_empty">Поделитесь текстом, изображением или PDF с Mulin, чтобы увидеть его здесь.</string>
     <string name="quick_task_inbox_full">Входящие заполнены. Удалите несколько материалов и попробуйте снова.</string>
     <string name="quick_task_inbox_live_clear">Убрать материал</string>
-    <string name="quick_task_inbox_live_consent">При запуске Live отправит текст «%1$s» в OpenAI.</string>
+    <string name="quick_task_inbox_live_consent">При запуске Live отправит текст «%1$s» в выбранному провайдеру.</string>
     <string name="quick_task_inbox_live_saved">Сохранено во входящих</string>
     <string name="quick_task_inbox_map">Открыть на карте</string>
     <string name="quick_task_inbox_material_unavailable">Материал удалён или его не удалось открыть.</string>

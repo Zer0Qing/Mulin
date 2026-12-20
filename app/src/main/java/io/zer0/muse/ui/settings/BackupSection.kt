@@ -115,7 +115,13 @@ internal fun BackupSection(
         }
     // P3-4: 云备份配置与自动同步间隔编辑收敛到独立「云备份」页(CloudBackupPage)。
     // v2.x: 首页整组收敛为单行入口(状态展示 + 导航),开关与快捷操作统一在云备份页。
-    var includeSecrets by rememberSaveable { mutableStateOf(false) }
+    // Store only the user's manual export choice. Automatic backups have their own policy.
+    val exportPreferences = remember(context) {
+        context.applicationContext.getSharedPreferences("manual_backup_options", android.content.Context.MODE_PRIVATE)
+    }
+    var includeSecrets by remember(exportPreferences) {
+        mutableStateOf(exportPreferences.getBoolean("include_provider_keys", false))
+    }
     var exportScopeVisible by rememberSaveable { mutableStateOf(false) }
 
     // 进度反馈状态
@@ -310,7 +316,10 @@ internal fun BackupSection(
             key = "backup_include_secrets",
             title = stringResource(R.string.settings_backup_include_secrets),
             checked = includeSecrets,
-            onCheckedChange = { includeSecrets = it },
+            onCheckedChange = { selected ->
+                includeSecrets = selected
+                exportPreferences.edit().putBoolean("include_provider_keys", selected).apply()
+            },
             titleMaxLines = Int.MAX_VALUE,
             leadingContent = {
                 Icon(
@@ -709,7 +718,11 @@ internal fun BackupSection(
             onRestore = { prepared, chosenMode ->
                 pendingImportUri = null
                 openRun = operations.start(BackupAction.IMPORT, prepared = prepared) {
-                    resultOf { backupService.importPrepared(context.applicationContext, prepared, chosenMode) }
+                    resultOf {
+                        withContext(io.zer0.muse.backup.RestoreProgress { percent -> importPercent.value = percent }) {
+                            backupService.importPrepared(context.applicationContext, prepared, chosenMode)
+                        }
+                    }
                         .onSuccess { (sessions, messages) ->
                             val messageRes = if (chosenMode.mode == BackupImportMode.MERGE) {
                                 R.string.settings_backup_merge_success
@@ -775,6 +788,9 @@ internal fun BackupSection(
                             summary.messages,
                         ),
                     )
+                    if (summary.skippedLegacyLinks > 0) {
+                        Text(stringResource(R.string.backup_legacy_links_skipped, summary.skippedLegacyLinks))
+                    }
                     if (summary.quickTaskReceipts > 0 || summary.quickTaskTemplates > 0) {
                         Text(stringResource(R.string.quick_task_backup_counts, summary.quickTaskReceipts, summary.quickTaskTemplates))
                         Text(stringResource(R.string.quick_task_backup_reminders_review), style = MaterialTheme.typography.bodySmall)
@@ -866,13 +882,15 @@ internal fun BackupRunDialog(
     collapse: () -> Unit,
 ) {
     val phase = run.phaseText(currentDestination)
+    val percent by run.importPercent.collectAsStateWithLifecycle()
     MuseDialog(
         onDismissRequest = collapse,
         title = stringResource(R.string.motion_backup_progress),
         content = {
             val feedback = rememberSettingsFeedback(phase, onFirstDisplay = true)
             SettingsProgressStatus(
-                phase,
+                percent?.let { "$phase · ${java.text.NumberFormat.getPercentInstance().format(it / 100.0)}" } ?: phase,
+                progress = percent?.let { it / 100f },
                 modifier = Modifier.settingsFeedback(feedback, MaterialTheme.colorScheme.primary),
             )
         },

@@ -324,7 +324,6 @@
     <string name="memory_sync_set_importance_cd">Establecer importancia</string>
     <string name="memory_sync_stale">Memoria organizada por última vez hace %1$d minutos; se seguirá actualizando a medida que converses</string>
     <string name="memory_timeline_filter_fact">Hechos</string>
-    <string name="memory_timeline_filter_milestone">Hitos</string>
     <string name="memory_timeline_filter_summary">Resúmenes</string>
     <string name="memory_unpin_failed">Error al quitar la fijación. Inténtalo de nuevo.</string>
     <string name="mermaid_copy_conflict">La copia cambió. Copia tus cambios y vuelve a abrir el editor.</string>
@@ -492,7 +491,6 @@
     <string name="memory_reset_incomplete">No se pudo restablecer toda la memoria. Inténtalo de nuevo más tarde.</string>
     <string name="memory_link_owner_mismatch">Solo se pueden vincular recuerdos del mismo asistente.</string>
     <string name="memory_space_switch_retry">Se fusionó el espacio. Vuelve a elegir un espacio de memoria.</string>
-    <string name="milestone_source_conversation">Ver la conversación de origen</string>
     <string name="knowledge_replace_source">Reemplazar archivo original</string>
     <string name="knowledge_import_tasks">Historial de importación</string>
     <string name="memory_hub_filter_reset">Restablecer</string>
@@ -828,9 +826,6 @@
     <string name="memory_pinned_title">Recuerdos fijados (%1$d)</string>
     <string name="memory_pinned_unpin_cd">Dejar de fijar</string>
     <string name="memory_selection_count">Seleccionados: %1$d</string>
-    <string name="milestone_source_deleted">La conversación o el mensaje originales se eliminaron</string>
-    <string name="milestone_source_heading">Hitos de la conversación</string>
-    <string name="milestone_source_message">Ver mensaje original</string>
     <string name="search_command_failed">No se pudo ejecutar el comando. Inténtalo de nuevo.</string>
     <string name="search_command_unavailable">Este comando no está disponible aquí.</string>
     <string name="search_entry_hint">Busca conversaciones, ajustes y material guardado. Escribe / para ver los comandos.</string>

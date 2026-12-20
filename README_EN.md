@@ -82,6 +82,7 @@ Use either official source above. To upgrade, install an APK signed with the sam
 - **Two home layouts**: Classic 3-Tab (Agent / Chat / Group Chat) or Minimal Drawer (chat-first canvas with a slide-out sidebar).
 - **Resilient streaming**: SSE streaming with stop/resume, automatic non-streaming fallback on empty streams, and configurable thinking budgets (`OFF` to `XHIGH`).
 - **Clean typography & reader**: automatic spacing between CJK text, Latin words, numbers, and inline code (without breaking URLs or `$...$` math), syntax highlighting for 20+ languages, KaTeX, Mermaid, and a full-screen long-text artifact reader.
+- **Mini apps** Open **+ → Spaces** in an assistant chat for a daily overview or a focus timer. Pin an interactive card and reopen it later from **More → Spaces**.
 - **Silent interactive cards**: HTML/SVG cards can query the assistant silently in the background (`window.muse.ask` / `saveState`) for multi-turn games or tools without cluttering the chat timeline.
 - **Multi-model routing & vision assist**: separate models for chat, titles, compression, and memory; automatic 8-part visual description when sending images to text-only models.
 - **Search, voice & files**: configurable web search (including custom JSON endpoints), per-session browser preview, streaming ASR, local/cloud TTS + voice cloning, and PDF / DOCX / EPUB / offline OCR parsing.

@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import io.zer0.material3.MuseDropdownAnchor
 import io.zer0.material3.MuseDropdownMenu
 import io.zer0.material3.MuseDropdownOption
 import io.zer0.common.AppJson
@@ -216,10 +217,10 @@ private fun SpaceCardItem(
                     progress = if (card.refreshIntervalMinutes > 0 && card.lastRefreshedAt > 0L) spaceRefreshProgress(card, clock.value) else 0f,
                     onClick = onRefresh,
                 )
-                Box {
+                MuseDropdownAnchor(onOpen = { refreshMenuOpen = true }) { open ->
                     MuseTactileButton(
                         icon = MuseIcons.clock,
-                        onClick = { refreshMenuOpen = true },
+                        onClick = open,
                         contentDescription = stringResource(R.string.agent_space_refresh_menu_cd),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         size = MuseIconSizes.controlTouch,

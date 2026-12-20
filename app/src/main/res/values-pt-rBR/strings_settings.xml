@@ -4049,4 +4049,5 @@ Toque em atualizar para buscar a lista</string>
     <string name="settings_reminder_pick_sender">Escolha quem enviará os lembretes</string>
     <string name="settings_chat_loading_failed">Não foi possível carregar as configurações de conversa. Tente novamente.</string>
     <string name="settings_backup_summary_providers_missing">O backup não inclui provedores. Insira as chaves de API novamente em “Configurações → Provedores e modelos”.</string>
+    <string name="backup_legacy_links_skipped">Foram ignorados %1$d registros sem conversa no backup antigo.</string>
 </resources>

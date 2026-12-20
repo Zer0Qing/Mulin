@@ -127,43 +127,6 @@ object ThoughtDeriver {
         )
     }
 
-    /**
-     * 从里程碑推导。
-     *
-     * 只取最近 7 天内、且没被用户关掉的，且最多一条。
-     * 里程碑一周来一次已经是上限，再多就变成成就播报，不像人说话。
-     */
-    fun fromMilestones(
-        milestones: List<MilestoneRecord>,
-        assistantId: String,
-        now: Long,
-        alreadyTracked: Set<String> = emptySet(),
-    ): List<PendingThoughtEntity> = milestones
-        .asSequence()
-        .filter { it.dismissedAt == null }
-        .filter { now - it.createdAt <= 7 * DAY_MS }
-        .filter { "ms_${it.id}" !in alreadyTracked }
-        .take(1)
-        .map { m ->
-            draft(
-                base = Base(assistantId, "ms_${m.id}", "${m.title}：${m.message}", now, ThoughtSource.MILESTONE),
-                kind = ThoughtKind.MILESTONE,
-                urgency = ThoughtUrgency.EVERGREEN,
-                expiresAt = null,
-                weight = 0.45f,
-            )
-        }
-        .toList()
-
-    /** 里程碑的最小投影，避免让本文件依赖 Room 实体。 */
-    data class MilestoneRecord(
-        val id: Long,
-        val title: String,
-        val message: String,
-        val createdAt: Long,
-        val dismissedAt: Long?,
-    )
-
     // ══════════════════════════════════════════════════════════════
     // 工具
     // ══════════════════════════════════════════════════════════════

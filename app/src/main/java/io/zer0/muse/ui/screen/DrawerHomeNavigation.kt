@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -79,6 +80,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantOpeningOwner
+import io.zer0.muse.data.assistant.openingOwner
 import io.zer0.muse.data.session.FolderEntity
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.displaySessionTitle
@@ -121,6 +124,15 @@ internal data class DrawerTool(
 )
 
 private enum class DrawerPage { CONVERSATIONS, SEARCH }
+
+internal fun drawerShortcut(
+    assistants: List<AssistantEntity>,
+    activeId: String?,
+    previous: AssistantOpeningOwner?,
+): AssistantEntity? = assistants.firstOrNull { it.enabled && it.id == activeId }
+    ?: assistants.firstOrNull { it.enabled && it.openingOwner == previous }
+    ?: assistants.firstOrNull { it.enabled && it.id == "default" }
+    ?: assistants.firstOrNull { it.enabled }
 
 // Keep the exit frame in place while moving its hit targets outside the window.
 private fun Modifier.drawInactiveDrawer(): Modifier = drawWithContent {
@@ -169,6 +181,7 @@ internal fun DrawerHomeNavigationOverlay(
     unreadAssistantIds: Set<String> = emptySet(),
     activeAssistantId: String?,
     onOpenAssistant: (AssistantEntity) -> Unit,
+    previousAssistant: AssistantOpeningOwner? = null,
 ) {
     val scrimInteraction = remember { MutableInteractionSource() }
     val closeDrawer by rememberUpdatedState(onClose)
@@ -265,6 +278,8 @@ internal fun DrawerHomeNavigationOverlay(
                 unpinned.partition { Instant.ofEpochMilli(it.updatedAt).atZone(zone).toLocalDate() == today }
             }
             val destinations = tools()
+            val shortcut = drawerShortcut(assistants, activeAssistantId, previousAssistant)
+            val otherAssistants = assistants.filterNot { it.id == shortcut?.id }
             val colors = MaterialTheme.colorScheme
             DrawerFloatingCircleButton(
                 icon = MuseIcons.chevronLeft,
@@ -351,6 +366,17 @@ internal fun DrawerHomeNavigationOverlay(
                         contentPadding = PaddingValues(horizontal = MuseSpacing.lg, vertical = MuseSpacing.xs),
                     ) {
                         if (page == DrawerPage.CONVERSATIONS) {
+                            item(key = "drawer_agent") {
+                                if (shortcut != null) {
+                                    DrawerAssistantRow(
+                                        assistant = shortcut,
+                                        current = shortcut.id == activeAssistantId,
+                                        unread = shortcut.id in unreadAssistantIds,
+                                        onClick = { onOpenAssistant(shortcut) },
+                                        pinned = true,
+                                    )
+                                }
+                            }
                             if (onOpenBriefing != null) item(key = "drawer_daily_summary") { HomeSummaryCard(compact = true) }
                             item(key = "drawer_destinations") {
                                 DrawerPrimaryNavigation(
@@ -360,7 +386,7 @@ internal fun DrawerHomeNavigationOverlay(
                                     onOpenBriefing = onOpenBriefing,
                                 )
                             }
-                            if (assistants.isNotEmpty()) {
+                            if (otherAssistants.isNotEmpty()) {
                                 item(key = "assistant_heading") {
                                     Text(
                                         stringResource(R.string.drawer_assistants_title),
@@ -369,7 +395,7 @@ internal fun DrawerHomeNavigationOverlay(
                                         modifier = Modifier.padding(horizontal = MuseSpacing.xs, vertical = MuseSpacing.xs),
                                     )
                                 }
-                                items(assistants, key = { "assistant:${it.id}" }) { assistant ->
+                                items(otherAssistants, key = { "assistant:${it.id}" }) { assistant ->
                                     DrawerAssistantRow(
                                         assistant = assistant,
                                         current = assistant.enabled && assistant.id == activeAssistantId,
@@ -608,20 +634,27 @@ private fun DrawerNavShortcutRow(label: String, icon: ImageVector, enabled: Bool
 }
 
 @Composable
-private fun DrawerAssistantRow(assistant: AssistantEntity, current: Boolean, unread: Boolean, onClick: () -> Unit) {
+private fun DrawerAssistantRow(
+    assistant: AssistantEntity,
+    current: Boolean,
+    unread: Boolean,
+    onClick: () -> Unit,
+    pinned: Boolean = false,
+) {
     val colors = MaterialTheme.colorScheme
     val disabled = stringResource(R.string.drawer_assistant_disabled)
     val unreadDescription = io.zer0.muse.ui.common.assistantHomeUnreadDescription(unread)
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = MuseIconSizes.touchTarget)
-            .clip(MuseShapes.small)
+            .clip(if (pinned) RoundedCornerShape(MuseDrawerSizes.agentCardRadius) else MuseShapes.small)
+            .then(if (pinned) Modifier.background(colors.surfaceContainer) else Modifier)
             .semantics {
                 selected = current
                 if (!assistant.enabled) stateDescription = disabled
                 else if (unreadDescription != null) stateDescription = unreadDescription
             }
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = MuseSpacing.xs, vertical = MuseSpacing.xs),
+            .padding(if (pinned) MuseSpacing.sm else MuseSpacing.xs),
         horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -630,7 +663,7 @@ private fun DrawerAssistantRow(assistant: AssistantEntity, current: Boolean, unr
             assistant.name,
             style = MaterialTheme.typography.bodyLargeStrong,
             modifier = Modifier.weight(1f),
-            maxLines = 1,
+            maxLines = if (pinned) 2 else 1,
             overflow = TextOverflow.Ellipsis,
         )
         if (unread) io.zer0.muse.ui.common.HomeUnreadDot()

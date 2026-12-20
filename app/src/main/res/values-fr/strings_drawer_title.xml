@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="drawer_title_model_name">Nom du modèle sous le titre</string>
+    <string name="drawer_title_model_name_scope">Uniquement pour les conversations standard en mode menu latéral</string>
+    <string name="home_drawer_switch_model_cd">Changer de modèle</string>
+</resources>

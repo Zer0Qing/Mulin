@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.first
 class ProactiveNotificationRecovery(
     private val outcomes: ProactiveOutcomeRepository,
     private val runtime: ProactiveRuntime,
-    private val thoughts: ProactiveThoughtRepository? = null,
+    private val thoughts: ProactiveThoughtRepository,
 ) {
     suspend fun nextAttemptAt(): Long? {
         val due = outcomes.nextNotificationRecoveryAt() ?: return null
@@ -26,7 +26,7 @@ class ProactiveNotificationRecovery(
 
     internal suspend fun retireMilestoneNotifications() {
         for (outcome in outcomes.outcomeDao.getMilestoneNotifications()) {
-            if (CompanionshipMilestones.isRetired(outcome) { id -> thoughts?.getById(id) }) {
+            if (CompanionshipMilestones.isRetired(outcome) { id -> thoughts.getAnyById(id) }) {
                 val id = outcome.notificationId.takeIf { it != 0 } ?: MuseNotificationIdPolicy.notificationIdForOutcome(outcome.id)
                 runtime.notifier.cancelProactiveNotification(id)
                 outcomes.outcomeDao.retireNotification(outcome.id)
@@ -37,7 +37,7 @@ class ProactiveNotificationRecovery(
     suspend fun recover(now: Long, limit: Int = 40): Int {
         var postedCount = 0
         outcomes.notificationRecoveryBatch(now, limit).forEach { outcome ->
-            if (CompanionshipMilestones.isRetired(outcome) { id -> thoughts?.getById(id) }) {
+            if (CompanionshipMilestones.isRetired(outcome) { id -> thoughts.getAnyById(id) }) {
                 outcomes.outcomeDao.retireNotification(outcome.id)
                 return@forEach
             }

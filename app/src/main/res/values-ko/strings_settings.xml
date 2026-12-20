@@ -4043,4 +4043,5 @@
     <string name="settings_reminder_pick_sender">알림을 보낼 어시스턴트 선택</string>
     <string name="settings_chat_loading_failed">채팅 설정을 불러오지 못했습니다. 다시 시도하세요.</string>
     <string name="settings_backup_summary_providers_missing">백업에 제공업체가 없습니다. 설정 → 제공업체 및 모델에서 API 키를 다시 입력하세요.</string>
+    <string name="backup_legacy_links_skipped">이전 백업에서 대화가 누락된 기록 %1$d개를 건너뛰었습니다.</string>
 </resources>

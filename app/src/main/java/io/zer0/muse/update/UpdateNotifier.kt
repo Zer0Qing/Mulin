@@ -12,10 +12,9 @@ import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.notification.MuseNotificationTarget
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
-import java.io.IOException
 
 /**
  * 应用更新通知器 — 协调 [UpdateChecker] 与 [SettingsRepository]/[MuseNotificationManager]。
@@ -56,6 +55,14 @@ class UpdateNotifier(
     private val settings: SettingsRepository,
     private val checker: UpdateChecker,
 ) {
+    internal val checks = UpdateChecks()
+    internal val automaticUpdatesEnabled: Flow<Boolean> by lazy {
+        settings.updateCheckEnabledFlow.catch { error ->
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            Logger.w(TAG, "Automatic update preference unavailable: ${error.javaClass.simpleName}")
+            emit(false)
+        }
+    }
 
     /**
      * 检查并通知更新。
@@ -63,26 +70,20 @@ class UpdateNotifier(
      * @param context 用于读取 versionName + 发通知
      * @param forceCheck true 时跳过 24 小时间隔检查(用户手动触发时使用)
      */
-    suspend fun checkAndNotify(context: Context, forceCheck: Boolean = false): UpdateCheckResult {
-        // 用户可在设置中关闭自动检查;手动检查(forceCheck=true)仍允许
-        if (!forceCheck && !automaticCheckDue(
-                settings.updateCheckEnabledFlow, settings.lastUpdateCheckTimeFlow, System.currentTimeMillis(),
-            )
-        ) {
-            return UpdateCheckResult.Skipped
-        }
-        return performCheck(context)
-    }
+    suspend fun checkAndNotify(context: Context, forceCheck: Boolean = false): UpdateCheckResult =
+        if (forceCheck) checkManually(context) else checkBoth(context, manual = false).app
 
-    /** 两个手动入口共用此方法，统一缓存写入与预期网络/持久化错误映射。 */
-    suspend fun checkManually(context: Context): UpdateCheckResult = try {
-        checkAndNotify(context, forceCheck = true)
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (error: IOException) {
-        Logger.w(TAG, "manual update check failed: ${error.message}", error)
-        UpdateCheckResult.Failed(error.message ?: "network error")
-    }
+    // Preserve the app-only result contract for existing callers. Settings also presents the runtime.
+    suspend fun checkManually(context: Context): UpdateCheckResult = checkForSettings(context).app
+
+    internal suspend fun checkForSettings(context: Context): CheckedUpdates = checkBoth(context, manual = true)
+
+    private suspend fun checkBoth(context: Context, manual: Boolean): CheckedUpdates = checks.check(
+        manual = manual,
+        due = { automaticCheckDue(automaticUpdatesEnabled, settings.lastUpdateCheckTimeFlow, System.currentTimeMillis()) },
+        app = { performCheck(context) },
+        runtime = { context.runtimeUpdateManager().checkInstalledRuntime() },
+    )
 
     private suspend fun performCheck(context: Context): UpdateCheckResult {
         // 记录检查时间(无论是否成功,避免失败时反复重试导致打 GitHub API 频次过高)

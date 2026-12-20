@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -277,4 +278,31 @@ internal fun ConversationTitleText(title: String, modifier: Modifier = Modifier)
         overflow = TextOverflow.Ellipsis,
         modifier = modifier,
     )
+}
+
+/** Fade only the scrolled list under the fixed status strip. Its first item keeps the measured inset. */
+@Composable
+internal fun Modifier.drawerConversationFade(
+    enabled: Boolean,
+    statusVisible: Boolean,
+    top: androidx.compose.foundation.layout.PaddingValues,
+): Modifier {
+    if (!enabled) return this
+    val base = MaterialTheme.colorScheme.background
+    val stops = conversationHeaderGradientStops(base, LocalIsDarkTheme.current)
+    return drawWithCache {
+        val height = top.calculateTopPadding().toPx().coerceIn(0f, size.height)
+        val fade = minOf(height, MuseIconSizes.touchTarget.toPx())
+        val solid = if (statusVisible) (height - fade * 0.2f) else height - fade
+        val brush = Brush.verticalGradient(colorStops = stops, startY = solid, endY = maxOf(height, solid + 1f))
+        onDrawWithContent {
+            drawContent()
+            if (solid > 0f) drawRect(base, size = androidx.compose.ui.geometry.Size(size.width, solid))
+            if (fade > 0f) drawRect(
+                brush,
+                topLeft = androidx.compose.ui.geometry.Offset(0f, solid),
+                size = androidx.compose.ui.geometry.Size(size.width, height - solid),
+            )
+        }
+    }
 }

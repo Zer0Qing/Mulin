@@ -134,7 +134,6 @@ fun WorkbenchAboutYouTab(
     onRunDreamNow: (() -> Unit)? = null,
     onAddPreference: (() -> Unit)? = null,
     assistantId: String? = null,
-    onOpenMilestoneSource: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val dreamStore = remember(context) { AgentDreamStore(context) }
@@ -209,7 +208,6 @@ fun WorkbenchAboutYouTab(
             ),
         )
 
-        if (assistantId != null) MilestoneSourceSection(assistantId, onOpenMilestoneSource)
     }
 
     pendingDeleteDomain?.let { targetDomain ->

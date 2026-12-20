@@ -649,13 +649,13 @@ private fun ThoughtKind.labelRes(): Int = when (this) {
     ThoughtKind.FOLLOW_UP -> R.string.proactive_kind_follow_up
     ThoughtKind.CARE -> R.string.proactive_kind_care
     ThoughtKind.SHARE -> R.string.common_share
-    ThoughtKind.MILESTONE -> R.string.proactive_kind_milestone
+    ThoughtKind.MILESTONE -> R.string.proactive_kind_reminder
 }
 
 private fun ThoughtSource.labelRes(): Int = when (this) {
     ThoughtSource.CONVERSATION -> R.string.proactive_ledger_source_conversation
     ThoughtSource.MEMORY -> R.string.proactive_ledger_source_memory
-    ThoughtSource.MILESTONE -> R.string.proactive_ledger_source_milestone
+    ThoughtSource.MILESTONE -> R.string.proactive_ledger_source_conversation
     ThoughtSource.USER_DEFINED -> R.string.proactive_ledger_source_manual
 }
 

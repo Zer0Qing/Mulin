@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.material3.MuseDropdownAnchor
 import io.zer0.material3.MuseDropdownMenu
 import io.zer0.material3.MuseDropdownOption
 import io.zer0.common.resultOf
@@ -1491,14 +1492,14 @@ private fun McpServerAddDialogContent(
 @Composable
 private fun McpTemplatePicker(state: McpServerDraftState, actions: McpServerDraftActions, context: android.content.Context) {
     val label = stringResource(R.string.code_gap_mcp_config_template)
-    Box {
+    MuseDropdownAnchor(onOpen = { actions.onTemplateMenuChange(true) }) { open ->
         MuseChoiceRow(
             title = state.selectedTemplate.displayNameResId?.let { context.getString(it) }
                 ?: state.selectedTemplate.displayName,
             caption = label,
             trailingIcon = MuseIcons.chevronDown,
             enabled = !state.saving,
-            onClick = { actions.onTemplateMenuChange(true) },
+            onClick = open,
         )
         MuseDropdownMenu(
             expanded = state.templateMenuExpanded && !state.saving,

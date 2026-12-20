@@ -678,4 +678,5 @@
     <string name="feedback_save_draft">Entwurf speichern</string>
     <string name="feedback_draft_read_failed">Der Entwurf konnte nicht geöffnet werden.</string>
     <string name="feedback_email_copied_missing_files">Der Text wurde kopiert. Nicht lesbare Anhänge bleiben im Entwurf.</string>
+    <string name="backup_legacy_links_skipped">%1$d Einträge ohne zugehörigen Chat in der alten Sicherung wurden übersprungen.</string>
 </resources>

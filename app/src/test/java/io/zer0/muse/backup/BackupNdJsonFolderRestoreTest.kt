@@ -183,9 +183,7 @@ class BackupNdJsonFolderRestoreTest {
     @Test
     fun `buildBackup passes knowledgeFolders from snapshot into Backup`() {
         val source = File("src/main/java/io/zer0/muse/backup/BackupService.kt").readText()
-        val start = source
-            .indexOf("private suspend fun buildBackup(includeSecrets: Boolean = false): Backup {")
-            .let { if (it >= 0) it else source.indexOf("private suspend fun buildBackup(): Backup {") }
+        val start = source.indexOf("private suspend fun buildBackup(includeSecrets: Boolean, cutoff: Long): Backup {")
         require(start >= 0) { "无法定位 buildBackup 方法" }
         val end = source.indexOf("private suspend fun", startIndex = start + 40)
         val body = source.substring(start, if (end > start) end else source.length)
@@ -198,7 +196,11 @@ class BackupNdJsonFolderRestoreTest {
         assertTrue(
             "buildBackup 的 Backup(...) 构造必须传 knowledgeFolders 参数" +
                 "（recovery point 回滚依赖它回填文件夹）",
-            Regex("knowledgeFolders\\s*=\\s*snap\\.knowledgeFolders").containsMatchIn(body),
+            Regex("val knowledgeFolders\\s*=\\s*snap\\.knowledgeFolders").containsMatchIn(body),
+        )
+        assertTrue(
+            "Backup must receive the folder list captured by the transaction",
+            Regex("knowledgeFolders\\s*=\\s*knowledgeFolders,").containsMatchIn(body),
         )
     }
 }

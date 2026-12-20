@@ -293,7 +293,6 @@
     <string name="memory_sync_set_importance_cd">Установить важность</string>
     <string name="memory_sync_stale">Последняя компиляция %1$d мин назад, возможно, недавних разговоров еще нет в памяти.</string>
     <string name="memory_timeline_filter_fact">Факты</string>
-    <string name="memory_timeline_filter_milestone">Вехи</string>
     <string name="memory_timeline_filter_summary">Сводка</string>
     <string name="memory_unpin_failed">Не удалось открепить. Попробуйте снова.</string>
     <string name="mermaid_copy_conflict">Копия изменилась. Скопируйте правки и заново откройте редактор.</string>
@@ -451,7 +450,6 @@
     <string name="worldbook_unnamed">Безымянный</string>
     <string name="worldbook_unsaved_content">У вас есть несохраненные изменения.</string>
     <string name="worldbook_unsaved_title">Несохраненные изменения</string>
-    <string name="milestone_source_conversation">Открыть исходную беседу</string>
     <string name="knowledge_replace_source">Заменить исходный файл</string>
     <string name="knowledge_import_tasks">Журнал импорта</string>
     <string name="memory_hub_filter_reset">Сбросить</string>

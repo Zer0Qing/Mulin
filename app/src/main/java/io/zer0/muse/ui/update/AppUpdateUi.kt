@@ -123,6 +123,7 @@ internal fun rememberInstallPermissionGuide(
     }
 
     if (showPermissionDialog) {
+        TrackAppUpdateDialog()
         MuseDialog(
             onDismissRequest = { showPermissionDialog = false },
             title = stringResource(R.string.app_update_perm_title),
@@ -541,22 +542,12 @@ internal fun InAppUpdateSheetDialog(
 
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
     val changelogMaxHeight = (screenHeightDp * 0.28f).dp.coerceIn(140.dp, 240.dp)
-    val dialogMaxHeight = (screenHeightDp * 0.86f).dp
+    TrackAppUpdateDialog()
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(
-            shape = MuseShapes.huge,
-            color = colors.surface,
-            border = BorderStroke(MuseBorderWidth.hairline, colors.outlineVariant),
-            shadowElevation = MuseElevation.high,
-            modifier = Modifier
-                .padding(horizontal = MusePaddings.screen)
-                .widthIn(max = 420.dp)
-                .heightIn(max = dialogMaxHeight)
-                .fillMaxWidth(),
-        ) {
+        UpdateSheetSurface {
             Column(
                 modifier = Modifier.padding(MuseSpacing.lg),
                 verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
@@ -946,6 +937,24 @@ internal fun InAppUpdateSheetDialog(
 }
 
 @Composable
+internal fun UpdateSheetSurface(content: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val dialogMaxHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
+    Surface(
+        shape = MuseShapes.huge,
+        color = colors.surface,
+        border = BorderStroke(MuseBorderWidth.hairline, colors.outlineVariant),
+        shadowElevation = MuseElevation.high,
+        modifier = Modifier
+            .padding(horizontal = MusePaddings.screen)
+            .widthIn(max = 420.dp)
+            .heightIn(max = dialogMaxHeight)
+            .fillMaxWidth(),
+        content = content,
+    )
+}
+
+@Composable
 private fun AppUpdateBrandIcon(modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
@@ -960,7 +969,7 @@ private fun AppUpdateBrandIcon(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun UpdateLeadingBadge(
+internal fun UpdateLeadingBadge(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     containerColor: Color,
     tint: Color,
@@ -1004,7 +1013,7 @@ private fun UpdateStatusChip(
     }
 }
 
-private fun formatSize(context: Context, bytes: Long): String =
+internal fun formatSize(context: Context, bytes: Long): String =
     Formatter.formatShortFileSize(context, bytes.coerceAtLeast(0L))
 
 private fun formatProgressSummary(context: Context, state: AppUpdateDownloadState.Downloading): String {

@@ -2,7 +2,6 @@ package io.zer0.muse.ui.settings
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -34,6 +33,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.material3.MuseDropdownAnchor
 import io.zer0.material3.MuseDropdownMenu
 import io.zer0.material3.MuseDropdownOption
 import io.zer0.common.resultOf
@@ -438,9 +438,9 @@ private fun CloudTtsConfigSection(
             if (config.ttsFollowProvider) {
                 val selectedProvider = ttsProviders.firstOrNull { it.id == config.ttsProviderId }
                 content(key = "tts_follow_provider_picker") {
-                    Box {
+                    MuseDropdownAnchor(onOpen = { providerExpanded = true }) { open ->
                         MuseListItem(
-                            onClick = if (canPickProvider) ({ providerExpanded = true }) else null,
+                            onClick = if (canPickProvider) open else null,
                             leadingContent = {
                                 Icon(
                                     MuseIcons.server,
@@ -641,9 +641,9 @@ internal fun CloudVoiceSelectionSheet(
 @Composable
 private fun ResponseFormatRow(current: String, onPicked: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
+    MuseDropdownAnchor(onOpen = { expanded = true }) { open ->
         MuseListItem(
-            onClick = { expanded = true },
+            onClick = open,
             leadingContent = {
                 Icon(
                     MuseIcons.template,

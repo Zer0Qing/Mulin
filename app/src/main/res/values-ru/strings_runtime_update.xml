@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="runtime_update_offer">Обновить среду выполнения?</string>
+    <string name="runtime_update_versions">Обновление с %1$s до %2$s</string>
+    <string name="runtime_update_size">Размер загрузки %1$s</string>
+    <string name="runtime_update_download">Скачать и установить</string>
+    <string name="runtime_update_defer">Позже</string>
+    <string name="runtime_update_busy">Обновление среды выполнения</string>
+    <string name="runtime_update_background">Продолжить в фоне</string>
+    <string name="runtime_update_cancel">Отменить загрузку</string>
+    <string name="runtime_update_cancel_error">Не удалось отменить загрузку. Попробуйте ещё раз.</string>
+    <string name="runtime_update_close">Закрыть</string>
+    <string name="runtime_update_done">Среда выполнения обновлена</string>
+    <string name="runtime_update_recovery">Проверьте подключение и свободное место, затем повторите попытку. Можно также проверить обновления позже.</string>
+    <string name="runtime_update_app_error">Не удалось проверить обновления Mulin. Среду выполнения всё равно можно обновить.</string>
+    <string name="runtime_update_check_error">Не удалось проверить обновления среды выполнения. Попробуйте позже.</string>
+</resources>

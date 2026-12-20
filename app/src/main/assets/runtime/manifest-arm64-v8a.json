@@ -1,21 +1,23 @@
 {
   "runtimeId": "ubuntu-node",
-  "revision": "r1",
+  "revision": "r3",
   "abi": "arm64-v8a",
   "upstream": {
     "ubuntu": "24.04.5",
-    "node": "24.22.1"
+    "node": "24.22.1",
+    "python": "3.12"
   },
   "archive": {
     "name": "rootfs.tar.gz",
-    "sizeBytes": 76628106,
-    "sha256": "8fbf636546513e1061baaa86a3e628b5758f7e82d514e99a1dd3dc28f04e5fa8",
+    "sizeBytes": 87406131,
+    "sha256": "7b952aef4d993f91e12bf9c90941287224b70dc92d5e996887b373da465ac400",
     "urls": [
-      "https://getmulin.com/api/runtime/rootfs-arm64-v8a.tar.gz",
-      "https://github.com/Zer0Qing/Mulin/releases/download/runtime-r1/rootfs-arm64-v8a.tar.gz"
+      "https://gh-proxy.org/https://github.com/Zer0Qing/Mulin/releases/download/runtime-r3/rootfs-arm64-v8a.tar.gz",
+      "https://gh-proxy.com/https://github.com/Zer0Qing/Mulin/releases/download/runtime-r3/rootfs-arm64-v8a.tar.gz",
+      "https://github.com/Zer0Qing/Mulin/releases/download/runtime-r3/rootfs-arm64-v8a.tar.gz"
     ]
   },
-  "installedBytes": 233573805,
+  "installedBytes": 276126697,
   "bins": {
     "proot": "3621937c1c5a98d0d39ca599af573a6bc15128690606d535e8b05da00cec4f41",
     "loader": "1da54355333cca3fb6ee10e3b82a24df24fb230c99241ce83809bf9e240609b5",

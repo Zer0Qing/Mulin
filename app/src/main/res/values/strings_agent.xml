@@ -506,7 +506,6 @@
     <string name="proactive_ledger_source_conversation">对话记下</string>
     <string name="proactive_ledger_source_manual">手动添加</string>
     <string name="proactive_ledger_source_memory">记忆总结</string>
-    <string name="proactive_ledger_source_milestone">里程碑</string>
     <string name="proactive_ledger_status_done">已完成</string>
     <string name="proactive_ledger_status_dropped">已放弃</string>
     <string name="proactive_ledger_status_expired">已过期</string>
@@ -574,7 +573,7 @@
     <string name="quick_task_inbox_empty">分享文字、图片或 PDF 到「交给 Mulin」，材料会出现在这里。</string>
     <string name="quick_task_inbox_full">收件箱已满，移除一些材料后再保存。</string>
     <string name="quick_task_inbox_live_clear">移除材料</string>
-    <string name="quick_task_inbox_live_consent">开始后会把「%1$s」的文字发给 OpenAI。</string>
+    <string name="quick_task_inbox_live_consent">开始后会把「%1$s」的文字发给 所选供应商。</string>
     <string name="quick_task_inbox_live_saved">已保存到收件箱</string>
     <string name="quick_task_inbox_map">在地图中打开</string>
     <string name="quick_task_inbox_material_unavailable">这份材料已移除或无法打开。</string>

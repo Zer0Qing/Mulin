@@ -518,7 +518,6 @@ internal fun LazyListScope.memoryStreamTimeline(
         "all" -> items
         "fact" -> items.filter { it.source == "Fact" }
         "summary" -> items.filter { it.source == "Summary" }
-        "milestone" -> items.filter { it.source == "Milestone" }
         else -> emptyList()
     }
     if (matching.isEmpty()) {
@@ -559,9 +558,7 @@ internal fun LazyListScope.memoryStreamTimeline(
                 )
                 // 多选态下长按仍是勾选;平时长按出动作面板(删除/多选)。
                 // 摘要卡片不进多选,它在多选态下不接管手势。
-                val cardLongPress: (() -> Unit)? = if (item.source == "Milestone") {
-                    null
-                } else if (!selectionMode) {
+                val cardLongPress: (() -> Unit)? = if (!selectionMode) {
                     { onOpenActions(timelineItem) }
                 } else if (item.source == "Fact") {
                     { onToggleSelect(item) }

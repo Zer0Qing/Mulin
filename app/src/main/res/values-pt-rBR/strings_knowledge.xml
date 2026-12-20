@@ -293,7 +293,6 @@
     <string name="memory_sync_set_importance_cd">Definir importância</string>
     <string name="memory_sync_stale">Compilada pela última vez há %1$d min, as conversas recentes podem ainda não estar na memória.</string>
     <string name="memory_timeline_filter_fact">Fatos</string>
-    <string name="memory_timeline_filter_milestone">Marcos</string>
     <string name="memory_timeline_filter_summary">Resumo</string>
     <string name="memory_unpin_failed">Falha ao desafixar. Tente novamente.</string>
     <string name="mermaid_copy_conflict">A cópia mudou. Copie suas edições e abra o editor novamente.</string>
@@ -451,7 +450,6 @@
     <string name="worldbook_unnamed">Sem nome</string>
     <string name="worldbook_unsaved_content">Você tem alterações não salvas.</string>
     <string name="worldbook_unsaved_title">Alterações não salvas</string>
-    <string name="milestone_source_conversation">Ver a conversa de origem</string>
     <string name="knowledge_replace_source">Substituir arquivo original</string>
     <string name="knowledge_import_tasks">Histórico de importações</string>
     <string name="memory_hub_filter_reset">Redefinir</string>

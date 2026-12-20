@@ -163,7 +163,6 @@
     <string name="proactive_intensity_standard">Estándar</string>
     <string name="proactive_kind_care">Interés por tu bienestar</string>
     <string name="proactive_kind_follow_up">Conversación pendiente</string>
-    <string name="proactive_kind_milestone">Hito</string>
     <string name="proactive_kind_reminder">Recordatorio</string>
     <string name="proxy_bypass">Direcciones que no usarán el proxy</string>
     <string name="proxy_bypass_hint">Separados por comas. Admite .sufijo, comodines *. y prefijos de IP. Añade aquí modelos locales y servicios de red local.</string>

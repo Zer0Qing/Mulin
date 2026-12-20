@@ -127,7 +127,12 @@ data class RuntimeManifestDocument(
                 errors += "$label urls 不能为空"
             } else {
                 version.archive.urls.forEach { url ->
-                    val allowed = if (resolveHosts) isPublicHttps(url) else RuntimeUrlPolicy.isPublicShape(url)
+                    // Probe and download validate each resolved address and redirect separately.
+                    // One offline mirror must not suppress every other pinned release route.
+                    val direct = "https://github.com/Zer0Qing/Mulin/releases/download/runtime-${version.revision}/rootfs-$targetAbi.tar.gz"
+                    val releaseRoute = version.sourceTrust == RuntimeSourceTrust.CHECKSUM_PINNED &&
+                        (url == direct || url == "https://gh-proxy.org/$direct" || url == "https://gh-proxy.com/$direct")
+                    val allowed = if (!resolveHosts || releaseRoute) RuntimeUrlPolicy.isPublicShape(url) else isPublicHttps(url)
                     if (!allowed) errors += "$label URL 必须是公开 HTTPS 地址"
                 }
                 val directUrl = version.archive.urls.last()

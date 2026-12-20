@@ -160,6 +160,6 @@ class RuntimeManifestSource(
         private const val TAG = "RuntimeManifestSource"
         private const val DEFAULT_REMOTE_BASE = "https://getmulin.com/api/runtime"
         private const val REMOTE_TIMEOUT_MS = 6_000
-        private const val ARCHIVE_HEAD_TIMEOUT_MS = 1_500
+        private const val ARCHIVE_HEAD_TIMEOUT_MS = 3_500
     }
 }

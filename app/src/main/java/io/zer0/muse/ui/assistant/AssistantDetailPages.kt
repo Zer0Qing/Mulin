@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -721,7 +720,6 @@ fun AssistantBasicPage(assistantId: String, onBack: () -> Unit) {
 /**
  * 提示词子页 — systemPrompt / messageTemplate / presetMessagesJson。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AssistantPromptPage(assistantId: String, onBack: () -> Unit) {
     AssistantPromptPage(assistantId, onOpenTemplates = null, onBack = onBack)
@@ -772,75 +770,11 @@ fun AssistantPromptPage(
             item(key = "assistant_prompt_preview") { Ui106AssistantPromptPreview(editor, a) }
             return@AssistantTextEditorScaffold
         }
-        item {
+        item(key = "assistant_prompt_editor") {
             CardGroup(modifier = museAnimateItem()) {
-                item(
-                    headlineContent = {
-                        AssistantDraftTextField(
-                            editor,
-                            AssistantTextField.SYSTEM_PROMPT,
-                            label = R.string.assistant_detail_system_prompt_label,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = MuseSpacing.xxxl * 3),
-                            maxLines = 6,
-                        )
-                    },
-                    supportingContent = {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                        ) {
-                            Ui106AssistantPromptTemplates(editor, onOpenTemplates)
-                            AssistantBuiltinPromptAction(editor)
-                        }
-                    },
-                )
-                item(
-                    headlineContent = {
-                        AssistantDraftTextField(
-                            editor,
-                            AssistantTextField.PERSONA,
-                            label = R.string.assistant_detail_persona_definition_label,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = MuseSpacing.xxxl * 2),
-                        )
-                    },
-                    supportingContent = {
-                        Text(stringResource(R.string.assistant_detail_persona_definition_hint))
-                    },
-                )
-                item(
-                    headlineContent = {
-                        AssistantDraftTextField(
-                            editor,
-                            AssistantTextField.THINKING,
-                            label = R.string.assistant_detail_thinking_chain_label,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = MuseSpacing.xxxl * 2),
-                        )
-                    },
-                    supportingContent = {
-                        Text(stringResource(R.string.assistant_detail_thinking_chain_hint))
-                    },
-                )
-                item(
-                    headlineContent = {
-                        AssistantDraftTextField(
-                            editor,
-                            AssistantTextField.MESSAGE_TEMPLATE,
-                            label = R.string.assistant_detail_message_template_label,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = MuseSpacing.xxxl * 2),
-                        )
-                    },
-                )
-                item(
-                    headlineContent = {
-                        AssistantDraftTextField(
-                            editor,
-                            AssistantTextField.PRESET_MESSAGES,
-                            label = R.string.assistant_detail_preset_messages_label,
-                            help = R.string.assistant_edit_preset_hint,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = MuseSpacing.xxxl * 2),
-                        )
-                    },
-                )
+                content {
+                    AssistantPromptFields(editor, onOpenTemplates)
+                }
             }
         }
         item(key = "assistant_role_history") {

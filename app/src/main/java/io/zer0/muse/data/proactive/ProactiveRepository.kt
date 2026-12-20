@@ -96,6 +96,8 @@ class ProactiveThoughtRepository(
 
     suspend fun getById(id: String): PendingThoughtEntity? = readDao.getById(id)
 
+    internal suspend fun getAnyById(id: String): PendingThoughtEntity? = readDao.getById(id)
+
     suspend fun getRecent(limit: Int = 30): List<PendingThoughtEntity> = readDao.getRecent(limit)
 
     suspend fun getRecentByAssistant(assistantId: String, limit: Int = 60): List<PendingThoughtEntity> =

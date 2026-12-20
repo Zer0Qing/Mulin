@@ -56,7 +56,6 @@ import io.zer0.muse.data.chat.rewrite.ConversationEventDraft
 import io.zer0.muse.data.chat.rewrite.ConversationService
 import io.zer0.muse.data.chat.rewrite.MessageCommit
 import io.zer0.muse.data.lorebook.LorebookRepository
-import io.zer0.muse.data.milestone.MilestoneChecker
 import io.zer0.muse.data.promptinjection.PromptInjectionRepository
 import io.zer0.muse.data.quickmsg.QuickMessageEntity
 import io.zer0.muse.data.quickmsg.QuickMessageRepository
@@ -1491,7 +1490,6 @@ class ChatViewModel(
     // v1.0.52 P2-3: AI 记忆自动保存(对话中实时提取实体/关系/合并/分类)
     private val memoryAutoSaveScheduler: io.zer0.memory.ai.MemoryAutoSaveScheduler? = null,
     // B0-08: 里程碑检查器(生成结束后检查是否触发里程碑)
-    private val milestoneChecker: MilestoneChecker? = null,
     // B2-04: 统一由 Koin 注入 ToolOrchestrator(主会话/子代理共享审批链路)
     private val toolOrchestrator: io.zer0.muse.tools.ToolOrchestrator,
     // B2-04: 子代理审批路由(注册本实例为 delegate,子代理需审批时弹主会话审批卡)
@@ -2379,7 +2377,6 @@ class ChatViewModel(
                 },
                 streamCoordinator = streamCoordinator,
                 mcpRegistry = mcpRegistry,
-                milestoneChecker = milestoneChecker,
                 runToolLoop = { state -> runToolLoop(state) },
                 persistInterruptedAssistant = { sid, msg, aid, dur -> persistInterruptedAssistant(sid, msg, aid, dur) },
                 classifyErrorType = { msg, t -> classifyErrorType(msg, t) },

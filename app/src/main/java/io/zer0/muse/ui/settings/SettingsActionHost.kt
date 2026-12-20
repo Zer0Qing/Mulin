@@ -12,10 +12,8 @@ import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.update.UpdateCheckResult
-import io.zer0.muse.update.UpdateNotifier
+import io.zer0.muse.ui.update.rememberManualUpdateCheck
 import kotlinx.coroutines.launch
-import org.koin.compose.koinInject
 
 /**
  * 设置条目里「页内动作」的执行器。
@@ -33,7 +31,6 @@ data class SettingsActionHost(
 internal fun rememberSettingsActionHost(): SettingsActionHost {
     val context = LocalContext.current
     val localizedResources = LocalResources.current
-    val updateNotifier: UpdateNotifier = koinInject()
     val scope = rememberCoroutineScope()
     var busyAction by remember { mutableStateOf<SettingsActionId?>(null) }
 
@@ -41,24 +38,21 @@ internal fun rememberSettingsActionHost(): SettingsActionHost {
     DiagnosticSharePreviewDialog(diagnosticPreview)
 
     var release by remember { mutableStateOf<io.zer0.muse.update.UpdateChecker.ReleaseInfo?>(null) }
+    val checkUpdates = rememberManualUpdateCheck(
+        appDialogVisible = release != null,
+        onRelease = { release = it },
+        onCurrent = { MuseToast.show(localizedResources.getString(R.string.update_already_latest)) },
+    )
     release?.let { UpdateDownloadDialog(it) { release = null } }
     val run: (SettingsActionId) -> Unit = { id ->
         when (id) {
             SettingsActionId.CHECK_UPDATE -> if (busyAction == null) {
                 busyAction = id
                 scope.launch {
-                    val result = try {
-                        updateNotifier.checkManually(context)
+                    try {
+                        checkUpdates()
                     } finally {
                         busyAction = null
-                    }
-                    when (result) {
-                        is UpdateCheckResult.NewVersion -> release = result.release
-                        UpdateCheckResult.UpToDate -> MuseToast.show(localizedResources.getString(R.string.update_already_latest))
-                        is UpdateCheckResult.Failed -> MuseToast.show(
-                            localizedResources.getString(R.string.settings_about_update_check_failed, result.message),
-                        )
-                        UpdateCheckResult.Skipped -> Unit
                     }
                 }
             }

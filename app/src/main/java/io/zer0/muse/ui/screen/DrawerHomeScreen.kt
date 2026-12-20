@@ -2,7 +2,6 @@ package io.zer0.muse.ui.screen
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Transition
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -40,7 +39,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -57,7 +55,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
 import io.zer0.muse.R
+import io.zer0.muse.data.HomeLaunchPreferences
 import io.zer0.muse.data.PageDisplaySettings
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantEntity
@@ -100,7 +98,6 @@ import io.zer0.muse.ui.theme.GlassRole
 import io.zer0.muse.ui.theme.LocalLayerBackdrop
 import io.zer0.muse.ui.theme.LocalLiquidGlass
 import io.zer0.muse.ui.theme.MuseAlpha
-import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseDrawerSizes
 import io.zer0.muse.ui.theme.MuseElevation
@@ -316,6 +313,8 @@ internal fun Modifier.drawerHomeCanvasShift(
  */
 @Composable
 internal fun DrawerHomeScreen(
+    launch: DrawerHomeLaunch,
+    preferences: HomeLaunchPreferences,
     onOpenDrawerDestination: ((DrawerDestination) -> Unit)?,
     onOpenSettings: () -> Unit,
     onOpenAssistants: () -> Unit,
@@ -357,6 +356,8 @@ internal fun DrawerHomeScreen(
     val briefings by settings.dailyBriefingsForHomeFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val showBriefingMarkers by settings.appearance.pageDisplay.briefingUnreadMarkers
         .collectAsStateWithLifecycle(initialValue = PageDisplaySettings.DEFAULT_VISIBLE)
+    val showDrawerModel by settings.appearance.pageDisplay.drawerTitleModelName
+        .collectAsStateWithLifecycle(initialValue = PageDisplaySettings.Option.DRAWER_TITLE_MODEL_NAME.defaultVisible)
     val briefingUnread = showBriefingMarkers && briefings.any { !it.read }
     val desktopShortcutsEnabled = rememberDesktopShortcutsEnabled()
     val releaseJson by settings.latestReleaseInfoFlow.collectAsStateWithLifecycle(initialValue = null)
@@ -382,9 +383,9 @@ internal fun DrawerHomeScreen(
         null
     }
 
-    var activeCanvas by rememberSaveable {
-        mutableStateOf(if (botViewModel != null) DrawerHomeCanvas.AGENT else DrawerHomeCanvas.TASK)
-    }
+    val pendingHomeTab by viewModel.pendingHomeTab.collectAsStateWithLifecycle()
+    var selectedCanvas by launch.canvas
+    val activeCanvas = pendingHomeTab?.let { drawerTarget(it, selectedCanvas) } ?: selectedCanvas
     val conversationMenu = remember(activeCanvas, state.currentSessionId) {
         if (activeCanvas == DrawerHomeCanvas.TASK) ChatConversationMenuState() else null
     }
@@ -407,16 +408,11 @@ internal fun DrawerHomeScreen(
     var showWorkspacePick by rememberSaveable { mutableStateOf(false) }
     var requestedWorkbenchTab by rememberSaveable { mutableStateOf<AgentWorkbenchTab?>(null) }
 
-    val pendingHomeTab by viewModel.pendingHomeTab.collectAsStateWithLifecycle()
     val pendingAgentTask by viewModel.pendingAgentTask.collectAsStateWithLifecycle()
     LaunchedEffect(pendingHomeTab) {
         val target = pendingHomeTab ?: return@LaunchedEffect
-        activeCanvas = when (target) {
-            ChatViewModel.RECENT_CONVERSATIONS -> activeCanvas
-            0 -> DrawerHomeCanvas.TASK
-            2 -> DrawerHomeCanvas.GROUP_CHATS
-            else -> if (botViewModel != null) DrawerHomeCanvas.AGENT else DrawerHomeCanvas.TASK
-        }
+        taskSelection?.cancel()
+        selectedCanvas = activeCanvas
         showResources = false
         showCommandPalette = false
         showModelSheet = false
@@ -428,10 +424,18 @@ internal fun DrawerHomeScreen(
         viewModel.consumePendingHomeTab()
     }
 
-    LaunchedEffect(activeCanvas) {
-        if (viewModel.pendingHomeTab.value == null) {
+    LaunchedEffect(activeCanvas, pendingHomeTab) {
+        if (pendingHomeTab == null && viewModel.pendingHomeTab.value == null) {
             viewModel.setAgentMode(activeCanvas == DrawerHomeCanvas.AGENT)
         }
+    }
+
+    val visibleRoom = if (state.isAgentMode) state.agentSessionId else state.currentSessionId
+    val roomSpace = rememberSaveable(visibleRoom, state.isAgentMode) { preferences.spaceId }
+    if (!drawerOpen && pendingHomeTab == null && roomSpace == preferences.spaceId &&
+        activeCanvas != DrawerHomeCanvas.GROUP_CHATS && state.isAgentMode == (activeCanvas == DrawerHomeCanvas.AGENT)
+    ) {
+        RecordDrawerConversation(state, settings, roomSpace)
     }
 
     LaunchedEffect(drawerOpen) {
@@ -445,11 +449,12 @@ internal fun DrawerHomeScreen(
         if (taskSelection === task) taskSelection = null
     }
 
-    LaunchedEffect(state.currentAssistant?.id, state.agentSessionId, state.isAgentMode, activeCanvas, pendingAgentTask) {
+    val enabledBot = state.currentAssistant?.takeIf { it.enabled }?.id
+    LaunchedEffect(enabledBot, state.agentSessionId, state.isAgentMode, activeCanvas, pendingAgentTask) {
         if (botViewModel != null && activeCanvas == DrawerHomeCanvas.AGENT && state.isAgentMode) {
             botViewModel.bind(
-                botId = state.currentAssistant?.id ?: "default",
-                originSessionId = state.agentSessionId.orEmpty(),
+                botId = enabledBot ?: return@LaunchedEffect,
+                originSessionId = state.agentSessionId ?: return@LaunchedEffect,
                 preserveBinding = true,
             )
             val target = pendingAgentTask
@@ -481,7 +486,7 @@ internal fun DrawerHomeScreen(
 
     fun selectDrawerCanvas(canvas: DrawerHomeCanvas) {
         showResources = false
-        activeCanvas = canvas
+        selectedCanvas = canvas
         drawerOpen = false
         drawerCanvasReturn = true
         returnToDrawerArmed = false
@@ -490,7 +495,7 @@ internal fun DrawerHomeScreen(
     val showTaskCanvas: () -> Unit = {
         taskSelection = null
         drawerOpen = false
-        activeCanvas = DrawerHomeCanvas.TASK
+        selectedCanvas = DrawerHomeCanvas.TASK
     }
     val openNewTaskCanvas: () -> Unit = {
         if (taskSelection?.isActive != true) {
@@ -525,6 +530,8 @@ internal fun DrawerHomeScreen(
             taskSelection?.cancel()
             taskSelection = scope.launch {
                 if (viewModel.openDrawerAssistant(assistant.id)) {
+                    agentProfileOpen = false
+                    requestedWorkbenchTab = null
                     selectDrawerCanvas(DrawerHomeCanvas.AGENT)
                 } else {
                     MuseToast.show(localizedResources.getString(R.string.chat_open_session_failed))
@@ -536,7 +543,7 @@ internal fun DrawerHomeScreen(
     val resumedTitleId = resumedSessionId?.takeIf { activeCanvas == DrawerHomeCanvas.TASK && it == state.currentSessionId }
     val canReturnToDrawer = drawerCanvasReturn || (returnToDrawerArmed && resumedTitleId != null)
     BackHandler(enabled = !drawerOpen && !canReturnToDrawer && activeCanvas != DrawerHomeCanvas.AGENT && botViewModel != null) {
-        activeCanvas = DrawerHomeCanvas.AGENT
+        selectedCanvas = DrawerHomeCanvas.AGENT
     }
     val drawerMotion = rememberDrawerResumeMotion(drawerOpen, canReturnToDrawer) {
         returnToDrawerArmed = false
@@ -632,6 +639,7 @@ internal fun DrawerHomeScreen(
                                 fallback = stringResource(R.string.chat_new_session),
                             ),
                             modelLabel = displayedModelName,
+                            showDrawerModel = showDrawerModel,
                             onOpenDrawer = {
                                 drawerOpenerCanvas = activeCanvas
                                 restoreDrawerOpener = false
@@ -764,7 +772,7 @@ internal fun DrawerHomeScreen(
                                 onOpenMcpConnections = onOpenMcpSettings?.let { open -> { open(null) } },
                                 onOpenArtifactCenter = onOpenArtifactCenter,
                                 onSwitchAssistant = viewModel::switchAgentAssistant,
-                                onOpenGroupChats = { activeCanvas = DrawerHomeCanvas.GROUP_CHATS },
+                                onOpenGroupChats = { selectedCanvas = DrawerHomeCanvas.GROUP_CHATS },
                                 onOpenCollaboration = onOpenCollaboration,
                                 onOpenAgentInbox = onOpenAgentInbox,
                                 onOpenGroupChat = onOpenGroupChat,
@@ -794,6 +802,7 @@ internal fun DrawerHomeScreen(
                     onOpenBriefing()
                 },
                 assistants = homeAssistantEntries.assistants,
+                previousAssistant = preferences.previousAssistant(),
                 unreadAssistantIds = homeAssistantEntries.unreadIds,
                 activeAssistantId = state.currentAssistant?.id.takeIf { state.isAgentMode && activeCanvas == DrawerHomeCanvas.AGENT },
                 onOpenAssistant = openDrawerAssistant,
@@ -865,7 +874,7 @@ internal fun DrawerHomeScreen(
                 onOpenSettings = onOpenSettings,
                 onOpenSearch = { onOpenSearch("") },
                 onOpenChat = {
-                    activeCanvas = if (viewModel.state.value.isAgentMode) DrawerHomeCanvas.AGENT else DrawerHomeCanvas.TASK
+                    selectedCanvas = if (viewModel.state.value.isAgentMode) DrawerHomeCanvas.AGENT else DrawerHomeCanvas.TASK
                 },
             )
         }
@@ -902,6 +911,7 @@ private fun DrawerHomeTopBar(
     currentAssistant: AssistantEntity?,
     currentSessionTitle: String,
     modelLabel: String,
+    showDrawerModel: Boolean,
     onOpenDrawer: () -> Unit,
     drawerOpener: FocusRequester,
     briefingUnread: Boolean = false,
@@ -915,6 +925,32 @@ private fun DrawerHomeTopBar(
     onOpenMiniPhone: () -> Unit,
     archivedChatsCount: Int,
 ) {
+    val drawerButton: @Composable () -> Unit = {
+        DrawerFocusableMenuButton(
+            icon = MuseIcons.menu,
+            contentDescription = stringResource(
+                if (briefingUnread) R.string.daily_briefing_open_drawer_unread else R.string.home_drawer_open_cd,
+            ),
+            onClick = onOpenDrawer,
+            buttonModifier = Modifier.focusRequester(drawerOpener).focusProperties { canFocus = true },
+            showDot = briefingUnread,
+        )
+    }
+    if (conversationMenu != null) {
+        DrawerConversationTopBar(
+            drawerButton = drawerButton,
+            drawerTransition = drawerTransition,
+            resumedTitleId = resumedTitleId,
+            title = currentSessionTitle,
+            modelLabel = modelLabel,
+            showModelName = showDrawerModel,
+            onOpenModelSheet = onOpenModelSheet,
+            menu = conversationMenu,
+            onOpenSearch = onOpenSearch,
+        )
+        return
+    }
+
     val glassConfig = LocalLiquidGlass.current
     val colors = MaterialTheme.colorScheme
     val defaultAssistantName = stringResource(R.string.agent_screen_title)
@@ -959,15 +995,7 @@ private fun DrawerHomeTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
         ) {
-            DrawerFocusableMenuButton(
-                icon = MuseIcons.menu,
-                contentDescription = stringResource(
-                    if (briefingUnread) R.string.daily_briefing_open_drawer_unread else R.string.home_drawer_open_cd,
-                ),
-                onClick = onOpenDrawer,
-                buttonModifier = Modifier.focusRequester(drawerOpener).focusProperties { canFocus = true },
-                showDot = briefingUnread,
-            )
+            drawerButton()
 
             Box(
                 modifier = Modifier.weight(1f),
@@ -996,23 +1024,7 @@ private fun DrawerHomeTopBar(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                         ) {
-                            if (resumedTitleId == null) {
-                                DrawerCanvasTitle(centerTitle, Modifier.weight(1f, fill = false), 1)
-                            } else {
-                                Box(Modifier.weight(1f, fill = false)) {
-                                    DrawerCanvasTitle(
-                                        centerTitle,
-                                        Modifier.alpha(0f).clearAndSetSemantics { hideFromAccessibility() },
-                                    )
-                                    drawerTransition.AnimatedVisibility(
-                                        visible = { !it },
-                                        enter = MuseMotion.fadeEnter(),
-                                        exit = MuseMotion.fadeExit(MuseAnimation.FAST_MS),
-                                    ) {
-                                        DrawerCanvasTitle(centerTitle, Modifier.drawerResumeTitle(resumedTitleId, this))
-                                    }
-                                }
-                            }
+                            DrawerCanvasTitle(centerTitle, Modifier.weight(1f, fill = false))
                             if (canSwitchModel) {
                                 Icon(
                                     imageVector = MuseIcons.chevronRight,
@@ -1024,9 +1036,7 @@ private fun DrawerHomeTopBar(
                         }
                     }
 
-                    if (activeCanvas == DrawerHomeCanvas.TASK) {
-                        capsuleContent()
-                    } else if (glassConfig.enabled) {
+                    if (glassConfig.enabled) {
                         GlassIsland(
                             config = glassConfig,
                             shape = MuseShapes.pill,
@@ -1070,30 +1080,62 @@ private fun DrawerHomeTopBar(
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-            ) {
-                DrawerFloatingCircleButton(
+            when {
+                activeCanvas == DrawerHomeCanvas.GROUP_CHATS -> ChatMoreMenuButton(
+                    quickActions = emptyList(),
+                    sessionRows = menuItems,
+                    toolRows = emptyList(),
+                    onSearch = onOpenSearch,
+                )
+                else -> DrawerFloatingCircleButton(
                     icon = MuseIcons.search,
                     contentDescription = searchLabel,
                     onClick = onOpenSearch,
                 )
-                if (conversationMenu != null) {
-                    DrawerFloatingCircleButton(
-                        icon = MuseIcons.moreHorizontal,
-                        contentDescription = stringResource(R.string.chat_top_menu_cd),
-                        active = conversationMenu.visible.value,
-                        onClick = { conversationMenu.visible.value = true },
-                    )
-                } else if (activeCanvas == DrawerHomeCanvas.GROUP_CHATS) {
-                    ChatMoreMenuButton(
-                        quickActions = emptyList(),
-                        sessionRows = menuItems,
-                        toolRows = emptyList(),
-                    )
-                }
             }
+        }
+    }
+}
+
+/** ChatScreen owns this menu and its session-specific actions. */
+@Composable
+internal fun DrawerConversationActions(menu: ChatConversationMenuState, onSearch: () -> Unit) {
+    val glass = LocalLiquidGlass.current
+    val colors = MaterialTheme.colorScheme
+    val fill = if (menu.visible.value) colors.surfaceContainer else colors.surface
+    val pill = Modifier.size(MuseIconSizes.touchTarget * 2, MuseFloatingIslandSizes.pillHeight)
+    Box(contentAlignment = Alignment.Center) {
+        if (glass.enabled) {
+            GlassIsland(
+                config = glass,
+                shape = MuseShapes.pill,
+                solidColor = fill,
+                role = GlassRole.NAVIGATION,
+                modifier = pill,
+                contentPadding = PaddingValues(),
+            ) {}
+        } else {
+            Surface(
+                modifier = pill,
+                shape = MuseShapes.pill,
+                color = fill,
+                shadowElevation = MuseElevation.low,
+                border = BorderStroke(MuseBorderWidth.hairline, colors.outlineVariant),
+            ) {}
+        }
+        Row {
+            MuseTactileButton(
+                icon = MuseIcons.search,
+                iconSize = MuseIconSizes.iconMedium,
+                contentDescription = stringResource(R.string.home_drawer_global_search),
+                onClick = onSearch,
+            )
+            MuseTactileButton(
+                icon = MuseIcons.moreHorizontal,
+                iconSize = MuseIconSizes.iconMedium,
+                contentDescription = stringResource(R.string.chat_top_menu_cd),
+                onClick = { menu.visible.value = true },
+            )
         }
     }
 }
@@ -1175,12 +1217,13 @@ private fun DrawerFocusableMenuButton(
 }
 
 @Composable
-private fun DrawerCanvasTitle(title: String, modifier: Modifier, maxLines: Int = 1) {
+internal fun DrawerCanvasTitle(title: String, modifier: Modifier) {
     Text(
         text = title,
         style = MaterialTheme.typography.titleSmallStrong,
         color = MaterialTheme.colorScheme.onSurface,
-        maxLines = maxLines,
+        maxLines = 1,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier,
     )

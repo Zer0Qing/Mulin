@@ -255,7 +255,7 @@
     <string name="chat_message_menu_actions">Message actions</string>
     <string name="chat_message_menu_content">Content tools</string>
     <string name="chat_message_menu_danger">Delete</string>
-    <string name="chat_mic_permission_granted">Microphone permission granted. Long-press the microphone again to record.</string>
+    <string name="chat_mic_permission_granted">Microphone access granted. Start recording again.</string>
     <string name="chat_model_not_configured_hint">The model service is not configured yet. Set an API Key first.</string>
     <string name="chat_mood_collapse_cd">Collapse MOOD</string>
     <string name="chat_mood_expand_cd">Expand MOOD</string>
@@ -549,7 +549,7 @@
     <string name="link_preview_failed">Couldn\'t load preview</string>
     <string name="link_preview_loading">Loading link preview: %1$s</string>
     <string name="link_preview_no_title">Untitled</string>
-    <string name="live_access_error">OpenAI rejected the request. Check the API key, model access, and usage limits.</string>
+    <string name="live_access_error">Check your sign-in, model access and quota.</string>
     <string name="live_audio_error">Audio is unavailable. Check microphone permission and your audio device.</string>
     <string name="live_automatic">Hands-free</string>
     <string name="live_call_app_settings">Open app settings</string>
@@ -584,8 +584,8 @@
     <string name="live_call_output_speaker">Speaker</string>
     <string name="live_call_pick_provider">Choose a provider</string>
     <string name="live_call_provider">Call provider</string>
-    <string name="live_call_provider_disabled">Enable the official OpenAI provider in provider settings.</string>
-    <string name="live_call_provider_key">Enter a valid API key for the official OpenAI provider.</string>
+    <string name="live_call_provider_disabled">Enable a real-time voice model or select an available chat model.</string>
+    <string name="live_call_provider_key">Sign in to the selected provider or enter a valid key.</string>
     <string name="live_call_provider_loading">Loading providers…</string>
     <string name="live_call_recording">Recording</string>
     <string name="live_call_release_or_cancel">Release to send or slide away to cancel</string>
@@ -593,16 +593,16 @@
     <string name="live_call_review">Review checklist</string>
     <string name="live_call_setup_status">Call setup</string>
     <string name="live_call_share">Screen sharing</string>
-    <string name="live_call_share_continuous_info">Send screenshots to OpenAI during the call. Enable background calling to keep sharing outside the app. You can stop sharing from the system notification.</string>
-    <string name="live_call_share_once_info">Send one screenshot of the current screen to OpenAI.</string>
+    <string name="live_call_share_continuous_info">Send screenshots to the selected provider during the call. Enable background calling to keep sharing outside the app. You can stop sharing from the system notification.</string>
+    <string name="live_call_share_once_info">Send one screenshot of the current screen to the selected provider.</string>
     <string name="live_call_start">Start call</string>
     <string name="live_call_turn_controls">Call options</string>
     <string name="live_call_waiting">Ready when you are</string>
     <string name="live_checklist_item">%1$d. %2$s</string>
     <string name="live_checklist_review">Approve checklist</string>
-    <string name="live_configure">Enable the official OpenAI provider in provider settings and enter an API key with Realtime access.</string>
+    <string name="live_configure">Enable a real-time voice model or select an available chat model.</string>
     <string name="live_connecting">Connecting…</string>
-    <string name="live_consent">Live sends your voice and recent messages from this chat to OpenAI. Screen images are sent only after you enable sharing.</string>
+    <string name="live_consent">Live sends your voice and recent messages from this chat to the selected provider. Screen images are sent only after you enable sharing.</string>
     <string name="live_continuous_consent">Live stays on when you switch apps during continuous sharing. Stop sharing from the system notification.</string>
     <string name="live_create_checklist">Create checklist</string>
     <string name="live_disconnected">Disconnected</string>
@@ -1416,4 +1416,5 @@
     <string name="chat_restart_needs_approval">The last action still needs your confirmation. Tell me how you’d like to proceed.</string>
     <string name="chat_restart_wrong_space">Switch back to the space where this conversation started.</string>
     <string name="chat_restart_missing_scope">I can’t verify the original space. Tell me what you’d like to pick up.</string>
+    <string name="live_chat_voice_consent">Speech is transcribed for the current chat model. Replies are read aloud. Screen sharing is off.</string>
 </resources>

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -31,32 +32,21 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.text.input.VisualTransformation
-import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.LocalMuseHighContrast
+import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.bodyMediumStrong
 import io.zer0.muse.ui.theme.semiLarge
 
-/**
- * 填充式输入框 — 替代 Material3 默认 [OutlinedTextField]。
- *
- * 视觉差异:
- *  - 透明边框(无 outlined 框线),用 surfaceVariant 填充背景区分输入区域
- *  - 聚焦时背景色加深(surfaceContainerHigh),无边框动画
- *  - 圆角 16dp([MuseShapes.semiLarge]),与设置页输入框一致
- *  - label 在聚焦时变为 onSurfaceVariant(灰色),不用品牌色
- *
- * 设计说明:设置页的填充式输入框风格。
- * 与 [MuseDropdown]、[MuseChip] 等组件配套使用。
- *
- * 用法:
- * ```
- * MuseTextField(
- *     value = text,
- *     onValueChange = { text = it },
- *     label = { Text("名称") },
- *     modifier = Modifier.fillMaxWidth(),
- * )
- * ```
- */
+@Composable
+internal fun ColorScheme.inputOutline(focused: Boolean): Color = when {
+    LocalMuseHighContrast.current -> if (focused) primary else outlineVariant
+    focused -> primary.copy(alpha = MuseAlpha.subtleBorder)
+    else -> onSurface.copy(alpha = MuseAlpha.hairlineStrong)
+}
+
+/** 外置标签和说明。嵌入自定义容器时，由外层绘制表面与焦点边界。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MuseTextField(
@@ -132,13 +122,13 @@ fun MuseTextField(
         // 提升可读性。这是全应用输入框的通用规范。
         if (label != null) {
             ProvideTextStyle(
-                value = MaterialTheme.typography.labelMedium.copy(
-                    color = scheme.onSurfaceVariant,
+                value = MaterialTheme.typography.bodyMediumStrong.copy(
+                    color = if (enabled) scheme.onSurface else scheme.onSurfaceVariant,
                 ),
             ) {
                 label()
             }
-            Spacer(Modifier.height(MusePaddings.tinyGap))
+            Spacer(Modifier.height(MuseSpacing.sm))
         }
 
         val fieldModifier = Modifier
@@ -157,23 +147,14 @@ fun MuseTextField(
                 },
             )
         val fieldColors = OutlinedTextFieldDefaults.colors(
-            // 填充背景:聚焦时用 surfaceContainerHigh(略深),未聚焦用 surfaceVariant
-            // v1.0.72: containerColor 传非 null 时全部用自定义色(输入栏场景透明)
-            // v2.0: 填充色加深一档(用户反馈与背景对比过弱)——向 onSurface 混色,
-            // 浅色主题自动加深、深色主题自动提亮,兼容全部预设主题。
-            focusedContainerColor = containerColor
-                ?: scheme.surfaceContainerHigh,
-            unfocusedContainerColor = containerColor
-                ?: scheme.surfaceContainer,
-            disabledContainerColor = containerColor
-                ?: scheme.surfaceContainer,
-            errorContainerColor = containerColor
-                ?: scheme.surfaceContainer,
-            // 透明边框:不用 Material 默认的 outlined 框线
-            focusedBorderColor = Color.Transparent,
-            unfocusedBorderColor = Color.Transparent,
-            disabledBorderColor = Color.Transparent,
-            errorBorderColor = if (isError) scheme.error else Color.Transparent,
+            focusedContainerColor = containerColor ?: scheme.surface,
+            unfocusedContainerColor = containerColor ?: scheme.surfaceContainerLow,
+            disabledContainerColor = containerColor ?: scheme.surfaceContainer,
+            errorContainerColor = containerColor ?: scheme.surface,
+            focusedBorderColor = if (containerColor == null) scheme.inputOutline(true) else Color.Transparent,
+            unfocusedBorderColor = if (containerColor == null) scheme.inputOutline(false) else Color.Transparent,
+            disabledBorderColor = if (containerColor == null) scheme.outlineVariant else Color.Transparent,
+            errorBorderColor = scheme.error,
             // 文字颜色
             focusedTextColor = textColor ?: scheme.onSurface,
             unfocusedTextColor = textColor ?: scheme.onSurface,
@@ -190,7 +171,7 @@ fun MuseTextField(
             focusedTrailingIconColor = scheme.onSurfaceVariant,
             unfocusedTrailingIconColor = scheme.onSurfaceVariant,
             // 光标颜色
-            cursorColor = textColor ?: scheme.onSurface,
+            cursorColor = textColor ?: scheme.primary,
             errorCursorColor = scheme.error,
         )
 
@@ -248,10 +229,10 @@ fun MuseTextField(
 
         // v1.0.29: supportingText 也统一显示在输入框下方,与 label 对称。
         if (supportingText != null) {
-            Spacer(Modifier.height(MusePaddings.tinyGap))
+            Spacer(Modifier.height(MuseSpacing.sm))
             ProvideTextStyle(
                 value = MaterialTheme.typography.bodySmall.copy(
-                    color = scheme.onSurfaceVariant,
+                    color = if (isError) scheme.error else scheme.onSurfaceVariant,
                 ),
             ) {
                 supportingText()

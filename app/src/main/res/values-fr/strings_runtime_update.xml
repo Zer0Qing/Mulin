@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="runtime_update_offer">Mettre à jour l’environnement d’exécution ?</string>
+    <string name="runtime_update_versions">Passer de %1$s à %2$s</string>
+    <string name="runtime_update_size">Taille du téléchargement %1$s</string>
+    <string name="runtime_update_download">Télécharger et installer</string>
+    <string name="runtime_update_defer">Plus tard</string>
+    <string name="runtime_update_busy">Mise à jour de l’environnement d’exécution</string>
+    <string name="runtime_update_background">Continuer en arrière-plan</string>
+    <string name="runtime_update_cancel">Annuler le téléchargement</string>
+    <string name="runtime_update_cancel_error">Impossible d’annuler le téléchargement. Réessayez.</string>
+    <string name="runtime_update_close">Fermer</string>
+    <string name="runtime_update_done">Environnement d’exécution mis à jour</string>
+    <string name="runtime_update_recovery">Vérifiez votre connexion et l’espace disponible, puis réessayez. Vous pouvez aussi rechercher des mises à jour plus tard.</string>
+    <string name="runtime_update_app_error">Impossible de rechercher les mises à jour de Mulin. Vous pouvez tout de même mettre à jour l’environnement d’exécution.</string>
+    <string name="runtime_update_check_error">Impossible de rechercher les mises à jour de l’environnement d’exécution. Réessayez plus tard.</string>
+</resources>

@@ -30,7 +30,7 @@ class ProactiveBacklogWorkScheduler(
                 dispatcher.retireMilestoneDispatches(nowProvider())
                 notifications.retireMilestoneNotifications()
             }.onError { _, error ->
-                io.zer0.common.Logger.w("ProactiveBacklog", "Could not retire old companionship deliveries", error)
+                io.zer0.common.Logger.w("ProactiveBacklog", "Could not retire legacy conversation deliveries", error)
             }
             enqueueIfNeeded()
         }

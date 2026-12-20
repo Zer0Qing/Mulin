@@ -97,6 +97,7 @@ internal fun ComposerNextSendDisclosure(
     onOpenWorkspace: () -> Unit,
     privateAttachmentSelected: Boolean = false,
     showDisclosure: Boolean = true,
+    modifier: Modifier = Modifier,
 ) {
     val settings: SettingsRepository = koinInject()
     val visionSelection by settings.visionSelectionFlow.collectAsStateWithLifecycle(initialValue = null)
@@ -138,9 +139,9 @@ internal fun ComposerNextSendDisclosure(
     val actualLabel = (actual as? LastAssistantModelResolution.Resolved)?.let { modelDisplay(it.reference, state.providers) }
     Surface(
         shape = MuseShapes.semiLarge,
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xxs),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(start = MuseSpacing.md, end = MuseSpacing.xs, top = MuseSpacing.xs, bottom = MuseSpacing.xs),

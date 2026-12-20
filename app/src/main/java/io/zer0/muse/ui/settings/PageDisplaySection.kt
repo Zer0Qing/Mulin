@@ -20,6 +20,7 @@ internal fun PageDisplaySection(settings: PageDisplaySettings) {
     val briefingMarkers by settings.briefingUnreadMarkers.collectAsStateWithLifecycle(initialValue = null)
     val workspaceIcons by settings.workspaceFileTypeIcons.collectAsStateWithLifecycle(initialValue = null)
     val appearanceSummaries by settings.settingsAppearanceSummaries.collectAsStateWithLifecycle(initialValue = null)
+    val drawerModelName by settings.drawerTitleModelName.collectAsStateWithLifecycle(initialValue = null)
     CardGroup(title = { Text(stringResource(R.string.mu316_uisurface_page_display)) }) {
         switchItem(
             key = Option.BRIEFING_UNREAD_MARKERS,
@@ -50,6 +51,17 @@ internal fun PageDisplaySection(settings: PageDisplaySettings) {
             enabled = appearanceSummaries != null,
             onCheckedChange = { visible ->
                 persistAppearanceChoice(scope, failure) { settings.save(Option.SETTINGS_APPEARANCE_SUMMARIES, visible) }
+            },
+        )
+        switchItem(
+            key = Option.DRAWER_TITLE_MODEL_NAME,
+            title = stringResource(R.string.drawer_title_model_name),
+            subtitle = stringResource(R.string.drawer_title_model_name_scope),
+            titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
+            checked = drawerModelName == true,
+            enabled = drawerModelName != null,
+            onCheckedChange = { visible ->
+                persistAppearanceChoice(scope, failure) { settings.save(Option.DRAWER_TITLE_MODEL_NAME, visible) }
             },
         )
     }

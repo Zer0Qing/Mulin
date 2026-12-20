@@ -223,7 +223,7 @@
     <string name="chat_message_context_open">Посмотреть контекст</string>
     <string name="chat_message_context_title">Контекст сообщения</string>
     <string name="chat_message_delete_failed">Не удалось удалить. Попробуйте ещё раз.</string>
-    <string name="chat_mic_permission_granted">Разрешение на микрофон предоставлено. Снова нажмите и удерживайте микрофон, чтобы начать запись.</string>
+    <string name="chat_mic_permission_granted">Доступ к микрофону разрешён. Начните запись снова.</string>
     <string name="chat_model_not_configured_hint">Служба моделей ещё не настроена. Сначала укажите API Key.</string>
     <string name="chat_mood_collapse_cd">Свернуть НАСТРОЕНИЕ</string>
     <string name="chat_mood_expand_cd">Развернуть НАСТРОЕНИЕ</string>
@@ -471,14 +471,14 @@
     <string name="link_preview_failed">Не удалось загрузить предпросмотр</string>
     <string name="link_preview_loading">Загрузка предпросмотра ссылки: %1$s</string>
     <string name="link_preview_no_title">Без названия</string>
-    <string name="live_access_error">OpenAI отклонил запрос. Проверьте ключ API, доступ к модели и лимиты.</string>
+    <string name="live_access_error">Проверьте вход, доступ к модели и лимиты.</string>
     <string name="live_audio_error">Звук недоступен. Проверьте разрешение микрофона и аудиоустройство.</string>
     <string name="live_automatic">Без нажатия</string>
     <string name="live_checklist_item">%1$d. %2$s</string>
     <string name="live_checklist_review">Подтвердить список</string>
-    <string name="live_configure">Включите официального провайдера OpenAI и введите ключ API с доступом к Realtime.</string>
+    <string name="live_configure">Включите голосовую модель реального времени или выберите доступную модель чата.</string>
     <string name="live_connecting">Подключение…</string>
-    <string name="live_consent">Live отправляет ваш голос и недавние сообщения из этого чата в OpenAI. Снимки экрана отправляются только при включённом показе экрана.</string>
+    <string name="live_consent">Live отправляет ваш голос и недавние сообщения из этого чата в выбранному провайдеру. Снимки экрана отправляются только при включённом показе экрана.</string>
     <string name="live_continuous_consent">Во время показа экрана Live продолжит работать при переходе в другие приложения. Остановить показ можно из системного уведомления.</string>
     <string name="live_create_checklist">Создать список</string>
     <string name="live_disconnected">Нет подключения</string>
@@ -1042,4 +1042,5 @@
     <string name="chat_restart_needs_approval">Последнее действие требует подтверждения. Скажите, как вы хотите продолжить.</string>
     <string name="chat_restart_wrong_space">Вернитесь в пространство, где начался этот разговор.</string>
     <string name="chat_restart_missing_scope">Я не могу подтвердить исходное пространство. Скажите, что нужно продолжить.</string>
+    <string name="live_chat_voice_consent">Речь преобразуется в текст для текущей модели чата. Ответы читаются вслух. Экран не передаётся.</string>
 </resources>

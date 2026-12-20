@@ -2,7 +2,6 @@ package io.zer0.muse.ui.screen
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +27,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import io.zer0.material3.MuseDropdownAnchor
 import io.zer0.material3.MuseDropdownMenu
 import io.zer0.material3.MuseDropdownOption
 import io.zer0.muse.R
@@ -149,13 +149,13 @@ internal fun Ui106FindMenu(
     enabled: Boolean = true,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
+    MuseDropdownAnchor(onOpen = { expanded = true }) { open ->
         MuseTactileButton(
             icon = MuseIcons.moreHorizontal,
             contentDescription = stringResource(R.string.chat_list_item_more_actions, title),
             enabled = enabled,
             size = MuseIconSizes.touchTarget,
-            onClick = { expanded = true },
+            onClick = open,
         )
         MuseDropdownMenu(expanded = enabled && expanded, onDismissRequest = { expanded = false }) {
             for (action in actions) {

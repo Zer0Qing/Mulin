@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.KeyboardOptions
@@ -40,6 +41,7 @@ import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.settings.SettingsFormScaffold
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -285,8 +287,10 @@ internal fun AssistantBuiltinPromptAction(draft: AssistantTextDraft) {
             failed = false
             showDialog = true
         },
-        variant = IosCapsuleButtonVariant.Secondary,
+        modifier = Modifier.heightIn(min = MuseIconSizes.touchTarget),
+        variant = IosCapsuleButtonVariant.Text,
         fillWidth = false,
+        labelMaxLines = Int.MAX_VALUE,
     )
     if (showDialog) {
         MuseDialog(
@@ -329,15 +333,18 @@ internal fun AssistantDraftTextField(
     singleLine: Boolean = false,
     @StringRes help: Int? = null,
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    minLines: Int = 1,
 ) {
     val invalid = draft.invalid(field)
+    val fieldLabel = stringResource(label)
     val supporting = if (invalid) field.errorRes else help
     MuseTextField(
         value = draft.text(field),
         onValueChange = { draft.edit(field, it) },
         enabled = !draft.saving,
         isError = invalid,
-        label = { Text(stringResource(label)) },
+        label = { Text(fieldLabel) },
+        fieldContentDescription = fieldLabel,
         supportingText = supporting?.let { res -> { Text(stringResource(res)) } },
         keyboardOptions = when (field) {
             AssistantTextField.TOP_P -> KeyboardOptions(keyboardType = KeyboardType.Decimal)
@@ -345,6 +352,7 @@ internal fun AssistantDraftTextField(
             else -> KeyboardOptions.Default
         },
         singleLine = singleLine,
+        minLines = minLines,
         maxLines = maxLines,
         modifier = modifier.fillMaxWidth(),
     )

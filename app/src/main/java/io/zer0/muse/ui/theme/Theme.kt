@@ -93,13 +93,32 @@ private data class MusePaletteSettings(
                 val preset = findPresetTheme(id)
                 ResolvedMusePalette(
                     manualThemeId = preset.id,
-                    colors = if (dark) preset.darkScheme else preset.lightScheme,
+                    colors = when {
+                        dark -> preset.darkScheme
+                        highContrast -> preset.lightScheme
+                        else -> preset.lightScheme.lightControlSurfaces()
+                    },
                     accentColors = if (dark) preset.darkAccent else preset.lightAccent,
                 )
             }
         }
         return resolved.copy(colors = resolved.colors.forMuseAppearance(dark, highContrast))
     }
+}
+
+/** Lower the tint of controls on light preset pages while retaining the original action and text contrast. */
+private fun ColorScheme.lightControlSurfaces(): ColorScheme {
+    val control = androidx.compose.ui.graphics.lerp(surface, surfaceContainer, 0.44f)
+    return copy(
+        primaryContainer = control,
+        secondaryContainer = control,
+        tertiaryContainer = control,
+        surfaceVariant = control,
+        surfaceDim = control,
+        surfaceContainer = control,
+        surfaceContainerHigh = androidx.compose.ui.graphics.lerp(surface, surfaceContainerHigh, 0.48f),
+        surfaceContainerHighest = androidx.compose.ui.graphics.lerp(surface, surfaceContainerHighest, 0.46f),
+    )
 }
 
 internal fun ColorScheme.forMuseAppearance(dark: Boolean, highContrast: Boolean): ColorScheme =

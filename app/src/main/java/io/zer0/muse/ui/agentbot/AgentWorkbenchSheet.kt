@@ -573,7 +573,6 @@ internal fun AgentWorkbenchSheet(
                         WorkbenchAboutYouTab(
                             profile = aboutYouProfile,
                             assistantId = composer.botId,
-                            onOpenMilestoneSource = onDismiss,
                             onDelete = onDeleteMemoryFact,
                             onTogglePin = onTogglePinMemoryFact,
                             onCorrectFact = onCorrectFactInChat,

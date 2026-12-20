@@ -154,7 +154,7 @@ class ProactiveContextLoaderRoutingPolicyTest {
                 database.sessionProactivePreferenceDao(),
             ),
         ),
-        sources = ProactiveSources(factStore = mockk(relaxed = true), milestoneDao = mockk(relaxed = true)),
+        sources = ProactiveSources(factStore = mockk(relaxed = true)),
     )
 
     private suspend fun seedSession(id: String, isAgent: Boolean) {

@@ -55,6 +55,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
+import io.zer0.material3.MuseDropdownAnchor
 import io.zer0.material3.MuseDropdownMenu
 import io.zer0.material3.MuseDropdownOption
 import io.zer0.muse.miniphone.R
@@ -354,9 +355,9 @@ private fun ScriptTitle(title: String, expanded: Boolean, modifier: Modifier = M
 @Composable
 private fun ScriptMenu(script: MpRpScriptEntity, restoreFocus: Boolean, onEdit: () -> Unit, onDelete: () -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
+    MuseDropdownAnchor(onOpen = { expanded = true }) { open ->
         IconButton(
-            onClick = { expanded = true },
+            onClick = open,
             modifier = roleplayFocusOnReturn(restoreFocus).size(MiniPhoneTheme.dimens.pageHeaderHeight)
                 .testTag(MiniPhoneRoleplayTags.scriptMenu(script.id)),
         ) {

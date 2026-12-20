@@ -230,6 +230,25 @@ class ToolOrchestratorRunLoopTest {
     }
 
     @Test
+    fun progressOnlyOpeningKeepsTheGenerationAndDoesNotFakeAToolReceipt() = runBlocking {
+        val opening = finalRound().copy(continueAfterOpening = true)
+        val host = FakeToolLoopHost(ArrayDeque(listOf(opening, finalRound())))
+        val result = orchestrator().runLoop(params(), mutableListOf(), host, accessor, coordinator)
+        assertEquals(2, host.calls.size)
+        assertEquals(host.calls.first().currentAssistantId, host.calls.last().currentAssistantId)
+        assertTrue(host.calls.last().history.isEmpty())
+        assertEquals(0, result.totalToolCallCount)
+        val repeated = FakeToolLoopHost(ArrayDeque(listOf(opening, opening)))
+        orchestrator().runLoop(params(), mutableListOf(), repeated, accessor, coordinator)
+        assertEquals(2, repeated.calls.size)
+        for (p in listOf(params(allowToolExecution = false), params(maxRounds = 1), params().copy(initialBuilderContent = "resume"))) {
+            val stopped = FakeToolLoopHost(ArrayDeque(listOf(opening)))
+            orchestrator().runLoop(p, mutableListOf(), stopped, accessor, coordinator)
+            assertEquals(1, stopped.calls.size)
+        }
+    }
+
+    @Test
     fun ordinaryRemoteReapprovalRequiresALiveDecisionAndCurrentRegistration() = runBlocking {
         registry = ToolRegistry(context)
         val name = "mcp_demo__send"

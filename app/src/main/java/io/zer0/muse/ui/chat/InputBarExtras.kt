@@ -86,6 +86,7 @@ internal fun VoiceRecordingInlineBar(
     isSlideCancelling: Boolean,
     cancelApproach: () -> Float,
     modifier: Modifier = Modifier,
+    tapRecording: Boolean = false,
 ) {
     val captured by remember(asrStatus, amplitudes) {
         derivedStateOf(structuralEqualityPolicy()) { hasVoiceCapture(asrStatus, amplitudes.value) }
@@ -98,6 +99,7 @@ internal fun VoiceRecordingInlineBar(
         asrStatus == ASRStatus.Stopping -> R.string.voice_recognizing
         asrStatus == ASRStatus.Reconnecting -> R.string.voice_reconnecting
         asrStatus == ASRStatus.Connecting -> R.string.voice_connecting
+        tapRecording -> R.string.chat_voice_send_accessible
         else -> R.string.chat_voice_hold_send
     }
     Row(

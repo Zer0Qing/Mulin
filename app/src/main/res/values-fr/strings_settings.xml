@@ -678,4 +678,5 @@
     <string name="feedback_save_draft">Enregistrer le brouillon</string>
     <string name="feedback_draft_read_failed">Impossible d’ouvrir le brouillon.</string>
     <string name="feedback_email_copied_missing_files">Le texte a été copié. Les pièces illisibles restent dans le brouillon.</string>
+    <string name="backup_legacy_links_skipped">La sauvegarde ne contient pas les conversations de %1$d entrées ignorées.</string>
 </resources>

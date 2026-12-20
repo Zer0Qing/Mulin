@@ -2,7 +2,6 @@ package io.zer0.muse.ui.knowledge
 
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -31,6 +30,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import io.zer0.material3.MuseDropdownAnchor
 import io.zer0.material3.MuseDropdownMenu
 import io.zer0.material3.MuseDropdownOption
 import io.zer0.muse.R
@@ -288,16 +288,18 @@ private fun Ui106StudyLibraryFilter(
     var expanded by remember(enabled) { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val all = stringResource(R.string.ui106_study_all_libraries)
-    Box {
+    MuseDropdownAnchor(
+        onOpen = {
+            focus.clearFocus()
+            expanded = true
+        },
+    ) { open ->
         MuseChoiceRow(
             title = libraryId?.let(libraries::get) ?: all,
             modifier = Modifier.fillMaxWidth(),
             trailingIcon = MuseIcons.chevronDown,
             enabled = enabled,
-            onClick = {
-                focus.clearFocus()
-                expanded = true
-            },
+            onClick = open,
         )
         MuseDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             (listOf(null to all) + libraries.entries.map { it.key to it.value }).forEach { (id, title) ->

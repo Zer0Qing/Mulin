@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="runtime_update_offer">Laufzeitumgebung aktualisieren?</string>
+    <string name="runtime_update_versions">Von %1$s auf %2$s aktualisieren</string>
+    <string name="runtime_update_size">Downloadgröße %1$s</string>
+    <string name="runtime_update_download">Herunterladen und installieren</string>
+    <string name="runtime_update_defer">Später</string>
+    <string name="runtime_update_busy">Laufzeitumgebung wird aktualisiert</string>
+    <string name="runtime_update_background">Im Hintergrund fortfahren</string>
+    <string name="runtime_update_cancel">Download abbrechen</string>
+    <string name="runtime_update_cancel_error">Der Download konnte nicht abgebrochen werden. Versuche es erneut.</string>
+    <string name="runtime_update_close">Schließen</string>
+    <string name="runtime_update_done">Laufzeitumgebung aktualisiert</string>
+    <string name="runtime_update_recovery">Prüfe die Verbindung und den freien Speicherplatz und versuche es erneut. Du kannst auch später nach Updates suchen.</string>
+    <string name="runtime_update_app_error">Die Suche nach Mulin-Updates ist fehlgeschlagen. Du kannst die Laufzeitumgebung trotzdem aktualisieren.</string>
+    <string name="runtime_update_check_error">Die Suche nach Updates für die Laufzeitumgebung ist fehlgeschlagen. Versuche es später erneut.</string>
+</resources>

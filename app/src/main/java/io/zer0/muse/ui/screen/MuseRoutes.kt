@@ -172,7 +172,6 @@ object MuseRoutes {
     const val AGENT_DM = "agent_dm"
 
     /** v1.127: 里程碑管理页。 */
-    const val MILESTONES = "milestones"
 
     /** HTML 全屏预览页(从消息气泡内 HTML/SVG 代码块入口进入)。 */
     const val HTML_PREVIEW = "html_preview"

@@ -2,7 +2,10 @@ package io.zer0.muse.ui.assistant
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +37,7 @@ import io.zer0.muse.ui.common.form.MuseSelectionSheet
 import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.state.MuseLoadingState
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.flow.first
 import org.koin.compose.koinInject
@@ -71,6 +75,60 @@ internal fun AssistantPromptTemplateResult(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun AssistantPromptFields(draft: AssistantTextDraft, onOpenTemplates: (() -> Unit)?) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(MuseSpacing.lg),
+        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xl),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.md)) {
+            AssistantDraftTextField(
+                draft,
+                AssistantTextField.SYSTEM_PROMPT,
+                label = R.string.assistant_detail_system_prompt_label,
+                minLines = 4,
+                maxLines = 6,
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+            ) {
+                Ui106AssistantPromptTemplates(draft, onOpenTemplates)
+                AssistantBuiltinPromptAction(draft)
+            }
+        }
+        AssistantDraftTextField(
+            draft,
+            AssistantTextField.PERSONA,
+            label = R.string.assistant_detail_persona_definition_label,
+            help = R.string.assistant_detail_persona_definition_hint,
+            minLines = 2,
+        )
+        AssistantDraftTextField(
+            draft,
+            AssistantTextField.THINKING,
+            label = R.string.assistant_detail_thinking_chain_label,
+            help = R.string.assistant_detail_thinking_chain_hint,
+            minLines = 2,
+        )
+        AssistantDraftTextField(
+            draft,
+            AssistantTextField.MESSAGE_TEMPLATE,
+            label = R.string.assistant_detail_message_template_label,
+            minLines = 2,
+        )
+        AssistantDraftTextField(
+            draft,
+            AssistantTextField.PRESET_MESSAGES,
+            label = R.string.assistant_detail_preset_messages_label,
+            help = R.string.assistant_edit_preset_hint,
+            minLines = 2,
+        )
+    }
+}
+
 @Composable
 internal fun Ui106AssistantPromptTemplates(draft: AssistantTextDraft, onOpenTemplates: (() -> Unit)? = null) {
     var open by rememberSaveable { mutableStateOf(false) }
@@ -80,8 +138,10 @@ internal fun Ui106AssistantPromptTemplates(draft: AssistantTextDraft, onOpenTemp
         text = title,
         onClick = onOpenTemplates ?: { open = true },
         enabled = !draft.saving,
-        variant = IosCapsuleButtonVariant.Text,
+        modifier = Modifier.heightIn(min = MuseIconSizes.touchTarget),
+        variant = IosCapsuleButtonVariant.Secondary,
         fillWidth = false,
+        labelMaxLines = Int.MAX_VALUE,
     )
     if (onOpenTemplates == null && open) {
         val settings: SettingsRepository = koinInject()
@@ -149,19 +209,19 @@ internal fun Ui106AssistantPromptPreview(draft: AssistantTextDraft, assistant: A
             SelectionContainer {
                 Column(
                     Modifier.fillMaxWidth().padding(MuseSpacing.lg),
-                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.xl),
                 ) {
                     val sections = fields.filter { (field, _) -> draft.text(field).isNotBlank() }
                     if (sections.isEmpty()) Text(stringResource(R.string.ui106_assistant_empty_prompt))
                     sections.forEach { (field, label) ->
-                        Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                             Text(stringResource(label), style = MaterialTheme.typography.titleSmall)
                             Text(draft.text(field), style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                     if (assistant.hasKnowledgeSelection) {
                         val repository: AssistantRepository = koinInject()
-                        Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                             Text(
                                 stringResource(R.string.assistant_detail_ext_knowledge_base),
                                 style = MaterialTheme.typography.titleSmall,

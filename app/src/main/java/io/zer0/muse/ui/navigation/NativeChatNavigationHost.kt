@@ -154,7 +154,7 @@ internal fun NativeChatNavigationHost(navController: NavHostController, viewMode
     val openCitationDocument: (String) -> Unit = { id ->
         navController.navigateSingleTop(KnowledgeDocumentRoute(id))
     }
-    val openMilestoneSource: (String, String?) -> Unit = { sessionId, messageId ->
+    val openTaskSource: (String, String?) -> Unit = { sessionId, messageId ->
         val entry = navController.currentBackStackEntry
         scope.launch {
             val opened = viewModel.openSearchResult(sessionId, messageId)
@@ -162,7 +162,7 @@ internal fun NativeChatNavigationHost(navController: NavHostController, viewMode
                 if (opened) {
                     navController.navigateSingleTop(ChatDetailRoute)
                 } else {
-                    MuseToast.show(localizedResources.getString(R.string.milestone_source_deleted))
+                    MuseToast.show(localizedResources.getString(R.string.quote_source_unavailable))
                 }
             }
         }
@@ -186,7 +186,7 @@ internal fun NativeChatNavigationHost(navController: NavHostController, viewMode
     }
     CompositionLocalProvider(
         LocalUi107Navigation provides navigation,
-        io.zer0.muse.ui.agentbot.LocalOpenMilestoneSource provides openMilestoneSource,
+        io.zer0.muse.ui.agentbot.LocalOpenTaskSource provides openTaskSource,
         LocalNativeChatLinkOpener provides open,
         io.zer0.muse.ui.common.chat.LocalOpenThinkingSettings provides {
             navController.navigateSingleTop(SettingsChatRoute)

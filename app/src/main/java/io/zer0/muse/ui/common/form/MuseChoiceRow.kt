@@ -21,8 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -30,6 +28,7 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import io.zer0.material3.museChoiceSurface
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseAnimation
@@ -98,12 +97,8 @@ internal fun MuseChoiceRow(
         Row(
             modifier = modifier
                 .heightIn(min = MusePaddings.touchTarget)
-                .clip(shape)
-                .drawWithContent {
-                    val container = if (selected == null) colors.surfaceContainer else colors.surfaceContainerHigh
-                    val opacity = if (selected == null) 1f else selection?.value ?: selectionTarget
-                    if (opacity > 0f) drawRect(container, alpha = opacity)
-                    drawContent()
+                .museChoiceSurface(colors, shape) {
+                    if (selected == null) 1f else selection?.value ?: selectionTarget
                 }
                 .then(focusRing)
                 .onFocusChanged { focused = it.isFocused }

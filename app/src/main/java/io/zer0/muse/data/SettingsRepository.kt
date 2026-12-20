@@ -4383,7 +4383,7 @@ class SettingsRepository(
         private val KEY_MEMORY_MIGRATION_V1_0_51_DONE = booleanPreferencesKey("memory_migration_v1_0_51_done")
 
         /** v1.0.52 P2-2: 当前选中的记忆空间 id(默认 "default")。 */
-        private val KEY_CURRENT_SPACE_ID = stringPreferencesKey("current_space_id")
+        internal val KEY_CURRENT_SPACE_ID = stringPreferencesKey("current_space_id")
         private val KEY_CURRENT_SPACE_CHANGED_AT = longPreferencesKey("current_space_changed_at")
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_THEME_ID = stringPreferencesKey("theme_id")

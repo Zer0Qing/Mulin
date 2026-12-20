@@ -7,7 +7,6 @@ import android.content.IntentFilter
 import android.text.format.DateFormat
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,6 +43,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
+import io.zer0.material3.MuseDropdownAnchor
 import io.zer0.material3.MuseDropdownMenu
 import io.zer0.material3.MuseDropdownOption
 import io.zer0.muse.R
@@ -263,10 +263,10 @@ private fun CalendarSelector(
     onSelect: (Int) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
+    MuseDropdownAnchor(onOpen = { expanded = true }) { open ->
         Row(
             modifier = Modifier.clip(MuseShapes.medium)
-                .clickable(role = Role.Button) { expanded = true }
+                .clickable(role = Role.Button, onClick = open)
                 .heightIn(min = MusePaddings.touchTarget)
                 .padding(horizontal = MuseSpacing.sm),
             verticalAlignment = Alignment.CenterVertically,

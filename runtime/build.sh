@@ -231,12 +231,29 @@ rm -rf \
   "$WORK/rootfs/usr/local/include" \
   "$WORK/rootfs/usr/local/share/doc" \
   "$WORK/rootfs/usr/local/share/man" \
-  "$WORK/rootfs/usr/share/doc" \
   "$WORK/rootfs/usr/share/man" \
   "$WORK/rootfs/usr/share/info" \
   "$WORK/rootfs/var/cache/apt" \
   "$WORK/rootfs/var/lib/apt/lists" \
   "$WORK/rootfs/var/lib/dpkg/info" 2>/dev/null || true
+
+# Retain copyright notices and make absolute guest links safe to extract under an Android app data directory.
+python3 - "$WORK/rootfs" <<'PY'
+import os, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for path in root.rglob("*"):
+    if path.is_symlink():
+        target = os.readlink(path)
+        if target.startswith("/"):
+            relative = os.path.relpath(str(root) + target, path.parent)
+            path.unlink()
+            path.symlink_to(relative)
+    elif path.is_file():
+        if path.is_relative_to(root / "usr/share/doc") and path.name != "copyright":
+            path.unlink()
+        elif path.stat().st_mode & 0o6000:
+            path.chmod(path.stat().st_mode & 0o777)
+PY
 
 # proot 会话需要 /tmp 可写
 mkdir -p "$WORK/rootfs/tmp"
@@ -249,7 +266,7 @@ say "5/6 打包 rootfs.tar.gz"
 # 固定 mtime 与属主，保证同输入同输出；--hard-dereference 避免硬链接（Android 侧解压时会踩 SELinux）
 # 注意：不要用 find -exec touch 逐个文件改时间 —— 十几万文件逐个起进程会让构建从两分钟变十几分钟，
 # tar 自己的 --mtime 已经能把成员时间归一到固定值。
-( cd "$WORK/rootfs" && tar --hard-dereference --numeric-owner --owner=0 --group=0 \
+( cd "$WORK/rootfs" && tar --sort=name --format=gnu --hard-dereference --numeric-owner --owner=0 --group=0 \
     --mtime="@$SOURCE_DATE_EPOCH" -czf "$OUT/rootfs.tar.gz" . )
 
 # ── 6. 清单 ───────────────────────────────────────────────────────────
@@ -267,7 +284,7 @@ import json, sys
 release_url = "$RUNTIME_RELEASE_URL"
 urls = [
     "https://gh-proxy.org/" + release_url,
-    "https://getmulin.com/api/runtime/rootfs-$ABI.tar.gz",
+    "https://gh-proxy.com/" + release_url,
     release_url,
 ]
 manifest = {

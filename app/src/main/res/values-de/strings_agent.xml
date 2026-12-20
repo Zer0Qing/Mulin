@@ -250,7 +250,7 @@
     <string name="quick_task_inbox_empty">Teile Text, ein Bild oder eine PDF mit Mulin, um es hier zu sehen.</string>
     <string name="quick_task_inbox_full">Der Eingang ist voll. Entferne Material und versuche es erneut.</string>
     <string name="quick_task_inbox_live_clear">Material entfernen</string>
-    <string name="quick_task_inbox_live_consent">Live sendet beim Start den Text von „%1$s“ an OpenAI.</string>
+    <string name="quick_task_inbox_live_consent">Live sendet beim Start den Text von „%1$s“ an den ausgewählten Anbieter.</string>
     <string name="quick_task_inbox_live_saved">Im Eingang gespeichert</string>
     <string name="quick_task_inbox_map">In Karten öffnen</string>
     <string name="quick_task_inbox_material_unavailable">Dieses Material wurde entfernt oder konnte nicht geöffnet werden.</string>

@@ -380,6 +380,7 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
     composable<ChatDetailRoute> { entry ->
         CompositionLocalProvider(LocalMuseAnimatedVisibilityScope provides this) {
             val state by sharedViewModel.state.collectAsStateWithLifecycle()
+            io.zer0.muse.ui.screen.RecordDrawerConversation(state)
             ChatDetailBack(navController, entry, state.chatPreferences.predictiveBackEnabled)
             val widthClass = rememberWindowWidthClass()
             if (widthClass == WindowWidthClass.Expanded) {

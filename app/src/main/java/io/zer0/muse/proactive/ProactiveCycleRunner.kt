@@ -551,11 +551,7 @@ class ProactiveCycleRunner(
         val matchedThought = modelThoughtId?.let { id ->
             ready.candidateThoughts.firstOrNull { it.id == id }
         }
-        if (matchedThought?.sourceRef?.startsWith("followup:") != true &&
-            io.zer0.muse.data.milestone.CompanionshipMilestones.isAnnouncement(message.content)
-        ) {
-            return false
-        }
+
         val selectedThoughtId = matchedThought?.id
         var actual: PendingThoughtEntity? = null
         var outcomeId: String? = null

@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.common.form
 
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
@@ -23,6 +22,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import io.zer0.material3.MuseDropdownAnchor
 import io.zer0.material3.MuseDropdownMenu
 import io.zer0.material3.MuseDropdownOption
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -46,10 +46,6 @@ fun MuseDropdown(
     val inputMode = LocalInputModeManager.current
     var triggerFocused by remember { mutableStateOf(false) }
     var restoreKeyboardFocus by remember { mutableStateOf(false) }
-    fun open() {
-        restoreKeyboardFocus = triggerFocused && inputMode.inputMode == InputMode.Keyboard
-        expanded = true
-    }
     LaunchedEffect(expanded, available, restoreKeyboardFocus) {
         if (!expanded && restoreKeyboardFocus) {
             if (available) {
@@ -64,7 +60,14 @@ fun MuseDropdown(
     val showCaption = showLabel && (!compact || value.isNotBlank())
     val caption = label.takeIf { showCaption && it.isNotBlank() && selectedDisplay.isNotBlank() && selectedDisplay != it }
     val width = if (compact) modifier.widthIn(max = MusePaddings.compactSelectorMaxWidth) else modifier.fillMaxWidth()
-    Box(modifier = width, propagateMinConstraints = true) {
+    MuseDropdownAnchor(
+        onOpen = {
+            restoreKeyboardFocus = triggerFocused && inputMode.inputMode == InputMode.Keyboard
+            expanded = true
+        },
+        modifier = width,
+        propagateMinConstraints = true,
+    ) { open ->
         MuseChoiceRow(
             title = selectedDisplay.ifBlank { label },
             caption = caption,
@@ -90,7 +93,7 @@ fun MuseDropdown(
                     }
                 }
             },
-            onClick = ::open,
+            onClick = open,
         )
         MuseDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             options.forEach { (optionValue, optionLabel) ->

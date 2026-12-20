@@ -1071,18 +1071,7 @@ class SessionRepository(
     }
 
     /** v1.28: 观察任务会话(排除 Agent Tab 会话)。 */
-    fun observeTaskSessions(): Flow<List<SessionEntity>> = sessionDao.observeTaskSessions().map { sessions ->
-        sessions.map sessionRow@{ session ->
-            if (!io.zer0.muse.data.milestone.CompanionshipMilestones.isAnnouncement(session.lastMessagePreview)) return@sessionRow session
-            val recent = messageDao.getRecentBySession(session.id, 8)
-            val visible = withoutRetiredMilestoneMessages(recent)
-            if (visible.size == recent.size) {
-                session
-            } else {
-                session.copy(lastMessagePreview = visible.firstOrNull()?.let { previewText(it.content, it.id) }.orEmpty())
-            }
-        }
-    }
+    fun observeTaskSessions(): Flow<List<SessionEntity>> = sessionDao.observeTaskSessions()
 
     /** 删除会话(级联删消息 + FTS 索引)。 */
     suspend fun deleteSession(id: String) {

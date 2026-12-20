@@ -219,7 +219,7 @@
     <string name="chat_message_context_open">Ver contexto</string>
     <string name="chat_message_context_title">Contexto da mensagem</string>
     <string name="chat_message_delete_failed">Não foi possível excluir. Tente novamente.</string>
-    <string name="chat_mic_permission_granted">A permissão do microfone foi concedida. Pressione o microfone novamente para começar a gravar.</string>
+    <string name="chat_mic_permission_granted">Microfone autorizado. Inicie a gravação novamente.</string>
     <string name="chat_model_not_configured_hint">O serviço de modelos ainda não foi configurado. Configure uma API Key primeiro.</string>
     <string name="chat_mood_collapse_cd">Recolher MODO</string>
     <string name="chat_mood_expand_cd">Expandir MODO</string>
@@ -467,14 +467,14 @@
     <string name="link_preview_failed">Falha ao carregar a prévia</string>
     <string name="link_preview_loading">Carregando prévia do link: %1$s</string>
     <string name="link_preview_no_title">Sem título</string>
-    <string name="live_access_error">A OpenAI recusou a solicitação. Confira a chave da API, o acesso ao modelo e os limites de uso.</string>
+    <string name="live_access_error">Verifique o login, o acesso ao modelo e a cota.</string>
     <string name="live_audio_error">Áudio indisponível. Confira a permissão do microfone e o dispositivo de áudio.</string>
     <string name="live_automatic">Mãos livres</string>
     <string name="live_checklist_item">%1$d. %2$s</string>
     <string name="live_checklist_review">Aprovar lista</string>
-    <string name="live_configure">Ative o provedor oficial da OpenAI e insira uma chave de API com acesso ao Realtime.</string>
+    <string name="live_configure">Ative um modelo de voz em tempo real ou escolha um modelo de chat disponível.</string>
     <string name="live_connecting">Conectando…</string>
-    <string name="live_consent">O Live envia sua voz e as mensagens recentes deste chat à OpenAI. Imagens da tela são enviadas apenas com o compartilhamento ativado.</string>
+    <string name="live_consent">O Live envia sua voz e as mensagens recentes deste chat à o provedor selecionado. Imagens da tela são enviadas apenas com o compartilhamento ativado.</string>
     <string name="live_continuous_consent">O Live continua ativo ao alternar entre apps durante o compartilhamento. Pare pela notificação do sistema.</string>
     <string name="live_create_checklist">Criar lista</string>
     <string name="live_disconnected">Desconectado</string>
@@ -1036,4 +1036,5 @@
     <string name="chat_restart_needs_approval">A última ação ainda precisa de confirmação. Me diga como quer prosseguir.</string>
     <string name="chat_restart_wrong_space">Volte ao espaço onde esta conversa começou.</string>
     <string name="chat_restart_missing_scope">Não consigo confirmar o espaço original. Me diga o que você quer retomar.</string>
+    <string name="live_chat_voice_consent">A fala é transcrita para o modelo de chat atual e as respostas são lidas em voz alta. A tela não é compartilhada.</string>
 </resources>

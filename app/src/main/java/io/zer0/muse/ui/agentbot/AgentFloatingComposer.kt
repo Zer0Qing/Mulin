@@ -3,7 +3,6 @@ package io.zer0.muse.ui.agentbot
 import io.zer0.muse.ui.common.chat.TaskInquiry
 
 import android.os.SystemClock
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -26,7 +25,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -67,6 +65,7 @@ import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.ui.chat.ComposerDraftActions
 import io.zer0.muse.ui.chat.ComposerLayout
 import io.zer0.muse.ui.chat.ComposerSlot
+import io.zer0.muse.ui.chat.ComposerSurface
 import io.zer0.muse.ui.chat.ComposerVoiceButton
 import io.zer0.muse.ui.chat.ComposerWidth
 import io.zer0.muse.ui.chat.DraftComposerActions
@@ -93,18 +92,14 @@ import io.zer0.muse.ui.common.media.PendingImagesShelf
 import io.zer0.muse.ui.common.surface.MuseIsland
 import io.zer0.muse.ui.theme.LocalLiquidGlass
 import io.zer0.muse.ui.theme.MuseAlpha
-import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseComposerSizes
-import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.theme.MuseIconSizes
 import androidx.compose.animation.AnimatedVisibility
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.composer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 
@@ -128,6 +123,7 @@ internal fun AgentFloatingComposer(
     onRemoveImage: (String) -> Unit,
     onVoiceInput: () -> Unit = {},
     onOpenWorkbench: () -> Unit,
+    onOpenSpaces: (() -> Unit)? = null,
     onStartTeach: () -> Unit,
     onOpenModel: (() -> Unit)?,
     onOpenProviderSettings: (() -> Unit)?,
@@ -442,30 +438,17 @@ internal fun AgentFloatingComposer(
         val predictionActionWidth = if (showAccept) MusePaddings.maxInlineWidth.value else 0f
         val hasToolbarRoom = LocalConfiguration.current.screenWidthDp >=
             io.zer0.muse.ui.theme.MuseQuickActionSizes.singleRowMinWidth.value + draftActionWidth + predictionActionWidth
-        val glassEnabled = glassConfig.enabled
-        val islandModifier: Modifier = if (glassEnabled) {
-            io.zer0.muse.ui.theme.glassSurfaceModifier(
-                shape = MuseShapes.composer,
-                surfaceColor = MaterialTheme.colorScheme.surface,
-                config = glassConfig,
-                role = io.zer0.muse.ui.theme.GlassRole.COMPOSER,
-            )
-        } else {
-            Modifier
-        }
         ComposerWidth(
             if (compactForKeyboard) fullWidth else composerExpansion,
             voiceExpansion = voiceWidthExpansion,
         ) { width ->
-            Surface(
-                color = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.surface,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                shape = MuseShapes.composer,
-                border = if (glassEnabled) null else BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
-                shadowElevation = if (glassEnabled) MuseElevation.none else MuseElevation.medium,
-                modifier = width.then(islandModifier),
+            ComposerSurface(
+                modifier = width,
+                focused = inputControlsFocused.value && !voiceStatusActive,
+                glassConfig = glassConfig,
             ) {
                 val islandContentColor = LocalContentColor.current
+                val tapRecording = remember(samples) { mutableStateOf(false) }
                 ComposerLayout(
                     expanded = composerExpanded,
                     expansion = composerExpansion,
@@ -495,6 +478,7 @@ internal fun AgentFloatingComposer(
                             asrStatus = asrStatus,
                             amplitudes = samples,
                             isSlideCancelling = isSlideCancelling,
+                            tapRecording = tapRecording.value,
                             cancelApproach = { voiceCancelApproach },
                             modifier = Modifier.composerSlot(ComposerSlot.Input),
                         )
@@ -546,16 +530,12 @@ internal fun AgentFloatingComposer(
                         placeholder = {
                             Text(
                                 text = preview ?: stringResource(R.string.chat_placeholder_simple),
-                                color = if (preview != null && !glassConfig.enabled) {
+                                color = if (!glassConfig.enabled) {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 } else if (preview != null) {
                                     islandContentColor.copy(alpha = MuseAlpha.mutedSurface)
-                                } else if (glassConfig.enabled) {
-                                    islandContentColor
                                 } else {
-                                    islandContentColor.copy(
-                                        alpha = MuseAlpha.mutedSurface,
-                                    )
+                                    islandContentColor
                                 },
                                 style = MaterialTheme.typography.bodyLarge,
                                 maxLines = 1,
@@ -632,6 +612,8 @@ internal fun AgentFloatingComposer(
                                     isSlideCancelling = cancelling
                                     voiceCancelApproach = progress
                                 },
+                                tapToRecord = composerExpanded,
+                                tapRecording = tapRecording,
                                 onStart = onStartRecording,
                                 onStop = onStopRecording,
                                 onCancel = onCancelRecording,
@@ -731,7 +713,22 @@ internal fun AgentFloatingComposer(
         val modelTitle = stringResource(R.string.chat_select_provider)
         val providerTitle = stringResource(R.string.agent_screen_provider_settings)
         val runtimeTitle = stringResource(R.string.agent_screen_runtime_install)
+        val spacesTitle = stringResource(R.string.agent_hub_tab_spaces)
         val toolEntries = buildList {
+            if (onOpenSpaces != null) {
+                add(
+                    ToolEntry(
+                        icon = MuseIcons.puzzle,
+                        title = spacesTitle,
+                        titleRes = R.string.agent_hub_tab_spaces,
+                        onClick = {
+                            MuseHaptics.light(hapticFeedback)
+                            showToolSheet = false
+                            onOpenSpaces()
+                        },
+                    ),
+                )
+            }
             add(
                 ToolEntry(
                     icon = MuseIcons.computer,

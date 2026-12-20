@@ -57,7 +57,6 @@ internal fun MemoryTimelineFilterRow(selected: String, onSelect: (String) -> Uni
         "all" to R.string.common_all,
         "fact" to R.string.memory_timeline_filter_fact,
         "summary" to R.string.memory_timeline_filter_summary,
-        "milestone" to R.string.memory_timeline_filter_milestone,
     )
     Row(
         modifier = Modifier.selectableGroup().fillMaxWidth().horizontalScroll(rememberScrollState())
@@ -106,7 +105,6 @@ internal fun TimelineEventCard(
     val sourceLabel = when (item.source) {
         "Fact" -> stringResource(R.string.memory_timeline_filter_fact)
         "Summary" -> stringResource(R.string.memory_timeline_filter_summary)
-        "Milestone" -> stringResource(R.string.memory_timeline_filter_milestone)
         else -> item.source
     }
     val actionLabel = stringResource(R.string.action_more)

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -19,6 +20,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationSource
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.onConsumedWindowInsetsChanged
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -45,6 +48,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -52,12 +57,14 @@ import androidx.compose.ui.unit.constrainHeight
 import io.zer0.muse.ui.common.findActivity
 import io.zer0.muse.ui.common.surface.museBottomBarInsets
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
 import kotlin.math.roundToInt
 
 internal val LocalAgentCompactConversation = compositionLocalOf { false }
 internal val LocalAgentCompactHeader = compositionLocalOf { false }
+internal val LocalAgentHeaderProgress = compositionLocalOf { 0f }
 internal val LocalAgentNarrowLandscape = compositionLocalOf { false }
 internal val LocalAgentNarrowKeyboardDock = compositionLocalOf<MutableIntState?> { null }
 
@@ -87,6 +94,25 @@ internal fun AgentConversationKeyboardWindow(composerFocused: Boolean) {
     }
 }
 
+/**
+ * Keep the full travel when a drag reverses halfway and the new source is only a partial inset.
+ * A change between two fully open IME heights (e.g. suggestion strip) keeps the compact endpoint.
+ */
+internal class AgentHeaderImeTravel {
+    private var openHeight = 0
+
+    fun fraction(current: Int, source: Int, target: Int, reducedMotion: Boolean): Float {
+        if (current == 0 && target == 0) openHeight = 0
+        if (reducedMotion) return if (target > 0) 1f else 0f
+        if (current == 0) return 0f
+        if (current == target) openHeight = current
+        if (current == target || source == openHeight && source > 0 && target > 0 && current >= minOf(source, target)) return 1f
+        openHeight = maxOf(openHeight, current, source, target)
+        return current.toFloat() / openHeight
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AgentConversationViewport(modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
     val consumed = remember { mutableStateOf(WindowInsets(0, 0, 0, 0)) }
@@ -95,13 +121,19 @@ internal fun AgentConversationViewport(modifier: Modifier, content: @Composable 
     val direction = LocalLayoutDirection.current
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val ime = WindowInsets.ime
+    val source = WindowInsets.imeAnimationSource
+    val target = WindowInsets.imeAnimationTarget
+    val travel = remember(density, landscape, ime) { AgentHeaderImeTravel() }
+    val reducedMotion = MuseMotion.isReducedMotion()
     BoxWithConstraints(
         modifier = modifier.fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .onConsumedWindowInsetsChanged { consumed.value = it },
     ) {
         val remaining = safeDrawing.exclude(consumed.value)
-        val keyboardVisible = ime.getBottom(density) > 0
+        val imeBottom = ime.getBottom(density)
+        val keyboardVisible = imeBottom > 0
+        val headerProgress = travel.fraction(imeBottom, source.getBottom(density), target.getBottom(density), reducedMotion)
         val availableHeight = with(density) {
             constraints.maxHeight - remaining.getTop(this) - remaining.getBottom(this)
         }
@@ -138,6 +170,7 @@ internal fun AgentConversationViewport(modifier: Modifier, content: @Composable 
         CompositionLocalProvider(
             LocalAgentCompactConversation provides compact,
             LocalAgentCompactHeader provides compactHeader,
+            LocalAgentHeaderProgress provides headerProgress,
             LocalAgentTranscriptWidthFraction provides transcriptWidth,
             LocalAgentTranscriptTopInset provides transcriptTopInset,
             LocalAgentNarrowLandscape provides narrow,
@@ -324,6 +357,7 @@ internal fun AgentConversationHeader(
     host: AgentHeaderHost?,
     museClassic: Boolean,
     header: @Composable () -> Unit,
+    profileOpen: Boolean = false,
     status: @Composable () -> Unit,
 ) {
     val compact = LocalAgentCompactConversation.current
@@ -332,9 +366,13 @@ internal fun AgentConversationHeader(
         status()
         return
     }
+    // The pager renders this slot outside the viewport. Forward only the fraction to its identity.
+    val progress = LocalAgentHeaderProgress.current
     val latestHeader = rememberUpdatedState<@Composable () -> Unit> {
-        header()
-        status()
+        Column(if (profileOpen) Modifier.semantics { hideFromAccessibility() } else Modifier) {
+            CompositionLocalProvider(LocalAgentHeaderProgress provides progress, content = header)
+            status()
+        }
     }
     DisposableEffect(host, compact, museClassic) {
         // Compact Muse classic keeps the pager navigation anchored above the conversation.

@@ -33,6 +33,7 @@ internal enum class BackupAction(val progress: Int) {
 }
 
 internal class BackupRun(val id: Long, val action: BackupAction, val destination: String?) {
+    val importPercent = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)
     var checking by mutableStateOf(destination != null)
         private set
     var receipt by mutableStateOf<String?>(null)

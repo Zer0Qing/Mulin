@@ -157,7 +157,6 @@
     <string name="proactive_intensity_standard">Padrão</string>
     <string name="proactive_kind_care">Cuidado</string>
     <string name="proactive_kind_follow_up">Inacabado</string>
-    <string name="proactive_kind_milestone">Marco</string>
     <string name="proactive_kind_reminder">Lembrete</string>
     <string name="proxy_bypass">Hosts sem proxy</string>
     <string name="proxy_bypass_hint">Separados por vírgula. Aceita .sufixo, curingas *. e prefixos de IP. Adicione aqui modelos locais e serviços da rede local.</string>

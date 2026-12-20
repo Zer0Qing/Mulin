@@ -15,6 +15,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -37,7 +38,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -55,10 +58,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,28 +86,30 @@ import io.zer0.muse.asr.StreamingAsrCoordinator
 import io.zer0.muse.data.MediaConfig
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.SpeechProviderResolver
+import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.withResolvedEndpoint
 import io.zer0.muse.ui.chat.ChatUiState
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.chat.effectiveChatSessionId
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseSelectionSheet
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.media.AssistantAvatar
 import io.zer0.muse.ui.common.safeFraction
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseAvatarSize
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.bodyLargeStrong
-import io.zer0.muse.ui.theme.bodyMediumStrong
-import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.util.launchSafely
 import kotlinx.coroutines.CoroutineScope
@@ -114,12 +125,15 @@ private class ChatViewModelVoiceConversationBridge(
     private val origin: VoiceConversationOrigin,
     stateScope: CoroutineScope,
 ) : VoiceConversationBridge {
+    val assistant = viewModel.state.map { it.currentAssistant }
+        .stateIn(stateScope, SharingStarted.Eagerly, viewModel.state.value.currentAssistant)
+
     override val assistantName: StateFlow<String> = viewModel.state
         .map { it.currentAssistant?.name.orEmpty() }
         .stateIn(stateScope, SharingStarted.Eagerly, viewModel.state.value.currentAssistant?.name.orEmpty())
 
     override val isCurrent: StateFlow<Boolean> = viewModel.state
-        .map { voiceConversationMatches(it, origin) }
+        .map { !it.isSwitchingSession && voiceConversationMatches(it, origin) }
         .stateIn(stateScope, SharingStarted.Eagerly, isCurrentSession())
 
     override val isGenerating: StateFlow<Boolean> = viewModel.state
@@ -128,7 +142,7 @@ private class ChatViewModelVoiceConversationBridge(
 
     override val messages = viewModel.messages
 
-    override fun isCurrentSession(): Boolean = voiceConversationMatches(viewModel.state.value, origin)
+    override fun isCurrentSession(): Boolean = viewModel.state.value.let { !it.isSwitchingSession && voiceConversationMatches(it, origin) }
     override fun isGeneratingReply(): Boolean = viewModel.state.value.isStreaming
 
     override fun handleInquiry(text: String): Boolean = viewModel.handleVoiceInquiry(origin, text)
@@ -191,7 +205,8 @@ private class TtsVoiceConversationTts(
 internal fun VoiceConversationMode(onClose: () -> Unit, viewModel: ChatViewModel, origin: VoiceConversationOrigin) {
     val scope = rememberCoroutineScope()
     val bridge = remember(viewModel, origin, scope) { ChatViewModelVoiceConversationBridge(viewModel, origin, scope) }
-    VoiceConversationMode(onClose = onClose, bridge = bridge)
+    val assistant by bridge.assistant.collectAsStateWithLifecycle()
+    VoiceConversationMode(onClose = onClose, bridge = bridge, assistant = assistant)
 }
 
 /**
@@ -201,34 +216,47 @@ internal fun VoiceConversationMode(onClose: () -> Unit, viewModel: ChatViewModel
  * @param bridge 会话桥接:负责接收识别文本、暴露生成状态与最新回复
  */
 @Composable
-private fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversationBridge) {
+private fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversationBridge, assistant: AssistantEntity?) {
     val context = LocalContext.current
+    val view = LocalView.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val settingsRepository: SettingsRepository = koinInject()
     val ttsManager: TtsManager = koinInject()
 
-    val asrConfig by settingsRepository.asrConfigFlow.collectAsStateWithLifecycle(initialValue = AsrConfig())
+    val savedAsrConfig by settingsRepository.asrConfigFlow.collectAsStateWithLifecycle(initialValue = null)
+    val asrConfig = savedAsrConfig ?: AsrConfig()
     val providers by settingsRepository.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val mediaConfig by settingsRepository.mediaConfigFlow.collectAsStateWithLifecycle(initialValue = MediaConfig())
     val resolvedAsrConfig = remember(asrConfig, providers) {
         asrConfig.withResolvedEndpoint(SpeechProviderResolver.resolveAsr(asrConfig, providers))
     }
     val configState = rememberUpdatedState(resolvedAsrConfig)
+    val system = resolvedAsrConfig.provider == AsrProviderType.SYSTEM
+    val notice = rememberSystemSpeechNotice()
+    val inline = rememberInlineSpeech { system && bridge.isCurrentSession() }
+    val external = rememberSpeechActivity(stringResource(R.string.speech_speak_prompt)) {
+        view.hasWindowFocus() && bridge.isCurrentSession()
+    }
     val recognitionMode = stringResource(
         when (resolvedAsrConfig.provider) {
-            AsrProviderType.SYSTEM, AsrProviderType.DASHSCOPE_FILE -> R.string.voice_conversation_recognition_setup
+            AsrProviderType.SYSTEM -> R.string.agent_steer_voice_system
+            AsrProviderType.DASHSCOPE_FILE -> R.string.voice_conversation_recognition_setup
             AsrProviderType.LOCAL_SENSEVOICE -> R.string.voice_conversation_recognition_local
             AsrProviderType.DASHSCOPE, AsrProviderType.STEP, AsrProviderType.OPENAI_WHISPER,
             AsrProviderType.OPENAI_REALTIME, AsrProviderType.AGNES,
             -> R.string.voice_conversation_recognition_cloud
         },
     )
-    val asr = remember(context, scope) {
-        AndroidVoiceConversationAsr(context, scope) { configState.value }
+    val asr: VoiceConversationAsr = remember(context, scope, system, inline, external) {
+        when {
+            !system -> AndroidVoiceConversationAsr(context, scope) { configState.value }
+            hasRecognitionService(context) -> inline
+            else -> external
+        }
     }
     val tts = remember(ttsManager) { TtsVoiceConversationTts(ttsManager) }
-    val unavailableMessage = stringResource(R.string.err_chat_voice_no_asr)
+    val unavailableMessage = stringResource(if (system) R.string.asr_system_unavailable else R.string.err_chat_voice_no_asr)
     val retryHint = stringResource(R.string.voice_conversation_retry_hint)
     val sendFailed = stringResource(R.string.voice_conversation_send_failed)
     val replyFailed = stringResource(R.string.voice_conversation_reply_failed)
@@ -258,31 +286,44 @@ private fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversation
     val asrState by controller.asrState.collectAsStateWithLifecycle()
     val playbackState by controller.playbackState.collectAsStateWithLifecycle()
     val assistantName by bridge.assistantName.collectAsStateWithLifecycle()
-    val fallbackAssistantName = stringResource(R.string.agent_screen_title)
-    val voiceModeHint = stringResource(R.string.agent_hub_voice_mode_hint)
+    val fallbackAssistantName = stringResource(R.string.assistant_default_title)
 
     val isRecording = conversationState == VoiceConversationState.LISTENING && asrState.isRecording
 
     var showVoicePicker by remember { mutableStateOf(false) }
+    var permissionOwner by remember { mutableStateOf<VoiceConversationController?>(null) }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) {
-            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) controller.startConversation()
-        } else {
-            MuseToast.show(context.getString(R.string.chat_err_mic_permission))
+        val requestedBy = permissionOwner
+        permissionOwner = null
+        if (requestedBy === controller && bridge.isCurrentSession()) {
+            if (granted && !system) {
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) controller.startConversation()
+            } else {
+                MuseToast.show(context.getString(if (granted) R.string.chat_mic_permission_granted else R.string.chat_err_mic_permission))
+            }
         }
     }
 
-    val handleMainButton: () -> Unit = {
+    fun foreground() = lifecycle.currentState == Lifecycle.State.RESUMED && view.hasWindowFocus() && bridge.isCurrentSession()
+
+    val handleMainButton: () -> Unit = handle@{
+        if (!foreground()) return@handle
         val starting = conversationState == VoiceConversationState.IDLE || conversationState == VoiceConversationState.REVIEW
-        if (starting && asr.shouldUseApiRecording() && ContextCompat.checkSelfPermission(
+        if (starting && savedAsrConfig == null) {
+            MuseToast.show(context.getString(R.string.chat_voice_not_ready))
+            return@handle
+        }
+        if (starting && system && asr.shouldUseApiRecording() && !notice()) return@handle
+        if (starting && asr !== external && asr.shouldUseApiRecording() && ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO,
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            micPermissionLauncher.launchSafely(Manifest.permission.RECORD_AUDIO, context)
+            permissionOwner = controller
+            if (!micPermissionLauncher.launchSafely(Manifest.permission.RECORD_AUDIO, context)) permissionOwner = null
         } else {
             controller.toggleConversation()
         }
@@ -297,9 +338,12 @@ private fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversation
     LaunchedEffect(isCurrent) {
         if (!isCurrent) handleClose()
     }
+    SpeechFocusEffect {
+        if (asr === inline && controller.state.value == VoiceConversationState.LISTENING) controller.pauseConversation()
+    }
     DisposableEffect(controller, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) controller.pauseConversation()
+            if (event == Lifecycle.Event.ON_STOP && !external.outstanding) controller.pauseConversation()
         }
         lifecycle.addObserver(observer)
         onDispose {
@@ -316,7 +360,7 @@ private fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversation
                     while (true) awaitPointerEvent()
                 }
             }
-            .background(MaterialTheme.colorScheme.scrim.copy(alpha = MuseAlpha.titleMuted)),
+            .background(MaterialTheme.colorScheme.surface),
     ) {
         Column(
             modifier = Modifier
@@ -333,32 +377,67 @@ private fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversation
                     .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.contentGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = assistantName.ifBlank { fallbackAssistantName },
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = voiceModeHint,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = MuseAlpha.disabledContent),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    text = stringResource(R.string.voice_conversation_open),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                MuseTactileButton(
+                    icon = MuseIcons.volume,
+                    onClick = { showVoicePicker = true },
+                    contentDescription = stringResource(R.string.voice_conversation_change_voice),
+                    enabled = conversationState != VoiceConversationState.LISTENING,
+                )
                 MuseTactileButton(
                     icon = MuseIcons.x,
                     onClick = handleClose,
                     contentDescription = stringResource(R.string.voice_conversation_close_cd),
-                    tint = MaterialTheme.colorScheme.onPrimary,
+                    tint = MaterialTheme.colorScheme.onSurface,
                     size = MuseIconSizes.touchTarget,
                     iconSize = MuseIconSizes.icon,
                 )
             }
 
+            val scroll = rememberScrollState()
+            LaunchedEffect(conversationState) { scroll.scrollTo(0) }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(scroll)
+                    .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.sectionGap),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap, Alignment.CenterVertically),
+            ) {
+                VoicePortrait(assistant, compact = conversationState == VoiceConversationState.REVIEW)
+                Text(
+                    text = assistantName.ifBlank { fallbackAssistantName },
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+                VoiceConversationStatusPanel(
+                    state = conversationState,
+                    transcript = transcript,
+                    aiReply = aiReply,
+                    hint = hint,
+                    recognitionMode = recognitionMode,
+                    finishing = finishing,
+                    onTranscriptChange = controller::updateTranscript,
+                    onPolish = controller::polishTranscript,
+                    onRestoreRaw = controller::restoreRawTranscript,
+                    polished = polished,
+                    spokenCut = spokenCut,
+                    onRecordMore = handleMainButton,
+                    onSend = { if (foreground()) controller.sendDraft() },
+                    amplitudes = asrState.amplitudes,
+                    playback = playbackState,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             if (conversationState != VoiceConversationState.REVIEW) {
                 VoiceConversationMainButton(
                     state = conversationState,
@@ -367,60 +446,6 @@ private fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversation
                     onClick = handleMainButton,
                     modifier = Modifier.padding(vertical = MusePaddings.sectionGap),
                 )
-            }
-
-            VoiceConversationStatusPanel(
-                state = conversationState,
-                transcript = transcript,
-                aiReply = aiReply,
-                hint = hint,
-                recognitionMode = recognitionMode,
-                finishing = finishing,
-                onTranscriptChange = controller::updateTranscript,
-                onPolish = controller::polishTranscript,
-                onRestoreRaw = controller::restoreRawTranscript,
-                polished = polished,
-                spokenCut = spokenCut,
-                onRecordMore = handleMainButton,
-                onSend = controller::sendDraft,
-                amplitudes = asrState.amplitudes,
-                playback = playbackState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(horizontal = MusePaddings.screen),
-            )
-
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = MuseAlpha.statusTint),
-                shape = MuseShapes.pill,
-                modifier = Modifier
-                    .padding(bottom = MusePaddings.sectionGap)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { showVoicePicker = true },
-            ) {
-                Row(
-                    modifier = Modifier.padding(
-                        horizontal = MuseSpacing.xl,
-                        vertical = MuseSpacing.md,
-                    ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                ) {
-                    Icon(
-                        imageVector = MuseIcons.microphone,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(MuseIconSizes.iconMedium),
-                    )
-                    Text(
-                        text = stringResource(R.string.voice_conversation_change_voice),
-                        style = MaterialTheme.typography.bodyMediumStrong,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
             }
         }
     }
@@ -438,7 +463,7 @@ private fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversation
                     ttsManager.applyConfig(newConfig)
                     scope.launch {
                         runCatching { settingsRepository.updateMediaConfig { it.copy(ttsVoiceName = name) } }
-                            .onFailure { Logger.w("VoiceConversation", "保存语音选择失败: ${it.message}", it) }
+                            .onFailure { Logger.w("VoiceConversation", "保存语音选择失败: ${it.javaClass.simpleName}") }
                     }
                     showVoicePicker = false
                 },
@@ -447,9 +472,21 @@ private fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversation
     }
 }
 
-/**
- * 语音对话主按钮(大圆形,根据模式状态 + 实际录音状态切换图标与动画)。
- */
+@Composable
+private fun VoicePortrait(assistant: AssistantEntity?, compact: Boolean) {
+    val size = if (compact) MuseAvatarSize.detail else MuseAvatarSize.preview
+    if (assistant == null || assistant.avatarImageUrl.isBlank()) {
+        Image(
+            painter = painterResource(R.drawable.mulin_icon_xiaomu_silhouette_monochrome),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onSurface),
+            modifier = Modifier.size(size).clip(CircleShape),
+        )
+    } else {
+        AssistantAvatar(assistant, Modifier.clearAndSetSemantics {}, avatarSize = size, fallbackToAssistantPortrait = true)
+    }
+}
+
 @Composable
 private fun VoiceConversationMainButton(
     state: VoiceConversationState,
@@ -460,9 +497,8 @@ private fun VoiceConversationMainButton(
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val onPrimary = MaterialTheme.colorScheme.onPrimary
-    val error = MaterialTheme.colorScheme.error
-    val mainButtonSize = MuseSpacing.xxxl * 5f
-    val mainIconSize = MuseIconSizes.iconEmpty + MuseSpacing.sm
+    val mainButtonSize = MuseSpacing.xxxl * 2f + MuseSpacing.md
+    val mainIconSize = MuseIconSizes.icon
 
     val pulseScale = if (state == VoiceConversationState.LISTENING && isRecording && !MuseMotion.isReducedMotion()) {
         val transition = rememberInfiniteTransition(label = "voiceMainPulse")
@@ -488,11 +524,6 @@ private fun VoiceConversationMainButton(
         label = "voiceMainPress",
     )
 
-    val buttonColor = when {
-        state == VoiceConversationState.LISTENING && isRecording -> error
-        else -> primary
-    }
-
     val stateCd = if (finishing) stringResource(R.string.voice_conversation_finishing) else stateAccessibilityLabel(state, isRecording)
     Column(
         modifier = modifier,
@@ -503,8 +534,9 @@ private fun VoiceConversationMainButton(
                 .size(mainButtonSize)
                 .scale(pulseScale * pressScale)
                 .clip(CircleShape)
-                .background(buttonColor)
+                .background(primary)
                 .clickable(
+                    role = Role.Button,
                     enabled = !finishing,
                     interactionSource = mainButtonInteraction,
                     indication = null,
@@ -543,7 +575,7 @@ private fun VoiceConversationMainButton(
         Text(
             text = if (finishing) stringResource(R.string.voice_conversation_finishing) else stateStatusLabel(state, isRecording),
             style = MaterialTheme.typography.titleMedium,
-            color = onPrimary,
+            color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
         )
     }
@@ -571,8 +603,8 @@ private fun VoiceConversationStatusPanel(
     playback: PlaybackState,
     modifier: Modifier = Modifier,
 ) {
-    val onPrimary = MaterialTheme.colorScheme.onPrimary
-    val onPrimaryMedium = onPrimary.copy(alpha = MuseAlpha.disabledContent)
+    val content = MaterialTheme.colorScheme.onSurface
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(
         modifier = modifier,
@@ -589,7 +621,7 @@ private fun VoiceConversationStatusPanel(
                                 (cut.totalMs / 1000).coerceAtLeast(0L).toInt(),
                             ),
                             style = MaterialTheme.typography.bodySmall,
-                            color = onPrimaryMedium,
+                            color = secondary,
                             textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(MusePaddings.contentGap))
@@ -598,29 +630,22 @@ private fun VoiceConversationStatusPanel(
                         Text(
                             text = hint,
                             style = MaterialTheme.typography.bodySmall,
-                            color = onPrimaryMedium,
+                            color = content,
                             textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(MusePaddings.contentGap))
                     }
                     Text(
-                        text = stringResource(R.string.voice_conversation_idle_hint),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = onPrimaryMedium,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(MusePaddings.contentGap))
-                    Text(
                         text = recognitionMode,
                         style = MaterialTheme.typography.bodySmall,
-                        color = onPrimaryMedium,
+                        color = secondary,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(MusePaddings.contentGap))
                     Text(
                         text = stringResource(R.string.voice_conversation_idle_tap_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = onPrimaryMedium,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = content,
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -631,22 +656,16 @@ private fun VoiceConversationStatusPanel(
                         Text(
                             text = hint,
                             style = MaterialTheme.typography.bodyLarge,
-                            color = onPrimary,
+                            color = content,
                             textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(MusePaddings.contentGap))
                     }
-                    Text(
-                        text = stringResource(R.string.voice_conversation_listening),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = onPrimaryMedium,
-                    )
                     if (!finishing) {
-                        Spacer(Modifier.height(MusePaddings.contentGap))
                         Text(
                             text = stringResource(R.string.voice_conversation_listening_finish_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = onPrimaryMedium,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = secondary,
                             textAlign = TextAlign.Center,
                         )
                     }
@@ -657,18 +676,16 @@ private fun VoiceConversationStatusPanel(
                     }
                     if (transcript.isNotBlank()) {
                         Surface(
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = MuseAlpha.statusTint),
+                            color = MaterialTheme.colorScheme.background,
                             shape = MuseShapes.semiLarge,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
                                 text = transcript,
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = onPrimary,
+                                color = content,
                                 modifier = Modifier.padding(MusePaddings.cardInner),
                                 textAlign = TextAlign.Center,
-                                maxLines = 6,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -684,79 +701,58 @@ private fun VoiceConversationStatusPanel(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (hint != null) {
-                        Text(hint, style = MaterialTheme.typography.bodySmall, color = onPrimary)
+                        Text(hint, style = MaterialTheme.typography.bodySmall, color = content)
                     }
-                    Text(recognitionMode, style = MaterialTheme.typography.bodySmall, color = onPrimaryMedium)
+                    Text(recognitionMode, style = MaterialTheme.typography.bodySmall, color = secondary)
                     if (polished) {
                         Text(
                             text = stringResource(R.string.voice_conversation_polished_hint),
                             style = MaterialTheme.typography.bodySmall,
-                            color = onPrimaryMedium,
+                            color = secondary,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
                         MuseCapsuleButton(
                             text = stringResource(
                                 if (polished) R.string.voice_conversation_restore_raw else R.string.voice_conversation_polish,
                             ),
                             onClick = if (polished) onRestoreRaw else onPolish,
                             enabled = transcript.isNotBlank(),
-                            fillWidth = false,
+                            modifier = Modifier.weight(1f).heightIn(min = MuseIconSizes.touchTarget),
+                            variant = IosCapsuleButtonVariant.Text,
+                            labelMaxLines = 3,
                         )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
                         MuseCapsuleButton(
                             text = stringResource(R.string.voice_conversation_record_more),
                             onClick = onRecordMore,
-                            fillWidth = false,
-                        )
-                        MuseCapsuleButton(
-                            text = stringResource(R.string.action_send),
-                            onClick = onSend,
-                            enabled = transcript.isNotBlank(),
-                            fillWidth = false,
+                            modifier = Modifier.weight(1f).heightIn(min = MuseIconSizes.touchTarget),
+                            variant = IosCapsuleButtonVariant.Text,
+                            labelMaxLines = 3,
                         )
                     }
-                }
-            }
-            VoiceConversationState.THINKING -> {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    MuseSpinner(
-                        size = MuseIconSizes.stopButton,
-                        strokeWidth = MuseIconSizes.progressStroke,
-                        color = onPrimary,
-                    )
-                    Spacer(Modifier.height(MusePaddings.contentGap))
-                    Text(
-                        text = stringResource(R.string.voice_conversation_thinking),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = onPrimaryMedium,
-                        textAlign = TextAlign.Center,
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.action_send),
+                        onClick = onSend,
+                        enabled = transcript.isNotBlank(),
+                        modifier = Modifier.heightIn(min = MuseIconSizes.touchTarget),
                     )
                 }
             }
+            VoiceConversationState.THINKING -> Unit
             VoiceConversationState.SPEAKING -> {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = stringResource(R.string.voice_conversation_speaking),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = onPrimaryMedium,
-                    )
-                    Spacer(Modifier.height(MusePaddings.contentGap))
                     if (aiReply.isNotBlank()) {
                         Surface(
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = MuseAlpha.statusTint),
+                            color = MaterialTheme.colorScheme.background,
                             shape = MuseShapes.semiLarge,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
                                 text = aiReply,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = onPrimary,
+                                color = content,
                                 modifier = Modifier.padding(MusePaddings.cardInner),
                                 textAlign = TextAlign.Start,
-                                maxLines = 12,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -775,7 +771,7 @@ private fun VoiceConversationStatusPanel(
                         Text(
                             text = progressLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = onPrimaryMedium,
+                            color = secondary,
                         )
                     }
                 }
@@ -787,7 +783,7 @@ private fun VoiceConversationStatusPanel(
 /** LISTENING 状态下的波形动画(把最近振幅历史渲染成竖条)。 */
 @Composable
 private fun ListeningWaveform(amplitudes: List<Float>) {
-    val onPrimary = MaterialTheme.colorScheme.onPrimary
+    val content = MaterialTheme.colorScheme.onSurface
     Row(
         modifier = Modifier.height(MuseSpacing.xxl + MuseSpacing.xs),
         horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
@@ -805,7 +801,7 @@ private fun ListeningWaveform(amplitudes: List<Float>) {
                     .width(MuseIconSizes.waveformBarWidth)
                     .fillMaxHeight(animatedHeight)
                     .clip(CircleShape)
-                    .background(onPrimary.copy(alpha = MuseAlpha.titleMuted)),
+                    .background(content.copy(alpha = MuseAlpha.titleMuted)),
             )
         }
     }
@@ -876,7 +872,7 @@ private fun VoicePickerContent(voices: List<Voice>, currentVoiceName: String, on
     }
 }
 
-/** 主按钮无障碍标签(随录音状态变:录音中 = 结束并发送,未录音 = 开始录音)。 */
+/** 结束录音后先检查转写，只有明确发送才提交。 */
 @Composable
 private fun stateAccessibilityLabel(state: VoiceConversationState, isRecording: Boolean): String = when (state) {
     VoiceConversationState.IDLE -> stringResource(R.string.voice_conversation_cd_idle)

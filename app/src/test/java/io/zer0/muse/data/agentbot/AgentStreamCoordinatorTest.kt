@@ -718,6 +718,49 @@ class AgentStreamCoordinatorTest {
     }
 
     @Test
+    fun progressOnlyThenToolAndAnswerStayInOneTurn() = runBlocking {
+        val question = "检查这个任务并告诉我结果"
+        val intro = "我先去看一下任务记录。"
+        val identity = replyIdentity(question)
+        val task = repo.createTask("bot-1", identity.sessionId, identity.requestId, "Fixture task", "")
+        val provider = ProviderConfig(id = "fixture-provider", displayName = "Fixture")
+        val model = Model(id = "fixture-model", providerId = provider.id, abilities = setOf(ModelAbility.TOOL))
+        var rounds = 0
+        var receipts = 0
+        val coordinator = AgentStreamCoordinator(
+            streamingClient = AgentStreamCoordinator.StreamingClient { messages, _, _, _, _ ->
+                when (++rounds) {
+                    1 -> flowOf(ChatStreamEvent.ContentDelta(intro), ChatStreamEvent.Done("stop"))
+                    2 -> {
+                        assertTrue(messages.any { it.role == MessageRole.SYSTEM && "already announced" in it.content })
+                        flowOf(
+                            ChatStreamEvent.ToolCallDelta(0, "status", AgentStreamCoordinator.TOOL_MISSION_STATUS,
+                                """{"task_id":"${task.taskId}"}"""),
+                            ChatStreamEvent.Done("tool_calls"),
+                        )
+                    }
+                    else -> {
+                        receipts += messages.count { it.role == MessageRole.TOOL && it.toolCallId == "status" }
+                        flowOf(ChatStreamEvent.ContentDelta("查到任务记录了。"), ChatStreamEvent.Done("stop"))
+                    }
+                }
+            },
+            publication = publication,
+            governor = BotResourceGovernor(),
+            dependencies = AgentStreamCoordinatorDependencies(agentBotRepository = repo, checkpointRepository = sessions),
+        )
+        val result = coordinator.runStreamingTurn(
+            identity, "", emptyList(), question, providerConfig = provider, model = model,
+            currentRequestRevision = { identity.requestRevision }, userActionCurrent = { true },
+            foregroundOwner = ForegroundReplyOwner(identity, 1L, io.zer0.common.ProcessWriteGate.generation),
+        )
+        assertEquals(3, rounds)
+        assertEquals(1, receipts)
+        assertTrue(result.text.contains(intro))
+        assertTrue(result.text.endsWith("查到任务记录了。"))
+    }
+
+    @Test
     fun `a tool receipt is sent once and prior progress does not count as its final answer`() = runBlocking {
         val question = "What is the status of the requested task?"
         val identity = replyIdentity(question)

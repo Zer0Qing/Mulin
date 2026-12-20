@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="drawer_title_model_name">Название модели под заголовком</string>
+    <string name="drawer_title_model_name_scope">Только для обычных чатов в режиме минималистичной панели</string>
+    <string name="home_drawer_switch_model_cd">Сменить модель</string>
+</resources>

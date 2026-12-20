@@ -54,25 +54,4 @@ internal fun SessionSummaryManager.SummaryData.matchesConversationMemoryFilter(s
 }
 
 internal fun buildMemoryStreamItems(facts: List<MemoryItem>, conversationMemory: List<MemoryItem>): List<MemoryItem> =
-    (facts + conversationMemory).sortedByDescending { it.createdAt ?: it.time.orEmpty() }
-
-internal fun timelineMilestones(
-    rows: List<io.zer0.muse.data.milestone.MilestoneEntity>,
-    scope: String?,
-    spaceId: String,
-): List<MemoryItem> {
-    if (spaceId != "default") return emptyList()
-    return rows.filter { row ->
-        val owner = row.assistantId ?: "default"
-        row.dismissedAt == null && (scope == null || owner == (if (scope == "main") "default" else scope)) &&
-            !(row.type == "auto" && io.zer0.muse.data.milestone.CompanionshipMilestones.isCondition(row.conditionType))
-    }.map { row ->
-        val instant = java.time.Instant.ofEpochMilli(row.createdAt).toString()
-        MemoryItem(
-            id = row.id.toString(), source = "Milestone", title = row.title,
-            content = listOf(row.title, row.message).filter { it.isNotBlank() }.joinToString("\n"),
-            time = instant, createdAt = instant, sessionId = row.sessionId,
-            scope = row.assistantId?.takeUnless { it == "default" } ?: "main", spaceId = spaceId,
-        )
-    }
-}
+    (facts + conversationMemory).filterNot { it.source == "Milestone" }.sortedByDescending { it.createdAt ?: it.time.orEmpty() }

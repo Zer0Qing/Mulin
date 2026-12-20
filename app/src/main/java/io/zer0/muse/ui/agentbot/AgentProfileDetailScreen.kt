@@ -172,6 +172,7 @@ internal fun AgentProfileDetailScreen(
     modifier: Modifier = Modifier,
     pendingTaskCount: Int = 0,
     onOpenStatus: (() -> Unit)? = null,
+    avatarMotion: AgentProfileAvatarMotion? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     var configMenu by rememberSaveable(assistant.id) { mutableStateOf<AgentProfileConfigMenu?>(null) }
@@ -206,7 +207,11 @@ internal fun AgentProfileDetailScreen(
                     horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    AssistantAvatar(assistant, avatarSize = MuseBotHeaderSizes.detailAvatar)
+                    AssistantAvatar(
+                        assistant,
+                        modifier = Modifier.agentProfileAvatar(avatarMotion),
+                        avatarSize = MuseBotHeaderSizes.detailAvatar,
+                    )
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
                         Text(
                             assistant.name,

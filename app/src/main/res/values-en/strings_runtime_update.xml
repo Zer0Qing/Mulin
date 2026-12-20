@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="runtime_update_offer">Update the runtime?</string>
+    <string name="runtime_update_versions">Update from %1$s to %2$s</string>
+    <string name="runtime_update_size">Download size %1$s</string>
+    <string name="runtime_update_download">Download and install</string>
+    <string name="runtime_update_defer">Later</string>
+    <string name="runtime_update_busy">Updating the runtime</string>
+    <string name="runtime_update_background">Continue in background</string>
+    <string name="runtime_update_cancel">Cancel download</string>
+    <string name="runtime_update_cancel_error">Couldn’t cancel the download. Try again.</string>
+    <string name="runtime_update_close">Close</string>
+    <string name="runtime_update_done">Runtime updated</string>
+    <string name="runtime_update_recovery">Check your connection and available storage, then try again. You can also check for updates later.</string>
+    <string name="runtime_update_app_error">Couldn’t check for Mulin updates. You can still update the runtime.</string>
+    <string name="runtime_update_check_error">Couldn’t check for runtime updates. Try again later.</string>
+</resources>

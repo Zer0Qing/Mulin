@@ -68,6 +68,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.material3.MuseDropdownAnchor
 import io.zer0.material3.MuseDropdownMenu
 import io.zer0.material3.MuseDropdownOption
 import io.zer0.common.AppJson
@@ -2184,11 +2185,11 @@ private fun AssistantSelector(
     onSelect: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
+    MuseDropdownAnchor(onOpen = { expanded = true }) { open ->
         Surface(
             shape = MuseShapes.small,
             color = MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier.fillMaxWidth().clickable { expanded = true },
+            modifier = Modifier.fillMaxWidth().clickable(onClick = open),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().heightIn(min = MusePaddings.touchTarget)
@@ -2436,11 +2437,11 @@ private fun AutomationActionSection(
                 )
                 // U-13: 常见工具速填模板(选中自动填入工具 ID 与示例参数)
                 var showToolTemplates by remember { mutableStateOf(false) }
-                Box {
+                MuseDropdownAnchor(onOpen = { showToolTemplates = true }) { open ->
                     Surface(
                         shape = MuseShapes.small,
                         color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth().clickable { showToolTemplates = true },
+                        modifier = Modifier.fillMaxWidth().clickable(onClick = open),
                     ) {
                         Text(
                             text = stringResource(R.string.schedule_tool_templates_title),

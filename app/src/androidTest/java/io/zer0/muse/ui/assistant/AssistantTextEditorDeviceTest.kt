@@ -3,9 +3,15 @@ package io.zer0.muse.ui.assistant
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -20,6 +26,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ApplicationProvider
@@ -30,6 +38,8 @@ import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.ui.common.feedback.MUSE_DIALOG_CARD_TAG
 import io.zer0.muse.ui.settings.SETTINGS_SCROLL_CONTAINER_TAG
+import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.MuseTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -77,6 +87,38 @@ class AssistantTextEditorDeviceTest {
         dialogButton(R.string.common_save).performClick()
         compose.waitUntil(10_000) { exits.get() == 1 }
         assertEquals("New fixture name", read(original.id).name)
+    }
+
+    @Test
+    fun longPromptKeepsBothActionsBelowTheEditorAtLargeFontScale() = withAssistant { original ->
+        val prompt = (1..20).joinToString("\n") { "提示词第 $it 行" }
+        runBlocking { repo.update(original.id) { it.copy(systemPrompt = prompt) } }
+        compose.setContent {
+            MuseTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.8f)) {
+                    Box(Modifier.width(300.dp)) {
+                        AssistantPromptPage(original.id) {}
+                    }
+                }
+            }
+        }
+        awaitText(prompt)
+        val editor = compose.onNode(hasSetTextAction() and hasText(prompt))
+        val choose = compose.onNode(hasClickAction() and hasText(label(R.string.ui106_assistant_choose_template)))
+        val load = compose.onNode(hasClickAction() and hasText(label(R.string.assistant_edit_load_builtin)))
+        choose.performScrollTo().assertIsDisplayed()
+        val fieldBounds = editor.getUnclippedBoundsInRoot()
+        val chooseBounds = choose.getUnclippedBoundsInRoot()
+        val loadBounds = load.getUnclippedBoundsInRoot()
+        assertTrue(chooseBounds.top - fieldBounds.bottom >= MuseSpacing.sm)
+        assertTrue(loadBounds.top >= chooseBounds.bottom)
+        assertTrue(chooseBounds.bottom - chooseBounds.top >= MuseIconSizes.touchTarget - 1.dp)
+        assertTrue(loadBounds.bottom - loadBounds.top >= MuseIconSizes.touchTarget - 1.dp)
+        load.performScrollTo().assertIsDisplayed()
+        scrollTo(label(R.string.ui106_assistant_preview_prompt))
+        compose.onNodeWithText(label(R.string.ui106_assistant_preview_prompt)).performClick()
+        compose.onNode(hasSetTextAction() and hasText(prompt)).assertDoesNotExist()
+        compose.onNodeWithText(prompt).performScrollTo().assertIsDisplayed()
     }
 
     @Test

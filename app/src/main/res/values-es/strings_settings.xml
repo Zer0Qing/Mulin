@@ -4679,4 +4679,5 @@ Toca actualizar para obtener la lista</string>
     <string name="audit_debug_process_stop">La app pasó a segundo plano. Se liberaron los recursos del chat y se detuvo el temporizador de memoria.</string>
     <string name="audit_debug_memory_stop">Se detuvo el temporizador de revisión diaria de memoria.</string>
     <string name="audit_debug_memory_start">Memoria v3 iniciada: funciona por turnos y comprueba si toca la revisión diaria cada %1$s min.</string>
+    <string name="backup_legacy_links_skipped">Se omitieron %1$d registros sin conversación en la copia anterior.</string>
 </resources>

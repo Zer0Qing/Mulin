@@ -34,8 +34,7 @@ object NoteThoughtTool {
             "seed" to "那件事是什么，一句话。",
             "source_quote" to "用户这条消息里直接说明这件事的原话。逐字摘取，不能改写。",
             "kind" to "类型：reminder（他有具体要做的事）/ follow_up（没聊完的话题）/" +
-                "care（他的状态，比如身体或情绪）/ share（你自己想分享的事）/" +
-                "milestone（你们之间的节点）。",
+                "care（他的状态，比如身体或情绪）/ share（你自己想分享的事）。",
             "urgency" to "immediate（过了时间点就没意义）/ window（这几天说都行，默认）/" +
                 "evergreen（什么时候说都行）。",
             "weight" to "你有多在意这件事，0 到 1 之间的小数，默认 0.6。" +
@@ -50,15 +49,14 @@ object NoteThoughtTool {
     suspend fun execute(args: Map<String, String>, thoughts: ProactiveThoughtRepository, executionContext: ToolExecutionContext): String {
         val parsed = ParsedArgs.from(args)
         if (parsed.seed.isBlank()) return "Error: seed 不能为空"
+        if (parsed.kind == ThoughtKind.MILESTONE) return "Error: 对话里程碑已停用，不会记为主动消息。"
         if (executionContext.isSubagentContext || executionContext.mayUseMemory?.invoke() != true) {
             return "Error: 当前会话的跟进记录不可用。"
         }
         val userText = executionContext.memoryUserText ?: return "Error: 缺少用户原话。"
         val quote = args["source_quote"]?.trim().orEmpty()
         if (quote.length !in 3..180 || !userText.contains(quote)) return "Error: 请摘取当前用户消息里的原话。"
-        if (parsed.kind == ThoughtKind.MILESTONE && io.zer0.muse.data.milestone.CompanionshipMilestones.isAnnouncement(quote)) {
-            return "Error: 相伴天数不会记为主动消息。"
-        }
+
         if (ConversationFollowUp.isManagedTopic(userText)) return "当前消息里的考试或行程由对话跟进处理。"
         val sessionId = executionContext.sessionId ?: return "Error: 缺少来源对话。"
         val messageId = executionContext.memoryUserMessageId ?: return "Error: 缺少来源消息。"

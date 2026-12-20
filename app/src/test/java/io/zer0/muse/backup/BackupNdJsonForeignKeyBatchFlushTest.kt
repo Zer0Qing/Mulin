@@ -40,16 +40,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.BufferedWriter
 import java.io.File
-import java.io.StringWriter
 import java.nio.file.Files
-import java.lang.reflect.InvocationTargetException
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlin.coroutines.suspendCoroutine
 
 /**
  * 守护 NDJSON 流式恢复在启用 SQLite 外键约束时的父子表刷盘顺序。
@@ -98,6 +90,57 @@ class BackupNdJsonForeignKeyBatchFlushTest {
         tempDir.deleteRecursively()
         File(context.filesDir, "restore-journal.json").delete()
         File(context.filesDir, "restore-staging").deleteRecursively()
+    }
+
+    @Test
+    fun legacySnapshotSkipsOnlyNavigationRowsWithoutAConversation() = runBlocking {
+        val session = SessionEntity(id = "kept", title = "Keep", createdAt = 1, updatedAt = 2)
+        val favorite = MessageEntity(id = "favorite", sessionId = session.id, role = "USER", content = "Save", createdAt = 3, favorite = true)
+        val orphan = ConversationTurnEntity(
+            turnId = "old", sessionId = "expired", inputUserMessageId = "gone", assistantMessageId = "gone-too",
+            phase = "COMPLETED", startedAt = 10, updatedAt = 20,
+        )
+        val event = ConversationEventEntity(
+            sessionId = "expired", eventSeq = 1L, eventId = "start", turnId = orphan.turnId, type = "TURN_STARTED",
+            payloadJson = "{}", payloadHash = "test", payloadLength = 2, createdAt = 10,
+        )
+        val head = io.zer0.muse.data.session.SessionBranchHeadEntity(sessionId = "expired", updatedAt = 1L)
+        val tool = ToolRoundEntity(
+            id = "round", turnId = orphan.turnId, roundIndex = 1, toolCallId = "call",
+            toolName = "read", argsJson = "{}", status = "OK", startedAt = 11,
+        )
+        val records = listOf(
+            buildJsonObject {
+                put("type", "meta")
+                put("version", 7)
+                portableRequiredCounts(7).forEach { put(it, 0) }
+                for (key in listOf("sessions", "messages", "conversationEvents", "conversationTurns", "sessionBranchHeads", "toolRounds")) {
+                    put(key, 1)
+                }
+            }.toString(),
+            dataLine("session", SessionEntity.serializer(), session),
+            dataLine("message", MessageEntity.serializer(), favorite),
+            dataLine("conversationEvent", ConversationEventEntity.serializer(), event),
+            dataLine("conversationTurn", ConversationTurnEntity.serializer(), orphan),
+            dataLine("toolRound", ToolRoundEntity.serializer(), tool),
+            dataLine("sessionBranchHead", io.zer0.muse.data.session.SessionBranchHeadEntity.serializer(), head),
+        )
+        val digest = BackupRecordDigest()
+        records.forEach(digest::add)
+        val end = buildJsonObject {
+            put("type", PORTABLE_TRAILER)
+            put("sha256", digest.finish())
+        }
+        val service = newService(targetDb)
+        val restored = invokeNdJsonRecovery(service, (records + end.toString()).asSequence())
+        assertEquals(1 to 1, restored)
+        assertEquals(4, service.lastImportSummary?.skippedLegacyLinks)
+        assertEquals(0, targetDb.conversationEventDao().getAll().size)
+        assertEquals(0, targetDb.toolRoundDao().getAll().size)
+        assertEquals(0, targetDb.sessionBranchHeadDao().getAll().size)
+        assertEquals(true, targetDb.openHelper.readableDatabase.query("SELECT favorite FROM messages").use {
+            it.moveToFirst() && it.getInt(0) == 1
+        })
     }
 
     @Test
@@ -442,29 +485,10 @@ class BackupNdJsonForeignKeyBatchFlushTest {
     }.toString()
 
     private suspend fun exportNdJsonText(service: BackupService): String {
-        val out = StringWriter()
-        BufferedWriter(out).use { writer ->
-            suspendCoroutine<Unit> { continuation ->
-                val method = BackupService::class.java.getDeclaredMethod(
-                    "writeNdJson",
-                    BufferedWriter::class.java,
-                    Boolean::class.javaPrimitiveType,
-                    Continuation::class.java,
-                ).apply { isAccessible = true }
-                try {
-                    val result = method.invoke(service, writer, false, continuation)
-                    if (result !== COROUTINE_SUSPENDED) {
-                        continuation.resume(Unit)
-                    }
-                } catch (error: InvocationTargetException) {
-                    continuation.resumeWithException(error.targetException)
-                } catch (error: Throwable) {
-                    continuation.resumeWithException(error)
-                }
-            }
-            writer.flush()
-        }
-        return out.toString()
+        // Purging expired conversations happens only after the finished stream is published.
+        val archive = File.createTempFile("published-", ".ndjson", tempDir)
+        service.exportStreamingWithReport(context, Uri.fromFile(archive))
+        return archive.readText()
     }
 
     private suspend fun invokeNdJsonRecovery(service: BackupService, lines: Sequence<String>): Pair<Int, Int> =

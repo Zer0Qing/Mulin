@@ -352,8 +352,6 @@ fun MemoryScreen(
         importanceFilter,
         timeRangeFilter?.takeIf { it != MemoryTimeRange.ALL },
     ).size
-    val milestoneDao = koinInject<io.zer0.muse.data.milestone.MilestoneDao>()
-    val milestones by remember(milestoneDao) { milestoneDao.observeAll() }.collectAsStateWithLifecycle(initialValue = emptyList())
     val pinnedItems = remember(state.factItems) { state.factItems.filter { it.pinnedAt != null } }
     val emptySearchText = stringResource(R.string.ui106_memory_search_empty)
     val recentActions by produceState(
@@ -695,7 +693,7 @@ fun MemoryScreen(
                                         SUBVIEW_TIMELINE -> {
                                             val items = buildMemoryStreamItems(
                                                 state.factItems,
-                                                state.summaryItems + timelineMilestones(milestones, selectedScope, selectedSpace),
+                                                state.summaryItems,
                                             )
                                             if (state.isLoading) {
                                                 item(key = "timeline_loading") {

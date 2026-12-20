@@ -163,7 +163,6 @@
     <string name="proactive_intensity_standard">Standard</string>
     <string name="proactive_kind_care">Care</string>
     <string name="proactive_kind_follow_up">Unfinished</string>
-    <string name="proactive_kind_milestone">Milestone</string>
     <string name="proactive_kind_reminder">Reminder</string>
     <string name="proxy_bypass">Bypass hosts</string>
     <string name="proxy_bypass_hint">Comma separated. Supports .suffix, *. wildcards and IP prefixes. Add local models and LAN services here.</string>

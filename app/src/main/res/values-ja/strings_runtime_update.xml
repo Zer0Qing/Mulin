@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="runtime_update_offer">実行環境を更新しますか？</string>
+    <string name="runtime_update_versions">%1$s から %2$s に更新</string>
+    <string name="runtime_update_size">ダウンロードサイズ %1$s</string>
+    <string name="runtime_update_download">ダウンロードしてインストール</string>
+    <string name="runtime_update_defer">あとで</string>
+    <string name="runtime_update_busy">実行環境を更新中</string>
+    <string name="runtime_update_background">バックグラウンドで続行</string>
+    <string name="runtime_update_cancel">ダウンロードをキャンセル</string>
+    <string name="runtime_update_cancel_error">ダウンロードをキャンセルできませんでした。もう一度お試しください。</string>
+    <string name="runtime_update_close">閉じる</string>
+    <string name="runtime_update_done">実行環境を更新しました</string>
+    <string name="runtime_update_recovery">通信状況と空き容量を確認して再試行してください。あとで更新を再確認することもできます。</string>
+    <string name="runtime_update_app_error">Mulin の更新を確認できませんでした。実行環境は更新できます。</string>
+    <string name="runtime_update_check_error">実行環境の更新を確認できませんでした。あとでもう一度お試しください。</string>
+</resources>

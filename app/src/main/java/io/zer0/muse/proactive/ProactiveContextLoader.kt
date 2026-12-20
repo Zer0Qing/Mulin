@@ -304,19 +304,6 @@ class ProactiveContextLoader internal constructor(
             }
             if (selection != null && isMemoryCurrent(selection)) fromFacts.forEach { stores.thoughts.note(it) }
 
-            val milestones = runCatching { sources.milestoneDao.getAll() }.getOrDefault(emptyList())
-                .filterNot { it.type == "auto" && io.zer0.muse.data.milestone.CompanionshipMilestones.isCondition(it.conditionType) }
-                .map {
-                    ThoughtDeriver.MilestoneRecord(
-                        id = it.id,
-                        title = it.title,
-                        message = it.message,
-                        createdAt = it.createdAt,
-                        dismissedAt = it.dismissedAt,
-                    )
-                }
-            ThoughtDeriver.fromMilestones(milestones, assistantId, now, tracked)
-                .forEach { stores.thoughts.note(it) }
 
             if (fromFacts.isNotEmpty()) {
                 Logger.i(TAG, "从记忆推导出 ${fromFacts.size} 条新牵挂")

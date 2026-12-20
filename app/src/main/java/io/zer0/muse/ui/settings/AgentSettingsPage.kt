@@ -330,7 +330,7 @@ fun AgentSettingsPage(
         val relation = ledgerRelation
         ProactiveLedgerSheet(
             state = LedgerUiState(
-                thoughts = ledgerThoughts,
+                thoughts = ledgerThoughts.filterNot(io.zer0.muse.data.milestone.CompanionshipMilestones::isRetired),
                 intensity = relation?.intensityEnum()
                     ?: io.zer0.muse.data.proactive.ProactiveIntensity.DEFAULT,
                 remainingBudget = relation?.let {
@@ -338,7 +338,7 @@ fun AgentSettingsPage(
                 } ?: 0f,
                 cooldownUntil = relation?.cooldownUntil ?: 0L,
                 now = now,
-                historyThoughts = ledger.snapshot.history,
+                historyThoughts = ledger.snapshot.history.filterNot(io.zer0.muse.data.milestone.CompanionshipMilestones::isRetired),
                 deliveries = ledger.snapshot.deliveries,
                 loading = ledger.loading,
                 readFailed = ledger.failed,

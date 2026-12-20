@@ -30,7 +30,7 @@ internal object McpLoginPolicy {
             """password|otp|passcode|code_verifier|auth_code|authorization_code|verification_code|headers_json|token|验证码|授权码|密码)""",
     )
     private val serverId = Regex("[A-Za-z0-9_-]{1,64}")
-    private val loginArguments = Regex("""\s*\{\s*(?:"server_id"\s*:\s*"[A-Za-z0-9_-]{1,64}"\s*)?}\s*""")
+    private val loginArguments = Regex("""\s*\{\s*(?:"server_id"\s*:\s*"[A-Za-z0-9_-]{1,64}"\s*)?\}\s*""")
     private val verification = Regex(
         """(?iu)(?:验证码|校验码|短信码|动态(?:口令|码)|授权码|一次性(?:密码|口令|代码)|密码|""" +
             """認証コード|確認コード|인증\s*코드|код\s+(?:подтверждения|доступа)|c[oó]digo\s+de\s+(?:verifica[cç][aã]o|verificación)|""" +

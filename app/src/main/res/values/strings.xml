@@ -163,7 +163,6 @@
     <string name="proactive_intensity_standard">标准</string>
     <string name="proactive_kind_care">关心</string>
     <string name="proactive_kind_follow_up">没聊完</string>
-    <string name="proactive_kind_milestone">节点</string>
     <string name="proactive_kind_reminder">提醒</string>
     <string name="proxy_bypass">不走代理的地址</string>
     <string name="proxy_bypass_hint">逗号分隔。支持 .后缀、*.通配、IP 前缀。本地模型与内网服务建议放进来。</string>

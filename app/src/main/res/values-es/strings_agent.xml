@@ -341,7 +341,7 @@
     <string name="quick_task_inbox_empty">Comparte texto, una imagen o un PDF con Mulin para verlo aquí.</string>
     <string name="quick_task_inbox_full">La bandeja está llena. Elimina algún material y vuelve a intentarlo.</string>
     <string name="quick_task_inbox_live_clear">Quitar material</string>
-    <string name="quick_task_inbox_live_consent">Al iniciar, se enviará el texto de «%1$s» a OpenAI.</string>
+    <string name="quick_task_inbox_live_consent">Al iniciar, se enviará el texto de «%1$s» al proveedor seleccionado.</string>
     <string name="quick_task_inbox_live_saved">Guardado en la bandeja</string>
     <string name="quick_task_inbox_map">Abrir en mapas</string>
     <string name="quick_task_inbox_material_unavailable">Este material se eliminó o no se pudo abrir.</string>
@@ -1504,7 +1504,6 @@
     <string name="proactive_ledger_source_conversation">Anotado en la conversación</string>
     <string name="proactive_ledger_source_manual">Añadido manualmente</string>
     <string name="proactive_ledger_source_memory">Resumen de memoria</string>
-    <string name="proactive_ledger_source_milestone">Hito</string>
     <string name="proactive_ledger_status_done">Completado</string>
     <string name="proactive_ledger_status_dropped">Descartado</string>
     <string name="proactive_ledger_status_expired">Caducado</string>

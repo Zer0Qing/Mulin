@@ -53,6 +53,7 @@ import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.skill.SkillRepository
 import io.zer0.muse.mcp.McpRegistry
 import io.zer0.muse.ui.chat.ChatSessionState
+import io.zer0.muse.ui.chat.ChatConversationMenuState
 import io.zer0.muse.ui.chat.ChatUiState
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.chat.ConversationListActions
@@ -62,6 +63,7 @@ import io.zer0.muse.ui.navigation.chatNavGraph
 import io.zer0.muse.ui.navigation.openDrawerDestination
 import io.zer0.muse.ui.navigation.settingsNavGraph
 import io.zer0.muse.ui.screen.DrawerHomeCanvas
+import io.zer0.muse.ui.screen.DrawerConversationActions
 import io.zer0.muse.ui.screen.DrawerHomeNavigationOverlay
 import io.zer0.muse.ui.screen.DrawerResumeMotion
 import io.zer0.muse.ui.screen.drawerHomeCanvasShift
@@ -97,12 +99,38 @@ class DrawerNavigationTest {
 
     @Test fun dark() = showDrawer("dark")
 
+    @Test fun searchAndConversationMenuHaveIndependentAdjacentTouchTargets() {
+        val menu = ChatConversationMenuState()
+        var searches = 0
+        compose.setContent { MuseTheme { DrawerConversationActions(menu) { searches++ } } }
+        val search = compose.onNodeWithContentDescription(label(R.string.home_drawer_global_search))
+        val more = compose.onNodeWithContentDescription(label(R.string.chat_top_menu_cd))
+        val left = search.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val right = more.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(left.right, right.left, 1f)
+        assertEquals(left.width, right.width, 1f)
+        assertTrue(left.width >= with(compose.density) { MuseIconSizes.touchTarget.toPx() })
+        search.performClick()
+        compose.runOnIdle {
+            assertEquals(1, searches)
+            assertTrue(!menu.visible.value)
+        }
+        more.performClick()
+        compose.runOnIdle {
+            assertEquals(1, searches)
+            assertTrue(menu.visible.value)
+        }
+    }
+
     @Config(qualifiers = "zh-rCN-w320dp-h640dp-mdpi")
     @Test
     fun narrowLargeText() = showDrawer("narrow-large")
 
     @Test fun primaryDestinationsAndEveryAssistantUseTheirOwnNavigationCallbacks() {
         showDrawer("destinations")
+        val pinned = compose.onNodeWithText("小聆").assertIsDisplayed().assertIsSelected()
+        val groups = compose.onNodeWithText(label(R.string.home_drawer_mode_groups))
+        assertTrue(pinned.fetchSemanticsNode().boundsInRoot.bottom <= groups.fetchSemanticsNode().boundsInRoot.top)
         val primaryEntries = listOf(
             R.string.home_drawer_mode_groups to "onSelectGroupChats",
             R.string.settings_screen_memory_notification to "onOpenMemory",
@@ -133,6 +161,7 @@ class DrawerNavigationTest {
         compose.onNode(hasScrollAction()).performScrollToNode(hasText(label(R.string.action_collapse)))
         compose.onNodeWithText(label(R.string.action_collapse)).performClick()
         compose.onNodeWithText(label(R.string.media_studio_title)).assertDoesNotExist()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("小聆"))
         compose.onNodeWithText("小聆").assertIsSelected()
         compose.onNodeWithText("小聆").performClick()
         compose.onNodeWithText("assistant:default").assertExists()

@@ -32,4 +32,15 @@ enum class HomeLayoutMode(val wireValue: String) {
 internal data class HomeLaunchPreferences(
     val layout: HomeLayoutMode = HomeLayoutMode.CLASSIC,
     val defaultPage: Int = 0,
+    val spaceId: String = "default",
+    val drawerHistory: DrawerHistory? = null,
+)
+
+/** A null room means the last canvas was an ordinary chat. Keep the assistant for its shortcut. */
+@kotlinx.serialization.Serializable
+internal data class DrawerHistory(
+    val spaceId: String,
+    val assistantId: String? = null,
+    val assistantCreatedAt: Long? = null,
+    val agentSessionId: String? = null,
 )

@@ -102,11 +102,13 @@ internal fun RichInputBar(
     visionHelperEnabled: Boolean = false,
     draftFiles: Map<String, DraftAttachmentAvailability> = emptyMap(),
     sendEnabled: Boolean = true,
+    sendDisclosure: (@Composable (androidx.compose.ui.Modifier) -> Unit)? = null,
 ) {
     // 由输入胶囊统一消费键盘和导航栏内边距。
     InputBar(
         voiceAmplitudes = recordingAmplitudes,
         useTonalContainer = true,
+        sendDisclosure = sendDisclosure,
         host = ComposerHostOptions(sendEnabled = sendEnabled),
         state = MuseInputState(
             text = text,

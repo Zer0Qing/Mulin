@@ -89,14 +89,14 @@
     <string name="folder_detail_empty_title">Ce dossier est vide</string>
     <string name="folder_detail_new_here">Nouvelle discussion ici</string>
     <string name="folder_detail_remove">Retirer du dossier</string>
-    <string name="live_access_error">OpenAI a refusé la demande. Vérifiez la clé API, les droits du modèle et les limites d’utilisation.</string>
+    <string name="live_access_error">Vérifiez la connexion, les droits du modèle et le quota.</string>
     <string name="live_audio_error">Audio indisponible. Vérifiez les autorisations du micro et le périphérique audio.</string>
     <string name="live_automatic">Mains libres</string>
     <string name="live_checklist_item">%1$d. %2$s</string>
     <string name="live_checklist_review">Approuver la liste</string>
-    <string name="live_configure">Activez le fournisseur OpenAI officiel et saisissez une clé API avec accès à Realtime.</string>
+    <string name="live_configure">Activez un modèle vocal en temps réel ou choisissez un modèle de discussion disponible.</string>
     <string name="live_connecting">Connexion…</string>
-    <string name="live_consent">Live envoie votre voix et les messages récents de ce chat à OpenAI. Les images de l’écran sont envoyées uniquement si vous le partagez.</string>
+    <string name="live_consent">Live envoie votre voix et les messages récents de ce chat au fournisseur sélectionné. Les images de l’écran sont envoyées uniquement si vous le partagez.</string>
     <string name="live_continuous_consent">Live reste actif si vous changez d’application pendant le partage. Arrêtez le partage depuis la notification système.</string>
     <string name="live_create_checklist">Créer la liste</string>
     <string name="live_disconnected">Déconnecté</string>
@@ -278,4 +278,5 @@
     <string name="task_inquiry_confirmed">Confirmation reçue. Le résultat final reste à vérifier.</string>
     <string name="task_inquiry_ended">Opération terminée sans confirmation.</string>
     <string name="task_inquiry_notification">La notification système a échoué. Consultez ici les éléments en attente.</string>
+    <string name="live_chat_voice_consent">Vos paroles sont transcrites pour le modèle actuel. Les réponses sont lues à voix haute. Votre écran reste privé.</string>
 </resources>

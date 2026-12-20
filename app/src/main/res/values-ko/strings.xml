@@ -157,7 +157,6 @@
     <string name="proactive_intensity_standard">표준</string>
     <string name="proactive_kind_care">걱정</string>
     <string name="proactive_kind_follow_up">못다 한 얘기</string>
-    <string name="proactive_kind_milestone">기념일</string>
     <string name="proactive_kind_reminder">알림</string>
     <string name="proxy_bypass">프록시를 사용하지 않을 호스트</string>
     <string name="proxy_bypass_hint">쉼표로 구분합니다. .접미사, *. 와일드카드, IP 접두사를 지원합니다. 로컬 모델과 LAN 서비스를 여기에 추가하세요.</string>

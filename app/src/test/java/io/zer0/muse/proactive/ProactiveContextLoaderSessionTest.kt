@@ -100,7 +100,7 @@ class ProactiveContextLoaderSessionTest {
                 database.sessionProactivePreferenceDao(),
             ),
         ),
-        sources = ProactiveSources(factStore = mockk(relaxed = true), milestoneDao = mockk(relaxed = true)),
+        sources = ProactiveSources(factStore = mockk(relaxed = true)),
     )
 
     private suspend fun seedSession(

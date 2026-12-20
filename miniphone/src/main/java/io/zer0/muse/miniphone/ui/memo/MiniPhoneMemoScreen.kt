@@ -4,7 +4,6 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -39,6 +38,7 @@ import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.material3.MuseDropdownAnchor
 import io.zer0.material3.MuseDropdownMenu
 import io.zer0.material3.MuseDropdownOption
 import io.zer0.muse.miniphone.R
@@ -247,9 +247,9 @@ private fun MemoOwnerMenu(
     val available = enabled && owners.isNotEmpty()
     var showOwners by remember(available) { mutableStateOf(false) }
     val dimens = MiniPhoneTheme.dimens
-    Box {
+    MuseDropdownAnchor(onOpen = { showOwners = true }) { open ->
         TextButton(
-            onClick = { showOwners = !showOwners },
+            onClick = { if (showOwners) showOwners = false else open() },
             enabled = available,
             modifier = Modifier.semantics {
                 if (available) {
@@ -260,7 +260,7 @@ private fun MemoOwnerMenu(
                         }
                     } else {
                         expand {
-                            showOwners = true
+                            open()
                             true
                         }
                     }

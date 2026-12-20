@@ -272,6 +272,7 @@ class SettingsNavigationTest {
             every { briefingUnreadMarkers } returns flowOf(true)
             every { workspaceFileTypeIcons } returns flowOf(true)
             every { settingsAppearanceSummaries } returns flowOf(true)
+            every { drawerTitleModelName } returns flowOf(false)
         }
         every { settings.chatPreferencesFlow } returns flowOf(ChatPreferences())
         every { settings.chatBackgroundFlow } returns flowOf(null)

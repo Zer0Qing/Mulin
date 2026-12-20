@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="drawer_title_model_name">タイトルの下にモデル名を表示</string>
+    <string name="drawer_title_model_name_scope">ミニマルなドロワーの通常のチャットにのみ適用されます</string>
+    <string name="home_drawer_switch_model_cd">モデルを切り替える</string>
+</resources>

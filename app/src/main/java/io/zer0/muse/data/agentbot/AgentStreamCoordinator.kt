@@ -639,6 +639,8 @@ class AgentStreamCoordinator(
         val taskOrigin = TaskOrigin(identity.sessionId, identity.assistantId, turnSpaceId, identity.requestId, identity.requestRevision)
         val taskNotes = dependencies.checkpointRepository?.taskNotes
 
+        suspend fun sameSpace() = settings?.currentSpaceIdFlow?.first()?.let { it == turnSpaceId } ?: true
+
         suspend fun finishUserAction(request: BotActionRequest?, modelCall: ToolCall? = null): TurnOutcome {
             if (!isActionCurrent()) {
                 if (isMissionLedgerCurrent(restoreGeneration)) checkpoint?.clear()
@@ -654,7 +656,6 @@ class AgentStreamCoordinator(
             }
             if (!isActionCurrent()) return TurnOutcome(requestSuperseded = true)
             fun currentWait() = foregroundCurrent() && userActionCurrent()
-            suspend fun sameSpace() = settings?.currentSpaceIdFlow?.first()?.let { it == turnSpaceId } ?: true
             if (eligible != null && (!sameSpace() || taskNotes?.change(
                     taskOrigin, restoreGeneration, checkpoint?.id, ::currentWait,
                 ) { it.awaiting(eligible.id, eligible.kind == BotActionKind.WEBSITE, actionTimeout.inWholeMilliseconds) } != true)
@@ -1035,7 +1036,13 @@ class AgentStreamCoordinator(
                         if (isMissionLedgerCurrent(restoreGeneration)) checkpoint?.clear()
                         return TurnOutcome(requestSuperseded = true)
                     }
-                    val requestMessages = conversationMessages.toList()
+                    val requestMessages = if (progress.continuedOpening) {
+                        conversationMessages.map { message ->
+                            if (message.role == MessageRole.SYSTEM && message.content.endsWith(CONVERSATION_PROGRESS_PROMPT)) {
+                                message.copy(content = message.content.removeSuffix(CONVERSATION_PROGRESS_PROMPT) + progress.instruction)
+                            } else message
+                        }
+                    } else conversationMessages.toList()
                     knowledge?.second?.let { ids ->
                         val service = checkNotNull(ragService)
                         val refreshed = assistant?.let { assistantRepository?.getById(it.id) }
@@ -1255,6 +1262,15 @@ class AgentStreamCoordinator(
                 }
 
                 if (execCalls.isEmpty()) {
+                    if (round == 0 && localProgress && validToolDeltas && toolAccumulators.isEmpty() &&
+                        !providerUsedFallback && !useNativeSearch && !executedTool && continuation == null &&
+                        model?.supportsToolCalling() == true && roundTools.isNotEmpty() &&
+                        AgentReplyCompletion.hasCompleted(finishReason, false) && isActionCurrent() && sameSpace() &&
+                        progress.continueOpening(finalRoundText)
+                    ) {
+                        publishDraft(buildSanitizedDraft("", totalReasoningBuilder.toString()))
+                        continue@loop
+                    }
                     completedAnswerRound = true
                     break@loop
                 }

@@ -391,7 +391,6 @@
     <string name="memory_sync_set_importance_cd">Set importance</string>
     <string name="memory_sync_stale">Last compiled %1$d min ago, recent conversations may not be in memory yet. Tap \"Compile Now\" to sync manually</string>
     <string name="memory_timeline_filter_fact">Facts</string>
-    <string name="memory_timeline_filter_milestone">Milestones</string>
     <string name="memory_timeline_filter_summary">Summaries</string>
     <string name="memory_unpin_failed">Failed to unpin; please retry</string>
     <string name="mermaid_copy_conflict">The copy changed. Copy your edits, then reopen the editor.</string>
@@ -404,10 +403,6 @@
     <string name="mermaid_move_right">Move right</string>
     <string name="mermaid_save_copy">Save copy</string>
     <string name="mermaid_source_too_long">The source is too long. Shorten it before saving.</string>
-    <string name="milestone_source_conversation">View source conversation</string>
-    <string name="milestone_source_deleted">The original conversation or message was removed.</string>
-    <string name="milestone_source_heading">Conversation milestones</string>
-    <string name="milestone_source_message">View source message</string>
     <string name="search_command_failed">Couldn\'t run the command. Try again.</string>
     <string name="search_command_run">Run command</string>
     <string name="search_command_unavailable">This command is unavailable here.</string>

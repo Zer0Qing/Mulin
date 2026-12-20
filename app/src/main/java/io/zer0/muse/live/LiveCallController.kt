@@ -180,12 +180,12 @@ internal class LiveCallController(
         }
     }
 
-    fun start(provider: ProviderConfig, history: List<UIMessage>, instructions: String, material: String?, voice: String) {
+    fun start(provider: ProviderConfig, modelId: String, history: List<UIMessage>, instructions: String, material: String?, voice: String) {
         if (!LiveCalls.visible || !originMatches() || !liveScreenUnlocked(context)) return
         // 模型不支持流式时不得进入空白通话。
         if (!io.zer0.muse.data.SpeechProviderResolver.supportsStreamingCall(provider)) return
         if (session.state.value.phase !in setOf(LivePhase.IDLE, LivePhase.FAILED)) return
-        session.start(provider, history, instructions, material, voice)
+        session.start(provider, modelId, history, instructions, material, voice)
     }
 
     fun setBackground(enabled: Boolean) {

@@ -14,6 +14,9 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.MutableWindowInsets
@@ -57,6 +60,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
@@ -165,6 +170,63 @@ class ConversationComposerComposeTest {
         draftNode.assertIsDisplayed()
         send.assertIsDisplayed()
         compose.onNodeWithText(label(R.string.voice_recognizing)).assertDoesNotExist()
+    }
+
+    @Test
+    fun tapRecordingFinishesOnSecondTapEvenWhenTheEditorCollapses() {
+        var starts = 0
+        var stops = 0
+        var cancelled = 0
+        compose.setContent {
+            MuseTheme {
+                var recording by remember { mutableStateOf(false) }
+                ComposerVoiceButton(
+                    isRecording = recording,
+                    status = if (recording) ASRStatus.Listening else ASRStatus.Idle,
+                    cancelling = false,
+                    cancelApproach = { 0f },
+                    onSlide = { _, _ -> },
+                    onStart = { starts++; recording = true; true },
+                    onStop = { stops++; recording = false },
+                    onCancel = { cancelled++; recording = false },
+                    enabled = !recording,
+                    tapToRecord = !recording,
+                )
+            }
+        }
+        compose.runOnIdle { compose.activity.window.decorView.dispatchWindowFocusChanged(true) }
+        compose.onNodeWithContentDescription(label(R.string.chat_voice_start_accessible))
+            .performTouchInput { click() }
+        compose.runOnIdle { assertEquals(1, starts); assertEquals(0, stops) }
+        compose.onNodeWithContentDescription(label(R.string.chat_voice_send_accessible))
+            .performTouchInput { click() }
+        compose.runOnIdle {
+            assertEquals(1, starts)
+            assertEquals(1, stops)
+            assertEquals(0, cancelled)
+        }
+    }
+
+    @Test
+    fun noticeAndComposerShareEveryMeasuredWidth() {
+        var fraction by mutableStateOf(0f)
+        var notice = -1
+        var bar = -1
+        compose.setContent {
+            val animation = remember { androidx.compose.runtime.derivedStateOf { fraction } }
+            Column {
+                Spacer(Modifier.composerWidth(animation, null).onSizeChanged { notice = it.width }.height(10.dp))
+                ComposerWidth(animation) { width -> Spacer(width.onSizeChanged { bar = it.width }.height(10.dp)) }
+            }
+        }
+        var prior = 0
+        for (value in listOf(0f, 0.35f, 0.65f, 1f)) {
+            compose.runOnIdle { fraction = value }
+            compose.waitForIdle()
+            assertEquals(notice, bar)
+            assertTrue(bar > prior)
+            prior = bar
+        }
     }
 
     @Test fun closingComposerMovesTheEditorAndToolbarAndCanReverse() = verifyComposerMotion(reduced = false)
@@ -439,7 +501,7 @@ class ConversationComposerComposeTest {
         compose.onNodeWithContentDescription(label(R.string.action_send)).assertIsDisplayed().performClick()
         compose.onNodeWithContentDescription(label(R.string.chat_hold_to_record_cd)).assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performClick()
-        compose.onNodeWithContentDescription(label(R.string.chat_hold_to_record_cd)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(label(R.string.chat_voice_start_accessible)).assertIsDisplayed()
         compose.runOnIdle { assertTrue(sendRequested) }
         saveWindow(if (dark) "chat-components-dark-large$captureSuffix.png" else "chat-components-light.png")
         compose.onNodeWithContentDescription(label(R.string.chat_tools_cd)).performClick()
@@ -503,7 +565,9 @@ class ConversationComposerComposeTest {
     private fun saveWindow(name: String) {
         val directory = System.getenv("MULIN_PHASE3_CHAT_CAPTURE_DIR") ?: return
         compose.runOnIdle {
-            val window = WindowInspector.getGlobalWindowViews().last { it.isShown && it.width > 0 && it.height > 0 }
+            val window = WindowInspector.getGlobalWindowViews().last {
+                it.isShown && it.width >= compose.activity.window.decorView.width / 2 && it.height > 0
+            }
             val image = Bitmap.createBitmap(window.width, window.height, Bitmap.Config.ARGB_8888)
             window.draw(Canvas(image))
             File(directory, name).outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }

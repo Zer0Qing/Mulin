@@ -34,6 +34,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.withResumed
 import io.zer0.ai.core.ProviderConfig
+import io.zer0.ai.core.hasProviderCredentials
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
@@ -72,12 +73,29 @@ internal fun LiveConversationPage(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val permissionScope = rememberCoroutineScope()
     val settings = koinInject<SettingsRepository>()
-    val ttsManager = koinInject<io.zer0.muse.ui.speech.TtsManager>()
     val providerFlow: Flow<List<ProviderConfig>?> = settings.providersFlow
     val providers by providerFlow.collectAsStateWithLifecycle(initialValue = null)
-    val available = remember(providers) { providers.orEmpty().filter(ProviderConfig::isLiveProvider) }
+    val chat by viewModel.state.collectAsStateWithLifecycle()
+    val current = viewModel.modelPickerSelection(chat).current
+    val available = remember(providers) { providers.orEmpty().flatMap { it.liveModels() } }
+    val activeChat = providers.orEmpty().firstOrNull {
+        current != null && it.id == current.providerId && it.enabled && !it.hiddenFromSettings && !it.catalogDisabled &&
+            it.hasProviderCredentials(current.modelId) && current.modelId !in it.hiddenModelIds &&
+            it.models.any { model -> model.id == current.modelId && !model.catalogUnavailable && model.supportsStreaming }
+    }
+    val chatChoice = if (activeChat != null && current != null) {
+        LiveCallChoice("chat:${activeChat.id.length}:${activeChat.id}${current.modelId}", "${activeChat.displayName} · ${current.modelId}")
+    } else null
+    val choices = available.map { LiveCallChoice(it.id, it.label) } + listOfNotNull(chatChoice)
     var providerId by rememberSaveable(host.id) { mutableStateOf<String?>(null) }
-    val selected = available.firstOrNull { it.id == providerId } ?: available.firstOrNull()
+    val preferred = available.firstOrNull { it.provider.id == current?.providerId && it.model.id == current?.modelId }
+        ?: available.firstOrNull { it.provider.id == current?.providerId }
+    val preferredId = preferred?.id ?: chatChoice?.id?.takeIf { activeChat?.oauthConfig != null } ?: choices.firstOrNull()?.id
+    val choice = choices.firstOrNull { it.id == providerId } ?: choices.firstOrNull { it.id == preferredId }
+    val selected = available.firstOrNull { it.id == choice?.id }
+    val conversationMode = chatChoice != null && choice == chatChoice
+    var inConversation by remember(host.id, chatChoice?.id) { mutableStateOf(false) }
+    var pendingModel by remember(host.id) { mutableStateOf<LiveModel?>(null) }
     val tasks = remember(context) { QuickTaskStore(context) }
     val inboxFlow = remember(tasks) {
         tasks.library.catch {
@@ -89,16 +107,15 @@ internal fun LiveConversationPage(
     val materials = remember(inbox) { inbox?.materials.orEmpty().filter { it.text.isNotBlank() }.take(8) }
     var materialId by rememberSaveable(host.id) { mutableStateOf<String?>(null) }
     val guide = remember(context) { SpeechGuideStore.of(context) }
-    val chat by viewModel.state.collectAsStateWithLifecycle()
     val controller = host.session
     val state by controller.state.collectAsStateWithLifecycle()
     val background by host.background.collectAsStateWithLifecycle()
     val projection by LiveProjectionService.frames.state.collectAsStateWithLifecycle()
     val share = projection?.takeIf { it.owner == host.id && !it.failed }
     var projectionRequest by rememberSaveable(host.id) { mutableStateOf<LiveShareMode?>(null) }
-    var microphoneRequest by rememberSaveable(host.id) { mutableStateOf<String?>(null) }
-    var requestedMaterial by rememberSaveable(host.id) { mutableStateOf<String?>(null) }
-    var microphoneApproved by rememberSaveable(host.id) { mutableStateOf(false) }
+    var microphoneRequest by remember(host.id) { mutableStateOf<String?>(null) }
+    var requestedMaterial by remember(host.id) { mutableStateOf<String?>(null) }
+    var microphoneApproved by remember(host.id) { mutableStateOf(false) }
     var microphoneDenied by rememberSaveable(host.id) { mutableStateOf(false) }
     var microphoneNeedsSettings by rememberSaveable(host.id) { mutableStateOf(false) }
     var savingUtterance by remember(host.id) { mutableStateOf(false) }
@@ -114,7 +131,7 @@ internal fun LiveConversationPage(
         onPauseOrDispose {}
     }
 
-    fun start(provider: ProviderConfig, material: String?) {
+    fun start(provider: ProviderConfig, modelId: String, material: String?) {
         val character = viewModel.state.value.currentAssistant
         val instructions = listOf(
             character?.roleProfile()?.spokenInstructions().orEmpty(),
@@ -122,6 +139,7 @@ internal fun LiveConversationPage(
         ).filter(String::isNotBlank).joinToString("\n\n")
         host.start(
             provider,
+            modelId,
             viewModel.messages.value,
             instructions,
             material,
@@ -136,6 +154,7 @@ internal fun LiveConversationPage(
             } else {
                 microphoneRequest = null
                 requestedMaterial = null
+                pendingModel = null
                 microphoneDenied = true
                 microphoneNeedsSettings = context.findActivity()?.let { activity ->
                     !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
@@ -147,18 +166,34 @@ internal fun LiveConversationPage(
         if (!microphoneApproved || providers == null) return@LaunchedEffect
         val selection = resolveCallMaterial(inbox, requestedMaterial)
         if (selection == CallMaterial.Loading) return@LaunchedEffect
-        lifecycle.withResumed {
-            val provider = available.firstOrNull { it.id == microphoneRequest }
+        val target = pendingModel
+        try {
             if (selection == CallMaterial.Missing) {
                 if (materialId == requestedMaterial) materialId = null
                 MuseToast.show(localizedResources.getString(R.string.quick_task_inbox_material_unavailable))
+            } else if (target != null && selection is CallMaterial.Ready && target.id == microphoneRequest &&
+                selected?.id == target.id && microphoneGranted()
+            ) {
+                val authenticated = settings.prepareProviderForRequest(target.provider)
+                lifecycle.withResumed {
+                    if (microphoneGranted() && microphoneRequest == target.id &&
+                        authenticated.liveRequest(target.model.id) != null
+                    ) {
+                        start(authenticated, target.model.id, selection.text)
+                    } else {
+                        MuseToast.show(localizedResources.getString(R.string.live_access_error))
+                    }
+                }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            MuseToast.show(localizedResources.getString(R.string.live_access_error))
+        } finally {
             microphoneApproved = false
             microphoneRequest = null
+            pendingModel = null
             requestedMaterial = null
-            if (provider != null && microphoneGranted() && selection is CallMaterial.Ready) {
-                start(provider, selection.text)
-            }
         }
     }
     val requestScreen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -179,13 +214,18 @@ internal fun LiveConversationPage(
     }
 
     val startCall = startCall@{
+        if (microphoneRequest != null) return@startCall
+        if (conversationMode) {
+            if (viewModel.modelPickerSelection(viewModel.state.value).current == current) inConversation = true
+            return@startCall
+        }
         val provider = selected ?: return@startCall
         // 第一次拨电话先检查能否接通：模型必须能流式输出，否则不进入空白通话。
-        if (!SpeechProviderResolver.supportsStreamingCall(provider)) {
+        if (!SpeechProviderResolver.supportsStreamingCall(provider.provider)) {
             MuseToast.show(localizedResources.getString(R.string.live_call_model_not_streaming))
             return@startCall
         }
-        if (microphoneRequest != null) return@startCall
+        pendingModel = provider
         microphoneRequest = provider.id
         requestedMaterial = materialId
         if (microphoneGranted()) {
@@ -240,22 +280,26 @@ internal fun LiveConversationPage(
     val savedCaption = savedCallCaption(inbox, origin.sessionId, state.userCaption)
     val providerIssue = liveProviderIssue(
         providers = providers,
-        selected = selected,
-        streamingModelAvailable = SpeechProviderResolver.supportsStreamingCall(selected),
-        ttsReady = ttsManager.isEngineAvailable() && !ttsManager.initFailedState.value,
+        selected = selected?.provider ?: activeChat.takeIf { conversationMode },
+        streamingModelAvailable = conversationMode || selected != null,
     )
     Dialog(
-        onDismissRequest = onClose,
+        onDismissRequest = { if (inConversation) host.hangUp() else onClose() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         MuseDialogWindowEffect(forceFullScreen = true)
+        if (inConversation && conversationMode) {
+            io.zer0.muse.ui.speech.VoiceConversationMode(onClose = host::hangUp, viewModel = viewModel, origin = origin)
+            return@Dialog
+        }
         LiveConversationScreen(
             assistant = chat.currentAssistant,
             state = state,
             duration = duration,
             setup = LiveCallSetup(
-                providers = available.map { LiveCallChoice(it.id, it.displayName) },
-                providerId = selected?.id,
+                providers = choices,
+                providerId = choice?.id,
+                conversationMode = conversationMode,
                 materials = materials.map { LiveCallChoice(it.id, it.label) },
                 materialId = materialId,
                 providerIssue = providerIssue,
@@ -269,7 +313,7 @@ internal fun LiveConversationPage(
                 start = startCall,
                 openProviderSettings = onOpenProviderSettings,
                 openAppSettings = ::openAppSettings,
-                chooseProvider = { providerId = it },
+                chooseProvider = { if (microphoneRequest == null) providerId = it },
                 chooseMaterial = { materialId = it },
                 mute = controller::mute,
                 chooseRoute = controller::selectRoute,
@@ -357,7 +401,7 @@ internal fun liveProviderIssue(
             else -> null
         }
     }
-    return if (providers.none { it.enabled && !it.hiddenFromSettings && LiveProtocol.isOfficialEndpoint(it.baseUrl) }) {
+    return if (providers.none { it.callModels().isNotEmpty() }) {
         R.string.live_call_provider_disabled
     } else {
         R.string.live_call_provider_key

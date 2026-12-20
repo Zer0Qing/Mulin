@@ -34,6 +34,7 @@ data class BackupImportSummary(
     /** 被跳过的已下线小手机会话数与消息数。 */
     val skippedMiniPhoneSessions: Int = 0,
     val skippedMiniPhoneMessages: Int = 0,
+    val skippedLegacyLinks: Int = 0,
     val quickTaskMaterials: Int = 0,
     val scopedMemories: Int = 0,
 )

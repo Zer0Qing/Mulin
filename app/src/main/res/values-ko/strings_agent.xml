@@ -330,7 +330,7 @@
     <string name="quick_task_inbox_empty">텍스트, 이미지, PDF를 Mulin에 공유하면 여기에 표시됩니다.</string>
     <string name="quick_task_inbox_full">받은 자료가 가득 찼습니다. 일부 자료를 삭제한 후 다시 시도하세요.</string>
     <string name="quick_task_inbox_live_clear">자료 제외</string>
-    <string name="quick_task_inbox_live_consent">시작하면 ‘%1$s’의 텍스트가 OpenAI로 전송됩니다.</string>
+    <string name="quick_task_inbox_live_consent">시작하면 ‘%1$s’의 텍스트가 선택한 제공업체로 전송됩니다.</string>
     <string name="quick_task_inbox_live_saved">받은 자료에 저장했습니다</string>
     <string name="quick_task_inbox_map">지도에서 열기</string>
     <string name="quick_task_inbox_material_unavailable">이 자료가 삭제되었거나 열 수 없습니다.</string>

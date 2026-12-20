@@ -77,7 +77,7 @@ import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSettingsSizes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.update.UpdateCheckResult
+import io.zer0.muse.ui.update.rememberManualUpdateCheck
 import io.zer0.muse.update.UpdateChecker
 import io.zer0.muse.update.UpdateNotifier
 import kotlinx.coroutines.Dispatchers
@@ -770,7 +770,6 @@ fun SettingsAboutPage(
 ) {
     val context = LocalContext.current
     val settings: SettingsRepository = koinInject()
-    val updateNotifier: UpdateNotifier = koinInject()
     val scope = rememberCoroutineScope()
     val persist = rememberSettingWrite()
     val updateCheckEnabled by settings.updateCheckEnabledFlow.collectAsStateWithLifecycle(initialValue = null)
@@ -801,6 +800,11 @@ fun SettingsAboutPage(
         }
     }
     var upToDate by rememberSaveable { mutableStateOf(false) }
+    val checkUpdates = rememberManualUpdateCheck(
+        appDialogVisible = newVersion != null,
+        onRelease = { newVersion = it },
+        onCurrent = { upToDate = true },
+    )
     SettingsSubPageScaffold(
         title = stringResource(R.string.settings_paper_about),
         onBack = onBack,
@@ -910,18 +914,10 @@ fun SettingsAboutPage(
                         if (!checking) {
                             checking = true
                             scope.launch {
-                                val result = try {
-                                    updateNotifier.checkManually(context)
+                                try {
+                                    checkUpdates()
                                 } finally {
                                     checking = false
-                                }
-                                when (result) {
-                                    is UpdateCheckResult.NewVersion -> newVersion = result.release
-                                    UpdateCheckResult.UpToDate -> upToDate = true
-                                    is UpdateCheckResult.Failed -> MuseToast.show(
-                                        context.getString(R.string.settings_about_update_check_failed, result.message),
-                                    )
-                                    UpdateCheckResult.Skipped -> Unit
                                 }
                             }
                         }
@@ -1048,6 +1044,7 @@ internal fun UpdateDownloadDialog(version: UpdateChecker.ReleaseInfo, dismiss: (
     val context = LocalContext.current
     val downloadPage = UpdateNotifier.OFFICIAL_DOWNLOAD_PAGE
     val downloadHost = remember(downloadPage) { Uri.parse(downloadPage).host ?: downloadPage }
+    io.zer0.muse.ui.update.TrackAppUpdateDialog()
     MuseDialog(
         onDismissRequest = { dismiss() },
         title = stringResource(R.string.settings_about_new_version_title),

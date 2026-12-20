@@ -44,6 +44,8 @@ import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.launch
 import org.koin.core.context.GlobalContext
 
+internal val LocalOpenTaskSource = androidx.compose.runtime.staticCompositionLocalOf<((String, String?) -> Unit)?> { null }
+
 @Composable
 internal fun AgentTaskDetailsDialog(
     details: AgentBotUiState.TaskDetails,
@@ -54,7 +56,7 @@ internal fun AgentTaskDetailsDialog(
 ) {
     val submission by viewModel.taskDecisionStatus.collectAsStateWithLifecycle()
     val output by viewModel.taskOutputRequest.collectAsStateWithLifecycle()
-    val openSource = LocalOpenMilestoneSource.current
+    val openSource = LocalOpenTaskSource.current
     val dialogScope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
     val submitting = submission == TaskDecisionStatus.SUBMITTING

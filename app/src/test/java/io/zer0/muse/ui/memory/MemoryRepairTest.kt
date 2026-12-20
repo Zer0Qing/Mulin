@@ -4,7 +4,6 @@ import io.zer0.memory.ai.MemoryEdgeBuilder.Trigger
 import io.zer0.memory.fact.FactStore
 import io.zer0.muse.data.EdgeBuildFrequency
 import io.zer0.muse.data.backfillComplete
-import io.zer0.muse.data.milestone.MilestoneEntity
 import io.zer0.muse.shouldBuildSessionEdges
 import io.zer0.muse.ui.screen.MemoryResetResult
 import kotlinx.coroutines.runBlocking
@@ -61,13 +60,12 @@ class MemoryRepairTest {
     }
 
     @Test
-    fun timelineCanContainOnlyVisibleMilestones() {
-        val row = MilestoneEntity(id = 3, type = "manual", conditionType = "custom", title = "Day", message = "One", assistantId = "a")
-        val rows = listOf(row, row.copy(id = 4, dismissedAt = 1L), row.copy(id = 5, assistantId = "b"))
-        val items = timelineMilestones(rows, "a", "default")
-        assertEquals("Milestone", items.single().source)
-        assertEquals("3", items.single().id)
-        assertTrue(timelineMilestones(rows, "a", "other").isEmpty())
+    fun timelineDropsLegacyAwardsButKeepsUserContentEvenWhenItMentionsMilestones() {
+        val old = MemoryItem("3", "Day", "One", source = "Milestone")
+        val goal = old.copy(id = "4", source = "Fact", content = "Project milestone")
+        val chat = old.copy(id = "5", source = "Summary", content = "First conversation")
+        assertEquals(listOf(goal, chat), buildMemoryStreamItems(listOf(goal), listOf(old, chat)))
+        assertTrue(buildMemoryStreamItems(emptyList(), listOf(old)).isEmpty())
     }
 
     @Test

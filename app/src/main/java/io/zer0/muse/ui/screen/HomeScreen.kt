@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -56,7 +57,11 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.R
@@ -190,9 +195,19 @@ fun HomeScreen(
     val launchPreferences by settings.appearance.homeLaunchPreferencesFlow.collectAsStateWithLifecycle(initialValue = null)
     // Starting in a provisional layout would briefly mount its content and could change Agent mode.
     val preferences = launchPreferences ?: return
+    val requests = homeLaunchRequests()
+    var mounted by rememberSaveable { mutableStateOf(false) }
+    if (!mounted) {
+        if (requests?.head != null || LocalLifecycleOwner.current.lifecycle.currentStateAsState().value != Lifecycle.State.RESUMED) return
+        SideEffect { mounted = true }
+    }
     io.zer0.muse.ui.common.HomeBriefingCatchUp(settings)
     if (preferences.layout == HomeLayoutMode.DRAWER) {
+        val launch = rememberDrawerHomeLaunch(preferences, viewModel, settings, openRecentSessions, requests)
+        if (!launch.ready) return
         DrawerHomeScreen(
+            launch = launch,
+            preferences = preferences,
             openRecentSessions = openRecentSessions,
             onOpenDrawerDestination = onOpenDrawerDestination,
             onOpenSettings = onOpenSettings,
@@ -1055,6 +1070,7 @@ private fun ClassicHomeScreen(
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
+                            .zIndex(if (isAgentTab && agentProfileOpen) -1f else 0f)
                             .fillMaxWidth()
                             .onSizeChanged {
                                 if (it.height > 0) {
@@ -1063,7 +1079,7 @@ private fun ClassicHomeScreen(
                                 }
                             },
                     ) {
-                        if (!isAgentTab || botViewModel == null || !agentProfileOpen) {
+                        if (!isAgentTab || botViewModel == null || !agentProfileOpen || agentHeaderHost.content != null) {
                             Box(
                                 Modifier.fillMaxWidth()
                                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))

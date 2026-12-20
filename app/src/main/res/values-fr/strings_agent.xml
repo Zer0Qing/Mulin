@@ -251,7 +251,7 @@
     <string name="quick_task_inbox_empty">Partagez du texte, une image ou un PDF avec Mulin pour le retrouver ici.</string>
     <string name="quick_task_inbox_full">La boîte est pleine. Supprimez des documents et réessayez.</string>
     <string name="quick_task_inbox_live_clear">Retirer le document</string>
-    <string name="quick_task_inbox_live_consent">Au démarrage, Live enverra le texte de « %1$s » à OpenAI.</string>
+    <string name="quick_task_inbox_live_consent">Au démarrage, Live enverra le texte de « %1$s » au fournisseur sélectionné.</string>
     <string name="quick_task_inbox_live_saved">Enregistré dans la boîte</string>
     <string name="quick_task_inbox_map">Ouvrir dans les cartes</string>
     <string name="quick_task_inbox_material_unavailable">Ce document a été supprimé ou n’a pas pu être ouvert.</string>

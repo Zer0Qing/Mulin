@@ -111,13 +111,14 @@ internal fun SettingsDownloadProgress(progress: Float?, modifier: Modifier = Mod
 internal fun SettingsProgressStatus(
     message: String,
     modifier: Modifier = Modifier,
+    progress: Float? = null,
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
     ) {
         Text(message, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        SettingsDownloadProgress(progress = null)
+        SettingsDownloadProgress(progress = progress)
     }
 }
 

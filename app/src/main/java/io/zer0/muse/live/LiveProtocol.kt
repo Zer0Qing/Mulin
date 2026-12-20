@@ -51,7 +51,6 @@ internal sealed interface LiveEvent {
 }
 
 internal object LiveProtocol {
-    val url = "https://api.openai.com/v1/realtime?model=$LIVE_MODEL"
     val voices = listOf("marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse")
 
     fun isOfficialEndpoint(value: String): Boolean {

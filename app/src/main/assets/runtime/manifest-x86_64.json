@@ -1,21 +1,23 @@
 {
   "runtimeId": "ubuntu-node",
-  "revision": "r1",
+  "revision": "r3",
   "abi": "x86_64",
   "upstream": {
     "ubuntu": "24.04.5",
-    "node": "24.22.1"
+    "node": "24.22.1",
+    "python": "3.12"
   },
   "archive": {
     "name": "rootfs.tar.gz",
-    "sizeBytes": 77984489,
-    "sha256": "f6026268cb7e221ab809433908060c18423ed37c77082be50d52cb35f895ea54",
+    "sizeBytes": 88754744,
+    "sha256": "c6b88ce9e4aa2af41e5b8e343be5d665e2443cbfc69fbf92cf9fc50d2ce5af91",
     "urls": [
-      "https://getmulin.com/api/runtime/rootfs-x86_64.tar.gz",
-      "https://github.com/Zer0Qing/Mulin/releases/download/runtime-r1/rootfs-x86_64.tar.gz"
+      "https://gh-proxy.org/https://github.com/Zer0Qing/Mulin/releases/download/runtime-r3/rootfs-x86_64.tar.gz",
+      "https://gh-proxy.com/https://github.com/Zer0Qing/Mulin/releases/download/runtime-r3/rootfs-x86_64.tar.gz",
+      "https://github.com/Zer0Qing/Mulin/releases/download/runtime-r3/rootfs-x86_64.tar.gz"
     ]
   },
-  "installedBytes": 214433166,
+  "installedBytes": 255540288,
   "bins": {
     "proot": "3dd2e5b23aee8dd8588750117f03b1b7971314e7457067af803d78d57306391d",
     "loader": "a836b0569c84b1661333d16bacf6b396ff08fea816a5c936a82e08ddeeca8341",

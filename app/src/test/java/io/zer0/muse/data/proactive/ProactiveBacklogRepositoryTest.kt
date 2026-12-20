@@ -39,14 +39,30 @@ class ProactiveBacklogRepositoryTest {
     fun tearDown() = db.close()
 
     @Test
-    fun retiresOnlyCompanionshipDispatchesIncludingFutureAndClaimedRows() = runTest {
+    fun retiresOnlyLegacyAutomaticMilestoneDispatchesIncludingFutureAndClaimedRows() = runTest {
         val now = 2_000_000L
         val created = now - ProactiveBacklogRepository.NORMAL_MINIMUM_INTERVAL_MS
-        val day = thought("day", createdAt = created).copy(kind = "MILESTONE", source = "MILESTONE", seed = "相伴第 7 天：一周的陪伴")
+        val day = thought("day", createdAt = created).copy(
+            kind = "MILESTONE",
+            source = "MILESTONE",
+            seed = "相伴第 7 天：一周的陪伴",
+        )
         val anniversary = day.copy(id = "year", seed = "相伴一周年：整整一年")
-        val followUp = thought("follow-up", createdAt = created).copy(seed = "询问周末行程")
         val messageMilestone = day.copy(id = "message", seed = "第 100 条消息")
-        for (entry in listOf(day, anniversary, followUp, messageMilestone)) db.pendingThoughtDao().upsert(entry)
+        val followUp = thought("follow-up", createdAt = created).copy(seed = "询问周末行程")
+        val userWritten = thought("user-written", createdAt = created).copy(
+            kind = "REMINDER",
+            source = "USER_DEFINED",
+            seed = "第 100 条消息之后提醒我复查",
+        )
+        val handwritten = thought("handwritten", createdAt = created).copy(
+            kind = "FOLLOW_UP",
+            source = "CONVERSATION",
+            seed = "第 100 条消息这个说法只是普通聊天",
+        )
+        for (entry in listOf(day, anniversary, messageMilestone, followUp, userWritten, handwritten)) {
+            db.pendingThoughtDao().upsert(entry)
+        }
         val dao = db.proactiveBacklogDao()
         dao.insertIfAbsent(
             ProactiveBacklogDispatchEntity(
@@ -66,12 +82,32 @@ class ProactiveBacklogRepositoryTest {
                 createdAt = now, updatedAt = now,
             ),
         )
+        dao.insertIfAbsent(
+            ProactiveBacklogDispatchEntity(
+                dispatchId = "message-dispatch", thoughtId = messageMilestone.id, assistantId = ASSISTANT,
+                sessionId = SESSION, nextAttemptAt = now + 5_000, createdAt = now, updatedAt = now,
+            ),
+        )
+        dao.insertIfAbsent(
+            ProactiveBacklogDispatchEntity(
+                dispatchId = "follow-up-lease", thoughtId = followUp.id, assistantId = ASSISTANT,
+                sessionId = SESSION, state = BacklogDispatchState.CLAIMED, claimUntil = now + 5_000,
+                claimToken = "follow-up-token", createdAt = now, updatedAt = now,
+            ),
+        )
+
         repository.retireMilestoneDispatches(now)
+
         assertEquals(BacklogDispatchState.EXPIRED, dao.getById("future")?.state)
         assertEquals(BacklogDispatchState.EXPIRED, dao.getById("claimed")?.state)
+        assertEquals(BacklogDispatchState.EXPIRED, dao.getById("message-dispatch")?.state)
+        val followUpLease = dao.getById("follow-up-lease")
+        assertEquals(BacklogDispatchState.CLAIMED, followUpLease?.state)
+        assertEquals("follow-up-token", followUpLease?.claimToken)
+        assertEquals(now + 5_000, followUpLease?.claimUntil)
         assertEquals(2, repository.reconcile(now, ASSISTANT, SESSION))
         assertEquals(
-            setOf(followUp.id, messageMilestone.id),
+            setOf(userWritten.id, handwritten.id),
             dao.getAll().filter {
                 it.state == BacklogDispatchState.READY
             }.map { it.thoughtId }.toSet(),

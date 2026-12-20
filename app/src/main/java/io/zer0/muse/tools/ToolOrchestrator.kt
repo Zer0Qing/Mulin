@@ -406,6 +406,13 @@ class ToolOrchestrator(
                         firstTokenTime = outcome.firstTokenTime
                     }
 
+                    if (!outcome.hasToolCalls && outcome.continueAfterOpening && !outcome.missingVisibleReply &&
+                        isFirstRound && !forceFinalResponse && params.allowToolExecution && round < maxRounds &&
+                        params.initialBuilderContent.isEmpty() && toolRounds.isEmpty()
+                    ) {
+                        // Keep the original request and generation. An opening sentence is not an action receipt.
+                        continue
+                    }
                     if (!outcome.hasToolCalls) {
                         finalAssistantMessage = outcome.assistantMessage
                         terminationReason = if (outcome.missingVisibleReply) {

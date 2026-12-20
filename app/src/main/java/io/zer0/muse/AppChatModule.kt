@@ -117,8 +117,6 @@ val appChatModule = module {
             get(),
             // v1.0.52 P2-3: MemoryAutoSaveScheduler(AI 记忆自动保存)
             get(),
-            // B0-08: MilestoneChecker(里程碑触发)
-            get(),
             // B2-04: ToolOrchestrator(Koin 单例)
             get(),
             // B2-04: ToolApprovalRouter(子代理审批桥接)

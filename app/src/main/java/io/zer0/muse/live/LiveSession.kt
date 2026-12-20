@@ -26,7 +26,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -88,8 +87,9 @@ internal class LiveSession(
     val state = ui.asStateFlow()
     private var current: Connection? = null
 
-    fun start(provider: ProviderConfig, history: List<UIMessage>, instructions: String, material: String? = null, voice: String = "") {
-        if (!isCurrent() || !provider.isLiveProvider()) return
+    fun start(provider: ProviderConfig, modelId: String, history: List<UIMessage>, instructions: String, material: String? = null, voice: String = "") {
+        if (!isCurrent()) return
+        val request = provider.liveRequest(modelId) ?: return
         val source = if (ui.value.phase == LivePhase.FAILED) WorkflowSource.LIVE_RECONNECT else WorkflowSource.LIVE_START
         if (current != null) return
         val link = Connection(WorkflowTraceRecorder.shared.start(WorkflowKind.LIVE, source))
@@ -97,7 +97,7 @@ internal class LiveSession(
         link.voice = voice
         link.material = material?.take(8_000)
         current = link
-        ui.value = ui.value.connecting(provider.displayName)
+        ui.value = ui.value.connecting("${provider.displayName} · $modelId")
         link.history = history.asSequence().flatMap { message ->
             val receipt = message.callReceipt
             when {
@@ -112,9 +112,6 @@ internal class LiveSession(
                 else -> emptySequence()
             }
         }.filter { it.second.isNotBlank() }.toList().takeLast(8)
-        val request = Request.Builder().url(LiveProtocol.url)
-            .header("Authorization", "Bearer ${provider.apiKey.trim()}")
-            .build()
         link.eventsJob = scope.launch {
             for (event in link.events) {
                 if (current !== link) return@launch
@@ -716,9 +713,6 @@ internal class LiveSession(
             .build()
     }
 }
-
-internal fun ProviderConfig.isLiveProvider(): Boolean = enabled && !hiddenFromSettings &&
-    apiKey.isNotBlank() && apiKey.trim().all { it in '!'..'~' } && LiveProtocol.isOfficialEndpoint(baseUrl)
 
 internal fun latestUserCaption(history: List<LiveCaption>) = history.lastOrNull { it.isUser && it.text.isNotBlank() }?.text.orEmpty()
 

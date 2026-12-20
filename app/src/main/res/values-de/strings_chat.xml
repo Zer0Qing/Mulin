@@ -89,14 +89,14 @@
     <string name="folder_detail_empty_title">Dieser Ordner ist leer</string>
     <string name="folder_detail_new_here">Neuer Chat hier</string>
     <string name="folder_detail_remove">Aus Ordner verschieben</string>
-    <string name="live_access_error">OpenAI hat die Anfrage abgelehnt. Prüfe API-Schlüssel, Modellzugriff und Nutzungslimits.</string>
+    <string name="live_access_error">Prüfe Anmeldung, Modellzugriff und Kontingent.</string>
     <string name="live_audio_error">Audio ist nicht verfügbar. Prüfe die Mikrofonberechtigung und dein Audiogerät.</string>
     <string name="live_automatic">Freisprechen</string>
     <string name="live_checklist_item">%1$d. %2$s</string>
     <string name="live_checklist_review">Checkliste bestätigen</string>
-    <string name="live_configure">Aktiviere den offiziellen OpenAI-Anbieter und gib einen API-Schlüssel mit Realtime-Zugriff ein.</string>
+    <string name="live_configure">Aktiviere ein Echtzeit-Sprachmodell oder wähle ein verfügbares Chatmodell.</string>
     <string name="live_connecting">Verbindung wird hergestellt…</string>
-    <string name="live_consent">Live sendet deine Stimme und aktuelle Chatnachrichten an OpenAI. Bildschirmbilder werden nur bei aktivierter Freigabe gesendet.</string>
+    <string name="live_consent">Live sendet deine Stimme und aktuelle Chatnachrichten an den ausgewählten Anbieter. Bildschirmbilder werden nur bei aktivierter Freigabe gesendet.</string>
     <string name="live_continuous_consent">Live bleibt aktiv, wenn du während der Freigabe die App wechselst. Beende die Freigabe über die Systembenachrichtigung.</string>
     <string name="live_create_checklist">Checkliste erstellen</string>
     <string name="live_disconnected">Verbindung getrennt</string>
@@ -278,4 +278,5 @@
     <string name="task_inquiry_confirmed">Bestätigung erhalten. Das Endergebnis ist noch ungeprüft.</string>
     <string name="task_inquiry_ended">Der Vorgang endete ohne Bestätigung.</string>
     <string name="task_inquiry_notification">Die Systembenachrichtigung ist fehlgeschlagen. Prüfe hier offene Punkte.</string>
+    <string name="live_chat_voice_consent">Gesprochenes wird als Text an das aktuelle Chatmodell gesendet. Antworten werden vorgelesen. Der Bildschirm wird nicht geteilt.</string>
 </resources>

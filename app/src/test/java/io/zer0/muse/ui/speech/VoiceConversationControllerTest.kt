@@ -17,6 +17,52 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class VoiceConversationControllerTest {
     @Test
+    fun systemRecognitionRequiresStopAndExplicitSendBeforeReadingOnlyTheOwnedReply() = runTest {
+        val bridge = FakeBridge()
+        val tts = FakeTts()
+        var result: ((String?) -> Unit)? = null
+        val device = object : SystemSpeechDevice {
+            override fun start(onFinal: (String?) -> Unit, onError: (Int) -> Unit, onLevel: (Float) -> Unit) {
+                result = onFinal
+            }
+
+            override fun stop() = Unit
+            override fun close(cancel: Boolean) = Unit
+        }
+        val asr = SystemSpeechCapture(backgroundScope, { device }, bridge::isCurrentSession) { "failed" }
+        val controller = VoiceConversationController(
+            bridge, asr, tts, "unavailable", "try again", "send failed", "no reply", "read failed", backgroundScope,
+        )
+        assertTrue(controller.startConversation())
+        runCurrent()
+        requireNotNull(result).invoke("first")
+        runCurrent()
+        assertEquals(VoiceConversationState.LISTENING, controller.state.value)
+        assertEquals("", controller.transcript.value)
+        controller.toggleConversation()
+        runCurrent()
+        assertEquals(VoiceConversationState.REVIEW, controller.state.value)
+        assertEquals("first", controller.transcript.value)
+        assertTrue(bridge.sent.isEmpty())
+        controller.updateTranscript("edited")
+        controller.toggleConversation()
+        runCurrent()
+        controller.toggleConversation()
+        requireNotNull(result).invoke("second")
+        runCurrent()
+        assertEquals("edited second", controller.transcript.value)
+        assertTrue(bridge.sent.isEmpty())
+        controller.sendDraft()
+        bridge.messages.value += UIMessage(role = MessageRole.ASSISTANT, content = "unrelated")
+        runCurrent()
+        assertEquals(listOf("edited second"), bridge.sent)
+        assertTrue(tts.spoken.isEmpty())
+        bridge.finish("answer")
+        runCurrent()
+        assertEquals(listOf("answer" to "voice-turn-${bridge.reply.id}"), tts.spoken)
+    }
+
+    @Test
     fun finishingRecordingKeepsCorrectedFinalTextForExplicitSubmission() = runTest {
         val voice = VoiceFixture(backgroundScope)
         voice.controller.startConversation()

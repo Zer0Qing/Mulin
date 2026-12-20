@@ -320,6 +320,8 @@ internal fun AgentBotScreen(
     var profilePanel by rememberSaveable { mutableStateOf<AgentWorkbenchProfilePanel?>(null) }
     var showPersona by rememberSaveable { mutableStateOf(false) }
     var returnToProfileTrigger by remember(assistantId) { mutableStateOf(false) }
+    var profileOpenedFor by remember(assistantId) { mutableStateOf<String?>(null) }
+    val profileFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val profileInputMode = androidx.compose.ui.platform.LocalInputModeManager.current
     BackHandler(enabled = profileOpen) { onProfileOpenChange(false) }
     var taskDisplayPreview by remember(boundSessionId) { mutableStateOf<AgentTaskDisplaySelection?>(null) }
@@ -1086,7 +1088,7 @@ internal fun AgentBotScreen(
         isCurrentConversation = isCurrentStatusScope,
     )
 
-    if (profileOpen) {
+    val profileDetail: @Composable (AgentProfileAvatarMotion?) -> Unit = { avatarMotion ->
         val runtime by RuntimeInstallStatus.state.collectAsStateWithLifecycle()
         val installing by RuntimeInstallStatus.serviceActive.collectAsStateWithLifecycle()
         val mcpConfigured by viewModel.profileMcpConfigured.collectAsStateWithLifecycle(initialValue = false)
@@ -1118,6 +1120,7 @@ internal fun AgentBotScreen(
         )
         AgentProfileDetailScreen(
             assistant = profileAssistant,
+            avatarMotion = avatarMotion,
             modelStatus = foregroundStatus.toProfileStatus(),
             environment = profileEnvironment,
             channelsConfigured = channels.any { it.assistantId == assistantId },
@@ -1146,10 +1149,10 @@ internal fun AgentBotScreen(
             },
             modifier = modifier,
         )
-    } else CompositionLocalProvider(LocalUi106BotPlanNavigation provides planBarNavigation) {
+    }
+    AgentProfilePages(profileOpen, assistantId, profileOpenedFor, planBarNavigation, profileDetail) { avatarMotion ->
         AgentConversationViewport(modifier) {
             val compact = LocalAgentCompactConversation.current
-            val compactHeader = LocalAgentCompactHeader.current
             val dockedInput = pendingInputs.lastOrNull { !it.retry }.takeUnless { compact }
             val visiblePendingInputs = remember(pendingInputs, dockedInput?.id) {
                 pendingInputs.filter { it.id != dockedInput?.id }
@@ -1719,6 +1722,7 @@ internal fun AgentBotScreen(
                                     }
                                     AgentFloatingHeader(
                                         profileModifier = Modifier.focusRequester(profileFocus),
+                                        avatarMotion = avatarMotion,
                                         assistant = profileAssistant,
                                         leadingIcon = leadingIcon,
                                         leadingLabel = leadingLabel,
@@ -1726,10 +1730,15 @@ internal fun AgentBotScreen(
                                         onLeadingClick = onLeadingClick,
                                         onOpenProfile = {
                                             returnToProfileTrigger = profileInputMode.inputMode == androidx.compose.ui.input.InputMode.Keyboard
+                                            profileOpenedFor = assistantId
+                                            profileFocusManager.clearFocus()
                                             onProfileOpenChange(true)
                                         },
                                         onOpenSearch = onOpenSearch,
                                         quickActions = listOf(
+                                            ChatQuickAction("spaces", MuseIcons.puzzle, stringResource(R.string.agent_hub_tab_spaces)) {
+                                                workbenchTab = AgentWorkbenchTab.SPACES
+                                            },
                                             ChatQuickAction("workbench", MuseIcons.computer, workbenchLabel) {
                                                 workbenchTab = AgentWorkbenchTab.FOLLOW_UP
                                             },
@@ -1778,7 +1787,6 @@ internal fun AgentBotScreen(
                                         ) + headerToolRows,
                                         hasActivity = activeBadgeCount > 0 || pendingApprovals.isNotEmpty(),
                                         museClassic = museClassic,
-                                        compactIdentity = compactHeader,
                                         duration = acquaintance?.duration,
                                         presenceState = deriveAgentPresenceState(
                                             pendingApprovalCount = pendingApprovals.size,
@@ -1787,7 +1795,7 @@ internal fun AgentBotScreen(
                                         ),
                                     )
                                 }
-                                AgentConversationHeader(headerHost, museClassic, header) {
+                                AgentConversationHeader(headerHost, museClassic, header, profileOpen) {
                                     key(botStatus, statusScopeValid) {
                                         AgentStatusCapsule(
                                             item = currentBotStatus,
@@ -1980,6 +1988,7 @@ internal fun AgentBotScreen(
                                 onStopRecording = composerVoice.stop,
                                 onCancelRecording = composerVoice.cancel,
                                 onOpenWorkbench = { workbenchTab = AgentWorkbenchTab.FOLLOW_UP },
+                                onOpenSpaces = { workbenchTab = AgentWorkbenchTab.SPACES },
                                 onStartTeach = {
                                     viewModel.startTeachRecording()
                                     workbenchTab = AgentWorkbenchTab.ROUTINES

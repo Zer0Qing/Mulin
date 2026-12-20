@@ -219,7 +219,7 @@
     <string name="chat_message_context_open">Ver contexto</string>
     <string name="chat_message_context_title">Contexto del mensaje</string>
     <string name="chat_message_delete_failed">No se pudo eliminar. Inténtalo de nuevo.</string>
-    <string name="chat_mic_permission_granted">Se concedió el permiso del micrófono. Mantén pulsado de nuevo el micrófono para grabar.</string>
+    <string name="chat_mic_permission_granted">Micrófono autorizado. Vuelve a iniciar la grabación.</string>
     <string name="chat_model_not_configured_hint">El servicio de modelos aún no está configurado. Configura primero una clave API.</string>
     <string name="chat_mood_collapse_cd">Contraer estado de ánimo</string>
     <string name="chat_mood_expand_cd">Expandir estado de ánimo</string>
@@ -470,14 +470,14 @@
     <string name="link_preview_failed">No se pudo cargar la vista previa</string>
     <string name="link_preview_loading">Cargando vista previa del enlace: %1$s</string>
     <string name="link_preview_no_title">Sin título</string>
-    <string name="live_access_error">OpenAI rechazó la solicitud. Revisa la clave API, el acceso al modelo y los límites de uso.</string>
+    <string name="live_access_error">Comprueba la sesión, el acceso al modelo y la cuota.</string>
     <string name="live_audio_error">El audio no está disponible. Revisa el permiso del micrófono y el dispositivo de audio.</string>
     <string name="live_automatic">Manos libres</string>
     <string name="live_checklist_item">%1$d. %2$s</string>
     <string name="live_checklist_review">Confirmar creación de la lista</string>
-    <string name="live_configure">Activa el proveedor oficial OpenAI e introduce una clave API con acceso a Realtime.</string>
+    <string name="live_configure">Activa un modelo de voz en tiempo real o selecciona un modelo de chat disponible.</string>
     <string name="live_connecting">Conectando…</string>
-    <string name="live_consent">Al iniciar, Mulin enviará tu voz y los últimos mensajes de texto de esta conversación a OpenAI. Solo se enviarán capturas de pantalla si activas el uso compartido.</string>
+    <string name="live_consent">Al iniciar, Mulin enviará tu voz y los últimos mensajes de texto de esta conversación al proveedor seleccionado. Solo se enviarán capturas de pantalla si activas el uso compartido.</string>
     <string name="live_continuous_consent">Live sigue activo al cambiar de aplicación mientras compartes. Puedes dejar de compartir desde la notificación del sistema.</string>
     <string name="live_create_checklist">Crear lista</string>
     <string name="live_disconnected">Desconectado</string>
@@ -1105,8 +1105,8 @@
     <string name="live_call_output_speaker">Altavoz</string>
     <string name="live_call_pick_provider">Elegir proveedor</string>
     <string name="live_call_provider">Proveedor de llamadas</string>
-    <string name="live_call_provider_disabled">Activa el proveedor oficial de OpenAI en los ajustes de proveedores.</string>
-    <string name="live_call_provider_key">Introduce una clave API válida para el proveedor oficial de OpenAI.</string>
+    <string name="live_call_provider_disabled">Activa un modelo de voz en tiempo real o selecciona un modelo de chat disponible.</string>
+    <string name="live_call_provider_key">Inicia sesión con el proveedor o introduce una clave válida.</string>
     <string name="live_call_provider_loading">Leyendo ajustes de proveedores…</string>
     <string name="live_call_recording">Captando audio</string>
     <string name="live_call_release_or_cancel">Suelta para enviar; desliza fuera para cancelar</string>
@@ -1114,8 +1114,8 @@
     <string name="live_call_review">Ver lista</string>
     <string name="live_call_setup_status">Comprobación previa a la llamada</string>
     <string name="live_call_share">Compartir pantalla</string>
-    <string name="live_call_share_continuous_info">Durante la llamada puedes enviar capturas de pantalla a OpenAI. Activa la llamada en segundo plano para seguir compartiendo al salir de la aplicación. Puedes dejar de compartir desde la notificación del sistema.</string>
-    <string name="live_call_share_once_info">Envía a OpenAI una captura de la pantalla actual.</string>
+    <string name="live_call_share_continuous_info">Durante la llamada puedes enviar capturas de pantalla al proveedor seleccionado. Activa la llamada en segundo plano para seguir compartiendo al salir de la aplicación. Puedes dejar de compartir desde la notificación del sistema.</string>
+    <string name="live_call_share_once_info">Envía al proveedor seleccionado una captura de la pantalla actual.</string>
     <string name="live_call_start">Iniciar llamada</string>
     <string name="live_call_turn_controls">Opciones de llamada</string>
     <string name="live_call_waiting">Esperando a que hables</string>
@@ -1389,4 +1389,5 @@
     <string name="chat_restart_needs_approval">La última acción aún necesita confirmación. Dime cómo quieres seguir.</string>
     <string name="chat_restart_wrong_space">Vuelve al espacio donde empezó esta conversación.</string>
     <string name="chat_restart_missing_scope">No puedo verificar el espacio original. Dime qué quieres retomar.</string>
+    <string name="live_chat_voice_consent">Se transcribe la voz para el modelo de chat actual y se leen sus respuestas. La pantalla no se comparte.</string>
 </resources>

@@ -4684,4 +4684,5 @@ Tap refresh to fetch the list upstream</string>
     <string name="audit_debug_process_stop">The app entered the background. Chat resources were released and the memory timer stopped.</string>
     <string name="audit_debug_memory_stop">The daily memory check timer stopped.</string>
     <string name="audit_debug_memory_start">Memory v3 started (turn-based, daily check timer: %1$s min).</string>
+    <string name="backup_legacy_links_skipped">Skipped %1$d records whose conversations were missing from the old backup.</string>
 </resources>

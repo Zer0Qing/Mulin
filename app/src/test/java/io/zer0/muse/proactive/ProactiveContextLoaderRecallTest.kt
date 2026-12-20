@@ -63,7 +63,7 @@ class ProactiveContextLoaderRecallTest {
             outcomes = mockk<ProactiveOutcomeRepository>(relaxed = true),
         ),
         runtime = mockk(relaxed = true),
-        sources = ProactiveSources(factStore = store, milestoneDao = mockk(relaxed = true)),
+        sources = ProactiveSources(factStore = store),
     )
 
     @Test

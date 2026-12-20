@@ -41,11 +41,8 @@ class ProactiveBacklogPublisher(
         notifications: Boolean = true,
         canPublish: suspend () -> Boolean = { true },
     ): BacklogPublishResult {
-        if (claim.thought.sourceRef?.startsWith("followup:") != true &&
-            io.zer0.muse.data.milestone.CompanionshipMilestones.isAnnouncement(content)
-        ) {
-            return BacklogPublishResult.TargetUnavailable
-        }
+        if (io.zer0.muse.data.milestone.CompanionshipMilestones.isRetired(claim.thought)) return BacklogPublishResult.TargetUnavailable
+
         val dispatchId = claim.dispatch.dispatchId
         val messageId = stableUuid("message:$dispatchId")
         val outcomeId = stableUuid("outcome:$dispatchId")

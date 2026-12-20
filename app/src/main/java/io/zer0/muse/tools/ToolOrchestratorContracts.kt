@@ -314,6 +314,7 @@ sealed class StreamRoundResult {
         val citationUrls: List<String> = emptyList(),
         val toolCallsTruncated: Boolean = false,
         val missingVisibleReply: Boolean = false,
+        val continueAfterOpening: Boolean = false,
     ) : StreamRoundResult()
 
     /**

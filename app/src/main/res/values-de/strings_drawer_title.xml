@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="drawer_title_model_name">Modellname unter dem Titel</string>
+    <string name="drawer_title_model_name_scope">Nur für normale Chats mit Seitenmenü</string>
+    <string name="home_drawer_switch_model_cd">Modell wechseln</string>
+</resources>

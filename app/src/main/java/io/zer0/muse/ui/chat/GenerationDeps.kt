@@ -8,7 +8,6 @@ import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.audit.AuditLogger
 import io.zer0.muse.data.chat.ConversationTree
 import io.zer0.muse.data.chat.rewrite.ConversationService
-import io.zer0.muse.data.milestone.MilestoneChecker
 import io.zer0.muse.data.session.MessageOutboxEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.mcp.McpRegistry
@@ -56,7 +55,6 @@ internal class GenerationDeps(
     val conversationService: ConversationService,
     val streamCoordinator: ChatStreamCoordinator,
     val mcpRegistry: McpRegistry?,
-    val milestoneChecker: MilestoneChecker?,
     val runToolLoop: suspend (StreamRunState) -> Boolean,
     val persistInterruptedAssistant: suspend (
         sessionId: String,

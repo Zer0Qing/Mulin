@@ -55,6 +55,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.zer0.material3.MuseDropdownAnchor
 import io.zer0.material3.MuseDropdownMenu
 import io.zer0.material3.MuseDropdownOption
 import io.zer0.muse.miniphone.R
@@ -244,13 +245,13 @@ private fun HolidayPickerDropdown(
         restoreFocus = true
     }
 
-    Box(modifier) {
+    MuseDropdownAnchor(onOpen = { expanded = true }, modifier = modifier) { open ->
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = dimens.pageHeaderHeight)
                 .clip(shape).background(colors.surfaceContainer)
                 .focusRequester(focus).onFocusChanged { focused = it.isFocused }
                 .then(if (focused) Modifier.border(dimens.hairline, colors.primary, shape) else Modifier)
-                .clickable(role = Role.Button) { expanded = true }
+                .clickable(role = Role.Button, onClick = open)
                 .semantics {
                     contentDescription = label
                     stateDescription = value

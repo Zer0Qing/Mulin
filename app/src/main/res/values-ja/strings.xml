@@ -157,7 +157,6 @@
     <string name="proactive_intensity_standard">標準</string>
     <string name="proactive_kind_care">気づかい</string>
     <string name="proactive_kind_follow_up">話し途中</string>
-    <string name="proactive_kind_milestone">節目</string>
     <string name="proactive_kind_reminder">リマインド</string>
     <string name="proxy_bypass">プロキシを使わないホスト</string>
     <string name="proxy_bypass_hint">カンマ区切り。.サフィックス、*. ワイルドカード、IP プレフィックスに対応。ローカルモデルや LAN のサービスはここに追加してください。</string>

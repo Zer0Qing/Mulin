@@ -251,7 +251,7 @@
     <string name="chat_message_menu_actions">消息操作</string>
     <string name="chat_message_menu_content">内容工具</string>
     <string name="chat_message_menu_danger">删除</string>
-    <string name="chat_mic_permission_granted">麦克风权限已授予，请再次长按麦克风开始录音</string>
+    <string name="chat_mic_permission_granted">已允许使用麦克风，请重新开始录音。</string>
     <string name="chat_model_not_configured_hint">还没配置模型供应商，请先填写 API Key</string>
     <string name="chat_mood_collapse_cd">收起 MOOD</string>
     <string name="chat_mood_expand_cd">展开 MOOD</string>
@@ -545,7 +545,7 @@
     <string name="link_preview_failed">抓取失败</string>
     <string name="link_preview_loading">正在获取链接预览：%1$s</string>
     <string name="link_preview_no_title">无标题</string>
-    <string name="live_access_error">OpenAI 拒绝了请求。请检查 API Key、模型权限和用量。</string>
+    <string name="live_access_error">通话未获授权。请检查登录状态、模型权限和额度。</string>
     <string name="live_audio_error">无法使用麦克风或扬声器。请检查权限和当前音频设备。</string>
     <string name="live_automatic">切到自动听</string>
     <string name="live_call_app_settings">打开应用设置</string>
@@ -580,8 +580,8 @@
     <string name="live_call_output_speaker">扬声器</string>
     <string name="live_call_pick_provider">选择供应商</string>
     <string name="live_call_provider">通话供应商</string>
-    <string name="live_call_provider_disabled">请在供应商设置中启用官方 OpenAI 供应商。</string>
-    <string name="live_call_provider_key">请为官方 OpenAI 供应商填写有效的 API Key。</string>
+    <string name="live_call_provider_disabled">请启用支持实时语音通话的模型，或选择可用的对话模型。</string>
+    <string name="live_call_provider_key">请登录所选供应商或填写有效密钥。</string>
     <string name="live_call_provider_loading">正在读取供应商设置…</string>
     <string name="live_call_recording">正在收音</string>
     <string name="live_call_release_or_cancel">松开发送，滑出取消</string>
@@ -589,16 +589,16 @@
     <string name="live_call_review">查看清单</string>
     <string name="live_call_setup_status">通话前检查</string>
     <string name="live_call_share">屏幕共享</string>
-    <string name="live_call_share_continuous_info">通话中可向 OpenAI 发送屏幕截图。离开应用后继续共享需开启后台通话。可从系统通知停止共享。</string>
-    <string name="live_call_share_once_info">发送一张当前屏幕截图给 OpenAI。</string>
+    <string name="live_call_share_continuous_info">通话中可向 所选供应商 发送屏幕截图。离开应用后继续共享需开启后台通话。可从系统通知停止共享。</string>
+    <string name="live_call_share_once_info">发送一张当前屏幕截图给 所选供应商。</string>
     <string name="live_call_start">开始通话</string>
     <string name="live_call_turn_controls">通话选项</string>
     <string name="live_call_waiting">等你开口</string>
     <string name="live_checklist_item">%1$d. %2$s</string>
     <string name="live_checklist_review">确认创建清单</string>
-    <string name="live_configure">请在供应商设置中启用官方 OpenAI 供应商，并填写支持 Realtime 的 API Key。</string>
+    <string name="live_configure">请启用支持实时语音通话的模型，或选择可用的对话模型。</string>
     <string name="live_connecting">正在连接…</string>
-    <string name="live_consent">开始后，Mulin 会向 OpenAI 发送语音和当前聊天最近的几条文本。只有开启共享后，才会发送屏幕截图。</string>
+    <string name="live_consent">开始后，Mulin 会向 所选供应商 发送语音和当前聊天最近的几条文本。只有开启共享后，才会发送屏幕截图。</string>
     <string name="live_continuous_consent">持续共享时，切到其他应用也会保持 Live。可以在系统通知里停止共享。</string>
     <string name="live_create_checklist">创建清单</string>
     <string name="live_disconnected">连接已断开</string>
@@ -1412,4 +1412,5 @@
     <string name="chat_restart_needs_approval">刚才的操作仍需确认。请告诉我你想怎样处理。</string>
     <string name="chat_restart_wrong_space">请切回开始这次对话时使用的空间。</string>
     <string name="chat_restart_missing_scope">我无法确认这次对话原来的空间。请重新说明你想接着处理什么。</string>
+    <string name="live_chat_voice_consent">语音转为文字后发给当前对话模型，回复将朗读出来。此模式不共享屏幕。</string>
 </resources>

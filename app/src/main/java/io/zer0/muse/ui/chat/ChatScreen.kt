@@ -3101,23 +3101,26 @@ fun ChatScreen(
                                         val blockHelper = if (isAgentMode) {
                                             state.sessions.firstOrNull { it.id == effectiveSessionId }?.ignoreMemory == true
                                         } else currentTaskSession?.ignoreMemory == true
-                                        if (!state.isDrawMode && !state.isSwitchingSession) ComposerNextSendDisclosure(
-                                            mainSupportsVision = imageInputSupported == true,
-                                            visionEnabled = helperEnabled,
-                                            privateSession = blockHelper,
-                                            workspaceRevoked = draftFiles.values.any {
-                                                it.action == DraftAttachmentRecoveryAction.REGRANT_ACCESS ||
-                                                    it.action == DraftAttachmentRecoveryAction.RESTORE_WORKSPACE_SCOPE
-                                            },
-                                            viewModel = viewModel,
-                                            state = state,
-                                            messages = messages,
-                                            onOpenModelPicker = { sheetState.showModelSheet = true },
-                                            onOpenProviderSettings = onOpenProviderSettings,
-                                            onOpenWorkspace = { onOpenWorkspace(null) },
-                                            showDisclosure = state.chatPreferences.showComposerSendDisclosure,
-                                        )
                                         RichInputBar(
+                                            sendDisclosure = { width ->
+                                                if (!state.isDrawMode && !state.isSwitchingSession) ComposerNextSendDisclosure(
+                                                    modifier = width,
+                                                    mainSupportsVision = imageInputSupported == true,
+                                                    visionEnabled = helperEnabled,
+                                                    privateSession = blockHelper,
+                                                    workspaceRevoked = draftFiles.values.any {
+                                                        it.action == DraftAttachmentRecoveryAction.REGRANT_ACCESS ||
+                                                            it.action == DraftAttachmentRecoveryAction.RESTORE_WORKSPACE_SCOPE
+                                                    },
+                                                    viewModel = viewModel,
+                                                    state = state,
+                                                    messages = messages,
+                                                    onOpenModelPicker = { sheetState.showModelSheet = true },
+                                                    onOpenProviderSettings = onOpenProviderSettings,
+                                                    onOpenWorkspace = { onOpenWorkspace(null) },
+                                                    showDisclosure = state.chatPreferences.showComposerSendDisclosure,
+                                                )
+                                            },
                                             // v1.0.20 (Task 3): input/isStreaming 读派生值,避免其他字段变化触发 bottomBar 重组
                                             text = currentInput,
                                             assistantName = state.currentAssistant?.name?.takeIf { it.isNotBlank() } ?: BUILT_IN_ASSISTANT_NAME,
@@ -3310,8 +3313,12 @@ fun ChatScreen(
                     )
                 }
                 val floatingBlurHeader = showsConversationTopBar && !museClassic && !isMiniPhoneSurface
-                val messageViewport = remember(innerPadding, resolvedSurface, floatingBlurHeader, ordinaryChat) {
-                    ChatMessageViewport(innerPadding, resolvedSurface, floatingBlurHeader, keepStatusClear = ordinaryChat)
+                val drawerChat = resolvedSurface == ChatSurface.HOME_DRAWER_TASK && !showsConversationTopBar
+                val messageViewport = remember(innerPadding, resolvedSurface, floatingBlurHeader, ordinaryChat, drawerChat) {
+                    ChatMessageViewport(
+                        innerPadding, resolvedSurface, floatingBlurHeader,
+                        keepStatusClear = ordinaryChat && !drawerChat,
+                    )
                 }
                 val processPadding = remember(innerPadding) {
                     ChatContentPadding(bottom = { innerPadding.calculateBottomPadding() + MusePaddings.messageGap })
@@ -3508,6 +3515,11 @@ fun ChatScreen(
                                         Modifier
                                             .fillPageContent(widthClass == WindowWidthClass.Expanded)
                                             .then(messageViewport.modifier)
+                                            .drawerConversationFade(
+                                                enabled = drawerChat,
+                                                statusVisible = conversationStatus.visible.isNotEmpty(),
+                                                top = innerPadding,
+                                            )
                                             .nestedScroll(historyScrollConnection)
                                             .museJumpRail(
                                                 listState = listState,

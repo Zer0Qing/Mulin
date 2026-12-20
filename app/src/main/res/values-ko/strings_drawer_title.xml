@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="drawer_title_model_name">제목 아래에 모델 이름 표시</string>
+    <string name="drawer_title_model_name_scope">미니멀 서랍의 일반 대화에만 적용됩니다</string>
+    <string name="home_drawer_switch_model_cd">모델 전환</string>
+</resources>

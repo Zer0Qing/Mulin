@@ -26,6 +26,35 @@ internal fun MessageEntity.requireContextOnlyState() {
 
 internal class LegacyMiniFavoriteRestore(private val images: BackupImageTransfer? = null) {
     private val incomingIds = mutableSetOf<String>()
+    private val oldTurns = mutableMapOf<String, String>()
+    private var repairLegacyLinks = false
+    var skippedLegacyLinks = 0
+        private set
+
+    fun inspectLegacyTurn(turn: String, session: String) {
+        require(oldTurns.put(turn, session) == null) { "Duplicate turn in backup" }
+    }
+
+    fun enableLegacyLinkRepair() {
+        repairLegacyLinks = true
+    }
+
+    // Older snapshots could omit an expired session while retaining its internal navigation rows.
+    // Never skip a user message, attachment, favourite, or any record in a current-format backup.
+    fun skipLegacyLink(type: String, data: kotlinx.serialization.json.JsonElement?): Boolean {
+        if (!repairLegacyLinks || data !is kotlinx.serialization.json.JsonObject) return false
+        fun field(name: String) = (data[name] as? kotlinx.serialization.json.JsonPrimitive)
+            ?.takeIf { it.isString }?.content?.takeIf(String::isNotBlank)
+        val session = when (type) {
+            "conversationTurn", "conversationEvent", "sessionBranchHead" -> field("sessionId")
+            "toolRound" -> field("turnId")?.let { oldTurns[it] }
+            else -> null
+        } ?: return false
+        if (session in incomingIds) return false
+        skippedLegacyLinks++
+        return true
+    }
+
     private val legacy = mutableMapOf<String, SessionEntity>()
     private val contextOnlySources = mutableSetOf<String>()
     private val preserved = mutableMapOf<String, SessionEntity>()

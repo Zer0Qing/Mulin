@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="runtime_update_offer">Atualizar o ambiente de execução?</string>
+    <string name="runtime_update_versions">Atualizar de %1$s para %2$s</string>
+    <string name="runtime_update_size">Tamanho do download %1$s</string>
+    <string name="runtime_update_download">Baixar e instalar</string>
+    <string name="runtime_update_defer">Mais tarde</string>
+    <string name="runtime_update_busy">Atualizando o ambiente de execução</string>
+    <string name="runtime_update_background">Continuar em segundo plano</string>
+    <string name="runtime_update_cancel">Cancelar download</string>
+    <string name="runtime_update_cancel_error">Não foi possível cancelar o download. Tente novamente.</string>
+    <string name="runtime_update_close">Fechar</string>
+    <string name="runtime_update_done">Ambiente de execução atualizado</string>
+    <string name="runtime_update_recovery">Verifique a conexão e o espaço disponível e tente novamente. Você também pode procurar atualizações mais tarde.</string>
+    <string name="runtime_update_app_error">Não foi possível verificar se há atualizações do Mulin. Você ainda pode atualizar o ambiente de execução.</string>
+    <string name="runtime_update_check_error">Não foi possível verificar se há atualizações do ambiente de execução. Tente novamente mais tarde.</string>
+</resources>

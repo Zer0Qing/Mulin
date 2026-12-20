@@ -104,7 +104,7 @@ import io.zer0.muse.ui.onboarding.OnboardingTransition
 import io.zer0.muse.ui.quicknotes.QuickCaptureEdgeOverlay
 import io.zer0.muse.ui.quicknotes.QuickCaptureOverlayService
 import io.zer0.muse.ui.quicknotes.QuickNotesViewModel
-import io.zer0.muse.ui.runtime.RuntimeStartupUpdate
+import io.zer0.muse.ui.update.RuntimeUpdateHost
 import io.zer0.muse.ui.screen.MuseRoutes
 import io.zer0.muse.ui.screen.SkillLinkReview
 import io.zer0.muse.ui.settings.SafeModeScreen
@@ -1180,7 +1180,7 @@ private fun MuseNavGraph(requests: LaunchRequests) {
                 )
             }
 
-            RuntimeStartupUpdate(
+            RuntimeUpdateHost(
                 enabled = settingsReady && !showOnboarding && !enteredOnboarding && !showRuntimeUpgradeNotice,
                 navController = navController,
                 allowPrompt = !deferStartupPrompts && pendingRequest == null &&

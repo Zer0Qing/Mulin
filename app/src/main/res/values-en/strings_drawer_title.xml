@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="drawer_title_model_name">Show model name below the title</string>
+    <string name="drawer_title_model_name_scope">Only for regular chats in the minimal drawer layout</string>
+</resources>
