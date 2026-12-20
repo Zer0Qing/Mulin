@@ -20,7 +20,8 @@ class PluginSubmissionReceiptTest {
     }
 
     @Test
-    fun linkMustBelongToTheMuseRepository() {
+    fun linkMustBelongToTheOfficialRepository() {
+        assertEquals(21, PluginSubmissionReceipts.issueNumber("https://github.com/Zer0Qing/Mulin/issues/21"))
         assertEquals(21, PluginSubmissionReceipts.issueNumber("https://github.com/Zer0Qing/Muse/issues/21"))
         assertNull(PluginSubmissionReceipts.issueNumber("https://github.com/another/Muse/issues/21"))
         assertNull(PluginSubmissionReceipts.issueNumber("https://github.com/Zer0Qing/Muse/issues/21?redirect=1"))

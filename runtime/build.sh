@@ -35,7 +35,7 @@ esac
 UBUNTU_VERSION="${UBUNTU_VERSION:-24.04.5}"
 NODE_VERSION="${NODE_VERSION:-24.22.1}"
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1767225600}"   # 2026-01-01T00:00:00Z，固定 tar mtime 以复现
-RUNTIME_RELEASE_URL="https://github.com/Zer0Qing/Muse/releases/download/runtime-${RUNTIME_REVISION}/rootfs-${ABI}.tar.gz"
+RUNTIME_RELEASE_URL="https://github.com/Zer0Qing/Mulin/releases/download/runtime-${RUNTIME_REVISION}/rootfs-${ABI}.tar.gz"
 
 # ── 镜像（国内直连）────────────────────────────────────────────────────
 TUNA_UBUNTU="https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cdimage/ubuntu-base/releases/24.04/release"
@@ -267,7 +267,7 @@ import json, sys
 release_url = "$RUNTIME_RELEASE_URL"
 urls = [
     "https://gh-proxy.org/" + release_url,
-    "https://museai.ltd/api/runtime/rootfs-$ABI.tar.gz",
+    "https://getmulin.com/api/runtime/rootfs-$ABI.tar.gz",
     release_url,
 ]
 manifest = {

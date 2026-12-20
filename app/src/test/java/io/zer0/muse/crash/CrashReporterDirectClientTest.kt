@@ -36,11 +36,11 @@ class CrashReporterDirectClientTest {
     fun `direct client replaces dynamic proxy selector with no-proxy`() {
         val base = baseWithProxy()
         // 前置确认：共享 client 确实会把请求代理走。
-        val before = base.proxySelector.select(URI("https://museai.ltd/api/crash-report"))
+        val before = base.proxySelector.select(URI("https://getmulin.com/api/crash-report"))
         assertTrue("共享 client 应选择代理", before.first().type() != Proxy.Type.DIRECT)
 
         val direct = CrashReporterFactory.directClient(base)
-        val after = direct.proxySelector.select(URI("https://museai.ltd/api/crash-report"))
+        val after = direct.proxySelector.select(URI("https://getmulin.com/api/crash-report"))
         assertEquals("上报链路必须直连", Proxy.NO_PROXY, after.first())
     }
 

@@ -359,8 +359,8 @@ private fun FooterNote() {
         )
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             listOf(
-                stringResource(R.string.audit_licenses_project) to "https://github.com/Zer0Qing/Muse",
-                stringResource(R.string.audit_licenses_website) to "https://museai.ltd",
+                stringResource(R.string.audit_licenses_project) to "https://github.com/Zer0Qing/Mulin",
+                stringResource(R.string.audit_licenses_website) to "https://getmulin.com",
             ).forEach { (label, url) ->
                 Text(
                     text = label,

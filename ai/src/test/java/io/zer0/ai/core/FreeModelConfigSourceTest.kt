@@ -173,7 +173,7 @@ class FreeModelConfigSourceTest {
 
     @Test
     fun `parses the exact shape served by museai ltd`() {
-        // 与 museai.ltd/scripts/free-model/free-model.example.json 保持同一形状，
+        // 与官网 scripts/free-model/free-model.example.json 保持同一形状，
         // 防止服务端与客户端字段名漂移（这类漂移只会在真机上表现为"一直是内置默认值"）。
         val served = """
             {

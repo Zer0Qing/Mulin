@@ -182,7 +182,7 @@ data class RuntimeManifestDocument(
         private fun isOfficialRuntimeRelease(raw: String, abi: String, revision: String): Boolean = runCatching {
             val uri = URI(raw)
             uri.scheme.equals("https", ignoreCase = true) &&
-                uri.host.equals("museai.ltd", ignoreCase = true) &&
+                uri.host.equals("getmulin.com", ignoreCase = true) &&
                 uri.port in setOf(-1, 443) &&
                 uri.rawUserInfo == null &&
                 uri.rawQuery == null &&

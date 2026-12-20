@@ -27,9 +27,9 @@ class RuntimeManifestContractTest {
         assertTrue(legacy?.validateFor("arm64-v8a") is ManifestValidation.Valid)
         assertEquals(
             listOf(
-                "https://gh-proxy.com/https://github.com/Zer0Qing/Muse/releases/download/runtime-r1/rootfs-arm64-v8a.tar.gz",
-                "https://ghproxy.net/https://github.com/Zer0Qing/Muse/releases/download/runtime-r1/rootfs-arm64-v8a.tar.gz",
-                "https://github.com/Zer0Qing/Muse/releases/download/runtime-r1/rootfs-arm64-v8a.tar.gz",
+                "https://gh-proxy.com/https://github.com/Zer0Qing/Mulin/releases/download/runtime-r1/rootfs-arm64-v8a.tar.gz",
+                "https://ghproxy.net/https://github.com/Zer0Qing/Mulin/releases/download/runtime-r1/rootfs-arm64-v8a.tar.gz",
+                "https://github.com/Zer0Qing/Mulin/releases/download/runtime-r1/rootfs-arm64-v8a.tar.gz",
             ),
             legacy?.versionsOrLegacy()?.single()?.archive?.urls,
         )
@@ -51,7 +51,7 @@ class RuntimeManifestContractTest {
     @Test
     fun `official direct artifacts must match the declared revision and architecture`() {
         val versioned = document().withRevision("r2")
-        val base = "https://museai.ltd/api/runtime"
+        val base = "https://getmulin.com/api/runtime"
         val matching = versioned.withArchive { copy(urls = listOf("$base/rootfs-arm64-v8a-r2.tar.gz")) }
         assertEquals(ManifestValidation.Valid, matching.validateFor("arm64-v8a", resolveHosts = false))
 
@@ -59,7 +59,7 @@ class RuntimeManifestContractTest {
             "$base/rootfs-arm64-v8a-r1.tar.gz",
             "$base/rootfs-x86_64-r2.tar.gz",
             "$base/rootfs-arm64-v8a-r2.tar.gz?other=1",
-            "https://museai.ltd.example.invalid/api/runtime/rootfs-arm64-v8a-r2.tar.gz",
+            "https://getmulin.com.example.invalid/api/runtime/rootfs-arm64-v8a-r2.tar.gz",
         )
         mismatched.forEach { url ->
             val candidate = versioned.withArchive { copy(urls = listOf(url)) }
@@ -129,14 +129,14 @@ class RuntimeManifestContractTest {
 
     private companion object {
         const val SHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        const val ARM_URLS = """["https://gh-proxy.com/https://github.com/Zer0Qing/Muse/releases/download/runtime-r1/""" +
-            """rootfs-arm64-v8a.tar.gz","https://ghproxy.net/https://github.com/Zer0Qing/Muse/releases/download/runtime-r1/""" +
-            """rootfs-arm64-v8a.tar.gz","https://github.com/Zer0Qing/Muse/releases/download/runtime-r1/""" +
+        const val ARM_URLS = """["https://gh-proxy.com/https://github.com/Zer0Qing/Mulin/releases/download/runtime-r1/""" +
+            """rootfs-arm64-v8a.tar.gz","https://ghproxy.net/https://github.com/Zer0Qing/Mulin/releases/download/runtime-r1/""" +
+            """rootfs-arm64-v8a.tar.gz","https://github.com/Zer0Qing/Mulin/releases/download/runtime-r1/""" +
             """rootfs-arm64-v8a.tar.gz"]"""
         val ARM_SOURCE_URLS = listOf(
-            "https://gh-proxy.com/https://github.com/Zer0Qing/Muse/releases/download/runtime-r1/rootfs-arm64-v8a.tar.gz",
-            "https://ghproxy.net/https://github.com/Zer0Qing/Muse/releases/download/runtime-r1/rootfs-arm64-v8a.tar.gz",
-            "https://github.com/Zer0Qing/Muse/releases/download/runtime-r1/rootfs-arm64-v8a.tar.gz",
+            "https://gh-proxy.com/https://github.com/Zer0Qing/Mulin/releases/download/runtime-r1/rootfs-arm64-v8a.tar.gz",
+            "https://ghproxy.net/https://github.com/Zer0Qing/Mulin/releases/download/runtime-r1/rootfs-arm64-v8a.tar.gz",
+            "https://github.com/Zer0Qing/Mulin/releases/download/runtime-r1/rootfs-arm64-v8a.tar.gz",
         )
         const val BINS = """{"proot":"$SHA","loader":"$SHA","libtalloc.so.2":"$SHA","libandroid-shmem.so":"$SHA"}"""
         val BIN_HASHES = mapOf(

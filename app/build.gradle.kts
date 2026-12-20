@@ -162,6 +162,8 @@ tasks.named("preBuild") {
 android {
 
     sourceSets.getByName("main").assets.srcDir(vdServerAssetsDir)
+    // Python 由已安装的 Ubuntu 根文件系统提供，旧版标准库即使留在本机也不进入 APK。
+    androidResources.ignoreAssetsPatterns.add("muse-python-assets.zip")
     // R9: 迁移矩阵测试通过 MigrationTestHelper 读取导出的 schema JSON(125→129 全链校验)。
     sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
 
@@ -275,7 +277,7 @@ android {
             // 名称与编号保持同一发行线，防止本地构建无意产生错配。
             ?: "2.9.1"
         val feedbackApiBaseUrl = providers.gradleProperty("mulinFeedbackApiBaseUrl")
-            .orElse("https://museai.ltd")
+            .orElse("https://getmulin.com")
             .get()
             .trim()
             .takeUnless { value -> value.any { it.isISOControl() } }

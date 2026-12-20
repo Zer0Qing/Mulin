@@ -21,7 +21,7 @@ class ModelCatalogRepository(
 ) {
     companion object {
         private const val TAG = "ModelCatalogRepo"
-        const val REMOTE_URL = "https://museai.ltd/api/model-catalog.json"
+        const val REMOTE_URL = "https://getmulin.com/api/model-catalog.json"
         private const val CACHE_FILE = "model-catalog.json"
         private const val ASSET_FILE = "model-catalog.json"
         private const val TIMEOUT_MS = 10_000

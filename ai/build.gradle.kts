@@ -53,7 +53,7 @@ android {
                         null
                     }
                 }
-                ?: "https://museai.ltd/api/free-model.json"
+                ?: "https://getmulin.com/api/free-model.json"
         buildConfigField("String", "FREE_MODEL_DISPATCH_URL", "\"$freeModelDispatchUrl\"")
     }
 

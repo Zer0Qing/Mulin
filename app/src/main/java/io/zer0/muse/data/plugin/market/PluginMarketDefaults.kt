@@ -14,7 +14,7 @@ package io.zer0.muse.data.plugin.market
 object PluginMarketDefaults {
 
     /** 官方目录地址；必须是 https，且解析到公网地址（出口会做 DNS 固定与 SSRF 校验）。 */
-    const val CATALOG_URL = "https://museai.ltd/muse-market/signed-catalog.json"
+    const val CATALOG_URL = "https://getmulin.com/muse-market/signed-catalog.json"
 
     /** 目录标识；已接受 sequence 按它分别记录，切换目录时不会互相覆盖。 */
     const val CATALOG_ID = "museai-official"

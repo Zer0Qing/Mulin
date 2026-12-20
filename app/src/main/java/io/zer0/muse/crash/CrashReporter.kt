@@ -39,12 +39,12 @@ object CrashReporterFactory {
     const val REPORT_EMAIL = "2119280571@qq.com"
 
     /**
-     * 崩溃报告的服务端接收端点（museai.ltd 自建）。
+     * 崩溃报告的服务端接收端点（getmulin.com 自建）。
      *
      * 这是开发者自己的服务器，与用户配置的 AI 中转代理无关，**必须直连**。
      * 详见 [directClient]。
      */
-    const val REPORT_ENDPOINT = "https://museai.ltd/api/crash-report"
+    const val REPORT_ENDPOINT = "https://getmulin.com/api/crash-report"
 
     /**
      * 为崩溃上报准备一个**不带代理**的 client。
@@ -200,7 +200,7 @@ class EmailCrashReporter(
 }
 
 /**
- * 服务端崩溃上报器 — POST 到 museai.ltd 的接收端点，JSON 格式。
+ * 服务端崩溃上报器 — POST 到 getmulin.com 的接收端点，JSON 格式。
  *
  * 与旧 webhook 实现的差别：URL 固定（不再读用户配置）、**同步返回结果**
  * （调用方要据此决定要不要退回邮件），超时也更短。

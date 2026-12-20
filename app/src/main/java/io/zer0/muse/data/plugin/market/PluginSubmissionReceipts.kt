@@ -26,7 +26,7 @@ internal data class PluginSubmissionReceipt(
 ) {
     fun matchesInput(input: String): Boolean = issueNumber != null && issueNumber == PluginSubmissionReceipts.issueNumber(input)
 
-    val issueUrl: String? get() = issueNumber?.let { "https://github.com/Zer0Qing/Muse/issues/$it" }
+    val issueUrl: String? get() = issueNumber?.let { "https://github.com/Zer0Qing/Mulin/issues/$it" }
 }
 
 internal class PluginSubmissionReceipts(private val file: File) {
@@ -46,7 +46,7 @@ internal class PluginSubmissionReceipts(private val file: File) {
         withContext(Dispatchers.IO) {
             val number = issueNumber(url) ?: throw IllegalArgumentException("Invalid submission link")
             val request = Request.Builder()
-                .url("https://api.github.com/repos/Zer0Qing/Muse/issues/$number")
+                .url("https://api.github.com/repos/Zer0Qing/Mulin/issues/$number")
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "Muse-Plugin-Market")
                 .get()
@@ -79,7 +79,7 @@ internal class PluginSubmissionReceipts(private val file: File) {
             .followRedirects(false)
             .callTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
             .build()
-        private val issueLink = Regex("https://github\\.com/Zer0Qing/Muse/issues/([1-9][0-9]{0,9})/?", RegexOption.IGNORE_CASE)
+        private val issueLink = Regex("https://github\\.com/Zer0Qing/(?:Muse|Mulin)/issues/([1-9][0-9]{0,9})/?", RegexOption.IGNORE_CASE)
 
         internal fun issueNumber(url: String): Int? = issueLink.matchEntire(url.trim())?.groupValues?.get(1)?.toIntOrNull()
     }

@@ -11,8 +11,8 @@
     "sizeBytes": 76628106,
     "sha256": "8fbf636546513e1061baaa86a3e628b5758f7e82d514e99a1dd3dc28f04e5fa8",
     "urls": [
-      "https://museai.ltd/api/runtime/rootfs-arm64-v8a.tar.gz",
-      "https://github.com/Zer0Qing/Muse/releases/download/runtime-r1/rootfs-arm64-v8a.tar.gz"
+      "https://getmulin.com/api/runtime/rootfs-arm64-v8a.tar.gz",
+      "https://github.com/Zer0Qing/Mulin/releases/download/runtime-r1/rootfs-arm64-v8a.tar.gz"
     ]
   },
   "installedBytes": 233573805,

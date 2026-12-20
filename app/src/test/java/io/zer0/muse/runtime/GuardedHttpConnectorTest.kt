@@ -17,7 +17,7 @@ class GuardedHttpConnectorTest {
         assertThrows(GuardedHttpConnector.RejectedUrlException::class.java) {
             GuardedHttpConnector.checkShape("https://localhost/rootfs.tar.gz")
         }
-        GuardedHttpConnector.checkShape("https://github.com/Zer0Qing/Muse/releases/download/r1/rootfs.tar.gz")
+        GuardedHttpConnector.checkShape("https://github.com/Zer0Qing/Mulin/releases/download/r1/rootfs.tar.gz")
     }
 
     @Test

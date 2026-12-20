@@ -41,9 +41,9 @@ class RuntimeManifestSourceTest {
                     sizeBytes = 10,
                     sha256 = SHA,
                     urls = listOf(
-                        "https://gh-proxy.com/https://github.com/Zer0Qing/Muse/releases/download/runtime-$revision/rootfs-arm64-v8a.tar.gz",
-                        "https://ghproxy.net/https://github.com/Zer0Qing/Muse/releases/download/runtime-$revision/rootfs-arm64-v8a.tar.gz",
-                        "https://github.com/Zer0Qing/Muse/releases/download/runtime-$revision/rootfs-arm64-v8a.tar.gz",
+                        "https://gh-proxy.com/https://github.com/Zer0Qing/Mulin/releases/download/runtime-$revision/rootfs-arm64-v8a.tar.gz",
+                        "https://ghproxy.net/https://github.com/Zer0Qing/Mulin/releases/download/runtime-$revision/rootfs-arm64-v8a.tar.gz",
+                        "https://github.com/Zer0Qing/Mulin/releases/download/runtime-$revision/rootfs-arm64-v8a.tar.gz",
                     ),
                 ),
                 installedBytes = 20,

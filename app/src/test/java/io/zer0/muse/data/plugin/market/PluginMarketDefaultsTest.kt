@@ -22,7 +22,7 @@ class PluginMarketDefaultsTest {
     fun builtInCatalogUrlIsHttpsOnOfficialHost() {
         val url = PluginMarketDefaults.CATALOG_URL
         assertTrue("必须是 https", url.startsWith("https://"))
-        assertEquals("https://museai.ltd/muse-market/signed-catalog.json", url)
+        assertEquals("https://getmulin.com/muse-market/signed-catalog.json", url)
     }
 
     @Test

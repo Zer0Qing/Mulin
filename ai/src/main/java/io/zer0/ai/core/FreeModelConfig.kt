@@ -192,7 +192,7 @@ object FreeModelConfig {
     }
 
     /** 官方默认派发端点；构建注入可覆盖。 */
-    const val DEFAULT_DISPATCH_URL: String = "https://museai.ltd/api/free-model.json"
+    const val DEFAULT_DISPATCH_URL: String = "https://getmulin.com/api/free-model.json"
 
     /**
      * 历史兼容模型 id —— 已配置过它们的用户不该因轮换突然拿不到 key。
