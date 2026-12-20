@@ -5818,7 +5818,7 @@ class ChatViewModel(
         val last = questions.lastOrNull()
         val active = source.isStreaming || session != null && session in chatGenerationManager.activeGenerations.value
         val approval = source.pendingToolApprovals.any { it.sessionId == session }
-        val recovery = restartRecoveryTarget(messages.value)
+        val recovery = restartRecoveryTarget(messages.value, source.chatPreferences)
         if (session == null || space == null) {
             if (command == TaskInquiry.CONTINUE && !active && !approval && recovery == null && session == null) return false
             MuseToast.show(appContext.getString(R.string.task_inquiry_unknown))
@@ -5845,7 +5845,7 @@ class ChatViewModel(
             val now = snapshot
             val waiting = now.pendingToolApprovals.any { it.sessionId == session }
             val running = now.isStreaming || session in chatGenerationManager.activeGenerations.value
-            val interruption = restartRecoveryTarget(messages.value)
+            val interruption = restartRecoveryTarget(messages.value, now.chatPreferences)
             val tail = messages.value.lastOrNull()
             val interrupted = tail != null && tail.role == MessageRole.ASSISTANT && tail.parentGroupId == last &&
                 io.zer0.muse.data.session.MessageMarkers.isInterrupted(tail.content)
@@ -5890,7 +5890,7 @@ class ChatViewModel(
             source.pendingDocuments.isNotEmpty() || source.replyingTo != null || source.replyQuoteOverride != null ||
             !isRestartContinueCommand(spokenCommand ?: source.input)
         ) return false
-        val target = restartRecoveryTarget(messages.value) ?: return false
+        val target = restartRecoveryTarget(messages.value, source.chatPreferences) ?: return false
         val assistantId = source.currentAssistant?.id ?: "default"
         if (target.interruption.assistantId?.let { it != assistantId } == true) {
             MuseToast.show(appContext.getString(R.string.chat_restart_missing_scope))
@@ -6823,10 +6823,10 @@ class ChatViewModel(
         if (state.isSwitchingSession || ProcessWriteGate.restoring || effectiveGenerationSessionId(state) != sessionId ||
             sessionId in deletingChatSessions
         ) return
-        val last = messages.value.lastOrNull()?.takeIf { it.id == expectedAssistantId }
+        val history = messages.value
+        val last = latestActionableAssistantReply(history, state.chatPreferences)?.takeIf { it.id == expectedAssistantId } ?: return
         if (!canContinueGeneration(state.isStreaming, last)) return
-        if (last == null || MessageMarkers.restartInterruption(last.reasoningReceiptJson) != null) return
-        val questionId = messages.value.lastOrNull { it.role == MessageRole.USER }?.id?.toString()
+        val questionId = history.lastOrNull { it.role == MessageRole.USER }?.id?.toString()
         if (state.streamState.toolRecovery.any { it.blocksReplyAction(last.id.toString(), questionId) }) return
         generationController.continueGeneration(expectedAssistantId)
     }

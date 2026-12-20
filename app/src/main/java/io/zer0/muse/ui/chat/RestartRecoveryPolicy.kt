@@ -4,8 +4,8 @@ import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.muse.R
 import io.zer0.muse.chat.ToolRecoveryKey
+import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.chat.delegationReceiptAnchor
-import io.zer0.muse.data.chat.isEmptyChatReply
 import io.zer0.muse.data.session.MessageMarkers
 
 private val continueCommands = setOf(
@@ -24,16 +24,16 @@ internal data class RestartRecoveryTarget(
     val interruption: MessageMarkers.RestartInterruption,
 )
 
-internal fun restartRecoveryTarget(messages: List<UIMessage>): RestartRecoveryTarget? {
+internal fun restartRecoveryTarget(messages: List<UIMessage>, preferences: ChatPreferences = ChatPreferences()): RestartRecoveryTarget? {
     val question = messages.indexOfLast { it.role == MessageRole.USER }
     if (question < 0) return null
     val input = messages[question]
     val questionId = input.id.toString()
-    val reply = messages.subList(question + 1, messages.size).lastOrNull {
+    val replies = messages.subList(question + 1, messages.size).filter {
         it.role == MessageRole.ASSISTANT && it.toolCallInfo == null && it.callReceipt == null &&
-            it.delegationReceiptAnchor == null && it.toolCalls.isNullOrEmpty() &&
-            (it.citationUrls.isEmpty() || !it.copy(citationUrls = emptyList()).isEmptyChatReply())
-    } ?: return null
+            it.delegationReceiptAnchor == null && it.toolCalls.isNullOrEmpty()
+    }
+    val reply = latestActionableAssistantReply(replies, preferences) ?: return null
     val interruption = MessageMarkers.restartInterruption(reply.reasoningReceiptJson) ?: return null
     if (interruption.questionId != null && interruption.questionId != questionId) return null
     if (reply.parentGroupId != questionId && (interruption.questionId != questionId ||

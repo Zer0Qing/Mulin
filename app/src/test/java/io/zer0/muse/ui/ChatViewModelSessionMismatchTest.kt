@@ -28,6 +28,8 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
 import io.mockk.verify
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.ChatStreamEvent
@@ -38,6 +40,7 @@ import io.zer0.ai.core.UIMessage
 import io.zer0.ai.image.ImageService
 import io.zer0.ai.video.VideoGenerationService
 import io.zer0.common.ProcessWriteGate
+import io.zer0.muse.chat.PendingToolCallStore
 import io.zer0.memory.ticker.MemoryTicker
 import io.zer0.muse.data.MultiAgentConfig
 import io.zer0.muse.data.SettingsRepository
@@ -50,6 +53,7 @@ import io.zer0.muse.data.quickmsg.QuickMessageRepository
 import io.zer0.muse.data.session.FolderRepository
 import io.zer0.muse.data.routing.UtilityModelBinding
 import io.zer0.muse.data.session.MessageHistoryPage
+import io.zer0.muse.data.session.MessageMarkers
 import io.zer0.muse.data.session.MessageOutboxEntity
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
@@ -758,6 +762,63 @@ class ChatViewModelSessionMismatchTest {
     private fun holdOutbox(): CompletableDeferred<Unit> = CompletableDeferred<Unit>().also { releaseOutbox = it }
 
     private fun draft(text: String) = viewModel.update { it.copy(currentSessionId = "session-A", input = text) }
+
+    @Test
+    fun ordinaryContinuationReachesTheGenerationManagerWithTheReplyBehindAReferenceTail() = runTest(testDispatcher) {
+        runInitCoroutines()
+        draft("")
+        val question = UIMessage(role = MessageRole.USER, content = "Question")
+        val reply = UIMessage(role = MessageRole.ASSISTANT, content = "Partial" + MessageMarkers.truncatedSuffix)
+        val reference = UIMessage(role = MessageRole.ASSISTANT, content = "", citationUrls = listOf("https://example.invalid/source"))
+        every { chatGenerationManager.launchGeneration("session-A", any(), any(), any(), any()) } returns
+            backgroundScope.coroutineContext.job
+
+        viewModel.updateMessages { listOf(question, reply, reference.copy(content = "Newer complete reply")) }
+        viewModel.continueGeneration("session-A", reply.id)
+        viewModel.updateMessages { listOf(question, reply, reference) }
+        viewModel.continueGeneration("another-session", reply.id)
+        viewModel.continueGeneration("session-A", reference.id)
+        verify(exactly = 0) { chatGenerationManager.launchGeneration(any(), any(), any(), any(), any()) }
+
+        viewModel.continueGeneration("session-A", reply.id)
+        verify(exactly = 1) {
+            chatGenerationManager.launchGeneration("session-A", reply.id.toString(), any(), any(), any())
+        }
+        assertTrue(viewModel.snapshot.isStreaming)
+    }
+
+    @Test
+    fun ordinaryInterruptionContinuationRechecksTheGenerationAfterWaitingForToolState() = runTest(testDispatcher) {
+        runInitCoroutines()
+        draft("")
+        val question = UIMessage(role = MessageRole.USER, content = "Question")
+        val reply = UIMessage(role = MessageRole.ASSISTANT, content = MessageMarkers.INTERRUPTED)
+        val reference = UIMessage(role = MessageRole.ASSISTANT, content = "", favorite = true)
+        val checking = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        mockkObject(PendingToolCallStore)
+        try {
+            coEvery { PendingToolCallStore.getForChat("session-A") } coAnswers {
+                checking.complete(Unit)
+                release.await()
+                emptyList()
+            }
+            viewModel.updateMessages { listOf(question, reply, reference) }
+            viewModel.continueGeneration("session-A", reply.id)
+            runCurrent()
+            assertTrue(checking.isCompleted)
+            assertTrue(ProcessWriteGate.begin())
+            ProcessWriteGate.end()
+            release.complete(Unit)
+            runCurrent()
+            verify(exactly = 0) { chatGenerationManager.launchGeneration(any(), any(), any(), any(), any()) }
+            assertTrue(viewModel.snapshot.errors.isEmpty())
+        } finally {
+            release.complete(Unit)
+            runCurrent()
+            unmockkObject(PendingToolCallStore)
+        }
+    }
 
     private suspend fun awaitStarted(text: String, sessionId: String = "session-A"): MessageOutboxEntity {
         val accepted = awaitBehavior { writeStarted.receive() }

@@ -479,13 +479,22 @@ data class ConversationTree(
     }
 
     /** 重试当前用户版本下的最后一条助手回复，返回新树 + 需持久化的新消息。 */
-    fun retryLastAssistant(): TreeUpdate {
+    fun retryLastAssistant(): TreeUpdate = retryAssistant(null)
+
+    internal fun retrySelectedAssistant(expectedReplyId: Uuid): TreeUpdate {
+        val current = selectedPath().lastOrNull() ?: return TreeUpdate(this, null, null)
+        val index = userNodes.indexOfFirst { it.currentVariant?.message?.id == current.message.id }
+        return copy(selectedUserIndex = index).retryAssistant(expectedReplyId)
+    }
+
+    private fun retryAssistant(expectedReplyId: Uuid?): TreeUpdate {
         val user = selectedUserNode ?: return TreeUpdate(this, null, null)
         val variant = user.currentVariant ?: return TreeUpdate(this, null, null)
         val userMsg = variant.message
         val userGroupId = userMsg.variantGroupId ?: user.groupId
 
         if (variant.assistantNodes.isEmpty()) {
+            if (expectedReplyId != null) return TreeUpdate(this, null, null)
             val groupId = "asg_" + Uuid.random()
             // v1.0.85 (T-1): 重发新消息的 createdAt 用"用户消息+1ms"而非当前时间 —
             // 此前用 System.currentTimeMillis(),重发后消息时序跳到末尾,
@@ -513,9 +522,14 @@ data class ConversationTree(
         // (toolCallInfo != null) 是独立节点,不是可重试的「回复」;旧实现直接取 last(),
         // 有工具调用时会把新变体挂进「工具组」,工具卡变成「工具/回复」的 1/2 变体。
         val replyIndex = variant.assistantNodes.indexOfLast { node ->
-            node.variants.any { it.role == MessageRole.ASSISTANT && it.toolCallInfo == null }
+            if (expectedReplyId == null) {
+                node.variants.any { it.role == MessageRole.ASSISTANT && it.toolCallInfo == null }
+            } else {
+                node.currentVariant?.id == expectedReplyId
+            }
         }
         if (replyIndex < 0) {
+            if (expectedReplyId != null) return TreeUpdate(this, null, null)
             // 本轮只有工具消息(生成中断/被停止):还没有可重试的回复,
             // 在末尾新增一个全新回复组,重试从「空回复」重新开始。
             val groupId = "asg_" + Uuid.random()

@@ -6,7 +6,10 @@ import io.zer0.ai.core.UIMessage
 import io.zer0.muse.chat.InternalPromptMarkers
 import io.zer0.muse.context.ContextBudget
 import io.zer0.muse.context.ContextSection
+import io.zer0.muse.data.ChatPreferences
+import io.zer0.muse.data.chat.delegationReceiptAnchor
 import io.zer0.muse.data.session.MessageMarkers
+import io.zer0.muse.ui.common.forReading
 
 /**
  * 对话发送/续传/重生成的纯判定函数。
@@ -35,6 +38,16 @@ internal fun buildSendText(
     }
 }
 
+internal fun latestActionableAssistantReply(messages: List<UIMessage>, preferences: ChatPreferences): UIMessage? {
+    val reading = preferences.forReading()
+    return messages.lastOrNull { message ->
+        message.role != MessageRole.ASSISTANT ||
+            MessageMarkers.restartInterruption(message.reasoningReceiptJson) != null ||
+            message.delegationReceiptAnchor != null ||
+            isRenderableChatMessage(message, reading.showToolCallDetails || message.needsToolCard(preferences.showProcess), reading)
+    }?.takeIf { it.role == MessageRole.ASSISTANT }
+}
+
 internal fun canContinueGeneration(isStreaming: Boolean, lastMessage: UIMessage?): Boolean =
     !isStreaming && assistantContinuationPrefix(lastMessage) != null
 
@@ -47,7 +60,7 @@ internal enum class ReplyContinuationAction {
 }
 
 internal fun replyContinuationAction(isStreaming: Boolean, message: UIMessage): ReplyContinuationAction? {
-    if (isStreaming || MessageMarkers.restartInterruption(message.reasoningReceiptJson) != null) return null
+    if (isStreaming) return null
     val prefix = assistantContinuationPrefix(message) ?: return null
     return when {
         prefix.isBlank() -> ReplyContinuationAction.COMPLETE_BODY
@@ -60,8 +73,10 @@ internal fun ChatToolRecoverySummary.blocksReplyAction(assistantId: String?, que
     (this.assistantId != null && this.assistantId == assistantId) ||
         (unknownResults > 0 && (this.questionId == null || this.questionId == questionId))
 
-private fun assistantContinuationPrefix(message: UIMessage?): String? =
-    message?.takeIf { it.role == MessageRole.ASSISTANT && it.callReceipt == null }?.content?.let(MessageMarkers::continuationPrefix)
+private fun assistantContinuationPrefix(message: UIMessage?): String? = message?.takeIf {
+    it.role == MessageRole.ASSISTANT && it.callReceipt == null && it.toolCallInfo == null &&
+        it.delegationReceiptAnchor == null && MessageMarkers.restartInterruption(it.reasoningReceiptJson) == null
+}?.content?.let(MessageMarkers::continuationPrefix)
 
 /** R-TEST-06: 去掉 [已中断] 尾部标记,保留断点前内容。 */
 internal fun resumeFromInterrupted(content: String): String = MessageMarkers.stripInterrupted(content)

@@ -1220,7 +1220,7 @@ fun ChatScreen(
             )
         }.collectAsStateWithLifecycle(initialValue = emptyMap())
     }
-    val interruptedReply = remember(messages) { restartRecoveryTarget(messages) }
+    val interruptedReply = remember(messages, preferences) { restartRecoveryTarget(messages, preferences) }
     val recoveryNote = interruptedReply?.takeUnless { isStreaming || changingConversation }?.let {
         restartRecoveryNote(state, it, it.reply, recoverySpace)
     }
@@ -1351,9 +1351,13 @@ fun ChatScreen(
     //        避免"部分可见=在底部"导致流式增量把用户拉回底部。
     // v1.0.4 (P3-4): 性能模式下用 visibleMessages(实际渲染列表)判断,而非 messages。
     val latestMessageId = messages.lastOrNull()?.id
+    val latestReplyId = remember(messages, preferences) { latestActionableAssistantReply(messages, preferences)?.id }
     val latestUserMessageId = messages.lastOrNull { it.role == MessageRole.USER }?.id
     val blocksLatestReplyAction = state.streamState.toolRecovery.any {
         it.blocksReplyAction(latestMessageId?.toString(), latestUserMessageId?.toString())
+    }
+    val blocksLatestContinuation = state.streamState.toolRecovery.any {
+        it.blocksReplyAction(latestReplyId?.toString(), latestUserMessageId?.toString())
     }
     fun blocksReplyActionNow(assistantId: Uuid?, questionId: Uuid?): Boolean =
         viewModel.snapshot.streamState.toolRecovery.any {
@@ -1400,6 +1404,8 @@ fun ChatScreen(
             showTokenStats,
             state.isSwitchingSession,
             latestMessageId,
+            latestReplyId,
+            blocksLatestContinuation,
             blocksLatestReplyAction,
             effectiveSessionId,
             state.currentAssistant?.id,
@@ -1449,8 +1455,8 @@ fun ChatScreen(
                                     showsModelName = messagePreferences.showModelName || messagePreferences.showReasoningReceipt,
                                     showsTokenStats = message.id == lastVisibleMessageId && showTokenStats,
                                     branchCount = branchIndex.value[message.id.toString()]?.branchCount ?: 1,
-                                    canContinue = message.id == latestMessageId &&
-                                        message.id !in standaloneAssistantIds && !blocksLatestReplyAction &&
+                                    canContinue = message.id == latestReplyId &&
+                                        message.id !in standaloneAssistantIds && !blocksLatestContinuation &&
                                         canContinueGeneration(isStreaming || state.isSwitchingSession, message),
                                 ),
                             ),
@@ -4038,8 +4044,9 @@ fun ChatScreen(
                                                     },
                                                     restartRecoveryNote = recoveryNote.takeIf { msg.id == recoveryNoteOwner },
                                                     onContinue = effectiveSessionId?.takeIf {
-                                                        !state.isSwitchingSession && msg.id == latestMessageId &&
-                                                            msg.id !in standaloneAssistantIds && !blocksLatestReplyAction
+                                                        msg.id == latestReplyId && msg.id !in standaloneAssistantIds &&
+                                                            !blocksLatestContinuation &&
+                                                            canContinueGeneration(isStreaming || state.isSwitchingSession, msg)
                                                     }?.let { sessionId ->
                                                         {
                                                             if (!blocksReplyActionNow(msg.id, latestUserMessageId)) {

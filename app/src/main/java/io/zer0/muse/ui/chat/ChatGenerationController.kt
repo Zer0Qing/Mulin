@@ -603,7 +603,8 @@ internal class ChatGenerationController(
         val snapshot = accessor.snapshot
         if (snapshot.isStreaming || snapshot.isSwitchingSession || restoreBlocksChatWrites("continueGeneration")) return
         val sessionId = effectiveGenerationSessionId(snapshot) ?: return
-        val last = deps.stateStore.messages.value.lastOrNull()?.takeIf { it.id == expectedAssistantId } ?: return
+        val last = latestActionableAssistantReply(deps.stateStore.messages.value, snapshot.chatPreferences)
+            ?.takeIf { it.id == expectedAssistantId } ?: return
         val continuation = continuationReply(last) ?: return
         // A provider's length limit can be extended by the user's explicit request.
         if (!io.zer0.muse.data.session.MessageMarkers.isInterrupted(last.content)) {
@@ -611,16 +612,25 @@ internal class ChatGenerationController(
             launchStream(continuation.id, sessionId, continueFrom = continuation)
             return
         }
-        val questionId = deps.stateStore.conversationTree.value.lastDisplayedQuestion?.id?.toString()
+        val tree = deps.stateStore.conversationTree.value
+        val questionId = tree.lastDisplayedQuestion?.id?.toString()
+        val branchId = tree.draftBranchId
+        val spaceId = currentSpace.value
+        val generationSerial = deps.generationState.streamGenerationSerial
         val writeGeneration = ProcessWriteGate.generation
         accessor.coroutineScope.launch {
             val pending = resultOf { PendingToolCallStore.getForChat(sessionId) }
                 .onError { _, error -> Logger.w("ChatToolResume", "Could not check pending tools before continuing a reply", error) }
                 .getOrNull()
             val current = accessor.snapshot
-            if (effectiveGenerationSessionId(current) != sessionId || current.isSwitchingSession ||
+            val currentTree = deps.stateStore.conversationTree.value
+            if (effectiveGenerationSessionId(current) != sessionId || current.isSwitchingSession || current.isStreaming ||
+                current.currentAssistant?.id != snapshot.currentAssistant?.id || currentSpace.value != spaceId ||
+                currentTree.draftBranchId != branchId || currentTree.lastDisplayedQuestion?.id?.toString() != questionId ||
                 ProcessWriteGate.restoring || ProcessWriteGate.generation != writeGeneration ||
-                deps.stateStore.messages.value.lastOrNull()?.id != expectedAssistantId
+                deps.generationState.streamGenerationSerial != generationSerial ||
+                latestActionableAssistantReply(deps.stateStore.messages.value, current.chatPreferences) != last ||
+                current.streamState.toolRecovery.any { it.blocksReplyAction(expectedAssistantId.toString(), questionId) }
             ) {
                 return@launch
             }
@@ -667,7 +677,11 @@ internal class ChatGenerationController(
         if (!canRegenerate(snapshot.isStreaming, hasSession = true, hasSelectedUserVariant = tree.lastDisplayedQuestion != null)) {
             return reportRegenerateUnavailable("user message missing")
         }
-        val update = tree.retryLatestAssistant(expectedMessageId, retryTarget?.failedReplyId)
+        val update = if (replyOnlyRetry) {
+            tree.retrySelectedAssistant(expectedMessageId)
+        } else {
+            tree.retryLatestAssistant(expectedMessageId, retryTarget?.failedReplyId)
+        }
         val newMsg = update.newMessage ?: return reportRegenerateUnavailable("reply branch missing")
         val questionId = tree.lastDisplayedQuestion?.id ?: return
         val configuredModel = deps.generationState.sessionModelOverrides[sessionId] ?: deps.generationState.globalSelectedModelId

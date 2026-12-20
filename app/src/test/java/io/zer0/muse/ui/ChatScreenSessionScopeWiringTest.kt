@@ -17,7 +17,7 @@ class ChatScreenSessionScopeWiringTest {
         val source = path.toFile().readText()
 
         assertFalse(source.contains("ChatToolRecoveryPanel("))
-        assertTrue(source.contains("remember(messages) { restartRecoveryTarget(messages) }"))
+        assertTrue(source.contains("remember(messages, preferences) { restartRecoveryTarget(messages, preferences) }"))
         assertTrue(source.contains("restartRecoveryNote(state, it, it.reply, recoverySpace)"))
         assertTrue(source.contains("message.id == recoveryNoteOwner || isRenderableChatWindowMessage("))
         assertFalse(
@@ -42,6 +42,17 @@ class ChatScreenSessionScopeWiringTest {
         assertTrue(source.contains("LaunchedEffect(state.targetMessageId, state.searchHighlightQuery, effectiveSessionId, locationResumed)"))
         assertFalse(source.contains("trackedSessionId = state.currentSessionId"))
         assertFalse(source.contains("val sessionId = state.currentSessionId"))
+    }
+
+    @Test
+    fun `ordinary continuation affordance and click use the same reply projection`() {
+        val source = locateChatScreenSource().toFile().readText()
+        assertTrue(source.contains("latestActionableAssistantReply(messages, preferences)?.id"))
+        assertTrue(source.contains("canContinue = message.id == latestReplyId"))
+        val callback = source.substringAfter("onContinue = effectiveSessionId?.takeIf")
+            .substringBefore("selectionMode = state.selectionMode")
+        assertTrue(callback.contains("msg.id == latestReplyId"))
+        assertTrue(callback.contains("viewModel.continueGeneration(sessionId, msg.id)"))
     }
 
     private fun locateChatScreenSource(): Path {

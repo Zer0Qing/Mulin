@@ -2,7 +2,11 @@ package io.zer0.muse.ui.chat
 
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.ToolCall
+import io.zer0.ai.core.ToolCallInfo
 import io.zer0.ai.core.UIMessage
+import io.zer0.muse.chat.ToolRecoveryKey
+import io.zer0.muse.data.ChatPreferences
+import io.zer0.muse.data.chat.ConversationTree
 import io.zer0.muse.data.session.MessageMarkers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
@@ -13,8 +17,127 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.uuid.Uuid
 
 class MainChatReplyRecoveryTest {
+    @Test
+    fun metadataCannotClaimAnEmptyColdStartReplyOrTurnItIntoOrdinaryContinuation() {
+        val question = UIMessage(role = MessageRole.USER, content = "Question")
+        val questionId = question.id.toString()
+        val reply = UIMessage(
+            role = MessageRole.ASSISTANT,
+            content = "",
+            parentGroupId = questionId,
+            reasoningReceiptJson = MessageMarkers.markRestartInterrupted(
+                null,
+                false,
+                null,
+                "space",
+                "assistant",
+                questionId,
+                "generation",
+            ),
+        )
+        val metadata = UIMessage(role = MessageRole.ASSISTANT, content = "")
+        val tails = listOf(
+            metadata.copy(citationUrls = listOf("https://example.invalid/source")),
+            metadata.copy(favorite = true),
+            metadata.copy(reaction = "👍"),
+            metadata.copy(translations = mapOf("zh" to "译文")),
+            metadata.copy(quotedContent = "Old quote"),
+            metadata.copy(thinkingSignature = "signature", thinkingEncryptedContent = "private field"),
+            metadata.copy(reasoning = "Hidden thought"),
+            metadata.copy(mood = "Hidden mood", moodSkin = "skin"),
+            metadata.copy(reflection = "Hidden reflection"),
+        )
+        val preferences = ChatPreferences(showReasoning = false, showMoodBlock = false, showReflectionBlock = false)
+        for (tail in tails) {
+            val messages = listOf(question, reply, tail)
+            assertEquals(reply, latestActionableAssistantReply(messages, preferences))
+            assertEquals(reply, restartRecoveryTarget(messages, preferences)?.reply)
+        }
+        val interrupted = reply.copy(content = MessageMarkers.INTERRUPTED)
+        assertNull(continuationReply(interrupted))
+        assertNull(replyContinuationAction(false, interrupted))
+        assertTrue(isRestartContinueCommand("继续"))
+        assertTrue(isRestartContinueCommand("请继续"))
+        val history = listOf(question, reply)
+        assertNull(restartRecoveryTarget(history + metadata.copy(content = "New reply"), preferences))
+        assertNull(restartRecoveryTarget(history + metadata.copy(reasoning = "Visible thought"), ChatPreferences()))
+        assertNull(restartRecoveryTarget(history + question.copy(id = Uuid.random()), preferences))
+    }
+
+    @Test
+    fun failedToolWithAnOlderGenerationCannotAuthorizeColdStartRecovery() {
+        val question = UIMessage(role = MessageRole.USER, content = "Question")
+        val questionId = question.id.toString()
+        val reply = UIMessage(
+            role = MessageRole.ASSISTANT,
+            content = "Partial",
+            parentGroupId = questionId,
+            reasoningReceiptJson = MessageMarkers.markRestartInterrupted(
+                null,
+                true,
+                "call",
+                "space",
+                "assistant",
+                questionId,
+                "current",
+            ),
+        )
+        val failedTool = UIMessage(
+            role = MessageRole.ASSISTANT,
+            content = "",
+            parentGroupId = questionId,
+            toolCallInfo = ToolCallInfo("fixture_tool", "{}", "Failed", false),
+        )
+        val preferences = ChatPreferences(showToolCallDetails = false)
+        assertEquals(failedTool, latestActionableAssistantReply(listOf(question, reply, failedTool), preferences))
+        val target = requireNotNull(restartRecoveryTarget(listOf(question, reply, failedTool), preferences))
+        val old = ChatToolRecoverySummary(
+            ToolRecoveryKey("turn", "old", null),
+            reply.id.toString(),
+            questionId,
+            1,
+            1,
+            0,
+            false,
+            setOf("call"),
+        )
+        val current = old.copy(key = ToolRecoveryKey("turn", "current", null))
+        assertEquals(RestartRecoveryDecision.VerifyResult, target.recoveryDecision(listOf(old)))
+        assertEquals(RestartRecoveryDecision.VerifyResult, target.recoveryDecision(listOf(old, current)))
+        assertEquals(RestartRecoveryDecision.Continue(current.key), target.recoveryDecision(listOf(current)))
+    }
+
+    @Test
+    fun ordinaryInterruptedReplyRetriesItsOwnBranchAfterAReferenceTail() {
+        val question = UIMessage(role = MessageRole.USER, content = "Question", createdAt = 1)
+        val reply = UIMessage(
+            role = MessageRole.ASSISTANT,
+            content = MessageMarkers.INTERRUPTED,
+            createdAt = 2,
+            parentGroupId = question.id.toString(),
+        )
+        val tail = reply.copy(
+            id = Uuid.random(),
+            content = "",
+            createdAt = 3,
+            citationUrls = listOf("https://example.invalid/source"),
+        )
+        val tree = ConversationTree.build(listOf(question, reply, tail))
+        val latest = requireNotNull(latestActionableAssistantReply(tree.displayMessages, ChatPreferences()))
+        assertEquals(reply.id, latest.id)
+        assertNull(restartRecoveryTarget(tree.displayMessages))
+        assertEquals(ReplyContinuationAction.COMPLETE_BODY, replyContinuationAction(false, latest))
+        val retry = tree.retrySelectedAssistant(latest.id)
+        val newReply = requireNotNull(retry.newMessage)
+        assertEquals(reply.id.toString(), newReply.variantGroupId)
+        assertTrue(retry.tree.allFlatMessages.any { it.id == reply.id && it.content == reply.content })
+        assertTrue(retry.tree.allFlatMessages.any { it.id == tail.id && it.citationUrls == tail.citationUrls })
+        assertNull(retry.tree.retrySelectedAssistant(latest.id).newMessage)
+    }
+
     @Test
     fun successfulTerminalStopsAndValidatedReactionsAllowRecovery() {
         assertTrue(acceptsReplyRecoveryStop(true, "STOP", false))

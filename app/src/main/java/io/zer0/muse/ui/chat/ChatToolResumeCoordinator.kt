@@ -5,7 +5,6 @@ import io.zer0.muse.R
 import io.zer0.muse.chat.PendingToolCallStore
 import io.zer0.muse.chat.PendingToolCallStore.PendingToolCall
 import io.zer0.muse.chat.ToolRecoveryKey
-import io.zer0.muse.chat.recoveryKey
 import io.zer0.muse.data.session.MessageMarkers
 import io.zer0.muse.tools.ToolApprovalState
 import io.zer0.muse.tools.ToolDataPrivacy
@@ -44,7 +43,7 @@ internal class ChatToolResumeCoordinator(private val host: ChatToolApprovalHostB
         host.coroutineScope.launch {
             if (!resumeLock.tryLock()) return@launch
             fun ownsReply(): Boolean = ownsSource() &&
-                restartRecoveryTarget(host.stateStore.messages.value) == target
+                restartRecoveryTarget(host.stateStore.messages.value, host.stateAccessor.snapshot.chatPreferences) == target
             try {
                 if (!ownsReply() || !validateOwner()) return@launch
                 recover(chatId, target, ::ownsReply, validateOwner, isLaunchAuthorized, onStarted)

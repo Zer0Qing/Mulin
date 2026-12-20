@@ -8,6 +8,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.ai.core.AttachmentRef
 import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.ToolCallInfo
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.AppJson
 import io.zer0.common.ProcessWriteGate
@@ -19,6 +20,7 @@ import io.zer0.muse.ui.chat.ChatOutboxPayload
 import io.zer0.muse.ui.chat.ChatStreamState
 import io.zer0.muse.ui.chat.PendingDocument
 import io.zer0.muse.ui.chat.RestartRecoveryDecision
+import io.zer0.muse.ui.chat.latestActionableAssistantReply
 import io.zer0.muse.ui.chat.recoveryDecision
 import io.zer0.muse.ui.chat.restartRecoveryTarget
 import io.zer0.muse.ui.common.chat.ConversationProgress
@@ -175,6 +177,7 @@ class SessionRepositoryImageCleanupTest {
             role = MessageRole.ASSISTANT,
             content = "",
             citationUrls = listOf("https://example.invalid/source"),
+            favorite = true,
             parentGroupId = questionId,
         )
         try {
@@ -195,11 +198,51 @@ class SessionRepositoryImageCleanupTest {
                 val saved = requireNotNull(reader.getMessageAsUiMessage(sessionId, replyId))
                 val reference = requireNotNull(reader.getMessageAsUiMessage(sessionId, citation.id.toString()))
                 assertEquals(citation.citationUrls, reference.citationUrls)
+                assertTrue(reference.favorite)
                 val target = requireNotNull(restartRecoveryTarget(listOf(question, saved, reference)))
                 assertEquals(saved.id, target.reply.id)
                 assertEquals(body.body, saved.content)
                 assertEquals(body.generationId, target.interruption.generationId)
                 assertEquals(RestartRecoveryDecision.Continue(null), target.recoveryDecision(emptyList()))
+            }
+        } finally {
+            SQLiteDatabase.deleteDatabase(file)
+        }
+    }
+
+    @Test
+    fun reopenedOrdinaryReplyRetainsItsContinuationBehindACitation() = runTest {
+        val file = shortDatabaseFile("continue")
+        val question = UIMessage(role = MessageRole.USER, content = "Question", createdAt = 2)
+        val reply = UIMessage(
+            role = MessageRole.ASSISTANT,
+            content = "Partial" + MessageMarkers.truncatedSuffix,
+            createdAt = 3,
+            parentGroupId = question.id.toString(),
+        )
+        val reference = UIMessage(
+            role = MessageRole.ASSISTANT,
+            content = "",
+            citationUrls = listOf("https://example.invalid/source"),
+            createdAt = 4,
+            parentGroupId = question.id.toString(),
+        )
+        try {
+            withDatabase(file.absolutePath) { db ->
+                db.sessionDao().insert(SessionEntity(sessionId, "Continue", 1, 1))
+                val writer = makeRepository(db)
+                listOf(question, reply, reference).forEach { writer.appendMessage(sessionId, it) }
+            }
+            withDatabase(file.absolutePath) { db ->
+                val reader = makeRepository(db)
+                reader.recoverInterruptedGenerations()
+                val messages = listOf(question, reply, reference).map {
+                    requireNotNull(reader.getMessageAsUiMessage(sessionId, it.id.toString()))
+                }
+                val target = latestActionableAssistantReply(messages, io.zer0.muse.data.ChatPreferences())
+                assertEquals(reply.id, target?.id)
+                assertEquals("Partial", target?.content?.let(MessageMarkers::continuationPrefix))
+                assertNull(restartRecoveryTarget(messages))
             }
         } finally {
             SQLiteDatabase.deleteDatabase(file)
@@ -230,11 +273,19 @@ class SessionRepositoryImageCleanupTest {
             reply.copy(id = waitingId, content = MessageMarkers.INTERRUPTED, reasoningReceiptJson = receipt),
         )
         assertNull(waitingOnly)
+        val failedTool = UIMessage(
+            role = MessageRole.ASSISTANT,
+            content = "",
+            parentGroupId = questionId,
+            parentMessageId = replyId,
+            toolCallInfo = ToolCallInfo("fixture_tool", "{}", "Failed fixture result", false),
+        )
         try {
             withDatabase(name) { db ->
                 db.sessionDao().insert(SessionEntity(sessionId, "Interject", 1, 1))
                 val writer = makeRepository(db)
                 writer.appendMessage(sessionId, question)
+                writer.appendMessage(sessionId, failedTool)
                 for ((id, partial) in listOf(reply.id to saved, waitingId to waitingOnly)) {
                     val checkpoint = ChatCheckpointBody("default", "space", "", "current")
                     writer.upsertGenerationCheckpoint(sessionId, questionId, id.toString(), checkpoint.encode(sessionId, questionId, id.toString(), 3), 3)
@@ -248,6 +299,9 @@ class SessionRepositoryImageCleanupTest {
                 assertEquals("$previous\n\n$flushed$tail", reopened.content)
                 assertNull(MessageMarkers.restartInterruption(reopened.reasoningReceiptJson))
                 assertNull(reader.getMessageAsUiMessage(sessionId, waitingId.toString()))
+                val receiptAfterReopen = reader.getMessageAsUiMessage(sessionId, failedTool.id.toString())
+                assertEquals(failedTool.toolCallInfo, receiptAfterReopen?.toolCallInfo)
+                assertEquals(replyId, receiptAfterReopen?.parentMessageId)
             }
         } finally {
             SQLiteDatabase.deleteDatabase(file)

@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.ToolCallInfo
 import io.zer0.ai.core.ToolProcessEvidence
@@ -21,6 +22,7 @@ import io.zer0.ai.core.UIMessage
 import io.zer0.muse.R
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.session.MessageMarkers
 import io.zer0.muse.perf.ChatMessageWindow
 import io.zer0.muse.ui.common.chat.LocalChatThinkingInHeader
 import io.zer0.muse.ui.common.chat.ReplyProcessEntry
@@ -55,6 +57,41 @@ class ChatMessageIdentityTest {
         val identity = compose.onNodeWithText(assistant.name).fetchSemanticsNode().boundsInRoot
         val summary = compose.onNodeWithTag(ReplyProcessTags.HEADER).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue("identity=$identity summary=$summary", summary.top - identity.bottom in 0f..24f)
+    }
+
+    @Test
+    fun ordinaryContinuationButtonDispatchesOnceBehindAReferenceTail() {
+        val question = UIMessage(role = MessageRole.USER, content = "Question")
+        val reply = owner.copy(content = "Visible body" + MessageMarkers.truncatedSuffix)
+        val reference = owner.copy(id = kotlin.uuid.Uuid.random(), citationUrls = listOf("https://example.invalid/source"))
+        val history = mutableStateOf(listOf(question, reply, reference))
+        val clicked = mutableListOf<kotlin.uuid.Uuid>()
+        val continueReply: () -> Unit = { clicked.add(reply.id) }
+        val preferences = ChatPreferences()
+        compose.setContent {
+            MuseTheme {
+                val latest = latestActionableAssistantReply(history.value, preferences)?.id
+                MessageBubble(
+                    msg = reply,
+                    assistant = assistant,
+                    isStreaming = false,
+                    isLastAssistant = true,
+                    isTranslating = false,
+                    onEdit = null,
+                    onQuote = {},
+                    onRegenerate = null,
+                    onContinue = continueReply.takeIf { latest == reply.id },
+                    onTranslate = {},
+                )
+            }
+        }
+        val action = compose.activity.getString(R.string.chat_tool_resume_action)
+        compose.onNodeWithText(action).assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(reply.id), clicked)
+            history.value = history.value + reference.copy(id = kotlin.uuid.Uuid.random(), content = "New complete reply")
+        }
+        compose.onNodeWithText(action).assertDoesNotExist()
     }
 
     @Test
