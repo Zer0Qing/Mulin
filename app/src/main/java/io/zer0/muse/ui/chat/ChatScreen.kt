@@ -247,8 +247,9 @@ internal class ChatMessageViewport(
     innerPadding: PaddingValues,
     surface: ChatSurface,
     floatingBlurHeader: Boolean = false,
+    keepStatusClear: Boolean = false,
 ) {
-    private val fixedHeader = surface == ChatSurface.FULL && !floatingBlurHeader
+    private val fixedHeader = keepStatusClear || (surface == ChatSurface.FULL && !floatingBlurHeader)
     val modifier = if (fixedHeader) {
         Modifier.padding(ChatContentPadding(top = innerPadding::calculateTopPadding)).clipToBounds()
     } else {
@@ -2590,7 +2591,13 @@ fun ChatScreen(
                                 }
                             }
                         }
-                        if (!ordinaryChat && !isMiniPhoneSurface) {
+                        if (ordinaryChat) {
+                            ChatStatusAnchor(
+                                sessionId = effectiveSessionId,
+                                switching = changingConversation || state.selectionMode,
+                                presentation = conversationStatus,
+                            )
+                        } else if (!isMiniPhoneSurface) {
                             val inset = if (showsConversationTopBar) MuseIconSizes.touchTarget + MuseSpacing.sm else 0.dp
                             ConversationStatusLine(conversationStatus, Modifier.padding(horizontal = MusePaddings.screen + inset))
                         }
@@ -3276,8 +3283,8 @@ fun ChatScreen(
                     )
                 }
                 val floatingBlurHeader = showsConversationTopBar && !museClassic && !isMiniPhoneSurface
-                val messageViewport = remember(innerPadding, resolvedSurface, floatingBlurHeader) {
-                    ChatMessageViewport(innerPadding, resolvedSurface, floatingBlurHeader)
+                val messageViewport = remember(innerPadding, resolvedSurface, floatingBlurHeader, ordinaryChat) {
+                    ChatMessageViewport(innerPadding, resolvedSurface, floatingBlurHeader, keepStatusClear = ordinaryChat)
                 }
                 val processPadding = remember(innerPadding) {
                     ChatContentPadding(bottom = { innerPadding.calculateBottomPadding() + MusePaddings.messageGap })
@@ -3306,17 +3313,6 @@ fun ChatScreen(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (ordinaryChat && !state.selectionMode) {
-                        val showJump = (userScrolledUp || !state.chatPreferences.autoScrollToBottom) &&
-                            listState.canScrollForward && visibleMessages.isNotEmpty()
-                        ChatStatusAnchor(
-                            sessionId = effectiveSessionId,
-                            switching = changingConversation,
-                            presentation = conversationStatus,
-                            onJumpToBottom = jumpToBottom.takeIf { showJump },
-                            modifier = Modifier.align(Alignment.TopCenter).padding(topPadding).zIndex(8f),
-                        )
-                    }
                     // B7-01: 多选操作条
                     if (state.selectionMode) {
                         val userLabel = stringResource(R.string.favorites_role_user)
@@ -4316,7 +4312,7 @@ fun ChatScreen(
                     // v1.0.29: 滚动到底部按钮 — 改为 GPT 风格小圆形透明按钮,
                     // 仅在用户主动上滑(userScrolledUp)后显示,位于输入栏上方。
                     AnimatedVisibility(
-                        visible = !ordinaryChat && (userScrolledUp || !state.chatPreferences.autoScrollToBottom) &&
+                        visible = (!ordinaryChat || !state.selectionMode) && (userScrolledUp || !state.chatPreferences.autoScrollToBottom) &&
                             listState.canScrollForward && visibleMessages.isNotEmpty(),
                         enter = MuseMotion.verticalSlideFadeEnter(),
                         exit = MuseMotion.verticalSlideFadeExit(),
@@ -4326,33 +4322,7 @@ fun ChatScreen(
                             .offset { IntOffset(0, -bottomBarHeightPx) }
                             .padding(bottom = MusePaddings.screen),
                     ) {
-                        Box(
-                            modifier =
-                            Modifier
-                                .size(MuseIconSizes.touchTarget)
-                                .clickable(onClick = jumpToBottom),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
-                                shape = CircleShape,
-                                tonalElevation = 0.dp,
-                                shadowElevation = 0.dp,
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = MuseIcons.arrowDown,
-                                        contentDescription = stringResource(R.string.chat_scroll_to_bottom_cd),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(MuseIconSizes.iconSmall),
-                                    )
-                                }
-                            }
-                        }
+                        ChatJumpToBottom(onClick = jumpToBottom)
                     }
 
                     // v1.4: TTS 悬浮控制器(底部右下角,InputBar 上方)

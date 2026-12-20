@@ -38,7 +38,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.UIMessage
 import io.zer0.muse.R
+import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.ui.common.chat.ConversationStatusEvent
 import io.zer0.muse.ui.common.chat.ConversationStatusKind
 import io.zer0.muse.ui.common.chat.ConversationStatusLine
@@ -46,6 +49,7 @@ import io.zer0.muse.ui.common.chat.ConversationStatusPresentation
 import io.zer0.muse.ui.common.surface.MusePageScaffold
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
+import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseTheme
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -58,13 +62,13 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33], application = Application::class, qualifiers = "en-rUS-w360dp-h640dp-mdpi")
+@Config(sdk = [33], application = Application::class, qualifiers = "zh-rCN-w360dp-h640dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ChatStatusAnchorTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
-    private val thinking = ConversationStatusEvent("t", ConversationStatusKind.THINKING, "Processing")
-    private val activity = ConversationStatusEvent("a", ConversationStatusKind.COLLABORATION, "Collaborating")
-    private val pending = ConversationStatusEvent("p", ConversationStatusKind.ACTION, "Pending")
+    private val thinking = ConversationStatusEvent("t", ConversationStatusKind.THINKING, "思考中")
+    private val activity = ConversationStatusEvent("a", ConversationStatusKind.COLLABORATION, "协作中")
+    private val pending = ConversationStatusEvent("p", ConversationStatusKind.ACTION, "待确认")
     private val statuses = mutableStateOf(emptyList<ConversationStatusEvent>())
     private val session = mutableStateOf("one")
     private val switching = mutableStateOf(false)
@@ -76,15 +80,27 @@ class ChatStatusAnchorTest {
     private var taps = 0
     private var jumps = 0
 
-    private enum class Placement { ORIGINAL, FIXED, OVERLAY }
+    private enum class Placement { ORIGINAL, COMPACT }
 
-    private val placementState = mutableStateOf(Placement.OVERLAY)
+    private val placementState = mutableStateOf(Placement.COMPACT)
 
-    private fun show(surface: ChatSurface, font: Float = 1f, placement: Placement = Placement.OVERLAY) {
+    private fun show(surface: ChatSurface, font: Float = 1f, placement: Placement = Placement.COMPACT, conversation: Boolean = false, dark: Boolean = false) {
         placementState.value = placement
         val presentation = { ConversationStatusPresentation(statuses.value, { details++ }, {}) }
+        val assistant = AssistantEntity(id = "fixture", name = "小助手")
+        val history = List(20) { index ->
+            val text = when (index) {
+                0 -> "请把周末行程按时间整理一下。"
+                1 -> "上午先去公园，下午去书店。"
+                5 -> "周六有雨的话，就把公园改成博物馆。"
+                6 -> "已记录备用行程，其他安排照旧。"
+                19 -> "行程已整理，你可以出发前再核对天气。"
+                else -> "行程补充记录 ${index + 1}"
+            }
+            UIMessage(role = if (index % 2 == 0) MessageRole.USER else MessageRole.ASSISTANT, content = text)
+        }
         compose.setContent {
-            MuseTheme {
+            MuseTheme(darkTheme = dark) {
                 CompositionLocalProvider(LocalDensity provides Density(1f, font)) {
                     MuseMotion.WithAnimatorScale(scale.value) {
                         Box(Modifier.width(300.dp).height(height.value)) {
@@ -94,36 +110,61 @@ class ChatStatusAnchorTest {
                                 topBar = {
                                     Column {
                                         ConversationTitleBar(null, false, {}, museClassic = surface == ChatSurface.FULL) {
-                                            Text("Title", Modifier.testTag("title"))
+                                            Text("周末安排", Modifier.testTag("title"))
                                         }
                                         when (installedPlacement) {
                                             Placement.ORIGINAL -> ConversationStatusLine(presentation())
-                                            Placement.FIXED -> ChatStatusAnchor(session.value, switching.value, presentation(), null)
-                                            Placement.OVERLAY -> Unit
+                                            Placement.COMPACT -> ChatStatusAnchor(session.value, switching.value, presentation())
                                         }
                                     }
                                 },
+                                bottomBar = {
+                                    Box(Modifier.testTag("composer")) {
+                                        InputBar(state = MuseInputState(autoFocus = false), useTonalContainer = true)
+                                    }
+                                },
                             ) { padding ->
-                                val viewport = ChatMessageViewport(padding, surface, floatingBlurHeader = installedPlacement != Placement.FIXED)
+                                val viewport = ChatMessageViewport(
+                                    padding, surface, floatingBlurHeader = true, keepStatusClear = installedPlacement == Placement.COMPACT,
+                                )
                                 Box(Modifier.fillMaxSize()) {
                                     LazyColumn(
                                         state = list,
                                         modifier = Modifier.fillMaxSize().then(viewport.modifier),
                                         contentPadding = viewport.contentPadding,
                                     ) {
-                                        items(20) { i ->
-                                            Box(Modifier.fillMaxWidth().height(MuseIconSizes.touchTarget)
-                                                .clickable { taps++ }.testTag("message-$i")) {
-                                                Text("Synthetic historical message $i", Modifier.align(Alignment.Center))
+                                        items(history.size, key = { history[it].id.toString() }) { i ->
+                                            if (conversation) {
+                                                Box(Modifier.fillMaxWidth().testTag("message-$i")) {
+                                                    MessageBubble(
+                                                        msg = history[i],
+                                                        assistant = assistant,
+                                                        isStreaming = false,
+                                                        isLastAssistant = false,
+                                                        isTranslating = false,
+                                                        showTimestamp = false,
+                                                        onEdit = null,
+                                                        onQuote = {},
+                                                        onRegenerate = null,
+                                                        onTranslate = {},
+                                                    )
+                                                }
+                                            } else {
+                                                Box(Modifier.fillMaxWidth().height(MuseIconSizes.touchTarget)
+                                                    .clickable { taps++ }.testTag("message-$i")) {
+                                                    Text(history[i].content, Modifier.align(Alignment.Center))
+                                                }
                                             }
                                         }
                                     }
-                                    if (installedPlacement == Placement.OVERLAY) {
-                                        ChatStatusAnchor(
-                                            session.value, switching.value, presentation(),
-                                            if (jump.value) ({ jumps++ }) else null,
-                                            modifier = Modifier.align(Alignment.TopCenter)
-                                                .padding(top = padding.calculateTopPadding()),
+                                    if (jump.value && list.canScrollForward) {
+                                        ChatJumpToBottom(
+                                            onClick = {
+                                                jumps++
+                                                list.requestScrollToItem(history.lastIndex)
+                                            },
+                                            modifier = Modifier.align(Alignment.BottomCenter)
+                                                .padding(bottom = padding.calculateBottomPadding() + MusePaddings.screen),
                                         )
                                     }
                                 }
@@ -147,7 +188,7 @@ class ChatStatusAnchorTest {
         compose.onAllNodesWithText(thinking.detail, useUnmergedTree = true).assertCountEquals(1)
         assertEquals(first, line(thinking.detail).fetchSemanticsNode().boundsInRoot.top, 0f)
         val last = line(activity.detail).fetchSemanticsNode().boundsInRoot
-        assertTrue(last.top > first)
+        assertTrue(last.top > first && last.bottom <= message.top)
         assertEquals(title, rect("title"))
         assertEquals(message, rect("message-0"))
         compose.onNode(hasText(thinking.detail) and hasClickAction())
@@ -170,42 +211,70 @@ class ChatStatusAnchorTest {
         compose.runOnIdle { statuses.value = listOf(activity, thinking, pending) }
         line(pending.detail).assertIsDisplayed()
         line(thinking.detail).assertIsDisplayed()
-        line(activity.detail).assertIsDisplayed()
+        line(activity.detail).assertDoesNotExist()
+        line(compose.activity.resources.getQuantityString(R.plurals.chat_status_remaining, 1, 1)).assertIsDisplayed()
         assertEquals(scrolled, rect("message-6"))
         assertEquals(anchor, compose.runOnIdle { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset })
         val button = compose.onNodeWithContentDescription(compose.activity.getString(R.string.chat_scroll_to_bottom_cd))
-        assertTrue(button.fetchSemanticsNode().boundsInRoot.top >= title.bottom)
+        assertTrue(button.fetchSemanticsNode().boundsInRoot.bottom <= rect("composer").top)
         button.performTouchInput { click() }
         compose.runOnIdle { assertEquals(1, jumps) }
+        compose.onNodeWithTag("message-19").assertIsDisplayed()
+        button.assertDoesNotExist()
     }
 
     @Test
-    fun idleHeaderDoesNotReserveTheFixedStatusStrip() {
-        show(ChatSurface.FULL, placement = Placement.ORIGINAL)
+    fun compactStatusKeepsTheChineseConversationReadableAndStill() {
+        show(ChatSurface.FULL, placement = Placement.ORIGINAL, conversation = true)
         val original = rect("message-0")
-        saveFrame("01-original-idle")
-        compose.runOnIdle { placementState.value = Placement.FIXED }
-        val fixed = rect("message-0")
-        saveFrame("02-fixed-idle")
-        compose.runOnIdle { placementState.value = Placement.OVERLAY }
-        val overlay = rect("message-0")
-        saveFrame("03-overlay-idle")
-        assertTrue("Original $original fixed $fixed overlay $overlay", fixed.top - original.top >= 48f)
-        assertEquals(original, overlay)
+        compose.runOnIdle { placementState.value = Placement.COMPACT }
+        val compact = rect("message-0")
+        assertTrue("Original $original compact $compact", compact.top - original.top in 20f..44f)
+        saveFrame("01-idle")
         val originalTitle = rect("title")
         compose.runOnIdle { statuses.value = listOf(activity, thinking) }
         assertEquals(originalTitle, rect("title"))
-        assertEquals(overlay, rect("message-0"))
-        saveFrame("04-overlay-two-statuses")
+        assertEquals(compact, rect("message-0"))
+        assertTrue(line(activity.detail).fetchSemanticsNode().boundsInRoot.bottom <= compact.top)
+        compose.onNodeWithText("请把周末行程按时间整理一下。").assertIsDisplayed()
+        saveFrame("02-two-statuses")
         compose.runOnIdle {
             list.requestScrollToItem(5, 12)
             jump.value = true
         }
-        saveFrame("05-overlay-scrolled-with-jump")
+        val scrolled = rect("message-5")
+        assertTrue(scrolled.top >= line(activity.detail).fetchSemanticsNode().boundsInRoot.bottom)
+        saveFrame("03-scrolled")
+        val button = compose.onNodeWithContentDescription(compose.activity.getString(R.string.chat_scroll_to_bottom_cd))
+        assertTrue(button.fetchSemanticsNode().boundsInRoot.bottom <= rect("composer").top)
+        button.performTouchInput { click() }
+        compose.onNodeWithText("行程已整理，你可以出发前再核对天气。").assertIsDisplayed()
+        button.assertDoesNotExist()
+        saveFrame("04-return-bottom")
+        compose.runOnIdle {
+            statuses.value = emptyList()
+            list.requestScrollToItem(0)
+            jump.value = false
+        }
+        assertEquals(compact, rect("message-0"))
+        assertEquals(originalTitle, rect("title"))
+        saveFrame("05-closed")
         val output = System.getenv("MULIN_CHAT152_EVIDENCE") ?: return
         File(output, "ChatStatusAnchorTest/layout.tsv").writeText(
-            "layout\tfirstMessageTopPx\noriginal\t${original.top}\nfixed\t${fixed.top}\noverlay\t${overlay.top}\n",
+            "layout\tfirstMessageTopPx\n329\t${original.top}\ncompact\t${compact.top}\nclosed\t${rect("message-0").top}\n",
         )
+    }
+
+    @Test
+    fun darkAndLargeTypeKeepTheStatusSeparateFromTheConversation() {
+        show(ChatSurface.HOME_DRAWER_TASK, font = 2f, conversation = true, dark = true)
+        val top = rect("message-0").top
+        compose.runOnIdle { statuses.value = listOf(activity, pending) }
+        val status = line(pending.detail).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(status.bottom <= top)
+        assertEquals(top, rect("message-0").top, 0f)
+        compose.onNodeWithText("请把周末行程按时间整理一下。").assertIsDisplayed()
+        saveFrame("06-dark-large")
     }
 
     private fun saveFrame(name: String) {
@@ -230,7 +299,7 @@ class ChatStatusAnchorTest {
             height.value = 280.dp
         }
         val bounds = line(long.detail).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        assertTrue(bounds.top >= rect("title").bottom)
+        assertTrue(bounds.bottom <= top && bounds.top >= rect("title").bottom)
         assertEquals(top, rect("message-0").top, 0f)
         line(compose.activity.resources.getQuantityString(R.plurals.chat_status_remaining, 3, 3)).assertIsDisplayed()
         compose.onNodeWithText(long.detail).assertHasClickAction().performTouchInput { click() }

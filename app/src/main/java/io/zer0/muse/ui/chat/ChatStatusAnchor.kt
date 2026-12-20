@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.animation.MuseInkGlyph
@@ -62,43 +63,42 @@ internal fun ChatStatusAnchor(
     sessionId: String?,
     switching: Boolean,
     presentation: ConversationStatusPresentation,
-    onJumpToBottom: (() -> Unit)?,
-    modifier: Modifier = Modifier,
 ) {
     val style = MaterialTheme.typography.labelSmall
     val line = maxOf(MuseIconSizes.iconTiny, with(LocalDensity.current) { style.lineHeight.toDp() })
-    // Match the original text origin. Only typography determines the available slots.
-    val first = MuseSpacing.xs + MuseSpacing.xxs
-    val height = maxOf(MuseIconSizes.touchTarget + first, first + line + MuseSpacing.xxs)
-    val capacity = ((height - first) / line).toInt().coerceAtLeast(1)
-    Box(modifier.fillMaxWidth().height(height).clipToBounds()) {
-        if (switching) return@Box
-        key(sessionId) {
-            StatusLines(
-                presentation,
-                first,
-                line,
-                capacity,
-                Modifier.align(Alignment.TopCenter).fillMaxWidth(),
-            )
-            if (onJumpToBottom != null) {
-                Box(
-                    modifier = Modifier.align(Alignment.CenterEnd)
-                        .padding(end = MusePaddings.screen)
-                        .size(MuseIconSizes.touchTarget)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surface)
-                        .clickable(role = Role.Button, onClick = onJumpToBottom),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        MuseIcons.arrowDown,
-                        contentDescription = stringResource(R.string.chat_scroll_to_bottom_cd),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(MuseIconSizes.iconSmall),
-                    )
-                }
+    val capacity = if (line <= MuseIconSizes.iconMedium) 2 else 1
+    Box(Modifier.fillMaxWidth().height(line * capacity + MuseSpacing.xxs * 2).clipToBounds()) {
+        if (!switching) {
+            key(sessionId) {
+                StatusLines(
+                    presentation,
+                    MuseSpacing.xxs,
+                    line,
+                    capacity,
+                    Modifier.matchParentSize(),
+                )
             }
+        }
+    }
+}
+
+@Composable
+internal fun ChatJumpToBottom(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.size(MuseIconSizes.touchTarget).clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier.size(36.dp).clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                MuseIcons.arrowDown,
+                contentDescription = stringResource(R.string.chat_scroll_to_bottom_cd),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(MuseIconSizes.iconSmall),
+            )
         }
     }
 }
@@ -143,14 +143,14 @@ private fun StatusLines(
             .semantics { liveRegion = LiveRegionMode.Polite }
     }
     val reducedMotion = MuseMotion.isReducedMotion()
-    Box(modifier.height(first + line * visible.size.coerceAtLeast(1)).then(action), contentAlignment = Alignment.TopCenter) {
+    Box(modifier.then(action), contentAlignment = Alignment.TopCenter) {
         repeat(capacity) { index ->
             val label = visible.getOrNull(index)
             val remaining = extra.takeIf { index == visible.lastIndex }
             val row = Modifier.offset(y = first + line * index).height(line)
             if (reducedMotion) {
                 if (label != null) {
-                    Box(row.statusBackdrop(), contentAlignment = Alignment.Center) {
+                    Box(row, contentAlignment = Alignment.Center) {
                         StatusText(label, remaining, Modifier)
                     }
                 }
@@ -160,9 +160,7 @@ private fun StatusLines(
                 SideEffect { if (label != null) lastKind = label.kind }
                 val transition = remember(label?.kind ?: lastKind) { MutableTransitionState(false) }
                 transition.targetState = label != null
-                // Keep the surface opaque while the label fades over scrolling content.
-                val backing = if (transition.currentState || transition.targetState) row.statusBackdrop() else row
-                Box(backing, contentAlignment = Alignment.Center) {
+                Box(row, contentAlignment = Alignment.Center) {
                     androidx.compose.animation.AnimatedVisibility(
                         visibleState = transition,
                         enter = MuseMotion.fadeEnter(),
@@ -181,14 +179,11 @@ private fun StatusLines(
 }
 
 @Composable
-private fun Modifier.statusBackdrop(): Modifier = fillMaxWidth().background(MaterialTheme.colorScheme.surface)
-
-@Composable
 private fun StatusText(label: StatusLabel, extra: String?, modifier: Modifier) {
     val ink = MaterialTheme.colorScheme.onSurfaceVariant
     val style = MaterialTheme.typography.labelSmall
     Row(
-        modifier = modifier.padding(horizontal = MusePaddings.screen + MuseIconSizes.touchTarget),
+        modifier = modifier.padding(horizontal = MusePaddings.screen),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
     ) {
