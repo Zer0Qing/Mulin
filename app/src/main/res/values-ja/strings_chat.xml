@@ -1016,4 +1016,15 @@
     <string name="chat_motion_handoff_return">会話に戻っています…</string>
     <string name="chat_motion_group_errors">通知 %1$d 件 · %2$s</string>
     <string name="chat_running_tool_reply">この作業はまだ進行中です。結果が出たら続けます。</string>
+
+    <string name="task_inquiry_unknown">新しい進捗は確認できません。元のタスクで結果をご確認ください。</string>
+    <string name="task_inquiry_running">この手順は進行中です。</string>
+    <string name="task_inquiry_choose">複数のタスクがあります。確認するタスクを選んでください。</string>
+    <string name="task_inquiry_waiting">この会話での操作をお待ちしています。</string>
+    <string name="task_inquiry_site">前回は元のサイトでの操作が必要でした。まずそこで結果をご確認ください。</string>
+    <string name="task_inquiry_interrupted">前回は確認待ちでした。結果を確認してから次に進んでください。</string>
+    <string name="task_inquiry_timeout">アプリの待機時間が過ぎました。まず結果をご確認ください。</string>
+    <string name="task_inquiry_confirmed">確認を受け取りました。最終結果は未確認です。</string>
+    <string name="task_inquiry_ended">確認がないまま操作が終了しました。</string>
+    <string name="task_inquiry_notification">システム通知を送れませんでした。保留中の項目をここでご確認ください。</string>
 </resources>

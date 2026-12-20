@@ -53,4 +53,15 @@
     <string name="favorite_retained_empty">沒有已取消收藏的原件</string>
     <string name="favorite_legacy_copy">這是小手機收藏原件。原私訊對話已下線。</string>
     <string name="chat_running_tool_reply">這一步還在進行，拿到結果後我會接著回覆。</string>
+
+    <string name="task_inquiry_unknown">還沒有可核實的新進展。請在原任務裡核對結果。</string>
+    <string name="task_inquiry_running">這一步還在進行，暫時沒有新的結果。</string>
+    <string name="task_inquiry_choose">有多項任務。請先選取要查看的任務。</string>
+    <string name="task_inquiry_waiting">正在等你處理對話裡的請求。</string>
+    <string name="task_inquiry_site">上次需要你在原網站操作。請先回原站核實結果。</string>
+    <string name="task_inquiry_interrupted">上次在等待確認，結果未知。請重新核對這一步。</string>
+    <string name="task_inquiry_timeout">本次等待已逾時。請先核對結果，再決定下一步。</string>
+    <string name="task_inquiry_confirmed">已收到你的確認，最終結果還需核實。</string>
+    <string name="task_inquiry_ended">這次操作已結束，未收到完成確認。</string>
+    <string name="task_inquiry_notification">系統通知未能發出。請在這裡查看待處理事項。</string>
 </resources>

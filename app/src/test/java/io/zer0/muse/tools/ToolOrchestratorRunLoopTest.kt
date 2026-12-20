@@ -1,6 +1,20 @@
 package io.zer0.muse.tools
 
 import android.content.Context
+import io.zer0.ai.ChatService
+import io.zer0.ai.core.ChatStreamEvent
+import io.zer0.ai.core.Model
+import io.zer0.ai.core.ModelAbility
+import io.zer0.ai.core.ToolDefinition
+import io.zer0.muse.schedule.ChatGenerationManager
+import io.zer0.muse.ui.chat.ChatSessionState
+import io.zer0.muse.ui.chat.ChatStateStore
+import io.zer0.muse.ui.chat.ChatToolLoopHostBridge
+import io.zer0.muse.ui.chat.ChatToolLoopRunner
+import io.zer0.muse.ui.chat.StreamRunState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -278,6 +292,84 @@ class ToolOrchestratorRunLoopTest {
             assertTrue(text, if (allow) "verified" in text && "7" in text else "declined" in text && "verified" !in text)
         }
         coVerify(exactly = 1) { registry.executeFromJson(name, args, any()) }
+    }
+
+    @Test
+    fun ordinaryRunnerSuppressesUnexpectedToolCallsFromATextOnlyModel() = runBlocking {
+        registry = ToolRegistry(context)
+        val counter = AtomicInteger()
+        val callable = "calculator"
+        val writeTools = listOf("write_file", "mcp_fixture__write")
+        val candidates = listOf(callable) + writeTools
+        for (name in candidates) {
+            check(registry.registerScopedJson(ToolRegistry.ToolDef(name, name, emptyMap(), riskLevel = ToolRiskLevel.SAFE)) { _, _ ->
+                counter.incrementAndGet()
+                "ok"
+            })
+        }
+        val registered = registry.captureDefinitions()
+        val snapshot = RouteTable.snapshot(registered.definitions, emptyList(), registered.registrations)
+        val chat = mockk<ChatToolLoopHostBridge>(relaxed = true)
+        val store = ChatStateStore()
+        val modelService = mockk<ChatService>()
+        val manager = mockk<ChatGenerationManager>(relaxed = true)
+        every { chat.stateStore } returns store
+        every { chat.chatService } returns modelService
+        every { chat.chatGenerationManager } returns manager
+        every { chat.appContext } returns context
+        every { chat.accessor } returns accessor
+        every { chat.taskCardCoordinator } returns coordinator
+        every { chat.toolOrchestrator } returns orchestrator()
+        every { chat.currentSessionIdForApproval() } returns "session-1"
+        every { chat.collectStickyToolNames(any()) } returns emptySet()
+        every { chat.sessionPermissionStore.allowedToolsThisSession(any()) } returns candidates.toSet()
+        coEvery { chat.settings.getToolLoopMaxRounds() } returns 3
+        coEvery { chat.requestToolApprovalForSession(any(), any(), any(), any(), any(), any()) } returns ToolApprovalState.Auto
+
+        for (toolCapable in listOf(false, true)) {
+            val user = UIMessage(role = MessageRole.USER, content = "Use the calculator to add one and two.")
+            val reply = UIMessage(role = MessageRole.ASSISTANT, content = "", parentGroupId = user.id.toString())
+            val ui = ChatUiState(sessionState = ChatSessionState(currentSessionId = "session-1"))
+            val state = StreamRunState("session-1", reply.id, false, ui, listOf(user), "test-space").apply {
+                effectiveModel = Model("fixture", providerId = "fixture", abilities = if (toolCapable) setOf(ModelAbility.TOOL) else emptySet())
+                conversationHistory = mutableListOf(user)
+                routeSnapshot = snapshot
+                tools = snapshot.definitions
+            }
+            store.state.value = ui
+            store.messages.value = listOf(user, reply)
+            every { manager.activeGenerations } returns MutableStateFlow(
+                mapOf("session-1" to ChatGenerationManager.ActiveGeneration("session-1", reply.id.toString(), "Fixture", state.traceId)),
+            )
+            val requests = mutableListOf<Pair<List<String>, String?>>()
+            val endOfFixture = CancellationException("fixture observed the follow-up request")
+            coEvery {
+                modelService.streamChat(
+                    any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                    any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                )
+            } coAnswers {
+                requests += arg<List<ToolDefinition>>(4).map { it.name } to arg<String?>(5)
+                if (requests.size > 1) throw endOfFixture
+                val returned = if (toolCapable) listOf(callable) else candidates + "save_memory"
+                flowOf(
+                    *returned.mapIndexed { index, name -> ChatStreamEvent.ToolCallDelta(index, "call-$index", name, "{}") }.toTypedArray(),
+                    ChatStreamEvent.Done("tool_calls"),
+                )
+            }
+
+            val result = runCatching { ChatToolLoopRunner(chat).run(state) }
+            result.exceptionOrNull()?.let { if (it !== endOfFixture) throw it }
+            val first = requests.first()
+            if (toolCapable) {
+                assertTrue(callable in first.first)
+                assertEquals(1, counter.get())
+            } else {
+                assertEquals(emptyList<String>() to "none", first)
+                assertEquals(0, counter.get())
+                coVerify(exactly = 0) { chat.requestToolApprovalForSession(any(), any(), any(), any(), any(), any()) }
+            }
+        }
     }
 
     @Test

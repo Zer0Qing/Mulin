@@ -820,16 +820,6 @@ class AgentStreamCoordinator(
             if (isMissionLedgerCurrent(restoreGeneration)) checkpoint?.write(draft.text)
         }
 
-        // Keep per-tool suspension points out of the streaming coroutine's state machine.
-        fun needsCurrentOwner(name: String, tools: HostToolset) = name in BOT_TASK_PLAN_TOOLS || name in MemoryActions.all ||
-            tools.snapshot.registrations[name]?.definition?.mcpOrigin?.requiresFreshApproval == true
-
-        fun currentTurn(revision: Long, requiresOwner: Boolean): Boolean = if (requiresOwner) {
-            revision > 0L && revision == identity.requestRevision && foregroundCurrent() && relayCurrent()
-        } else {
-            revision <= identity.requestRevision
-        }
-
         suspend fun executeToolsForRound(
             roundToolCalls: List<ToolCall>,
             roundTools: List<ToolDefinition>,
@@ -890,7 +880,6 @@ class AgentStreamCoordinator(
                             }
                             activeToolset != null && roundTools.any { it.name == tc.name } -> {
                                 stickyToolNames += tc.name
-                                var requiresOwner = needsCurrentOwner(tc.name, activeToolset)
                                 executeForegroundHostTool(
                                     identity = identity,
                                     tc = tc,
@@ -898,9 +887,10 @@ class AgentStreamCoordinator(
                                     spaceId = turnSpaceId,
                                     planRestoreGeneration = restoreGeneration.takeIf { relayEvent == null },
                                     turnIsCurrent = {
-                                        settings?.currentSpaceIdFlow?.first() == initialSpace &&
-                                            isMissionLedgerCurrent(restoreGeneration) &&
-                                            currentTurn(currentRequestRevision(), requiresOwner) &&
+                                        val sameSpace = settings?.currentSpaceIdFlow?.first() == initialSpace
+                                        val revision = currentRequestRevision()
+                                        sameSpace && revision > 0L && revision == identity.requestRevision &&
+                                            isMissionLedgerCurrent(restoreGeneration) && foregroundCurrent() && relayCurrent() &&
                                             (!localBrowser || userActionCurrent()) &&
                                             (tc.name != io.zer0.muse.tools.AppUiVisibilityTool.NAME || appUiCurrent())
                                     },
@@ -912,10 +902,7 @@ class AgentStreamCoordinator(
                                     memoryUserText = sourceUserText,
                                     globalMemoryShared = assistant?.useGlobalMemory == true,
                                     onMcpApproval = onMcpApproval?.let { approve ->
-                                        { request ->
-                                            requiresOwner = true
-                                            foregroundCurrent() && relayCurrent() && approve(request)
-                                        }
+                                        { request -> foregroundCurrent() && relayCurrent() && approve(request) }
                                     },
                                     knowledgeAccess = knowledgeAccess,
                                     knowledgeEvidence = knowledgeCall,
@@ -983,314 +970,317 @@ class AgentStreamCoordinator(
             return null
         }
 
-        loop@ for (round in 0 until MAX_FOREGROUND_TOOL_ROUNDS) {
-            finishReason = null
-            if (usedLocalBrowser) currentWebsiteChallenge()?.let { return finishUserAction(it) }
-            if (memoryIncluded && !memorySourcesCurrent()) {
-                streamError = "Memory changed during this reply. Try again."
-                break@loop
-            }
-            val filteredHostTools = if (hostToolset != null && model?.supportsToolCalling() != false) {
-                val catalogContext = ToolExecutionContext(
-                    scope = identity.assistantId, spaceId = turnSpaceId,
-                    assistantId = identity.assistantId, sessionId = identity.sessionId,
-                )
-                ToolExposurePolicy.filterToolsForRequest(
-                    userText = userText,
-                    tools = hostToolset.registry.activeRequestTools(hostToolset.snapshot, hostToolset.snapshot.definitions, catalogContext),
-                    stickyToolNames = stickyToolNames,
-                    loadedToolNames = hostToolset.registry.requestLoadedTools(hostToolset.snapshot, catalogContext),
-                    skillToolNames = hostToolset.skillNames,
-                ).filterNot { it.name in FOREGROUND_EXCLUDED_HOST_TOOLS }
-            } else {
-                emptyList()
-            }
-            val actionOffered = actionGate != null && userActionCurrent()
-            val actionTools = if (actionOffered) listOf(AgentForegroundUserAction.tool) else emptyList()
-            val roundTools = (AGENT_TOOLS + filteredHostTools + actionTools)
-                .filter { taskMutationsAllowed || it.name !in TASK_MUTATION_TOOLS }
-                .distinctBy { it.name }
-
-            val roundTextBuilder = StringBuilder()
-            val roundReasoningBuilder = StringBuilder()
-            val roundSummaryStart = publicSummary.length
-            var timedSummaryStart = roundSummaryStart
-            var roundThinkingSignature: String? = null
-            var roundThinkingEncryptedContent: String? = null
-            var roundEnded = false
-            var roundInterrupted = false
-            val toolAccumulators = linkedMapOf<Int, ToolCallAccumulator>()
-            lastRoundContinuesTools = false
-            val baseTextPrefix = if (!localProgress && totalTextBuilder.isNotEmpty()) {
-                totalTextBuilder.toString() + "\n\n"
-            } else {
-                ""
-            }
-            val baseReasoningPrefix = if (totalReasoningBuilder.isNotEmpty()) {
-                totalReasoningBuilder.toString() + "\n\n"
-            } else {
-                ""
-            }
-
-            try {
-                if (!relayCurrent() || !foregroundCurrent()) {
-                    if (isMissionLedgerCurrent(restoreGeneration)) checkpoint?.clear()
-                    return TurnOutcome(requestSuperseded = true)
+        suspend fun runToolRounds(): TurnOutcome? {
+            loop@ for (round in 0 until MAX_FOREGROUND_TOOL_ROUNDS) {
+                finishReason = null
+                if (usedLocalBrowser) currentWebsiteChallenge()?.let { return finishUserAction(it) }
+                if (memoryIncluded && !memorySourcesCurrent()) {
+                    streamError = "Memory changed during this reply. Try again."
+                    break@loop
                 }
-                val requestMessages = conversationMessages.toList()
-                knowledge?.second?.let { ids ->
-                    val service = checkNotNull(ragService)
-                    val refreshed = assistant?.let { assistantRepository?.getById(it.id) }
-                    val access = service.resolveReadAccess(refreshed, assistantRepository, activeSessionAttachmentDocIds(identity.sessionId))
-                    val allowed = service.resolveSelectedKnowledge(access, ids.toList()).docIds.orEmpty()
-                    check(
-                        (assistant == null || refreshed?.enabled == true) && allowed.containsAll(ids) &&
-                            !io.zer0.common.ProcessWriteGate.restoring &&
-                            knowledgeGeneration == io.zer0.common.ProcessWriteGate.generation,
-                    ) {
-                        "Knowledge access changed during this request"
+                val filteredHostTools = if (hostToolset != null && model?.supportsToolCalling() != false) {
+                    val catalogContext = ToolExecutionContext(
+                        scope = identity.assistantId, spaceId = turnSpaceId,
+                        assistantId = identity.assistantId, sessionId = identity.sessionId,
+                    )
+                    ToolExposurePolicy.filterToolsForRequest(
+                        userText = userText,
+                        tools = hostToolset.registry.activeRequestTools(hostToolset.snapshot, hostToolset.snapshot.definitions, catalogContext),
+                        stickyToolNames = stickyToolNames,
+                        loadedToolNames = hostToolset.registry.requestLoadedTools(hostToolset.snapshot, catalogContext),
+                        skillToolNames = hostToolset.skillNames,
+                    ).filterNot { it.name in FOREGROUND_EXCLUDED_HOST_TOOLS }
+                } else {
+                    emptyList()
+                }
+                val actionOffered = actionGate != null && userActionCurrent()
+                val actionTools = if (actionOffered) listOf(AgentForegroundUserAction.tool) else emptyList()
+                val roundTools = (AGENT_TOOLS + filteredHostTools + actionTools)
+                    .filter { taskMutationsAllowed || it.name !in TASK_MUTATION_TOOLS }
+                    .distinctBy { it.name }
+
+                val roundTextBuilder = StringBuilder()
+                val roundReasoningBuilder = StringBuilder()
+                val roundSummaryStart = publicSummary.length
+                var timedSummaryStart = roundSummaryStart
+                var roundThinkingSignature: String? = null
+                var roundThinkingEncryptedContent: String? = null
+                var roundEnded = false
+                var roundInterrupted = false
+                val toolAccumulators = linkedMapOf<Int, ToolCallAccumulator>()
+                lastRoundContinuesTools = false
+                val baseTextPrefix = if (!localProgress && totalTextBuilder.isNotEmpty()) {
+                    totalTextBuilder.toString() + "\n\n"
+                } else {
+                    ""
+                }
+                val baseReasoningPrefix = if (totalReasoningBuilder.isNotEmpty()) {
+                    totalReasoningBuilder.toString() + "\n\n"
+                } else {
+                    ""
+                }
+
+                try {
+                    if (!relayCurrent() || !foregroundCurrent()) {
+                        if (isMissionLedgerCurrent(restoreGeneration)) checkpoint?.clear()
+                        return TurnOutcome(requestSuperseded = true)
                     }
-                }
-                if (!historyCurrent()) {
-                    if (isMissionLedgerCurrent(restoreGeneration)) checkpoint?.clear()
-                    return TurnOutcome(requestSuperseded = true)
-                }
-                requestToolResults = requestMessages.filter { it.role == MessageRole.TOOL }
-                val flow = if (streamingClient is OptionsStreamingClient) {
-                    requestCapture.observe {
+                    val requestMessages = conversationMessages.toList()
+                    knowledge?.second?.let { ids ->
+                        val service = checkNotNull(ragService)
+                        val refreshed = assistant?.let { assistantRepository?.getById(it.id) }
+                        val access = service.resolveReadAccess(refreshed, assistantRepository, activeSessionAttachmentDocIds(identity.sessionId))
+                        val allowed = service.resolveSelectedKnowledge(access, ids.toList()).docIds.orEmpty()
+                        check(
+                            (assistant == null || refreshed?.enabled == true) && allowed.containsAll(ids) &&
+                                !io.zer0.common.ProcessWriteGate.restoring &&
+                                knowledgeGeneration == io.zer0.common.ProcessWriteGate.generation,
+                        ) {
+                            "Knowledge access changed during this request"
+                        }
+                    }
+                    if (!historyCurrent()) {
+                        if (isMissionLedgerCurrent(restoreGeneration)) checkpoint?.clear()
+                        return TurnOutcome(requestSuperseded = true)
+                    }
+                    requestToolResults = requestMessages.filter { it.role == MessageRole.TOOL }
+                    val flow = if (streamingClient is OptionsStreamingClient) {
+                        requestCapture.observe {
+                            withContext(toolResultObserver + imageFeedback) {
+                                streamingClient.streamWithOptions(
+                                    messages = requestMessages,
+                                    tools = roundTools,
+                                    providerConfig = providerConfig,
+                                    model = model,
+                                    sessionId = identity.sessionId,
+                                    nativeWebSearch = useNativeSearch,
+                                    reasoningLevel = reasoningLevel,
+                                )
+                            }
+                        }
+                    } else {
                         withContext(toolResultObserver + imageFeedback) {
-                            streamingClient.streamWithOptions(
+                            streamingClient.stream(
                                 messages = requestMessages,
                                 tools = roundTools,
                                 providerConfig = providerConfig,
                                 model = model,
                                 sessionId = identity.sessionId,
-                                nativeWebSearch = useNativeSearch,
-                                reasoningLevel = reasoningLevel,
                             )
                         }
                     }
-                } else {
-                    withContext(toolResultObserver + imageFeedback) {
-                        streamingClient.stream(
-                            messages = requestMessages,
-                            tools = roundTools,
-                            providerConfig = providerConfig,
-                            model = model,
-                            sessionId = identity.sessionId,
-                        )
-                    }
-                }
-                flow.onCompletion { cause ->
-                    timer.finishSegment()
-                    if (cause !is CancellationException) freezeDraftTiming()
-                }.collect { event ->
-                    if (event is ChatStreamEvent.ReasoningDelta) {
-                        if (event.isPublicSummary && event.delta.isNotEmpty()) {
-                            if (publicSummary.length == roundSummaryStart && roundSummaryStart > 0) publicSummary.append("\n\n")
-                            publicSummary.append(event.delta)
-                        }
-                        if (event.isSnapshot || !event.isPublicSummary && event.delta.isNotBlank()) {
-                            timer.finishSegment()
-                            timedSummaryStart = publicSummary.length
-                            freezeDraftTiming()
-                        }
-                    } else {
-                        timer.observe(event)
-                        if (timer.endedOnEvent) timedSummaryStart = publicSummary.length
-                    }
-                    when (event) {
-                        is ChatStreamEvent.ContentDelta -> {
-                            if (event.delta.isNotEmpty()) {
-                                val transitionedFromThinking = timer.endedOnEvent
-                                roundTextBuilder.append(event.delta)
-                                emitDraftThrottled(
-                                    rawText = baseTextPrefix + roundTextBuilder.toString(),
-                                    rawReasoning = baseReasoningPrefix + roundReasoningBuilder.toString(),
-                                    deltaLen = event.delta.length,
-                                    force = transitionedFromThinking,
-                                )
+                    flow.onCompletion { cause ->
+                        timer.finishSegment()
+                        if (cause !is CancellationException) freezeDraftTiming()
+                    }.collect { event ->
+                        if (event is ChatStreamEvent.ReasoningDelta) {
+                            if (event.isPublicSummary && event.delta.isNotEmpty()) {
+                                if (publicSummary.length == roundSummaryStart && roundSummaryStart > 0) publicSummary.append("\n\n")
+                                publicSummary.append(event.delta)
                             }
+                            if (event.isSnapshot || !event.isPublicSummary && event.delta.isNotBlank()) {
+                                timer.finishSegment()
+                                timedSummaryStart = publicSummary.length
+                                freezeDraftTiming()
+                            }
+                        } else {
+                            timer.observe(event)
+                            if (timer.endedOnEvent) timedSummaryStart = publicSummary.length
                         }
-                        is ChatStreamEvent.ReasoningDelta -> {
-                            if (!event.signature.isNullOrBlank()) {
-                                roundThinkingSignature = event.signature
-                            }
-                            if (!event.encryptedContent.isNullOrBlank()) {
-                                roundThinkingEncryptedContent = event.encryptedContent
-                            }
-                            if (event.delta.isNotEmpty()) {
-                                val elapsedOriginBefore = timer.liveOriginMs
-                                if (event.isPublicSummary && !event.isSnapshot &&
-                                    (elapsedOriginBefore != null || BotReasoningSummary.clean(publicSummary.substring(timedSummaryStart)).isNotBlank())
-                                ) {
-                                    timer.observe(event)
+                        when (event) {
+                            is ChatStreamEvent.ContentDelta -> {
+                                if (event.delta.isNotEmpty()) {
+                                    val transitionedFromThinking = timer.endedOnEvent
+                                    roundTextBuilder.append(event.delta)
+                                    emitDraftThrottled(
+                                        rawText = baseTextPrefix + roundTextBuilder.toString(),
+                                        rawReasoning = baseReasoningPrefix + roundReasoningBuilder.toString(),
+                                        deltaLen = event.delta.length,
+                                        force = transitionedFromThinking,
+                                    )
                                 }
-                                val firstThinking = elapsedOriginBefore == null && timer.liveOriginMs != null
-                                roundReasoningBuilder.append(event.delta)
-                                emitDraftThrottled(
-                                    rawText = baseTextPrefix + roundTextBuilder.toString(),
-                                    rawReasoning = baseReasoningPrefix + roundReasoningBuilder.toString(),
-                                    deltaLen = event.delta.length,
-                                    force = firstThinking,
-                                )
                             }
-                        }
-                        is ChatStreamEvent.CitationDelta -> {
-                            if (event.urls.isNotEmpty()) {
-                                citationSet.addAll(event.urls)
-                                emitDraftThrottled(
-                                    rawText = baseTextPrefix + roundTextBuilder.toString(),
-                                    rawReasoning = baseReasoningPrefix + roundReasoningBuilder.toString(),
-                                    deltaLen = 0,
-                                    force = true,
-                                )
-                            }
-                        }
-                        is ChatStreamEvent.ToolCallDelta -> {
-                            val acc = toolAccumulators.getOrPut(event.index) { ToolCallAccumulator() }
-                            event.id?.takeIf { it.isNotBlank() }?.let { acc.id = it }
-                            event.name?.takeIf { it.isNotBlank() }?.let { acc.name = it }
-                            event.argumentsDelta?.takeIf { it.isNotEmpty() }?.let { delta ->
-                                if (event.isSnapshot) {
-                                    acc.arguments.clear()
+                            is ChatStreamEvent.ReasoningDelta -> {
+                                if (!event.signature.isNullOrBlank()) {
+                                    roundThinkingSignature = event.signature
                                 }
-                                acc.arguments.append(delta)
+                                if (!event.encryptedContent.isNullOrBlank()) {
+                                    roundThinkingEncryptedContent = event.encryptedContent
+                                }
+                                if (event.delta.isNotEmpty()) {
+                                    val elapsedOriginBefore = timer.liveOriginMs
+                                    if (event.isPublicSummary && !event.isSnapshot &&
+                                        (elapsedOriginBefore != null || BotReasoningSummary.clean(publicSummary.substring(timedSummaryStart)).isNotBlank())
+                                    ) {
+                                        timer.observe(event)
+                                    }
+                                    val firstThinking = elapsedOriginBefore == null && timer.liveOriginMs != null
+                                    roundReasoningBuilder.append(event.delta)
+                                    emitDraftThrottled(
+                                        rawText = baseTextPrefix + roundTextBuilder.toString(),
+                                        rawReasoning = baseReasoningPrefix + roundReasoningBuilder.toString(),
+                                        deltaLen = event.delta.length,
+                                        force = firstThinking,
+                                    )
+                                }
                             }
-                        }
-                        is ChatStreamEvent.Error -> {
-                            streamError = AgentReplyCompletion.errorMessage(event.message, event.throwable)
-                        }
-                        is ChatStreamEvent.StreamInterrupted -> {
-                            roundInterrupted = true
-                            streamError = AgentReplyCompletion.errorMessage(event.message, event.throwable)
-                        }
-                        is ChatStreamEvent.Done -> {
-                            finishReason = event.finishReason
-                            roundEnded = AssistantReactionTool.acceptsFinish(finishReason)
-                            if (pendingDraftChars > 0) {
-                                emitDraftThrottled(
-                                    rawText = baseTextPrefix + roundTextBuilder.toString(),
-                                    rawReasoning = baseReasoningPrefix + roundReasoningBuilder.toString(),
-                                    deltaLen = 0,
-                                    force = true,
-                                )
+                            is ChatStreamEvent.CitationDelta -> {
+                                if (event.urls.isNotEmpty()) {
+                                    citationSet.addAll(event.urls)
+                                    emitDraftThrottled(
+                                        rawText = baseTextPrefix + roundTextBuilder.toString(),
+                                        rawReasoning = baseReasoningPrefix + roundReasoningBuilder.toString(),
+                                        deltaLen = 0,
+                                        force = true,
+                                    )
+                                }
                             }
+                            is ChatStreamEvent.ToolCallDelta -> {
+                                val acc = toolAccumulators.getOrPut(event.index) { ToolCallAccumulator() }
+                                event.id?.takeIf { it.isNotBlank() }?.let { acc.id = it }
+                                event.name?.takeIf { it.isNotBlank() }?.let { acc.name = it }
+                                event.argumentsDelta?.takeIf { it.isNotEmpty() }?.let { delta ->
+                                    if (event.isSnapshot) {
+                                        acc.arguments.clear()
+                                    }
+                                    acc.arguments.append(delta)
+                                }
+                            }
+                            is ChatStreamEvent.Error -> {
+                                streamError = AgentReplyCompletion.errorMessage(event.message, event.throwable)
+                            }
+                            is ChatStreamEvent.StreamInterrupted -> {
+                                roundInterrupted = true
+                                streamError = AgentReplyCompletion.errorMessage(event.message, event.throwable)
+                            }
+                            is ChatStreamEvent.Done -> {
+                                finishReason = event.finishReason
+                                roundEnded = AssistantReactionTool.acceptsFinish(finishReason)
+                                if (pendingDraftChars > 0) {
+                                    emitDraftThrottled(
+                                        rawText = baseTextPrefix + roundTextBuilder.toString(),
+                                        rawReasoning = baseReasoningPrefix + roundReasoningBuilder.toString(),
+                                        deltaLen = 0,
+                                        force = true,
+                                    )
+                                }
+                            }
+                            is ChatStreamEvent.FallbackNotice -> providerUsedFallback = true
+                            is ChatStreamEvent.ImageDelta -> AgentReplyCompletion.imageUrl(event)?.let(images::add)
+                            is ChatStreamEvent.UsageDelta -> Unit
                         }
-                        is ChatStreamEvent.FallbackNotice -> providerUsedFallback = true
-                        is ChatStreamEvent.ImageDelta -> AgentReplyCompletion.imageUrl(event)?.let(images::add)
-                        is ChatStreamEvent.UsageDelta -> Unit
+                        if (event !is ChatStreamEvent.ReasoningDelta && timer.endedOnEvent) freezeDraftTiming()
                     }
-                    if (event !is ChatStreamEvent.ReasoningDelta && timer.endedOnEvent) freezeDraftTiming()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: io.zer0.ai.core.ChatImagesUnavailableException) {
-                if (foregroundCurrent() && relayCurrent()) {
-                    e.message?.let { io.zer0.muse.ui.common.feedback.MuseToast.show(it) }
-                }
-                streamError = e.message.orEmpty()
-            } catch (e: Exception) {
-                Logger.w(TAG, "前台回复连接中断")
-                streamError = AgentReplyCompletion.errorMessage(e.message ?: "stream_failed", e)
-            }
-
-            interrupted = interrupted || roundInterrupted
-            interruptedWithoutToolDelta = roundInterrupted && toolAccumulators.isEmpty() && finishReason == null
-            finalRoundText = roundTextBuilder.toString()
-            if (currentRequestRevision() > identity.requestRevision || !relayCurrent() || !foregroundCurrent()) {
-                if (isMissionLedgerCurrent(restoreGeneration)) checkpoint?.clear()
-                Logger.i(TAG, "输入版本已更新，丢弃过期流式回合: ${identity.requestId}")
-                return TurnOutcome(requestSuperseded = true)
-            }
-            if (usedLocalBrowser) currentWebsiteChallenge()?.let { return finishUserAction(it) }
-
-            if (roundTextBuilder.isNotEmpty()) {
-                if (totalTextBuilder.isNotEmpty()) totalTextBuilder.append("\n\n")
-                totalTextBuilder.append(roundTextBuilder)
-            }
-            if (roundReasoningBuilder.isNotEmpty()) {
-                if (totalReasoningBuilder.isNotEmpty()) totalReasoningBuilder.append("\n\n")
-                totalReasoningBuilder.append(roundReasoningBuilder)
-            }
-
-            val roundToolCalls = toolAccumulators.values
-                .filter {
-                    it.name.isNotBlank() && (actionOffered || it.name != AgentForegroundUserAction.NAME) &&
-                        (taskMutationsAllowed || it.name !in TASK_MUTATION_TOOLS)
-                }
-                .map { acc ->
-                    ToolCall(
-                        id = acc.id.ifBlank { "tc-${acc.name}-${System.nanoTime()}" },
-                        name = acc.name,
-                        arguments = acc.arguments.toString(),
-                    ).let(io.zer0.muse.tools.ToolDataPrivacy::forDispatch)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: io.zer0.ai.core.ChatImagesUnavailableException) {
+                    if (foregroundCurrent() && relayCurrent()) {
+                        e.message?.let { io.zer0.muse.ui.common.feedback.MuseToast.show(it) }
+                    }
+                    streamError = e.message.orEmpty()
+                } catch (e: Exception) {
+                    Logger.w(TAG, "前台回复连接中断")
+                    streamError = AgentReplyCompletion.errorMessage(e.message ?: "stream_failed", e)
                 }
 
-            val metaCalls = roundToolCalls.filter { it.name in AGENT_META_NAMES }
-            lastRoundReactionOnly = roundToolCalls.isNotEmpty() && roundToolCalls.all { it.name == TOOL_REACT }
-            validToolDeltas = toolAccumulators.size == roundToolCalls.size
-            val execCalls = roundToolCalls.filter {
-                it.name in MISSION_TOOLS || (hostToolset != null && it.name !in AGENT_META_NAMES)
-            }
-            if (!roundEnded || roundInterrupted || AgentReplyCompletion.failureFor(finishReason, streamError) != null) break@loop
-            val actionCall = roundToolCalls.firstOrNull { it.name == AgentForegroundUserAction.NAME }
-            if (actionCall != null) {
-                progress.rememberToolBody(finalRoundText)
-                if (!isActionCurrent()) {
+                interrupted = interrupted || roundInterrupted
+                interruptedWithoutToolDelta = roundInterrupted && toolAccumulators.isEmpty() && finishReason == null
+                finalRoundText = roundTextBuilder.toString()
+                if (currentRequestRevision() > identity.requestRevision || !relayCurrent() || !foregroundCurrent()) {
                     if (isMissionLedgerCurrent(restoreGeneration)) checkpoint?.clear()
+                    Logger.i(TAG, "输入版本已更新，丢弃过期流式回合: ${identity.requestId}")
                     return TurnOutcome(requestSuperseded = true)
                 }
-                // Give the action its own ID so a late answer cannot match a provider-reused call ID.
-                val requestId = java.util.UUID.randomUUID().toString()
-                val args = actionCall.arguments.orEmpty()
-                val request = if (AgentForegroundUserAction.isWebsiteRequest(args)) {
-                    BotActionWebsite.current(identity, requestId, userActionWebsiteText, loginOnly = false)
-                } else {
-                    parseBotAction(args, identity, requestId)
+                if (usedLocalBrowser) currentWebsiteChallenge()?.let { return finishUserAction(it) }
+
+                if (roundTextBuilder.isNotEmpty()) {
+                    if (totalTextBuilder.isNotEmpty()) totalTextBuilder.append("\n\n")
+                    totalTextBuilder.append(roundTextBuilder)
                 }
-                return finishUserAction(request, actionCall)
-            }
-            collectedMetaCalls += metaCalls
-            if (roundToolCalls.isNotEmpty() && hostToolset == null) {
-                collectedMetaCalls += roundToolCalls.filter { it.name !in MISSION_TOOLS && it !in metaCalls }
-            }
+                if (roundReasoningBuilder.isNotEmpty()) {
+                    if (totalReasoningBuilder.isNotEmpty()) totalReasoningBuilder.append("\n\n")
+                    totalReasoningBuilder.append(roundReasoningBuilder)
+                }
 
-            if (execCalls.isEmpty()) {
-                completedAnswerRound = true
-                break@loop
-            }
-            collectedMetaCalls.removeAll { it.name == ForegroundCoordinator.TOOL_SAY }
-            lastRoundContinuesTools = true
-            if (localProgress) {
-                progress.rememberToolBody(finalRoundText)
-                publishDraft(buildSanitizedDraft("", totalReasoningBuilder.toString()))
-            }
-            val roundSignature = execCalls.joinToString("|") { "${it.name}:${it.arguments}" }
-            if (roundSignature == lastToolCallSignature) {
-                Logger.w(TAG, "第 ${round + 1} 轮检测到连续重复工具调用，提前结束前台循环")
-                break@loop
-            }
-            lastToolCallSignature = roundSignature
-
-            conversationMessages += UIMessage(
-                role = MessageRole.ASSISTANT,
-                content = roundTextBuilder.toString(),
-                reasoning = roundReasoningBuilder.toString().takeIf { it.isNotEmpty() },
-                thinkingSignature = roundThinkingSignature,
-                thinkingEncryptedContent = roundThinkingEncryptedContent,
-                modelId = model?.id,
-                toolCalls = roundToolCalls.map { call ->
-                    if (call.name == AssistantManageTools.NAME_UPDATE_PERSONA) {
-                        call.copy(arguments = AssistantManageTools.redactedPersonaArgumentsForStorage(call.arguments.orEmpty()))
-                    } else {
-                        call
+                val roundToolCalls = toolAccumulators.values
+                    .filter {
+                        it.name.isNotBlank() && (actionOffered || it.name != AgentForegroundUserAction.NAME) &&
+                            (taskMutationsAllowed || it.name !in TASK_MUTATION_TOOLS)
                     }
-                },
-            )
-            val terminal = executeToolsForRound(roundToolCalls, roundTools, actionOffered, round)
-            if (terminal != null) return terminal
-            if (streamError != null) break@loop
+                    .map { acc ->
+                        ToolCall(
+                            id = acc.id.ifBlank { "tc-${acc.name}-${System.nanoTime()}" },
+                            name = acc.name,
+                            arguments = acc.arguments.toString(),
+                        ).let(io.zer0.muse.tools.ToolDataPrivacy::forDispatch)
+                    }
+
+                val metaCalls = roundToolCalls.filter { it.name in AGENT_META_NAMES }
+                lastRoundReactionOnly = roundToolCalls.isNotEmpty() && roundToolCalls.all { it.name == TOOL_REACT }
+                validToolDeltas = toolAccumulators.size == roundToolCalls.size
+                val execCalls = roundToolCalls.filter {
+                    it.name in MISSION_TOOLS || (hostToolset != null && it.name !in AGENT_META_NAMES)
+                }
+                if (!roundEnded || roundInterrupted || AgentReplyCompletion.failureFor(finishReason, streamError) != null) break@loop
+                val actionCall = roundToolCalls.firstOrNull { it.name == AgentForegroundUserAction.NAME }
+                if (actionCall != null) {
+                    progress.rememberToolBody(finalRoundText)
+                    if (!isActionCurrent()) {
+                        if (isMissionLedgerCurrent(restoreGeneration)) checkpoint?.clear()
+                        return TurnOutcome(requestSuperseded = true)
+                    }
+                    // Give the action its own ID so a late answer cannot match a provider-reused call ID.
+                    val requestId = java.util.UUID.randomUUID().toString()
+                    val args = actionCall.arguments.orEmpty()
+                    val request = if (AgentForegroundUserAction.isWebsiteRequest(args)) {
+                        BotActionWebsite.current(identity, requestId, userActionWebsiteText, loginOnly = false)
+                    } else {
+                        parseBotAction(args, identity, requestId)
+                    }
+                    return finishUserAction(request, actionCall)
+                }
+                collectedMetaCalls += metaCalls
+                if (roundToolCalls.isNotEmpty() && hostToolset == null) {
+                    collectedMetaCalls += roundToolCalls.filter { it.name !in MISSION_TOOLS && it !in metaCalls }
+                }
+
+                if (execCalls.isEmpty()) {
+                    completedAnswerRound = true
+                    break@loop
+                }
+                collectedMetaCalls.removeAll { it.name == ForegroundCoordinator.TOOL_SAY }
+                lastRoundContinuesTools = true
+                if (localProgress) {
+                    progress.rememberToolBody(finalRoundText)
+                    publishDraft(buildSanitizedDraft("", totalReasoningBuilder.toString()))
+                }
+                val roundSignature = execCalls.joinToString("|") { "${it.name}:${it.arguments}" }
+                if (roundSignature == lastToolCallSignature) {
+                    Logger.w(TAG, "第 ${round + 1} 轮检测到连续重复工具调用，提前结束前台循环")
+                    break@loop
+                }
+                lastToolCallSignature = roundSignature
+
+                conversationMessages += UIMessage(
+                    role = MessageRole.ASSISTANT,
+                    content = roundTextBuilder.toString(),
+                    reasoning = roundReasoningBuilder.toString().takeIf { it.isNotEmpty() },
+                    thinkingSignature = roundThinkingSignature,
+                    thinkingEncryptedContent = roundThinkingEncryptedContent,
+                    modelId = model?.id,
+                    toolCalls = roundToolCalls.map { call ->
+                        if (call.name == AssistantManageTools.NAME_UPDATE_PERSONA) {
+                            call.copy(arguments = AssistantManageTools.redactedPersonaArgumentsForStorage(call.arguments.orEmpty()))
+                        } else {
+                            call
+                        }
+                    },
+                )
+                val terminal = executeToolsForRound(roundToolCalls, roundTools, actionOffered, round)
+                if (terminal != null) return terminal
+                if (streamError != null) break@loop
+            }
+            return null
         }
 
         // Keep publication and any answer-only retry in a separate coroutine state machine.
@@ -1583,8 +1573,12 @@ class AgentStreamCoordinator(
                 },
             )
         }
-        runningToolReply.close()
-        return completeTurn()
+        val terminal = try {
+            runToolRounds()
+        } finally {
+            runningToolReply.close()
+        }
+        return terminal ?: completeTurn()
     }
 
     internal suspend fun retryReply(

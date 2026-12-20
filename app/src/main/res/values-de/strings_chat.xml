@@ -267,4 +267,15 @@
     <string name="favorite_retained_empty">Keine Originale ohne Stern</string>
     <string name="favorite_legacy_copy">Dieses Original stammt aus Mini Phone. Der Chat ist nicht mehr verfügbar.</string>
     <string name="chat_running_tool_reply">Dieser Schritt läuft noch. Sobald ein Ergebnis vorliegt, mache ich weiter.</string>
+
+    <string name="task_inquiry_unknown">Noch kein bestätigter Fortschritt. Prüfe die ursprüngliche Aufgabe.</string>
+    <string name="task_inquiry_running">Dieser Schritt läuft noch.</string>
+    <string name="task_inquiry_choose">Es gibt mehrere Aufgaben. Wähle eine aus.</string>
+    <string name="task_inquiry_waiting">Bitte beantworte die Anfrage in diesem Chat.</string>
+    <string name="task_inquiry_site">Der letzte Schritt erforderte eine Aktion auf der ursprünglichen Website. Prüfe dort das Ergebnis.</string>
+    <string name="task_inquiry_interrupted">Die Bestätigung stand noch aus. Prüfe zuerst das Ergebnis.</string>
+    <string name="task_inquiry_timeout">Die Wartezeit der App ist abgelaufen. Prüfe zuerst das Ergebnis.</string>
+    <string name="task_inquiry_confirmed">Bestätigung erhalten. Das Endergebnis ist noch ungeprüft.</string>
+    <string name="task_inquiry_ended">Der Vorgang endete ohne Bestätigung.</string>
+    <string name="task_inquiry_notification">Die Systembenachrichtigung ist fehlgeschlagen. Prüfe hier offene Punkte.</string>
 </resources>

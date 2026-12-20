@@ -1399,4 +1399,15 @@
     <string name="chat_motion_group_errors">%1$d alerts · %2$s</string>
     <string name="chat_image_gen_prompt_prefix">[Image] %1$s</string>
     <string name="chat_running_tool_reply">I’m still working on this step. I’ll continue when the result comes back.</string>
+
+    <string name="task_inquiry_unknown">No verified update yet. Check the original task for the result.</string>
+    <string name="task_inquiry_running">This step is still in progress.</string>
+    <string name="task_inquiry_choose">Several tasks match. Select a task to check.</string>
+    <string name="task_inquiry_waiting">Waiting for you to respond to the request in this chat.</string>
+    <string name="task_inquiry_site">The last step required action on the original site. Check the result there first.</string>
+    <string name="task_inquiry_interrupted">The last step needed confirmation. Check the result before proceeding.</string>
+    <string name="task_inquiry_timeout">The local wait timed out. Check the result before proceeding.</string>
+    <string name="task_inquiry_confirmed">Your confirmation was received. The final result is unverified.</string>
+    <string name="task_inquiry_ended">The action ended without confirmation.</string>
+    <string name="task_inquiry_notification">The system notification failed. Check pending items here.</string>
 </resources>

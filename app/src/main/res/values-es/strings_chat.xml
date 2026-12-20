@@ -1372,4 +1372,15 @@
     <string name="settings_chat_show_composer_send_disclosure">Mostrar información del modelo antes de enviar</string>
     <string name="settings_chat_show_composer_send_disclosure_desc">Muestra el modelo que se usará y los servicios auxiliares encima del cuadro de texto. Los mensajes de error necesarios siguen visibles.</string>
     <string name="chat_running_tool_reply">Sigo trabajando en este paso. Continuaré cuando llegue el resultado.</string>
+
+    <string name="task_inquiry_unknown">Aún no hay novedades verificadas. Revisa la tarea original.</string>
+    <string name="task_inquiry_running">Este paso sigue en curso.</string>
+    <string name="task_inquiry_choose">Hay varias tareas. Selecciona una.</string>
+    <string name="task_inquiry_waiting">Responde a la solicitud en esta conversación.</string>
+    <string name="task_inquiry_site">El paso anterior requería actuar en el sitio original. Comprueba allí el resultado.</string>
+    <string name="task_inquiry_interrupted">Faltaba confirmar el paso anterior. Comprueba primero el resultado.</string>
+    <string name="task_inquiry_timeout">Se agotó la espera de la aplicación. Comprueba primero el resultado.</string>
+    <string name="task_inquiry_confirmed">Confirmación recibida. El resultado final sigue sin verificarse.</string>
+    <string name="task_inquiry_ended">La operación terminó sin confirmación.</string>
+    <string name="task_inquiry_notification">Falló la notificación del sistema. Revisa aquí los asuntos pendientes.</string>
 </resources>
