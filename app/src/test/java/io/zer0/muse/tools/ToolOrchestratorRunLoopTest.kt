@@ -7,12 +7,15 @@ import io.zer0.ai.core.Model
 import io.zer0.ai.core.ModelAbility
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.muse.schedule.ChatGenerationManager
+import io.zer0.muse.ui.chat.ChatGenerationState
 import io.zer0.muse.ui.chat.ChatSessionState
 import io.zer0.muse.ui.chat.ChatStateStore
 import io.zer0.muse.ui.chat.ChatToolLoopHostBridge
 import io.zer0.muse.ui.chat.ChatToolLoopRunner
+import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.chat.StreamRunState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import io.mockk.coEvery
@@ -40,6 +43,8 @@ import io.zer0.muse.ui.chat.InMemoryChatStateAccessor
 import io.zer0.muse.ui.taskcard.TaskStepStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -314,6 +319,7 @@ class ToolOrchestratorRunLoopTest {
         val modelService = mockk<ChatService>()
         val manager = mockk<ChatGenerationManager>(relaxed = true)
         every { chat.stateStore } returns store
+        every { chat.generationState } returns ChatGenerationState()
         every { chat.chatService } returns modelService
         every { chat.chatGenerationManager } returns manager
         every { chat.appContext } returns context
@@ -321,6 +327,7 @@ class ToolOrchestratorRunLoopTest {
         every { chat.taskCardCoordinator } returns coordinator
         every { chat.toolOrchestrator } returns orchestrator()
         every { chat.currentSessionIdForApproval() } returns "session-1"
+        every { chat.streamFlushIntervalMs(any()) } answers { ChatViewModel.streamFlushIntervalMs(firstArg<Int>()) }
         every { chat.collectStickyToolNames(any()) } returns emptySet()
         every { chat.sessionPermissionStore.allowedToolsThisSession(any()) } returns candidates.toSet()
         coEvery { chat.settings.getToolLoopMaxRounds() } returns 3
@@ -336,10 +343,16 @@ class ToolOrchestratorRunLoopTest {
                 routeSnapshot = snapshot
                 tools = snapshot.definitions
             }
-            store.state.value = ui
+            store.state.value = ui.copy(
+                streamState = ui.streamState.copy(replyProcessGenerationId = state.generationIdentity.generationId),
+            )
             store.messages.value = listOf(user, reply)
             every { manager.activeGenerations } returns MutableStateFlow(
-                mapOf("session-1" to ChatGenerationManager.ActiveGeneration("session-1", reply.id.toString(), "Fixture", state.traceId)),
+                mapOf(
+                    "session-1" to ChatGenerationManager.ActiveGeneration(
+                        "session-1", reply.id.toString(), "Fixture", state.generationIdentity.generationId, state.turnId,
+                    ),
+                ),
             )
             val requests = mutableListOf<Pair<List<String>, String?>>()
             val endOfFixture = CancellationException("fixture observed the follow-up request")
@@ -358,7 +371,10 @@ class ToolOrchestratorRunLoopTest {
                 )
             }
 
-            val result = runCatching { ChatToolLoopRunner(chat).run(state) }
+            val result = runCatching {
+                // Keep the timeout on the test thread even if a runner child stops suspending.
+                withTimeout(10_000L) { withContext(Dispatchers.Default) { ChatToolLoopRunner(chat).run(state) } }
+            }
             result.exceptionOrNull()?.let { if (it !== endOfFixture) throw it }
             val first = requests.first()
             if (toolCapable) {
