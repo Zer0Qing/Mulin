@@ -86,7 +86,7 @@ internal object ToolDataPrivacy {
         }
         val parsed = parsedArguments(arguments)
             ?: return "[REDACTED malformed arguments length=${arguments.length}]"
-        return VerificationPrivacy.forOutput(redactJson(toolName, parsed, parentKey = null).toString())
+        return redactText(redactJson(toolName, parsed, parentKey = null).toString())
     }
 
     private fun parsedArguments(raw: String): JsonElement? =
@@ -135,20 +135,32 @@ internal object ToolDataPrivacy {
         else -> element
     }
 
+    private const val RESULT_CREDENTIAL_FIELDS =
+        "(?:x[_-]?)?(?:api[_-]?key|(?:access|refresh|id)[_-]?token|client[_-]?secret|authorization|" +
+            "cookie|password|passwd|secret|private[_-]?key|jwt|pin|webhook|token)"
+    private val resultCredentialField = Regex("(?i)$RESULT_CREDENTIAL_FIELDS")
     private val quotedCredential = Regex(
-        """(?i)("(?:x[_-]?)?(?:api[_-]?key|(?:access|refresh|id)[_-]?token|client[_-]?secret|authorization|cookie|password|passwd|secret|private[_-]?key|jwt|pin|webhook|token)"\s*:\s*)(?:"(?:[^"\\]++|\\.)*+"|[0-9]+)""",
+        """(?i)("$RESULT_CREDENTIAL_FIELDS"\s*:\s*)(?:"(?:[^"\\]++|\\.)*+"|[0-9]+)""",
     )
+    private val queryCredential = Regex("""(?i)([?&](?:$RESULT_CREDENTIAL_FIELDS)=)[^&#\s"'<>]+""")
     private val authorizationHeader = Regex(
         """(?im)(\b(?:proxy-)?authorization\s*[:=]\s*)(?:bearer|basic)\s+[^\s,;"']+""",
     )
     private val cookieHeader = Regex("""(?im)^(\s*(?:set-)?cookie\s*:\s*)[^\r\n]+""")
 
-    internal fun redactText(text: String): String {
-        var value = quotedCredential.replace(VerificationPrivacy.readableDiagnostic(text)) { "${it.groupValues[1]}\"$REDACTED\"" }
+    internal fun redactText(text: String): String = VerificationPrivacy.readableDiagnostic(
+        text,
+        credentialField = resultCredentialField::matches,
+        scrubText = ::redactTransportCredentials,
+    )
+
+    private fun redactTransportCredentials(text: String): String {
+        var value = quotedCredential.replace(text) { "${it.groupValues[1]}\"$REDACTED\"" }
         value = authorizationHeader.replace(value) { "${it.groupValues[1]}$REDACTED" }
         value = cookieHeader.replace(value) { "${it.groupValues[1]}$REDACTED" }
+        value = queryCredential.replace(value) { "${it.groupValues[1]}$REDACTED" }
         value = Regex(
-            """(?i)(api[\s_-]?key|access[\s_-]?token|refresh[\s_-]?token|authorization|cookie|password|passwd|secret|private[\s_-]?key|jwt|pin|webhook|token)\s*[:=]?\s*["']?[A-Za-z0-9._~+/=-]{6,}""",
+            """(?i)(?<![\w#-])(api[\s_-]?key|access[\s_-]?token|refresh[\s_-]?token|authorization|cookie|password|passwd|secret|private[\s_-]?key|jwt|pin|webhook|token)(?:\s*[:=]\s*|[ \t]+)["']?[A-Za-z0-9._~+/=-]{6,}""",
         ).replace(value) { "${it.groupValues[1]}=$REDACTED" }
         value = Regex("""(?i)\b(?:sk|rk|pk|ak)-[A-Za-z0-9][A-Za-z0-9._-]{5,}\b""")
             .replace(value, REDACTED)

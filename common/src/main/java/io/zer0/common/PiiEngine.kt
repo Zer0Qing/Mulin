@@ -99,6 +99,7 @@ object PiiEngine {
             "client[_-]?secret|client[_-]?id|refresh[_-]?token|access[_-]?token|id[_-]?token|" +
             "auth[_-]?token|session[_-]?token|secret[_-]?key|private[_-]?key|set[_-]?cookie|cookie|" +
             "password|passwd|credentials?|token|secret|key|signature"
+    private val logCredentialField = Regex("(?i)(?:$SENSITIVE_KEY_NAMES|$SENSITIVE_HEADER_NAMES)")
     // 值要么是带引号字符串（JSON 常见，允许转义），要么是不含空白/分隔符的裸值。
     // 裸值不吃 `]`（已脱敏标记以 `]` 结尾，重复清洗要保持原样），也不吃 `, ; & } ) < >` 这些正文/结构分隔符。
     private const val LOG_QUOTED_VALUE = """(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')"""
@@ -313,8 +314,16 @@ object PiiEngine {
      */
     fun scrubForLogs(text: String): String {
         if (text.isEmpty()) return text
-        var current = VerificationPrivacy.readableDiagnostic(scrubPrivateKeyBlocks(text))
-        current = current
+        return VerificationPrivacy.readableDiagnostic(
+            scrubPrivateKeyBlocks(text),
+            credentialField = logCredentialField::matches,
+            credentialMarker = REDACTED_LOG_VALUE,
+            scrubText = ::scrubLogText,
+        )
+    }
+
+    private fun scrubLogText(text: String): String {
+        val current = text
             .replace(BARE_API_KEY, "[密钥]")
             .replace(BOT_PATH_TOKEN, "/bot<已隐藏>/")
             .replace(PHONE, "[手机号]")

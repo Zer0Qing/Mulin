@@ -260,14 +260,25 @@ object VerificationPrivacy {
         return credentialOther.matchAt(source, index)?.range?.last?.plus(1)
     }
 
-    private fun credentialSpans(source: String): List<IntRange> {
+    private fun credentialSpans(source: String, valuesOnly: Boolean = false): List<IntRange> {
         val spans = mutableListOf<IntRange>()
         for (match in credentialHint.findAll(source)) {
             val end = credentialEnd(source, match.range.last + 1) ?: continue
-            spans += match.range.first until end
+            if (valuesOnly) {
+                var start = match.range.last + 1
+                while (start < end && source[start] in " \t") start++
+                if (start == end) continue
+                val opening = source[start]
+                val quoted = opening == '"' || opening == '\''
+                val valueStart = if (quoted) start + 1 else start
+                val valueEnd = if (quoted && end > valueStart && source[end - 1] == opening) end - 1 else end
+                if (valueStart < valueEnd) spans += valueStart until valueEnd
+            } else {
+                spans += match.range.first until end
+            }
         }
         for (match in bearer.findAll(source)) {
-            spans += match.range.first until match.range.last + 1
+            spans += if (valuesOnly) match.groups[1]?.range ?: match.range else match.range
         }
         for (match in skToken.findAll(source)) {
             spans += match.range.first until match.range.last + 1
@@ -305,6 +316,10 @@ object VerificationPrivacy {
     private fun redactOnce(text: String): String {
         val source = normalized(text)
         val spans = merged(credentialSpans(source) + verificationSpans(source))
+        return replaceSpans(text, source, spans, HIDDEN)
+    }
+
+    private fun replaceSpans(text: String, source: String, spans: List<IntRange>, marker: String): String {
         if (spans.isEmpty()) return text
         val result = StringBuilder(text.length)
         var cursor = 0
@@ -312,7 +327,7 @@ object VerificationPrivacy {
             val start = originalIndex(text, source, span.first)
             val end = originalIndex(text, source, span.last + 1)
             result.append(text, cursor, start)
-            result.append(HIDDEN)
+            result.append(marker)
             cursor = end
         }
         result.append(text, cursor, text.length)
@@ -334,28 +349,43 @@ object VerificationPrivacy {
 
     fun forOutput(text: String): String = if (sensitive(text)) HIDDEN else text
 
-    /** Diagnostic records can carry a labeled value as a JSON leaf or within its decoded text. */
-    fun readableDiagnostic(text: String): String {
-        val first = text.firstOrNull { !it.isWhitespace() }
-        if (first != '{' && first != '[') return readable(text)
-        val parsed = runCatching { Json.parseToJsonElement(text) }.getOrNull() ?: return readable(text)
-        val safe = diagnosticValue(parsed)
-        return if (safe == parsed) text else safe.toString()
-    }
+    /** Mask text in decoded JSON leaves so credential rules cannot consume keys or delimiters. */
+    fun readableDiagnostic(
+        text: String,
+        credentialField: (String) -> Boolean = { false },
+        credentialMarker: String = HIDDEN,
+        scrubText: (String) -> String = { it },
+    ): String {
+        fun diagnosticText(input: String): String {
+            val source = normalized(input)
+            val withoutCodes = replaceSpans(input, source, verificationSpans(source), HIDDEN)
+            val scrubbed = scrubText(withoutCodes)
+            val normalizedScrubbed = normalized(scrubbed)
+            return replaceSpans(scrubbed, normalizedScrubbed, credentialSpans(normalizedScrubbed, valuesOnly = true), credentialMarker)
+        }
 
-    private fun diagnosticValue(value: JsonElement): JsonElement = when (value) {
-        is JsonObject -> JsonObject(value.mapValues { (key, child) ->
-            val label = normalized(key)
-            if (child is JsonPrimitive && child != JsonNull &&
-                (challenge.matches(label) || credentialHint.matches("$label="))
-            ) {
-                JsonPrimitive(HIDDEN)
-            } else {
-                diagnosticValue(child)
-            }
-        })
-        is JsonArray -> JsonArray(value.map(::diagnosticValue))
-        is JsonPrimitive -> if (value.isString) JsonPrimitive(readable(value.content)) else value
+        fun project(value: JsonElement): JsonElement = when (value) {
+            is JsonObject -> JsonObject(value.mapValues { (key, child) ->
+                val label = normalized(key)
+                if (child is JsonPrimitive && child != JsonNull) {
+                    when {
+                        challenge.matches(label) -> JsonPrimitive(HIDDEN)
+                        credentialField(label) || credentialHint.matches("$label=") -> JsonPrimitive(credentialMarker)
+                        else -> project(child)
+                    }
+                } else {
+                    project(child)
+                }
+            })
+            is JsonArray -> JsonArray(value.map(::project))
+            is JsonPrimitive -> if (value.isString) JsonPrimitive(diagnosticText(value.content)) else value
+        }
+
+        val first = text.firstOrNull { !it.isWhitespace() }
+        if (first != '{' && first != '[') return diagnosticText(text)
+        val parsed = runCatching { Json.parseToJsonElement(text) }.getOrNull() ?: return diagnosticText(text)
+        val safe = project(parsed)
+        return if (safe == parsed) text else safe.toString()
     }
 
     fun refuseInput(text: String): Boolean = sensitive(text) ||
