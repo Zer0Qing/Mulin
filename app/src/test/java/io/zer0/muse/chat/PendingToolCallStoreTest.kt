@@ -9,6 +9,7 @@ import io.mockk.mockk
 import io.mockk.verify
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
+import io.zer0.muse.R
 import io.zer0.muse.data.SecureKeyCipher
 import io.zer0.muse.data.plugin.market.PluginCatalogEntry
 import io.zer0.muse.data.session.ConversationTurnEntity
@@ -180,6 +181,66 @@ class PendingToolCallStoreTest {
             coVerify(exactly = 0) { bridge.recheckApprovalForResume(any(), any()) }
             verify(exactly = 0) { bridge.launchRecoveredToolReply(any(), any(), any()) }
             verify(exactly = 0) { bridge.routeGuard }
+        } finally {
+            PendingToolCallStore.clearForChat(chat)
+        }
+    }
+
+    @Test
+    fun restartingWithAMissingOrDifferentGenerationNeverLaunchesAReply() = runBlocking {
+        val chat = "unmatched-generation-recovery"
+        val question = UIMessage(role = MessageRole.USER, content = "Synthetic request")
+        val questionId = question.id.toString()
+        val state = ChatStateStore()
+        val accessor = mockk<ChatStateAccessor> {
+            every { snapshot } answers { state.state.value }
+            every { update(any()) } answers {
+                state.state.value = firstArg<(ChatUiState) -> ChatUiState>()(state.state.value)
+            }
+        }
+        val repository = mockk<SessionRepository>()
+        val scope = this
+        val bridge = mockk<ChatToolApprovalHostBridge>(relaxUnitFun = true) {
+            every { appContext } returns context
+            every { stateAccessor } returns accessor
+            every { stateStore } returns state
+            every { coroutineScope } returns scope
+            every { sessionRepository } returns repository
+        }
+        val coordinator = ChatToolResumeCoordinator(bridge)
+        try {
+            for ((replyGeneration, receiptGeneration) in listOf(
+                null to "generation",
+                "generation" to null,
+                "generation" to "previous-generation",
+            )) {
+                val reply = UIMessage(
+                    role = MessageRole.ASSISTANT,
+                    content = "Saved body",
+                    parentGroupId = questionId,
+                    reasoningReceiptJson = MessageMarkers.markRestartInterrupted(
+                        null, true, "tool", "test-space", "default", questionId, replyGeneration,
+                    ),
+                )
+                val receipt = PendingToolCallStore.PendingToolCall(
+                    chat, "tool", "fixture_tool", "{}", 1L, executionState = PendingToolCallStore.COMPLETED,
+                    generationId = receiptGeneration, result = "Saved result",
+                    assistantMessageId = reply.id.toString(), questionMessageId = questionId,
+                )
+                coEvery { repository.getMessageAsUiMessage(chat, reply.id.toString()) } returns reply
+                PendingToolCallStore.saveAll(listOf(receipt))
+                state.state.value = ChatUiState()
+                state.messages.value = listOf(question, reply)
+                val target = requireNotNull(restartRecoveryTarget(state.messages.value))
+                coordinator.resume(chat, target, { true }, { true }, { true }) { error("Unexpected reply launch") }
+                coroutineContext[Job]?.children?.toList()?.joinAll()
+
+                assertEquals(context.getString(R.string.chat_restart_verify_result), state.state.value.toast)
+                assertEquals(listOf(question, reply), state.messages.value)
+                assertEquals(listOf(receipt), PendingToolCallStore.getForChat(chat))
+                PendingToolCallStore.clearForChat(chat)
+            }
+            verify(exactly = 0) { bridge.launchRecoveredToolReply(any(), any(), any()) }
         } finally {
             PendingToolCallStore.clearForChat(chat)
         }

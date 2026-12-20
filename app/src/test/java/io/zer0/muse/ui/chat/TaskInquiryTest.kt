@@ -66,19 +66,58 @@ class TaskInquiryTest {
     fun t2ReceiptOwnershipAndRecoveryAnchor() {
         val input = UIMessage(role = MessageRole.USER, content = "fixture")
         val q = input.id.toString()
-        val answer = UIMessage(role = MessageRole.ASSISTANT, content = "", parentGroupId = q,
-            reasoningReceiptJson = MessageMarkers.markRestartInterrupted(null, true, "tool", "space", "assistant", q))
+        val generationId = "generation"
+        val answer = interruptedReply(q, generationId)
         val messages = listOf(input, answer)
         val target = requireNotNull(restartRecoveryTarget(messages))
         val verified = ChatToolRecoverySummary(
-            ToolRecoveryKey("turn", "generation", null), answer.id.toString(), q, 1, 1, 0, false, setOf("tool"),
+            ToolRecoveryKey("turn", generationId, null), answer.id.toString(), q, 1, 1, 0, false, setOf("tool"),
         )
         assertEquals(RestartRecoveryDecision.VerifyResult, target.recoveryDecision(emptyList()))
         assertEquals(RestartRecoveryDecision.VerifyResult, target.recoveryDecision(listOf(verified, verified)))
         assertEquals(RestartRecoveryDecision.Continue(verified.key), target.recoveryDecision(listOf(verified)))
+        assertEquals(RestartRecoveryDecision.NeedsApproval, target.recoveryDecision(listOf(verified.copy(unhandledApproval = true))))
         assertNull(restartRecoveryTarget(messages + UIMessage(role = MessageRole.USER, content = "new")))
         assertEquals(target, restartRecoveryTarget(messages))
     }
+
+    @Test
+    fun t2ReceiptRecoveryRequiresBothGenerationIds() {
+        assertReceiptGenerationRejected(replyGenerationId = null, receiptGenerationId = "generation")
+        assertReceiptGenerationRejected(replyGenerationId = "generation", receiptGenerationId = null)
+    }
+
+    @Test
+    fun t2ReceiptRecoveryRejectsADifferentGeneration() {
+        assertReceiptGenerationRejected(replyGenerationId = "generation", receiptGenerationId = "previous-generation")
+    }
+
+    private fun assertReceiptGenerationRejected(replyGenerationId: String?, receiptGenerationId: String?) {
+        val question = UIMessage(role = MessageRole.USER, content = "fixture")
+        val questionId = question.id.toString()
+        val reply = interruptedReply(questionId, replyGenerationId)
+        val target = requireNotNull(restartRecoveryTarget(listOf(question, reply)))
+        val receipt = ChatToolRecoverySummary(
+            ToolRecoveryKey("turn", receiptGenerationId, null), reply.id.toString(), questionId, 1, 1, 0, false, setOf("tool"),
+        )
+
+        assertEquals(RestartRecoveryDecision.VerifyResult, target.recoveryDecision(listOf(receipt)))
+    }
+
+    private fun interruptedReply(questionId: String, generationId: String?) = UIMessage(
+        role = MessageRole.ASSISTANT,
+        content = "",
+        parentGroupId = questionId,
+        reasoningReceiptJson = MessageMarkers.markRestartInterrupted(
+            null,
+            uncertainTool = true,
+            pendingCallId = "tool",
+            spaceId = "space",
+            assistantId = "assistant",
+            questionId = questionId,
+            generationId = generationId,
+        ),
+    )
 
     @Test
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
