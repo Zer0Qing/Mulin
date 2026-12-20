@@ -82,10 +82,16 @@ internal fun channelToolOutcomeUnknown(
     executionOutcomeUnknown: Boolean,
 ): Boolean = previousUnknown || recoveringUncertainCall || executionOutcomeUnknown
 
-/** NORMAL 工具出现异常或返回标准化错误时,保守视为副作用结果未知。 */
-internal fun channelToolResultUnknown(risk: ToolRiskLevel, executionThrew: Boolean, result: String): Boolean {
+/** NORMAL 工具出现异常、标准化错误或结构未知时,保守视为副作用结果未知。 */
+internal fun channelToolResultUnknown(
+    risk: ToolRiskLevel,
+    executionThrew: Boolean,
+    result: String,
+    toolName: String? = null,
+): Boolean {
     return risk == ToolRiskLevel.NORMAL &&
-        (executionThrew || result.startsWith("Error:", ignoreCase = true))
+        (executionThrew || result.startsWith("Error:", ignoreCase = true) ||
+            io.zer0.muse.tools.TaskActionPolicy.isUnknownOutcome(result, toolName))
 }
 
 private const val AGENT_CHECKPOINT_PREFIX = "muse.channel.agent-checkpoint.v1:"
@@ -1246,6 +1252,7 @@ class ChannelAutoReply internal constructor(
                     risk = risk,
                     executionThrew = false,
                     result = result,
+                    toolName = toolCall.name,
                 ),
             )
         } catch (error: CancellationException) {
@@ -1257,6 +1264,7 @@ class ChannelAutoReply internal constructor(
                     risk = risk,
                     executionThrew = true,
                     result = "",
+                    toolName = toolCall.name,
                 ),
             )
         }

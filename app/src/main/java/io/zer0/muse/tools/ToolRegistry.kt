@@ -1159,15 +1159,41 @@ class ToolRegistry(
 
         // v1.0.53: execute 返回 ToolOutcome,取 content 保持 String 语义。
         // 空字符串不能继续向上游传播,否则工具卡片只能显示“执行中”而没有终态。
-        val outcome = executeObject(name, obj, executionContext)
+        val coroutine = kotlinx.coroutines.currentCoroutineContext()
+        val actionReceipt = coroutine[ToolResultSemantics.Capture]?.takeIf { it.toolName == name }
+        val receipt = actionReceipt
+            ?: ToolResultSemantics.Capture(name)
+        val outcome = kotlinx.coroutines.withContext(receipt) { executeObject(name, obj, executionContext) }
         kotlinx.coroutines.currentCoroutineContext()[ToolProgressCapture]?.takeIf { it.toolName == name }?.let {
             it.summary = outcome.progressSummary
         }
-        val content =
-            outcome.content.ifBlank {
-                context.getString(R.string.tool_exec_empty_result, name)
-            }
-        return if (outcome.isError && !content.startsWith("Error:", ignoreCase = true)) {
+        val definition = executionContext?.expectedRegistration ?: toolDefs[name]
+        val localCompletion = definition?.mcpOrigin == null
+        val wireReceipt = when {
+            receipt.provider != null -> receipt.provider
+            outcome.content.isBlank() && localCompletion ->
+                ToolResultSemantics.localReceipt(outcome.details)
+            TaskActionPolicy.requiresTrustedReceipt(name, definition) ->
+                ToolResultSemantics.postExecution(outcome.content, structured = true)
+            else -> ToolResultSemantics.Verdict.IGNORED
+        }
+        val trustedReceipt = wireReceipt == ToolResultSemantics.Verdict.CONFIRMED
+        val untrusted = outcome.resultUnconfirmed ||
+            !outcome.isError && (wireReceipt == ToolResultSemantics.Verdict.UNKNOWN ||
+                !localCompletion && (actionReceipt != null || receipt.provider != null) && !trustedReceipt ||
+                outcome.content.isBlank() && TaskActionPolicy.requiresTrustedReceipt(name, definition) &&
+                !trustedReceipt)
+        receipt.outcome = if (outcome.isError || untrusted) {
+            ToolResultSemantics.Verdict.UNKNOWN
+        } else {
+            ToolResultSemantics.Verdict.CONFIRMED
+        }
+        val content = when {
+            untrusted -> TaskActionPolicy.UNVERIFIED
+            outcome.content.isBlank() -> context.getString(R.string.tool_exec_empty_result, name)
+            else -> outcome.content
+        }
+        return if (!untrusted && outcome.isError && !content.startsWith("Error:", ignoreCase = true)) {
             "Error: $content"
         } else {
             content

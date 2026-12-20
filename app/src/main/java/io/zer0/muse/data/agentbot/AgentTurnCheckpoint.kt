@@ -46,7 +46,7 @@ internal class AgentTurnCheckpoint(
     }
 
     suspend fun settle(text: String, toolCallId: String, result: String, toolName: String = ""): Boolean {
-        if (result == io.zer0.muse.tools.TaskActionPolicy.UNVERIFIED && unresolvedCall.isBlank()) {
+        if (io.zer0.muse.tools.TaskActionPolicy.isUnknownOutcome(result, toolName) && unresolvedCall.isBlank()) {
             unresolvedCall = toolCallId
         }
         if (receipts.size >= 16) receipts.removeFirst()

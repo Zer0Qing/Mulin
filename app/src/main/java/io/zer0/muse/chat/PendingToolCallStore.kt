@@ -107,7 +107,9 @@ object PendingToolCallStore {
                 emptyList()
             } else {
                 AppJson.decodeFromString(ListSerializer(PendingToolCall.serializer()), text).map { call ->
-                    if (!call.outcomeUnknown && call.result?.startsWith(io.zer0.muse.tools.ToolResultJudge.UNKNOWN_OUTCOME_PREFIX) == true) {
+                    if (!call.outcomeUnknown &&
+                        io.zer0.muse.tools.TaskActionPolicy.isUnknownOutcome(call.result, call.toolName)
+                    ) {
                         call.copy(outcomeUnknown = true)
                     } else {
                         call
@@ -254,10 +256,12 @@ object PendingToolCallStore {
         saveAllInternal(
             current.map {
                 if (it == target) {
+                    val unknown = outcomeUnknown ||
+                        io.zer0.muse.tools.TaskActionPolicy.isUnknownOutcome(result, target.toolName)
                     it.copy(
                         executionState = COMPLETED,
                         result = result.take(MAX_RESULT_LENGTH),
-                        outcomeUnknown = outcomeUnknown || result.startsWith(io.zer0.muse.tools.ToolResultJudge.UNKNOWN_OUTCOME_PREFIX),
+                        outcomeUnknown = unknown,
                     )
                 } else {
                     it

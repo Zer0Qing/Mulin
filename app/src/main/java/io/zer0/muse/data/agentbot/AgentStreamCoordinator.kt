@@ -912,7 +912,13 @@ class AgentStreamCoordinator(
                             else -> "Error: Tool unavailable in this turn."
                         }
                         if (step != null) {
-                            status = when (TaskActionPolicy.notice(output)) {
+                            status = when (
+                                TaskActionPolicy.notice(
+                                    output,
+                                    tc.name,
+                                    activeToolset?.snapshot?.registrations?.get(tc.name)?.definition,
+                                )
+                            ) {
                                 TaskActionPolicy.UNVERIFIED -> BotTaskStatus.UNKNOWN
                                 null -> ForegroundToolReceipt.status(tc.name, output)
                                 else -> StepExecutionStatus.FAILED
@@ -933,7 +939,11 @@ class AgentStreamCoordinator(
                             it.copy(notificationMissed = true)
                         }
                     }
-                    val notice = TaskActionPolicy.notice(toolOutput)
+                    val notice = TaskActionPolicy.notice(
+                        toolOutput,
+                        tc.name,
+                        activeToolset?.snapshot?.registrations?.get(tc.name)?.definition,
+                    )
                     if (notice != null && actionNotice != TaskActionPolicy.UNVERIFIED) actionNotice = notice
                     if (showToolStep) {
                         onToolStep?.invoke(

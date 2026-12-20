@@ -2230,7 +2230,7 @@ class ToolOrchestrator(
                     ?: "[超时] 工具 ${tc.name} ${effectiveToolTimeoutMs / 1000} 秒未响应，已发出取消请求。请先核实外部操作。"
             // 某些只产生外部副作用的工具可能返回空字符串。无论副作用是否已经成功,
             // 都必须给 UI 和下一轮模型一个明确的终态文本,避免卡片看起来像仍在等待。
-            val notice = TaskActionPolicy.notice(rawToolResult)
+            val notice = TaskActionPolicy.notice(rawToolResult, tc.name)
             notice?.let { host.onToolLoopError(ChatErrorType.TOOL_ERROR, it, false) }
             val toolResult = notice ?: normalizeToolResult(tc.name, rawToolResult)
             if (tc.name == "notify" && (route == ToolRouteSnapshot.Route.Local || route == null && skill == null) &&

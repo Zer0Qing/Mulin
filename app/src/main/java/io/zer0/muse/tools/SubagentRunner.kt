@@ -1625,9 +1625,11 @@ class SubagentRunner(
                     dispatchLiveTool(live, tc, route, registration, initialPolicy, liveBrowserRoute, invoke)
                 }
             }
-            if (result == TaskActionPolicy.UNVERIFIED || result == TaskActionPolicy.ALREADY_SENT ||
-                result == TaskActionPolicy.RESTRICTED || result == TaskActionPolicy.STALE
-            ) return ToolExecOutcome(result, success = false, approvalFailure = result)
+            TaskActionPolicy.notice(
+                result,
+                tc.name,
+                routeSnapshot?.registrations?.get(tc.name)?.definition,
+            )?.let { return ToolExecOutcome(it, success = false, approvalFailure = it) }
             live?.check()
             // P2-22: 成败判定复用生产共享判定器 ToolResultJudge(与任务卡同一实现),
             // 替代本地中文子串清单,避免"子代理判成功、任务卡判失败"的判定漂移

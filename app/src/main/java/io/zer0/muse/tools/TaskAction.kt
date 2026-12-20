@@ -104,8 +104,11 @@ internal class TaskAction(
         }
         // Cancellation, a crashed process or an exception leave DISPATCHED frozen. A returned
         // tool receipt does not certify a provider's balance, eligibility or completion.
-        val result = execute()
-        val received = TaskActionPolicy.received(result)
+        val receipt = ToolResultSemantics.Capture(call.name)
+        val result = withContext(receipt) { execute() }
+        val received = TaskActionPolicy.received(
+            result, receipt.outcome, providerReceiptRequired = definition?.mcpOrigin != null,
+        )
         val phase = if (received) Phase.RECEIVED else Phase.UNKNOWN
         return if (TaskActionJournal.advance(claim, Phase.DISPATCHED, phase) && received) result else TaskActionPolicy.UNVERIFIED
     }
