@@ -1003,6 +1003,13 @@ private fun UIMessage.isConversationReply(): Boolean = role == MessageRole.ASSIS
 internal fun List<UIMessage>.forChatRequest(): List<UIMessage> = filter {
     it.delegationReceiptAnchor == null && it.toolCallInfo == null &&
         !(it.role == MessageRole.ASSISTANT && it.content == io.zer0.muse.data.session.MessageMarkers.NO_VISIBLE_REPLY)
+}.mapNotNull { message ->
+    val markers = io.zer0.muse.data.session.MessageMarkers
+    if (message.role != MessageRole.ASSISTANT || markers.restartInterruption(message.reasoningReceiptJson) == null) {
+        return@mapNotNull message
+    }
+    message.copy(reasoningReceiptJson = markers.clearRestartInterruption(message.reasoningReceiptJson))
+        .takeUnless { it.content.isBlank() && it.isEmptyChatReply() }
 }
 
 internal fun projectChatWarmupHistory(dbHistory: List<UIMessage>, displayed: List<UIMessage>): List<UIMessage> {

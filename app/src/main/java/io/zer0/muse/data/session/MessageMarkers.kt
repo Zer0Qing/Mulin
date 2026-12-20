@@ -1,5 +1,13 @@
 package io.zer0.muse.data.session
 
+import io.zer0.common.AppJson
+import io.zer0.common.Logger
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+
 /**
  * 助手正文里的带内记号：它记的是"这一条停在哪儿"，不是给人读的一句话。
  *
@@ -10,6 +18,64 @@ package io.zer0.muse.data.session
 object MessageMarkers {
     /** 生成被中断的记号。 */
     const val INTERRUPTED: String = "[msg:interrupted]"
+
+    private const val RESTART_KEY = "restartInterruption"
+
+    internal data class RestartInterruption(
+        val uncertainTool: Boolean,
+        val pendingCallId: String?,
+        val spaceId: String?,
+        val assistantId: String?,
+        val questionId: String?,
+    )
+
+    internal fun restartInterruption(receipt: String?): RestartInterruption? {
+        if (receipt?.contains("\"$RESTART_KEY\"") != true) return null
+        val value = receiptObject(receipt)?.get(RESTART_KEY) as? JsonObject ?: return null
+        return RestartInterruption(
+            uncertainTool = (value["uncertainTool"] as? JsonPrimitive)?.booleanOrNull ?: return null,
+            pendingCallId = (value["pendingCallId"] as? JsonPrimitive)?.contentOrNull,
+            spaceId = (value["spaceId"] as? JsonPrimitive)?.contentOrNull,
+            assistantId = (value["assistantId"] as? JsonPrimitive)?.contentOrNull,
+            questionId = (value["questionId"] as? JsonPrimitive)?.contentOrNull,
+        )
+    }
+
+    internal fun markRestartInterrupted(
+        receipt: String?,
+        uncertainTool: Boolean,
+        pendingCallId: String? = null,
+        spaceId: String? = null,
+        assistantId: String? = null,
+        questionId: String? = null,
+    ): String {
+        val interruption = JsonObject(mapOf(
+            "uncertainTool" to JsonPrimitive(uncertainTool),
+            "pendingCallId" to JsonPrimitive(pendingCallId),
+            "spaceId" to JsonPrimitive(spaceId),
+            "assistantId" to JsonPrimitive(assistantId),
+            "questionId" to JsonPrimitive(questionId),
+        ))
+        val fields = receiptObject(receipt) ?: receipt?.let { mapOf("legacyReceipt" to JsonPrimitive(it)) }.orEmpty()
+        return JsonObject(fields + (RESTART_KEY to interruption)).toString()
+    }
+
+    internal fun clearRestartInterruption(receipt: String?): String? {
+        if (receipt?.contains("\"$RESTART_KEY\"") != true) return receipt
+        val fields = receiptObject(receipt)?.minus(RESTART_KEY) ?: return receipt
+        return fields.takeIf { it.isNotEmpty() }?.let { JsonObject(it).toString() }
+    }
+
+    private fun receiptObject(receipt: String?): JsonObject? {
+        if (receipt.isNullOrBlank()) return null
+        return try {
+            AppJson.parseToJsonElement(receipt) as? JsonObject
+        } catch (_: SerializationException) {
+            Logger.w("MessageMarkers", "Could not read saved reply metadata")
+            null
+        }
+    }
+
 
     /** 修复前落库的中文写法，只用于读取侧兼容。 */
     private const val LEGACY_INTERRUPTED: String = "[已中断]"

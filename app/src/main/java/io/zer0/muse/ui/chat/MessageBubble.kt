@@ -462,6 +462,7 @@ internal fun MessageBubble(
     /** H32：在原文里选一句后，用它发起子对话。 */
     onFollowupSelection: ((start: Int, end: Int, text: String) -> Unit)? = null,
     replyTrace: ChatReplyTrace? = null,
+    restartRecoveryNote: Int? = null,
     onPreviewQuotedMessage: ((String) -> Unit)? = null,
     onCompareReplyVersions: (() -> Unit)? = null,
 ) {
@@ -642,6 +643,7 @@ internal fun MessageBubble(
     val isVoiceOnlyPlaceholder = voiceUri != null && (body.isBlank() || body.trim() == voicePlaceholder.trim())
     val hasAssistantPayload = body.isNotBlank() ||
         (!rendersBody && msg.content.isNotBlank()) ||
+        (rendersBody && restartRecoveryNote != null) ||
         // 中断/截断记号在正文里被摘掉后 body 是空的，但界面会把那句话画出来；
         // 不把它们算进"有载重"，整条气泡会被下面的早返回直接吞掉（走查 §十六）。
         wasInterrupted ||
@@ -1774,6 +1776,15 @@ internal fun MessageBubble(
                 } // closes AI bubble Surface
             }
 
+            if (!isUser && rendersBody && restartRecoveryNote != null) {
+                Text(
+                    text = stringResource(restartRecoveryNote),
+                    modifier = Modifier.padding(top = MuseSpacing.xs),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
             MessageBubbleTranslations(
                 translations = translations,
                 isTranslating = isTranslating,
@@ -1785,7 +1796,7 @@ internal fun MessageBubble(
             val continueReply = onContinue?.takeIf { isLastAssistant && !selectionMode }
             val continuation = continueReply?.let { replyContinuationAction(isStreaming, msg) }
             val regenerateReply = onRegenerate?.takeIf {
-                !isStreaming && !selectionMode &&
+                !isStreaming && !selectionMode && MessageMarkers.restartInterruption(msg.reasoningReceiptJson) == null &&
                     (if (isUser) isLastUserMessage && msg.content.isNotBlank() else isLastAssistant && !isMissingReply)
             }
             val copyBody = remember(msg.content, msg.quotedContent, msg.role, msg.toolCallInfo) { messageCopyText(msg) }

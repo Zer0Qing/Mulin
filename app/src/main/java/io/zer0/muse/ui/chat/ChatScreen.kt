@@ -1207,7 +1207,14 @@ fun ChatScreen(
         )
     }
     val traceOwnerByHiddenReceipt = traceIndex.ownerByHiddenReceipt
+    val recoverySpace by viewModel.restartRecoverySpace.collectAsStateWithLifecycle()
+    val interruptedReply = remember(messages) { restartRecoveryTarget(messages) }
+    val recoveryNote = interruptedReply?.takeUnless { isStreaming || changingConversation }?.let {
+        restartRecoveryNote(state, it, it.reply, recoverySpace)
+    }
+    val recoveryNoteOwner = interruptedReply?.reply?.id.takeIf { recoveryNote != null }
     val chatWindow = remember(
+        recoveryNoteOwner,
         nonNullPlanMessageIds,
         messages,
         branchIndex,
@@ -1241,7 +1248,7 @@ fun ChatScreen(
                     Int.MAX_VALUE
                 },
                 isRenderable = { message ->
-                    isRenderableChatWindowMessage(
+                    message.id == recoveryNoteOwner || isRenderableChatWindowMessage(
                         message = message,
                         showToolCallDetails = showToolCallDetails,
                         showProcess = preferences.showProcess,
@@ -1387,6 +1394,7 @@ fun ChatScreen(
             state.currentAssistant?.regexRulesJson,
             isAgentMode,
             standaloneAssistantIds,
+            recoveryNoteOwner,
             branchIndex,
             traceIndex,
         ) {
@@ -1404,7 +1412,7 @@ fun ChatScreen(
                         hasRichContent = hasRichContent,
                         messageIndex = messageIndex,
                         isLastMessage = message.id == lastVisibleMessageId,
-                        allowSplitting = !state.selectionMode && message.id != keepLiveRow &&
+                        allowSplitting = !state.selectionMode && message.id != keepLiveRow && message.id != recoveryNoteOwner &&
                             !(selectedRow?.keepWhole == true && selectedRow.messageId == message.id.toString()),
                         displayBody = displayBody,
                         hasRenderableFooter =
@@ -2611,10 +2619,6 @@ fun ChatScreen(
                         if (state.chatPreferences.pauseToolExecution) {
                             ToolPausedBanner(onResume = { viewModel.resumeToolExecution() })
                         }
-                        val recoverySession = effectiveChatSessionId(state)
-                        val recoveryBatches = state.streamState.toolRecovery
-                        val showPendingResume = recoverySession != null && recoveryBatches.isNotEmpty() &&
-                            !isStreaming && !state.isSwitchingSession && state.pendingToolApprovals.none { it.sessionId == recoverySession }
                         Box(Modifier.fillMaxWidth()) {
                             val modelSetup = if (isStreaming || state.isDrawMode || state.isSwitchingSession) null
                             else viewModel.missingFirstChatModelSetup(state)
@@ -2634,7 +2638,7 @@ fun ChatScreen(
                             }
                             val topBanner = resolveChatTopBanner(
                                 isCompressing = state.isCompressing,
-                                showPendingResume = showPendingResume,
+                                showPendingResume = false,
                                 hasErrors = state.errors.isNotEmpty(),
                                 isConfigured = modelSetup == null,
                             )
@@ -2772,15 +2776,6 @@ fun ChatScreen(
                                     }
                                 }
                             }
-                        }
-                        if (showPendingResume && !state.isCompressing && recoverySession != null) {
-                            ChatToolRecoveryPanel(
-                                sessionId = recoverySession,
-                                batches = recoveryBatches,
-                                messages = messages,
-                                viewModel = viewModel,
-                                modifier = Modifier.padding(MusePaddings.itemGap),
-                            )
                         }
                     }
                 },
@@ -4017,6 +4012,7 @@ fun ChatScreen(
                                                             }
                                                         }
                                                     },
+                                                    restartRecoveryNote = recoveryNote.takeIf { msg.id == recoveryNoteOwner },
                                                     onContinue = effectiveSessionId?.takeIf {
                                                         !state.isSwitchingSession && msg.id == latestMessageId &&
                                                             msg.id !in standaloneAssistantIds && !blocksLatestReplyAction

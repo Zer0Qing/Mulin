@@ -68,31 +68,6 @@ class Ux89ReplyRecoveryActionsTest {
     }
 
     @Test
-    fun unknownResultOnlyOffersReviewEvenAlongsideSavedResultsAndPendingInstall() {
-        val recovery = recovery(savedResults = 1, unknownResults = 1, pendingInstall = true)
-        assertEquals(ReplyToolRecoveryAction.REVIEW_UNKNOWN, recovery.replyRecoveryAction(messages))
-        assertEquals(ReplyToolRecoveryAction.REVIEW_UNKNOWN, recovery.replyRecoveryAction(emptyList()))
-    }
-
-    @Test
-    fun knownRecoveryDistinguishesSavedResultsPendingInstallAndBodyOnly() {
-        assertEquals(ReplyToolRecoveryAction.USE_SAVED_RESULTS, recovery(savedResults = 2).replyRecoveryAction(messages))
-        assertEquals(
-            ReplyToolRecoveryAction.CONFIRM_INSTALL,
-            recovery(savedResults = 1, pendingInstall = true).replyRecoveryAction(messages),
-        )
-        assertEquals(ReplyToolRecoveryAction.COMPLETE_BODY, recovery().replyRecoveryAction(messages))
-    }
-
-    @Test
-    fun savedResultsForAnotherReplyCannotBeUsedInThisReply() {
-        assertEquals(
-            ReplyToolRecoveryAction.REVIEW_OTHER_REPLY,
-            recovery(savedResults = 2).replyRecoveryAction(listOf(question, reply.copy(id = Uuid.random()))),
-        )
-    }
-
-    @Test
     fun unknownResultsBlockNewVersionsAndRetriesForTheSameQuestion() {
         val recovery = recovery(unknownResults = 1)
         assertTrue(recovery.blocksReplyAction(reply.id.toString(), null))

@@ -21,6 +21,8 @@ data class ChatToolRecoverySummary internal constructor(
     val savedResults: Int,
     val unknownResults: Int,
     val pendingInstall: Boolean,
+    internal val verifiedCallIds: Set<String> = emptySet(),
+    internal val unhandledApproval: Boolean = false,
 ) {
     internal fun canResume(messages: List<UIMessage>): Boolean {
         if (assistantId == null) return messages.none { it.role == MessageRole.USER }
@@ -47,15 +49,20 @@ internal data class ChatToolRecoveryBatch(
             savedResults = calls.count { it.executionState == PendingToolCallStore.COMPLETED && it.result != null },
             unknownResults = calls.count { it.hasUnknownOutcome() },
             pendingInstall = calls.any { it.awaitsInstallApproval() },
+            verifiedCallIds = calls.filter { !it.hasUnknownOutcome() && it.result != null }
+                .mapTo(mutableSetOf()) { it.toolCallId },
+            unhandledApproval = calls.count { it.awaitsInstallApproval() } > 1 ||
+                calls.any { it.executionState == PendingToolCallStore.APPROVAL_PENDING && !it.awaitsInstallApproval() },
         )
 }
 
 internal fun PendingToolCall.awaitsInstallApproval(): Boolean =
-    toolName == TOOL_MARKET_INSTALL && executionState == PendingToolCallStore.APPROVAL_PENDING && pluginEntry != null
+    toolName == TOOL_MARKET_INSTALL && executionState == PendingToolCallStore.APPROVAL_PENDING &&
+        pluginEntry != null && approvalDecision == null && !outcomeUnknown
 
 internal fun PendingToolCall.hasUnknownOutcome(): Boolean = outcomeUnknown || when (executionState) {
     PendingToolCallStore.COMPLETED -> result == null
-    PendingToolCallStore.APPROVAL_PENDING -> false
+    PendingToolCallStore.APPROVAL_PENDING -> approvalDecision == PendingToolCallStore.APPROVAL_GRANTED
     PendingToolCallStore.ABORTED -> abortReason !in beforeExecutionStops
     else -> true
 }
@@ -65,11 +72,11 @@ private val beforeExecutionStops = setOf(
     "budget_blocked", "hook_blocked", "channel_preflight_blocked", "user_answered",
 )
 
-private val terminalToolResults = setOf("SUCCESS", "FAILED", "DENIED", "BUDGET_BLOCKED")
+private val terminalToolResults = setOf("SUCCESS", "DENIED", "BUDGET_BLOCKED")
 
 internal fun UIMessage.isCompleteToolRecoveryReply(): Boolean =
     role == MessageRole.ASSISTANT && content.isNotBlank() && MessageMarkers.continuationPrefix(content) == null &&
-        toolCallInfo == null && callReceipt == null
+        toolCallInfo == null && callReceipt == null && MessageMarkers.restartInterruption(reasoningReceiptJson) == null
 
 internal suspend fun loadChatToolRecovery(
     repository: SessionRepository,
@@ -77,10 +84,15 @@ internal suspend fun loadChatToolRecovery(
     reconcile: Boolean,
 ): List<ChatToolRecoveryBatch> {
     return PendingToolCallStore.getForChat(sessionId).groupBy { it.recoveryKey }.entries.toList().asReversed().mapNotNull { (key, calls) ->
-        val first = calls.first()
         val turn = key.turnId?.let { repository.getToolRecoveryTurn(sessionId, it) }
-        val assistantId = first.assistantMessageId ?: turn?.assistantMessageId?.takeIf(String::isNotBlank)
-        val questionId = first.questionMessageId ?: turn?.inputUserMessageId?.takeIf(String::isNotBlank)
+        val assistantIds = calls.mapNotNull { it.assistantMessageId }.toSet() + listOfNotNull(
+            turn?.assistantMessageId?.takeIf(String::isNotBlank),
+        )
+        val questionIds = calls.mapNotNull { it.questionMessageId }.toSet() + listOfNotNull(
+            turn?.inputUserMessageId?.takeIf(String::isNotBlank),
+        )
+        val assistantId = assistantIds.singleOrNull()
+        val questionId = questionIds.singleOrNull()
         val committed = reconcile && assistantId != null &&
             repository.hasCompletedToolRecoveryReply(sessionId, assistantId, calls.last().createdAt) &&
             repository.getMessageAsUiMessage(sessionId, assistantId)?.isCompleteToolRecoveryReply() == true

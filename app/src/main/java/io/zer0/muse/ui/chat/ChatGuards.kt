@@ -47,29 +47,13 @@ internal enum class ReplyContinuationAction {
 }
 
 internal fun replyContinuationAction(isStreaming: Boolean, message: UIMessage): ReplyContinuationAction? {
-    if (isStreaming) return null
+    if (isStreaming || MessageMarkers.restartInterruption(message.reasoningReceiptJson) != null) return null
     val prefix = assistantContinuationPrefix(message) ?: return null
     return when {
         prefix.isBlank() -> ReplyContinuationAction.COMPLETE_BODY
         MessageMarkers.isInterrupted(message.content) -> ReplyContinuationAction.REWRITE_BODY
         else -> ReplyContinuationAction.KEEP_WRITING
     }
-}
-
-internal enum class ReplyToolRecoveryAction {
-    REVIEW_UNKNOWN,
-    REVIEW_OTHER_REPLY,
-    CONFIRM_INSTALL,
-    USE_SAVED_RESULTS,
-    COMPLETE_BODY,
-}
-
-internal fun ChatToolRecoverySummary.replyRecoveryAction(messages: List<UIMessage>): ReplyToolRecoveryAction = when {
-    unknownResults > 0 -> ReplyToolRecoveryAction.REVIEW_UNKNOWN
-    !canResume(messages) -> ReplyToolRecoveryAction.REVIEW_OTHER_REPLY
-    pendingInstall -> ReplyToolRecoveryAction.CONFIRM_INSTALL
-    savedResults > 0 -> ReplyToolRecoveryAction.USE_SAVED_RESULTS
-    else -> ReplyToolRecoveryAction.COMPLETE_BODY
 }
 
 internal fun ChatToolRecoverySummary.blocksReplyAction(assistantId: String?, questionId: String?): Boolean =

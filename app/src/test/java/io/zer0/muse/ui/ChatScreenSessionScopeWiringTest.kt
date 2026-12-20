@@ -16,17 +16,10 @@ class ChatScreenSessionScopeWiringTest {
         val path = locateChatScreenSource()
         val source = path.toFile().readText()
 
-        assertFalse(
-            source.contains("state.currentSessionId?.let { viewModel.resumePendingToolCalls(it) }"),
-        )
-        assertFalse(
-            source.contains("state.currentSessionId?.let { viewModel.discardPendingToolCalls(it) }"),
-        )
-        val panel = path.resolveSibling("ChatToolRecoveryPanel.kt").toFile().readText()
-        assertTrue(source.contains("val recoverySession = effectiveChatSessionId(state)"))
-        assertTrue(source.contains("sessionId = recoverySession"))
-        assertTrue(panel.contains("viewModel.resumePendingToolCalls(sessionId, batch.key)"))
-        assertTrue(panel.contains("viewModel.discardPendingToolCalls(sessionId, key)"))
+        assertFalse(source.contains("ChatToolRecoveryPanel("))
+        assertTrue(source.contains("remember(messages) { restartRecoveryTarget(messages) }"))
+        assertTrue(source.contains("restartRecoveryNote(state, it, it.reply, recoverySpace)"))
+        assertTrue(source.contains("message.id == recoveryNoteOwner || isRenderableChatWindowMessage("))
         assertFalse(
             source.contains("SessionTodoBar(sessionId = state.currentSessionId ?: \"\")"),
         )

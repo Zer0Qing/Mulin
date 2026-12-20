@@ -62,6 +62,7 @@ import io.zer0.muse.data.quickmsg.isInQuickMessageScope
 import io.zer0.muse.data.quickmsg.quickMessageUsesClipboard
 import io.zer0.muse.data.quickmsg.withQuickMessagePins
 import io.zer0.muse.data.session.SearchResult
+import io.zer0.muse.data.session.MessageMarkers
 import io.zer0.muse.data.session.MessageEntity
 import io.zer0.muse.data.session.FavoriteSourceLookup
 import io.zer0.muse.data.session.FavoriteSourceOpenResult
@@ -151,6 +152,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -2632,7 +2635,6 @@ class ChatViewModel(
         override fun launchRecoveredToolReply(message: UIMessage, sessionId: String, recovery: RecoveredChatTools) =
             generationController.launchStream(
                 message.id, sessionId, continueFrom = message, recoveredTools = recovery,
-                submittedHistory = if (recovery.originalReply) null else emptyList(),
             ) != null
         override fun currentSessionIdForApproval() = this@ChatViewModel.currentSessionIdForApproval()
         override val routeGuard get() = this@ChatViewModel.routeGuard
@@ -3829,7 +3831,7 @@ class ChatViewModel(
             errorStillPresent = state.errors.any { it.id == errorId },
             appInForeground = foreground,
             isCompressing = state.isCompressing,
-            showPendingResume = state.pendingToolCallCount > 0 && !state.isStreaming,
+            showPendingResume = false,
             isConfigured = state.hasConfiguredChatRoute(),
         )
     }.distinctUntilChanged()
@@ -5753,6 +5755,62 @@ class ChatViewModel(
     internal fun sendWithPhotoHandoff(onPhotoAccepted: (String, Deferred<Boolean>) -> Unit) =
         sendFromComposer(onPhotoAccepted)
 
+    internal val restartRecoverySpace = settings.currentSpaceIdFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private fun continueRestartFromComposer(
+        source: ChatUiState,
+        sessionId: String?,
+        spokenCommand: String? = null,
+    ): Boolean {
+        if (sessionId == null || source.isDrawMode || source.pendingImages.isNotEmpty() ||
+            source.pendingDocuments.isNotEmpty() || source.replyingTo != null || source.replyQuoteOverride != null ||
+            !isRestartContinueCommand(spokenCommand ?: source.input)
+        ) return false
+        val target = restartRecoveryTarget(messages.value) ?: return false
+        val assistantId = source.currentAssistant?.id ?: "default"
+        if (target.interruption.assistantId?.let { it != assistantId } == true) {
+            MuseToast.show(appContext.getString(R.string.chat_restart_missing_scope))
+            return true
+        }
+        val space = restartRecoverySpace.value ?: return true
+        if (target.interruption.spaceId?.let { it != space } == true) {
+            MuseToast.show(appContext.getString(R.string.chat_restart_wrong_space))
+            return true
+        }
+        val switchToken = switchGuard.currentToken()
+        val generation = ProcessWriteGate.generation
+        val branch = conversationTree.value.draftBranchId
+        fun ownsContext(): Boolean {
+            val current = snapshot
+            return isReplyArtifactContextCurrent(sessionId, switchToken, generation) &&
+                !current.isSwitchingSession && current.isAgentMode == source.isAgentMode &&
+                (current.currentAssistant?.id ?: "default") == assistantId &&
+                current.activeProviderId == source.activeProviderId && current.selectedModelId == source.selectedModelId &&
+                conversationTree.value.draftBranchId == branch && restartRecoverySpace.value == space &&
+                sessionId !in deletingChatSessions
+        }
+        fun ownsSource(): Boolean {
+            val current = snapshot
+            return ownsContext() && appForegroundFlow.value && !current.isStreaming && !current.isCompressing &&
+                sessionId !in chatGenerationManager.activeGenerations.value && !current.isDrawMode &&
+                current.input == source.input && current.pendingImages.isEmpty() && current.pendingDocuments.isEmpty() &&
+                current.replyingTo == null && current.replyQuoteOverride == null && !mirrored(current)
+        }
+        suspend fun validateOwner(): Boolean {
+            if (!ownsSource()) return false
+            val session = sessionRepository.getSessionById(sessionId) ?: return false
+            val assistant = assistantRepository.getById(assistantId) ?: return false
+            return session.deletedAt == null && !session.archived && !session.externalA2aSession &&
+                session.assistantId == assistantId && session.isAgentSession == source.isAgentMode &&
+                assistant.enabled && settings.currentSpaceIdFlow.first() == space && ownsSource()
+        }
+        toolResumeCoordinator.resume(sessionId, target, ::ownsSource, ::validateOwner, ::ownsContext) {
+            if (spokenCommand == null && ownsContext() && snapshot.input == source.input) updateInput("")
+        }
+        return true
+    }
+
     private var pendingImageRouteCheck: kotlinx.coroutines.Job? = null
 
     private fun sendFromComposer(onPhotoAccepted: ((String, Deferred<Boolean>) -> Unit)?) {
@@ -5767,6 +5825,7 @@ class ChatViewModel(
         if (drawingOwner()?.let { it in activeDrawings.value } == true) return
         val sessionToken = switchGuard.currentToken()
         val id = effectiveGenerationSessionId(drawingState)
+        if (continueRestartFromComposer(drawingState, id)) return
         fun submit() {
             if (isInterjectionSettling()) return
             composerDraftGeneration += 1
@@ -5883,7 +5942,9 @@ class ChatViewModel(
         if (expectedRecipient == null || composerRecipient() != expectedRecipient) return false
         val session = displayedSessionId() ?: return false
         if (session in deletingChatSessions) return false
-        val assistant = _state.value.currentAssistant?.id ?: "default"
+        val source = snapshot
+        if (continueRestartFromComposer(source, session, spokenCommand = text)) return true
+        val assistant = source.currentAssistant?.id ?: "default"
         return generationController.enqueueVoiceTurn(session, assistant, text) != null
     }
 
@@ -6613,12 +6674,10 @@ class ChatViewModel(
         ) return
         val last = messages.value.lastOrNull()?.takeIf { it.id == expectedAssistantId }
         if (!canContinueGeneration(state.isStreaming, last)) return
-        val recovery = state.streamState.toolRecovery.firstOrNull { it.assistantId == expectedAssistantId.toString() }
-        if (recovery != null) {
-            resumePendingToolCalls(sessionId, recovery.key)
-        } else {
-            generationController.continueGeneration(expectedAssistantId)
-        }
+        if (last == null || MessageMarkers.restartInterruption(last.reasoningReceiptJson) != null) return
+        val questionId = messages.value.lastOrNull { it.role == MessageRole.USER }?.id?.toString()
+        if (state.streamState.toolRecovery.any { it.blocksReplyAction(last.id.toString(), questionId) }) return
+        generationController.continueGeneration(expectedAssistantId)
     }
     /**
      * 重生成最后一条 assistant 回复: 保留旧回复作为分支,创建新分支并重新请求。
@@ -6630,6 +6689,8 @@ class ChatViewModel(
      * 保留旧回复为助手变体,在当前用户变体下新建助手变体并重新请求。
      */
     fun regenerateLastAssistant(sessionId: String, expectedMessageId: Uuid) {
+        val latest = messages.value.lastOrNull { it.id == expectedMessageId }
+        if (latest != null && MessageMarkers.restartInterruption(latest.reasoningReceiptJson) != null) return
         if (sessionId !in deletingChatSessions) generationController.regenerateLastAssistant(sessionId, expectedMessageId)
     }
 
@@ -7335,7 +7396,7 @@ class ChatViewModel(
         chatId: String,
         pending: PendingToolCallStore.PendingToolCall,
     ): ToolApprovalState {
-        if (toolApprovalCoordinator.isClosedForRecovery(chatId, pending)) {
+        if (snapshot.chatPreferences.pauseToolExecution || toolApprovalCoordinator.isClosedForRecovery(chatId, pending)) {
             return ToolApprovalState.Denied(appContext.getString(R.string.chat_tool_resume_approval_stopped), source = DenySource.SYSTEM)
         }
         return requestToolApprovalForSession(
@@ -7353,37 +7414,6 @@ class ChatViewModel(
             (value as? JsonPrimitive)?.contentOrNull ?: value.toString()
         } ?: emptyMap()
     }.getOrNull() ?: emptyMap()
-
-    internal fun resumePendingToolCalls(chatId: String, key: io.zer0.muse.chat.ToolRecoveryKey) {
-        val token = switchGuard.currentToken()
-        val generation = ProcessWriteGate.generation
-        if (chatId in deletingChatSessions) return
-        toolResumeCoordinator.resumePendingToolCalls(chatId, key) {
-            isReplyArtifactContextCurrent(chatId, token, generation) && chatId !in deletingChatSessions
-        }
-    }
-
-    internal fun discardPendingToolCalls(chatId: String, key: io.zer0.muse.chat.ToolRecoveryKey) {
-        val token = switchGuard.currentToken()
-        val generation = ProcessWriteGate.generation
-        if (!isReplyArtifactContextCurrent(chatId, token, generation) || snapshot.isStreaming || snapshot.isSwitchingSession) return
-        toolResumeCoordinator.discard(chatId, key) {
-            isReplyArtifactContextCurrent(chatId, token, generation)
-        }
-    }
-
-    internal suspend fun readToolRecovery(
-        chatId: String,
-        key: io.zer0.muse.chat.ToolRecoveryKey,
-    ): List<PendingToolCallStore.PendingToolCall>? {
-        val token = switchGuard.currentToken()
-        val generation = ProcessWriteGate.generation
-        if (!isReplyArtifactContextCurrent(chatId, token, generation)) return null
-        return resultOf { loadChatToolRecovery(sessionRepository, chatId, reconcile = false) }
-            .onError { _, error -> Logger.w("ChatToolResume", "Could not read saved tool results", error) }
-            .getOrNull()?.firstOrNull { it.summary.key == key }?.calls
-            ?.takeIf { isReplyArtifactContextCurrent(chatId, token, generation) }
-    }
 
     override fun onCleared() {
         super.onCleared()

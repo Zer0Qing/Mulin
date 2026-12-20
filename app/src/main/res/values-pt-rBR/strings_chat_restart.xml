@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_restart_continue">A conversa foi interrompida. Envie “continue” para eu retomar de onde paramos.</string>
+    <string name="chat_restart_verify_result">Não consigo confirmar se a última ação foi concluída. Confira o resultado e me diga como prosseguir.</string>
+    <string name="chat_restart_needs_approval">A última ação ainda precisa de confirmação. Me diga como quer prosseguir.</string>
+    <string name="chat_restart_wrong_space">Volte ao espaço onde esta conversa começou.</string>
+    <string name="chat_restart_missing_scope">Não consigo confirmar o espaço original. Me diga o que você quer retomar.</string>
+</resources>

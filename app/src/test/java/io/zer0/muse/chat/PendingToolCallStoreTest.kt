@@ -70,7 +70,8 @@ class PendingToolCallStoreTest {
         val question = UIMessage(role = MessageRole.USER, content = "Set up a schedule")
         val reply = UIMessage(
             role = MessageRole.ASSISTANT,
-            content = MessageMarkers.markInterrupted("Saved."),
+            content = "Saved.",
+            reasoningReceiptJson = MessageMarkers.markRestartInterrupted(null, true, "in-flight", "test-space", "default", question.id.toString()),
             parentGroupId = question.id.toString(),
         )
         val first = PendingToolCallStore.PendingToolCall(
@@ -102,17 +103,18 @@ class PendingToolCallStoreTest {
             every { launchRecoveredToolReply(any(), chat, capture(recovered)) } returns true
         }
         val coordinator = ChatToolResumeCoordinator(bridge)
-        coordinator.resumePendingToolCalls(chat, stale.recoveryKey) { true }
+        val target = requireNotNull(io.zer0.muse.ui.chat.restartRecoveryTarget(state.messages.value))
+        coordinator.resume(chat, target, { true }, { true }, { true }, {})
         coroutineContext[Job]?.children?.toList()?.joinAll()
         assertTrue(recovered.isEmpty())
-        coordinator.resumePendingToolCalls(chat, first.recoveryKey) { true }
+        PendingToolCallStore.recordResult(chat, second.toolCallId, "verified result")
+        coordinator.resume(chat, target, { true }, { true }, { true }, {})
         coroutineContext[Job]?.children?.toList()?.joinAll()
 
         val report = recovered.single()
         assertEquals(first.recoveryKey, report.key)
-        assertTrue(report.originalReply)
         assertTrue(report.context.contains("saved receipt"))
-        assertTrue(report.context.contains("Result unknown"))
+        assertTrue(report.context.contains("verified result"))
         assertFalse(report.context.contains("older branch receipt"))
         coVerify(exactly = 0) { bridge.recheckApprovalForResume(any(), any()) }
         verify(exactly = 0) { bridge.routeGuard }
