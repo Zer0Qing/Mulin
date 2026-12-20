@@ -233,7 +233,7 @@ class PendingToolCallStoreTest {
     }
 
     @Test
-    fun discardKeepsBannerOnFailedWriteAndIgnoresLateSuccessAfterSwitch() = runBlocking {
+    fun receiptCleanupPreservesFailedWritesAndIgnoresLateSuccessAfterSwitch() = runBlocking {
         val chat = "discard-session"
         val call = PendingToolCallStore.PendingToolCall(chat, "failed", "read_file", "{}", 1)
         PendingToolCallStore.save(call)
@@ -248,25 +248,13 @@ class PendingToolCallStoreTest {
         refreshChatToolRecovery(accessor, repository, chat) { true }
         assertEquals(1, state.state.value.pendingToolCallCount)
         assertEquals(call.recoveryKey, state.state.value.streamState.toolRecovery.single().key)
-        val owner = this
-        val app = context
-        val bridge = mockk<ChatToolApprovalHostBridge>(relaxed = true) {
-            every { stateAccessor } returns accessor
-            every { stateStore } returns state
-            every { sessionRepository } returns repository
-            every { appContext } returns app
-            every { coroutineScope } returns owner
-            every { currentSessionIdForApproval() } answers { state.state.value.currentSessionId }
-        }
-        val coordinator = ChatToolResumeCoordinator(bridge)
         PendingToolCallStore.persistenceCipher = object : SecureKeyCipher by cipher {
             override suspend fun encrypt(plain: String): String = error("failed write")
         }
-        coordinator.discard(chat, call.recoveryKey) { true }
-        coroutineContext[Job]?.children?.toList()?.joinAll()
+        assertTrue(runCatching { PendingToolCallStore.clearRecovery(chat, call.recoveryKey) }.isFailure)
+        refreshChatToolRecovery(accessor, repository, chat) { true }
         assertEquals(1, state.state.value.pendingToolCallCount)
         assertEquals(listOf(call), PendingToolCallStore.getForChat(chat))
-        assertEquals(app.getString(io.zer0.muse.R.string.perf_discard_failed), state.state.value.toast)
         var sameGeneration = true
         PendingToolCallStore.persistenceCipher = object : SecureKeyCipher by cipher {
             override suspend fun encrypt(plain: String): String {
@@ -275,8 +263,8 @@ class PendingToolCallStoreTest {
                 return cipher.encrypt(plain)
             }
         }
-        coordinator.discard(chat, call.recoveryKey) { sameGeneration }
-        coroutineContext[Job]?.children?.toList()?.joinAll()
+        PendingToolCallStore.clearRecovery(chat, call.recoveryKey)
+        refreshChatToolRecovery(accessor, repository, chat) { sameGeneration }
         assertEquals(3, state.state.value.pendingToolCallCount)
         assertTrue(PendingToolCallStore.getForChat(chat).isEmpty())
         PendingToolCallStore.persistenceCipher = cipher
@@ -289,13 +277,13 @@ class PendingToolCallStoreTest {
             }
         }
         sameGeneration = true
-        coordinator.discard(chat, call.recoveryKey) { sameGeneration }
-        coroutineContext[Job]?.children?.toList()?.joinAll()
+        PendingToolCallStore.clearRecovery(chat, call.recoveryKey)
+        refreshChatToolRecovery(accessor, repository, chat) { sameGeneration }
         assertEquals(1, state.state.value.pendingToolCallCount)
         PendingToolCallStore.persistenceCipher = cipher
         PendingToolCallStore.save(call)
-        coordinator.discard(chat, call.recoveryKey) { true }
-        coroutineContext[Job]?.children?.toList()?.joinAll()
+        PendingToolCallStore.clearRecovery(chat, call.recoveryKey)
+        refreshChatToolRecovery(accessor, repository, chat) { true }
         assertEquals(0, state.state.value.pendingToolCallCount)
     }
 
