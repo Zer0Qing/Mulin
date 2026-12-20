@@ -13,6 +13,7 @@ import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.intent.ShareIntentHandler
 import java.text.Collator
+import io.zer0.muse.data.primaryLocale
 
 internal const val ACTION_PET_CHAT = "io.zer0.muse.action.DESKTOP_PET_CHAT"
 internal const val ACTION_PET_DEFAULT_CHAT = "io.zer0.muse.action.DESKTOP_PET_DEFAULT_CHAT"
@@ -35,7 +36,7 @@ internal fun AssistantEntity.petChatName(): String? = name.takeIf(String::isNotB
 private fun launcherIntent() = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
 
 internal fun Context.petLauncherTargets(): List<PetLauncherTarget> {
-    val collator = Collator.getInstance(resources.configuration.locales[0])
+    val collator = Collator.getInstance(resources.primaryLocale())
     return packageManager.queryIntentActivities(launcherIntent(), 0)
         .mapNotNull { candidate ->
             val activity = candidate.activityInfo ?: return@mapNotNull null

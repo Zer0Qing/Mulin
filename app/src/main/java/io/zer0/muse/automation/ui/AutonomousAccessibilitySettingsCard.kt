@@ -375,15 +375,10 @@ private fun AutonomousPackagesSection(
             .fillMaxWidth()
             .padding(MusePaddings.cardInner),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
             Text(
                 text = stringResource(R.string.automation_autonomous_packages),
                 style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.weight(1f),
             )
             MuseCapsuleButton(
                 text = stringResource(R.string.automation_autonomous_pick_app),
@@ -394,6 +389,7 @@ private fun AutonomousPackagesSection(
                 fillWidth = false,
             )
         }
+        Spacer(Modifier.height(MuseSpacing.smTight))
         Text(
             text = stringResource(R.string.automation_guard_packages),
             style = MaterialTheme.typography.bodySmall,

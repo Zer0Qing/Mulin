@@ -23,6 +23,7 @@ import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.theme.BaseThemeMode
 import org.koin.compose.koinInject
 import java.text.NumberFormat
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun Ui106AppearanceOverview(
@@ -36,7 +37,7 @@ internal fun Ui106AppearanceOverview(
         .collectAsStateWithLifecycle(initialValue = PageDisplaySettings.DEFAULT_VISIBLE)
     val baseMode by settings.appearance.baseThemeModeFlow.collectAsStateWithLifecycle(initialValue = BaseThemeMode.SYSTEM)
     val fontScale by settings.fontSizeScaleFlow.collectAsStateWithLifecycle(initialValue = "medium")
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val percentFormat = remember(locale) {
         NumberFormat.getPercentInstance(locale).apply { maximumFractionDigits = 1 }
     }

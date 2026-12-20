@@ -1792,4 +1792,6 @@
     <string name="briefing_card_type_note">Note</string>
     <string name="home_care_note_badge">Thinking of you</string>
     <string name="home_care_note_reply">Reply</string>
+
+    <string name="audit_proactive_disabled">Proactive messages are disabled</string>
 </resources>

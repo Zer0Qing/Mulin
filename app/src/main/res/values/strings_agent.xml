@@ -1783,4 +1783,6 @@
     <string name="briefing_card_type_note">编辑手记</string>
     <string name="home_care_note_badge">惦记着你的事</string>
     <string name="home_care_note_reply">回一句</string>
+
+    <string name="audit_proactive_disabled">主动消息未开启</string>
 </resources>

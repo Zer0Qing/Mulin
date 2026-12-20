@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
+import io.zer0.muse.data.primaryLocale
 
 /** 访问地址与 PIN 需要「一眼看到」的信息快照，组合成一屏之内的展示单元。 */
 private data class WebAccessSnapshot(
@@ -328,7 +329,7 @@ private fun A2aConnectionsGroup(server: WebServer) {
                 val expiry = DateFormat.getDateTimeInstance(
                     DateFormat.SHORT,
                     DateFormat.SHORT,
-                    LocalConfiguration.current.locales[0],
+                    LocalConfiguration.current.primaryLocale(),
                 ).format(Date(connection.expiresAt))
                 val expanded = expandedConnection == connection.id
                 navigationItem(
@@ -343,7 +344,7 @@ private fun A2aConnectionsGroup(server: WebServer) {
                 if (!expanded) continue
                 val accessTime = connection.lastAccessAt?.let { time ->
                     DateFormat.getDateTimeInstance(
-                        DateFormat.SHORT, DateFormat.SHORT, LocalConfiguration.current.locales[0],
+                        DateFormat.SHORT, DateFormat.SHORT, LocalConfiguration.current.primaryLocale(),
                     ).format(Date(time))
                 }
                 item(

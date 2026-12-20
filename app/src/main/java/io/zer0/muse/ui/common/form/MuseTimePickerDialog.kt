@@ -28,6 +28,7 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.pill
+import io.zer0.muse.data.primaryLocale
 
 /**
  * 24 小时制时间选择弹窗（Muse 设计系统统一件）。
@@ -69,7 +70,7 @@ internal fun MuseTimeControls(
     onMinuteChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val hourLabel = stringResource(R.string.time_picker_hour)
     val minuteLabel = stringResource(R.string.time_picker_minute)
     val increaseLabel = stringResource(R.string.time_picker_increase)
@@ -173,7 +174,7 @@ private fun TimeUnitStepper(
             color = MaterialTheme.colorScheme.surfaceVariant,
         ) {
             Text(
-                text = String.format(LocalConfiguration.current.locales[0], "%02d", value),
+                text = String.format(LocalConfiguration.current.primaryLocale(), "%02d", value),
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,

@@ -61,6 +61,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.DecimalStyle
 import java.time.format.FormatStyle
+import io.zer0.muse.data.primaryLocale
 
 private enum class ThemeTimeBoundary { LIGHT, DARK }
 
@@ -106,7 +107,7 @@ internal fun ThemeScheduleSection(settings: SettingsRepository) {
         onPauseOrDispose {}
     }
 
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val is24Hour = DateFormat.is24HourFormat(context)
     val timeFormatter = remember(locale, is24Hour) {
         DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, if (is24Hour) "Hm" else "hm"), locale)

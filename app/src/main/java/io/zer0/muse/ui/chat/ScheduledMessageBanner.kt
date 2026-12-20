@@ -51,6 +51,7 @@ import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
 import java.util.Calendar
+import io.zer0.muse.data.primaryLocale
 
 internal data class ScheduledComposerDraft(val sessionId: String, val recipient: String, val text: String)
 
@@ -136,7 +137,7 @@ internal fun ScheduledMessageBanner(
     val scope = rememberCoroutineScope()
     val title = stringResource(R.string.chat_scheduled_message_title)
     val paused = stringResource(R.string.chat_schedule_message_paused)
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val count = remember(locale, pendingMessages.size) { NumberFormat.getIntegerInstance(locale).format(pendingMessages.size) }
     var open by remember { mutableStateOf(false) }
     var cancelId by remember { mutableStateOf<String?>(null) }

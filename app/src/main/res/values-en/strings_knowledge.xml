@@ -882,4 +882,12 @@
     <string name="finish_i_h07_revoked">Agreement revoked; no more reminders</string>
     <string name="finish_i_h07_revoke_failed">This agreement was already revoked or its chat changed; nothing changed</string>
     <string name="finish_i_h07_preview_revoked">You can revoke this agreement in Reminder history</string>
+
+    <string name="audit_kb_default">Default knowledge base</string>
+    <string name="audit_kb_default_description">Documents without an assigned knowledge base are stored here.</string>
+    <string name="audit_memory_facts">Key facts</string>
+    <string name="audit_memory_today">Today</string>
+    <string name="audit_memory_week">Earlier this week</string>
+    <string name="audit_memory_longterm">Long-term context</string>
+    <string name="audit_memory_empty">(none)</string>
 </resources>

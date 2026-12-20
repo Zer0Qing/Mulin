@@ -36,6 +36,7 @@ import io.zer0.ai.plugin.ProviderPluginRegistry
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.data.LegacyDisplayText
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.plugin.PluginCapabilityGateway
 import io.zer0.muse.data.plugin.PluginCapabilityLedgers
@@ -261,7 +262,10 @@ fun PluginManagePage(
                             }
                         }
                     }
-                    is CatalogRefreshResult.Rejected -> marketLoadError = result.reason
+                    is CatalogRefreshResult.Rejected -> marketLoadError =
+                        if (result.reason == LegacyDisplayText.catalogExpired) {
+                            localizedResources.getString(R.string.audit_plugin_market_expired)
+                        } else result.reason
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation

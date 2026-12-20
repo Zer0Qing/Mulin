@@ -2,6 +2,6 @@
 <resources>
     <string name="mp_rp_fork">Crear rama</string>
     <string name="mp_rp_fork_opening">Inicio</string>
-    <string name="mp_rp_branch_origin">Rama de %1$s · %2$s</string>
+    <string name="mp_rp_branch_origin">A partir de %2$s de «%1$s»</string>
     <string name="mp_rp_branch_title">%1$s · Rama desde %2$s</string>
 </resources>

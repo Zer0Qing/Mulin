@@ -112,6 +112,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import io.zer0.muse.data.primaryLocale
 
 internal const val BRIEFING_CORNER_PEEK_TAG = "briefing-corner-peek"
 
@@ -1038,7 +1039,7 @@ private fun BriefingLocalPassage(entry: DailyBriefingRecord, conversations: Brie
 
 @Composable
 internal fun briefingDateLabel(date: String, style: FormatStyle): String {
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     return runCatching { LocalDate.parse(date) }.getOrNull()
         ?.format(DateTimeFormatter.ofLocalizedDate(style).withLocale(locale)) ?: date
 }

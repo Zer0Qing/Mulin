@@ -23,6 +23,7 @@ import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.theme.MusePaddings
 import java.text.NumberFormat
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun Ui106InterfaceFontSection(settings: SettingsRepository) {
@@ -39,7 +40,7 @@ internal fun Ui106InterfaceFontSection(settings: SettingsRepository) {
     var draft by rememberSaveable { mutableStateOf<Float?>(null) }
     var pending by rememberSaveable { mutableStateOf<Float?>(null) }
     val shown = draft ?: saved
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val percentage = NumberFormat.getPercentInstance(locale).apply { maximumFractionDigits = 1 }.format(shown.toDouble())
     val label = stringResource(R.string.settings141_chat_interface_size)
 

@@ -63,6 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import io.zer0.muse.data.primaryLocale
 
 /**
  * 文档预览（PDF）— 全屏 WebView + pdf.js（assets 离线分发），支持分享与外部应用打开。
@@ -325,7 +326,7 @@ fun DocPreviewDialog(
                                         put("title", ctx.getString(R.string.doc_preview_title))
                                         put("waiting", ctx.getString(R.string.doc_preview_waiting))
                                         put("failed", ctx.getString(R.string.doc_preview_failed))
-                                        put("language", ctx.resources.configuration.locales[0].toLanguageTag())
+                                        put("language", ctx.resources.primaryLocale().toLanguageTag())
                                     }
                                     webViewClient = object : WebViewClient() {
                                         override fun onPageFinished(view: WebView?, url: String?) {

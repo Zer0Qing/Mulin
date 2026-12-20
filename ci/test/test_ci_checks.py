@@ -61,6 +61,7 @@ class RoutingTest(unittest.TestCase):
             self.assertTrue(set(ci.files("ci/test/test_*.py")) <= {cmd[1] for cmd in plan.values()})
 
     def test_workflow_requires_individual_guards(self):
+        self.assertIn("spanish_audit", ci.GUARDS)
         with patch.dict(os.environ, GITHUB_BASE_REF="main"):
             for path in ("docs/readme.md", "app/src/main/res/xml/settings.xml", "unknown"):
                 cmd = selection(path, lane="workflow")

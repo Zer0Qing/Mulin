@@ -882,4 +882,12 @@
     <string name="finish_i_h07_revoked">约定已撤销，不再提醒</string>
     <string name="finish_i_h07_revoke_failed">这条约定已撤销或来源会话已变化，未改动</string>
     <string name="finish_i_h07_preview_revoked">此约定可在「提醒记录」里撤销</string>
+
+    <string name="audit_kb_default">默认知识库</string>
+    <string name="audit_kb_default_description">所有未指定知识库的文档默认归入此处</string>
+    <string name="audit_memory_facts">重要事实</string>
+    <string name="audit_memory_today">今天</string>
+    <string name="audit_memory_week">本周早些时候</string>
+    <string name="audit_memory_longterm">长期情况</string>
+    <string name="audit_memory_empty">（暂无）</string>
 </resources>

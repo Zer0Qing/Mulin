@@ -38,6 +38,7 @@ import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.MuseTypography
 import io.zer0.muse.ui.theme.scaled
 import kotlin.math.roundToInt
+import io.zer0.muse.data.primaryLocale
 
 internal class PetShortcutMenu(
     private val context: Context,
@@ -78,7 +79,7 @@ internal class PetShortcutMenu(
         val buttons = actions.map { action ->
             Button(context).apply {
                 text = action.label(strings, builtInAssistantName)
-                textLocale = configuration.locales[0]
+                textLocale = configuration.primaryLocale()
                 textDirection = View.TEXT_DIRECTION_LOCALE
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, labelSize)
                 setTextColor(ink)

@@ -40,7 +40,7 @@ import io.zer0.common.ProcessWriteGate
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
-import io.zer0.muse.proactive.ReminderSender
+import io.zer0.muse.data.LegacyDisplayText
 import io.zer0.muse.data.ProactiveMessageConfig
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AgentDirectiveStore
@@ -51,6 +51,7 @@ import io.zer0.muse.data.proactive.OutcomeState
 import io.zer0.muse.data.proactive.QuietHoursWindow
 import io.zer0.muse.data.proactive.ThoughtStatus
 import io.zer0.muse.schedule.DailySummaryWorker
+import io.zer0.muse.proactive.ReminderSender
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseChip
@@ -775,7 +776,10 @@ fun AgentSettingsPage(
                     relationNow.intensityEnum().unlimited -> "∞"
                     else -> io.zer0.muse.data.proactive.ProactiveTimingEngine.remainingBudget(relationNow).toInt().toString()
                 }
-                val lastOutcomeText = proactiveScheduler.lastOutcome
+                val lastOutcomeText = when (val outcome = proactiveScheduler.lastOutcome) {
+                    LegacyDisplayText.proactiveDisabled -> stringResource(R.string.audit_proactive_disabled)
+                    else -> outcome
+                }
                 val lastPatrolLabel = if (lastOutcomeText.isNullOrBlank()) {
                     stringResource(R.string.proactive_status_last_patrol_none)
                 } else {

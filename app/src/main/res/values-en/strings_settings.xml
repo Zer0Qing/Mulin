@@ -2718,6 +2718,7 @@ Tap refresh to fetch the list upstream</string>
     <string name="settings_provider_free_ready_title">Built-in free models are ready</string>
     <string name="settings_provider_images_path">Images Path</string>
     <string name="settings_provider_import_failed">Import failed: %1$s</string>
+    <string name="settings_provider_file_too_large">File is too large (exceeds the %1$d MB limit)</string>
     <string name="settings_provider_import_from_json">Import credentials from JSON file</string>
     <string name="settings_provider_imported_from_json">Service account credentials imported from JSON</string>
     <string name="settings_provider_include_history_reasoning">Include reasoning in history messages</string>
@@ -4677,4 +4678,10 @@ Tap refresh to fetch the list upstream</string>
     <string name="settings_search_mode_off">Web search is off. Choosing a mode turns it on.</string>
     <string name="settings_reminder_pick_sender">Choose the reminder sender</string>
     <string name="settings_chat_loading_failed">Could not load chat settings. Try again.</string>
+    <string name="assistant_repo_default_name">Xiaoling</string>
+
+    <string name="audit_debug_update_current">Already up to date (%1$s)</string>
+    <string name="audit_debug_process_stop">The app entered the background. Chat resources were released and the memory timer stopped.</string>
+    <string name="audit_debug_memory_stop">The daily memory check timer stopped.</string>
+    <string name="audit_debug_memory_start">Memory v3 started (turn-based, daily check timer: %1$s min).</string>
 </resources>

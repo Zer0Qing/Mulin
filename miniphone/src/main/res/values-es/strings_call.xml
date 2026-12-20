@@ -12,7 +12,7 @@
     <string name="mp_call_hangup">Colgar</string>
     <string name="mp_call_duration">Llamada %1$s</string>
     <string name="mp_call_camera_denied">Permiso de cámara denegado: se cambió a una llamada de voz</string>
-    <string name="mp_call_dial_failed">No llegó nada en esta ronda, la llamada terminó</string>
+    <string name="mp_call_dial_failed">No se generó contenido en este turno y la llamada terminó</string>
     <string name="mp_call_mine">Yo</string>
     <string name="mp_call_peer">La otra parte</string>
     <string name="mp_call_play_voice">Reproducir este mensaje de voz</string>

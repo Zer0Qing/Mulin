@@ -346,7 +346,7 @@
     <string name="assistant_regex_sample">试用文本</string>
     <string name="assistant_regex_toggle">启停规则 %1$s</string>
     <string name="assistant_regex_unreadable">现有规则无法读取，暂时无法编辑。</string>
-    <string name="assistant_repo_default_name" translatable="false">小聆</string>
+    <string name="assistant_repo_default_name">小聆</string>
     <string name="assistant_screen_title">助手</string>
     <string name="assistant_section_actions">添加或导入</string>
     <string name="assistant_section_my_assistants">我的助手</string>
@@ -2726,6 +2726,7 @@
     <string name="settings_provider_free_ready_title">内置免费模型已就绪</string>
     <string name="settings_provider_images_path">Images 路径</string>
     <string name="settings_provider_import_failed">导入失败：%1$s</string>
+    <string name="settings_provider_file_too_large">文件过大，超过 %1$dMB 限制</string>
     <string name="settings_provider_import_from_json">从 JSON 文件导入凭证</string>
     <string name="settings_provider_imported_from_json">已从 JSON 导入服务账号凭证</string>
     <string name="settings_provider_include_history_reasoning">历史消息包含推理内容</string>
@@ -4685,4 +4686,9 @@
     <string name="settings_search_mode_off">联网搜索已关闭。选择搜索模式会同时开启联网搜索。</string>
     <string name="settings_reminder_pick_sender">选择发送提醒的助手</string>
     <string name="settings_chat_loading_failed">聊天设置未能加载，请重试。</string>
+
+    <string name="audit_debug_update_current">already up to date: current=%1$s</string>
+    <string name="audit_debug_process_stop">Process ON_STOP: 释放 ChatViewModel 资源 + 停止 MemoryTicker</string>
+    <string name="audit_debug_memory_stop">记忆日检计时器已停止</string>
+    <string name="audit_debug_memory_start">v3 已启动(turn-based,daily check timer %1$smin)</string>
 </resources>

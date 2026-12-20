@@ -22,7 +22,7 @@ ANDROID = ("app", "memory", "ai", "common", "accessibility", "material3", "minip
 UNITS = [f":{m}:testDebugUnitTest" for m in ANDROID] + [":conversation-core:test", ":virtual-display-server:test"]
 STATIC = ["detekt", "ktlintCheck", "ktlintKotlinSourceCheck", "lintDebug", "koverXmlReport",
           *[f":{m}:koverCachedVerifyDebug" for m in ANDROID[:6]]]
-GUARDS = ("component_convergence", "translation_residue", "font_scale_clipping")
+GUARDS = ("component_convergence", "translation_residue", "spanish_audit", "font_scale_clipping")
 UI = ("design_tokens", "hardcoded_font_size", "ui_copy_budget", "icon_content_description",
       "touch_target", "horizontal_inset", "row_text_width")
 REQUIRED_TESTS = {

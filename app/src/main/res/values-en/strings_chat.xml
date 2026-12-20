@@ -1397,4 +1397,5 @@
     <string name="chat_motion_handoff_check">Checking the handoff…</string>
     <string name="chat_motion_handoff_return">Returning to the conversation…</string>
     <string name="chat_motion_group_errors">%1$d alerts · %2$s</string>
+    <string name="chat_image_gen_prompt_prefix">[Image] %1$s</string>
 </resources>

@@ -45,6 +45,7 @@ import org.koin.compose.koinInject
 import java.text.NumberFormat
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun Ui106StatsSummary(
@@ -53,7 +54,7 @@ internal fun Ui106StatsSummary(
     expanded: Boolean,
     onToggle: () -> Unit,
 ) {
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val integers = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     val decimals = remember(locale) {
         NumberFormat.getNumberInstance(locale).apply { maximumFractionDigits = 1 }
@@ -484,7 +485,7 @@ private fun usageSourceLabel(source: String): String = when (source) {
 
 @Composable
 private fun ui106StatsIntegerFormat(): NumberFormat {
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     return remember(locale) { NumberFormat.getIntegerInstance(locale) }
 }
 

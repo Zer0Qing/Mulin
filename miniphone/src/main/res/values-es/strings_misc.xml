@@ -18,12 +18,12 @@
     <string name="mp_discover_redpacket">Sobres rojos del grupo</string>
     <string name="mp_redpacket_title">Sobres rojos del grupo</string>
     <string name="mp_redpacket_empty">Aún no hay sobres rojos</string>
-    <string name="mp_redpacket_rp_hint">El importe es solo texto de rol, no implica dinero real</string>
-    <string name="mp_redpacket_amount_hint">Importe (texto de rol)</string>
+    <string name="mp_redpacket_rp_hint">Los importes son ficticios y solo se muestran como parte del juego de rol; no se usa dinero real</string>
+    <string name="mp_redpacket_amount_hint">Importe ficticio (juego de rol)</string>
     <string name="mp_redpacket_note_hint">Felicitación (opcional)</string>
     <string name="mp_redpacket_send">Enviar</string>
     <string name="mp_redpacket_claim">Reclamar</string>
-    <string name="mp_redpacket_claim_count">%1$d reclamados</string>
+    <string name="mp_redpacket_claim_count">Personas que lo recibieron: %1$d</string>
     <string name="mp_redpacket_state_open">Disponible</string>
     <string name="mp_redpacket_state_claimed">Todo reclamado</string>
     <string name="mp_redpacket_state_expired">Caducado</string>

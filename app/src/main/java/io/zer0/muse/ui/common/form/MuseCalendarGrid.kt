@@ -62,6 +62,7 @@ import java.time.format.TextStyle
 import java.time.temporal.WeekFields
 import kotlin.math.abs
 import kotlin.math.sign
+import io.zer0.muse.data.primaryLocale
 
 @Composable
 internal fun MuseCalendarGrid(
@@ -72,7 +73,7 @@ internal fun MuseCalendarGrid(
     planned: Set<LocalDate> = emptySet(),
     latest: LocalDate? = null,
 ) {
-    val locale = LocalResources.current.configuration.locales[0]
+    val locale = LocalResources.current.primaryLocale()
     val formatter = remember(locale) {
         DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, "yMMMMEEEEd"), locale)
     }

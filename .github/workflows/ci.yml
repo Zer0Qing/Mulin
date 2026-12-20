@@ -65,6 +65,7 @@ jobs:
       - name: Gradle cache
         if: steps.lanes.outputs.run_full == 'true'
         uses: gradle/actions/setup-gradle@v6
+      # Workflow guards include the Spanish dynamic text audit.
       - name: Run CI checks and record individual results
         id: checks
         env:

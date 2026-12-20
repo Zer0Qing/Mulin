@@ -50,6 +50,7 @@ import io.zer0.muse.backup.SelectiveBackupCategory
 import io.zer0.muse.backup.destinationId
 import io.zer0.muse.backup.operationConfig
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.primaryLocale
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
@@ -564,7 +565,7 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit, onOpenD
                 }
                 if (cloudConfig.lastSyncAt > 0L) {
                     content(key = "cloud_backup_last_sync") {
-                        val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+                        val locale = androidx.compose.ui.platform.LocalConfiguration.current.primaryLocale()
                         val formatted = remember(cloudConfig.lastSyncAt, locale) {
                             java.text.DateFormat.getDateTimeInstance(
                                 java.text.DateFormat.MEDIUM,

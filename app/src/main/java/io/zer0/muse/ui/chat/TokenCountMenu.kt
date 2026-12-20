@@ -32,6 +32,7 @@ import io.zer0.muse.ui.common.state.MuseProgressBar
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import java.text.NumberFormat
+import io.zer0.muse.data.primaryLocale
 
 internal data class TokenCountSnapshot(
     val inputTokens: Int,
@@ -91,7 +92,7 @@ private fun TokenCountMenu(calculate: suspend () -> TokenCountSnapshot?, onDismi
 
 @Composable
 private fun ContextUsageDetails(snapshot: TokenCountSnapshot) {
-    val locale = LocalConfiguration.current.locales[0]
+    val locale = LocalConfiguration.current.primaryLocale()
     val number = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     val percent = remember(locale) { NumberFormat.getPercentInstance(locale) }
 

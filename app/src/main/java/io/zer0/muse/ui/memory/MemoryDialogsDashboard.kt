@@ -47,6 +47,7 @@ import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
+import androidx.compose.ui.platform.LocalResources
 import io.zer0.muse.ui.markdown.MarkdownText
 import io.zer0.muse.ui.theme.MuseMonoFontFamily
 import io.zer0.muse.ui.theme.MusePaddings
@@ -489,7 +490,7 @@ internal fun MemorySummaryCard(markdown: String) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 MarkdownText(
-                    text = markdown,
+                    text = localizedMemorySummary(markdown, LocalResources.current),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth(),

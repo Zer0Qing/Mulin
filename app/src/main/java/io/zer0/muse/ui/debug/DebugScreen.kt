@@ -146,7 +146,7 @@ fun DebugScreen(
     }
 
     // 应用过滤器(在 Composable 侧做,避免 DebugLogStore 维护过滤状态)
-    val filteredLogs by remember(levelFilter, tagQuery, keywordQuery, allLogs) {
+    val filteredLogs by remember(levelFilter, tagQuery, keywordQuery, allLogs, localizedResources) {
         derivedStateOf {
             val tagTrim = tagQuery.trim()
             val kwTrim = keywordQuery.trim()
@@ -156,6 +156,7 @@ fun DebugScreen(
                 .filter {
                     kwTrim.isEmpty() ||
                         it.message.contains(kwTrim, ignoreCase = true) ||
+                        it.localizedMessage(localizedResources).contains(kwTrim, ignoreCase = true) ||
                         (it.throwable?.contains(kwTrim, ignoreCase = true) == true)
                 }
                 .toList()
@@ -525,14 +526,15 @@ private fun LogEntryItem(
     val onSurfaceColor = MaterialTheme.colorScheme.onSurface
     val levelColor = remember(entry.level, statusColors) { levelColor(entry.level, statusColors) }
     // v1.0.4 (P3-7): 把 message 构建为带高亮的 AnnotatedString
-    val messageAnnotated = remember(entry.message, highlight, statusColors, onSurfaceColor) {
+    val message = entry.localizedMessage(LocalResources.current)
+    val messageAnnotated = remember(message, highlight, statusColors, onSurfaceColor) {
         buildAnnotatedString {
             if (highlight.isEmpty()) {
-                append(entry.message)
+                append(message)
                 return@buildAnnotatedString
             }
             // 大小写不敏感查找:遍历所有匹配位置,用 yellow background + black text 高亮
-            val text = entry.message
+            val text = message
             var idx = 0
             while (idx < text.length) {
                 val hit = text.indexOf(highlight, startIndex = idx, ignoreCase = true)

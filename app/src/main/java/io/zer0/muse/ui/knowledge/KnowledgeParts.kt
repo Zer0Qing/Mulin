@@ -90,6 +90,7 @@ import java.io.File
 import java.text.NumberFormat
 import java.util.Date
 import java.util.Locale
+import io.zer0.muse.data.primaryLocale
 
 private const val DETAIL_BODY_PREVIEW_CHARS = 12_000
 
@@ -863,7 +864,7 @@ private fun KnowledgeReaderDetails(doc: KnowledgeDocEntity, partial: Boolean, pa
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                 if (parseDetails != null) {
                     if (parseDetails.failedPages.isNotEmpty()) {
-                        val locale = LocalConfiguration.current.locales[0]
+                        val locale = LocalConfiguration.current.primaryLocale()
                         val numberFormat = NumberFormat.getIntegerInstance(locale)
                         val pages = ListFormatter.getInstance(locale).format(parseDetails.failedPages.map { numberFormat.format(it) })
                         Text(stringResource(R.string.ux89_knowledge_failed_pages, pages))
