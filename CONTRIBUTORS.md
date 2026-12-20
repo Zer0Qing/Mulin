@@ -10,6 +10,7 @@ Mulin 的代码与文案来自这些人的贡献。
 ## 缺陷修复
 
 - **pnslfan** — 窄窗口（自由窗口 / 分屏）下的两处布局缺陷：`rememberWindowWidthClass()` 依赖 `Configuration.screenWidthDp`，部分 OEM 在窗口 resize 时不更新该值，窄窗被误判成 Expanded（右栏被挤出可视区、点会话无反应、快捷胶囊消失）；以及双栏左栏 `fillMaxSize().width(400.dp)` 中 `width` 不生效导致右栏宽度为 0。在 Lenovo TB375FC / Android 16 上实测定位。合并于 PR #16。
+- **joselofarias-byte**（José Luis Farías）— 修复 Responses 请求路径下 `gpt-6.2-sol` 仍携带 `temperature` 导致上游 HTTP 400 的问题：命中该模型时省略字段，并在自定义请求体中主动清除 `temperature`，保留工具与推理配置；附本地 HTTP 回归测试。合并于 PR #22。
 
 ---
 

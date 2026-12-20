@@ -108,6 +108,53 @@ class OpenAIProviderResponsesReasoningTest {
         }
     }
 
+    @Test
+    fun `responses omits temperature for GPT six two Sol without disabling tools or reasoning`() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val bodies = CopyOnWriteArrayList<String>()
+        server.createContext("/v1/responses") { exchange ->
+            bodies += exchange.requestBody.readBytes().toString(StandardCharsets.UTF_8)
+            respond(
+                exchange,
+                200,
+                """{"output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}""",
+            )
+        }
+        server.start()
+        try {
+            val provider = OpenAIProvider(
+                ProviderConfig(
+                    id = "responses-temperature-test",
+                    displayName = "Responses temperature test",
+                    type = ProviderType.OPENAI,
+                    baseUrl = "http://127.0.0.1:${server.address.port}/v1",
+                    apiKey = "key",
+                    specific = ProviderSpecificConfig.OpenAI(useResponseApi = true),
+                ),
+            )
+            val request = ChatRequest(
+                messages = listOf(UIMessage(role = MessageRole.USER, content = "hello")),
+                model = Model(id = "gpt-6.2-sol", providerId = "responses-temperature-test"),
+                reasoningLevel = ReasoningLevel.LOW,
+                temperature = 0.7f,
+                nativeWebSearch = true,
+            )
+
+            provider.completeText(request)
+            provider.completeText(request.copy(model = request.model.copy(id = "gpt-4.1")))
+
+            assertEquals(2, bodies.size)
+            val sol = AppJson.parseToJsonElement(bodies[0]).jsonObject
+            val control = AppJson.parseToJsonElement(bodies[1]).jsonObject
+            assertFalse("Sol must not serialize temperature at all", sol.containsKey("temperature"))
+            assertEquals("\"low\"", sol["reasoning"]?.jsonObject?.get("effort")?.toString())
+            assertTrue(sol["tools"]?.toString()?.contains("web_search_preview") == true)
+            assertEquals(0.7, control["temperature"]?.toString()?.toDouble() ?: Double.NaN, 0.0001)
+        } finally {
+            server.stop(0)
+        }
+    }
+
     private fun respond(exchange: HttpExchange, code: Int, body: String) {
         val bytes = body.toByteArray(StandardCharsets.UTF_8)
         exchange.responseHeaders.add("Content-Type", "application/json")

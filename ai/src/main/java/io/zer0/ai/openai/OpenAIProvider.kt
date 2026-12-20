@@ -2844,6 +2844,7 @@ class OpenAIProvider(
         // "Store must be set to false"(真实用户实测)。
         val isCodex = isCodexBackend()
         val store = if (isCodex) false else null
+        val isGpt62Sol = effectiveModel.equals("gpt-6.2-sol", ignoreCase = true)
 
         val functionTools = request.tools.takeIf { request.model.allowsToolCalling(compat.supportsToolCalling) }
             ?.mapNotNull { it.toOpenAISafely() }
@@ -2867,9 +2868,8 @@ class OpenAIProvider(
             instructions = instructions,
             stream = stream,
             max_output_tokens = request.maxTokens?.takeIf { it > 0 },
-            // v2.6.1: Codex 后端不接受 temperature(会 400 "Unsupported parameter: temperature"),
-            // 命中 Codex 时省略该字段,其余 Responses 端点保持原样。
-            temperature = request.temperature.takeIf { !isCodex },
+            // Codex and GPT-6.2 Sol reject the temperature parameter in Responses.
+            temperature = request.temperature.takeUnless { isCodex || isGpt62Sol },
             tools = responseTools,
             tool_choice = request.toolChoice?.takeIf { !functionTools.isNullOrEmpty() },
             reasoning = reasoning,
@@ -2882,6 +2882,7 @@ class OpenAIProvider(
         if (customBody.isEmpty() && !enforceResponseMode) return json
         val fields = json.toMutableMap()
         fields.putAll(customBody)
+        if (isGpt62Sol) fields.remove("temperature")
         if (enforceResponseMode) {
             fields["stream"] = JsonPrimitive(stream)
             if (!stream) fields.remove("stream_options")
