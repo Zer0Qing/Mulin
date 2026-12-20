@@ -1167,10 +1167,12 @@ class ToolRegistry(
         kotlinx.coroutines.currentCoroutineContext()[ToolProgressCapture]?.takeIf { it.toolName == name }?.let {
             it.summary = outcome.progressSummary
         }
-        val definition = executionContext?.expectedRegistration ?: toolDefs[name]
+        val definition = executionContext?.expectedRouteRegistration?.definition
+            ?: executionContext?.expectedRegistration ?: toolDefs[name]
         val localCompletion = definition?.mcpOrigin == null
         val wireReceipt = when {
             receipt.provider != null -> receipt.provider
+            !localCompletion && actionReceipt != null -> ToolResultSemantics.Verdict.UNKNOWN
             outcome.content.isBlank() && localCompletion ->
                 ToolResultSemantics.localReceipt(outcome.details)
             TaskActionPolicy.requiresTrustedReceipt(name, definition) ->

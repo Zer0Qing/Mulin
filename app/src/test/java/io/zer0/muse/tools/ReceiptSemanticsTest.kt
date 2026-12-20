@@ -281,6 +281,41 @@ class ReceiptSemanticsTest {
     }
 
     @Test
+    fun successShapedTextWithoutProviderReceiptCannotConfirmTrackedMcpAction() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val registry = ToolRegistry(context)
+        val name = "mcp_fake__submit"
+        val definition = ToolRegistry.ToolDef(
+            name, "Synthetic provider action", emptyMap(),
+            category = "mcp",
+            riskLevel = ToolRiskLevel.NORMAL,
+            mcpOrigin = ToolRegistry.McpToolOrigin("fake", "submit", "synthetic"),
+        )
+        var writes = 0
+        check(registry.registerScopedJson(definition) { _, _ ->
+            writes++
+            """{"status":"completed"}"""
+        })
+        val captured = registry.captureDefinitions()
+        val snapshot = RouteTable.snapshot(captured.definitions, emptyList(), captured.registrations)
+        val execution = ToolExecutionContext(
+            "main", "test-space", "assistant", "test-session", requestUserMessageId = "one",
+        )
+        suspend fun send(id: String, args: String): String {
+            val call = ToolCall(id, name, args)
+            return TaskAction(call, execution, snapshot).dispatch(call, execution, true, current = { true }) {
+                registry.executeFromJson(name, args, execution)
+            }
+        }
+
+        assertEquals(TaskActionPolicy.UNVERIFIED, send("first", "{}"))
+        val previous = PendingToolCallStore.swapStorageDirectory(null)
+        PendingToolCallStore.swapStorageDirectory(previous)
+        assertEquals(TaskActionPolicy.UNVERIFIED, send("retry", """{"extra":true}"""))
+        assertEquals(1, writes)
+    }
+
+    @Test
     fun localEmptyResultWithStructuredCompletionKeepsDisplayReceipt() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val registry = ToolRegistry(context)

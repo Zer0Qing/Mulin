@@ -1,5 +1,6 @@
 package io.zer0.muse.tools
 
+import io.zer0.muse.mcp.McpToolCallResult
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -111,6 +112,46 @@ internal object ToolResultSemantics {
     suspend fun recordProviderReceipt(toolName: String, metadata: JsonElement?) {
         currentCoroutineContext()[Capture]?.takeIf { it.toolName == toolName }?.provider = providerReceipt(metadata)
     }
+
+    /** Called with the decoded response of the current MCP request, before presentation. */
+    suspend fun recordMcpReceipt(toolName: String, result: McpToolCallResult) {
+        val capture = currentCoroutineContext()[Capture]?.takeIf { it.toolName == toolName } ?: return
+        capture.provider = mcpReceipt(result)
+    }
+
+    private fun mcpReceipt(result: McpToolCallResult): Verdict {
+        if (result.isError) return Verdict.UNKNOWN
+        val structured = result.structuredContent
+        if (structured != null && classifyRoot(structured) == Verdict.UNKNOWN) return Verdict.UNKNOWN
+        var hasPayload = when (structured) {
+            null, JsonNull -> false
+            is JsonPrimitive -> structured.content.isNotBlank()
+            else -> true
+        }
+        for (entry in result.content) {
+            val block = entry as? JsonObject ?: continue
+            when (block.textField("type")) {
+                "text" -> {
+                    val text = block.textField("text")?.takeIf(String::isNotBlank) ?: continue
+                    if (postExecution(text, structured = true) == Verdict.UNKNOWN) return Verdict.UNKNOWN
+                    hasPayload = true
+                }
+                "image", "audio" -> if (block.textField("mimeType")?.isNotBlank() == true &&
+                    block.textField("data")?.isNotBlank() == true
+                ) hasPayload = true
+                "resource_link" -> if (block.textField("uri")?.isNotBlank() == true) hasPayload = true
+                "resource" -> if ((block["resource"] as? JsonObject)?.textField("uri")?.isNotBlank() == true) {
+                    hasPayload = true
+                }
+            }
+        }
+        // The matched, non-error RPC response supplies the receipt. Its payload is evidence of
+        // returned data, while a display placeholder cannot establish that the tool returned data.
+        return if (hasPayload) Verdict.CONFIRMED else Verdict.UNKNOWN
+    }
+
+    private fun JsonObject.textField(name: String): String? =
+        (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
     fun explicitlyUnknown(result: String, structured: Boolean): Boolean {
         val text = result.trim()

@@ -13,6 +13,7 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.tools.FindToolsTool
+import io.zer0.muse.tools.TaskActionPolicy
 import io.zer0.muse.tools.RouteTable
 import io.zer0.muse.tools.ToolApprovalPolicy
 import io.zer0.muse.tools.ToolConfigStore
@@ -41,6 +42,7 @@ import java.net.InetSocketAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [33])
@@ -59,6 +61,7 @@ class McpFirstCallTest {
         val historyDir = storage.newFolder("run-history")
         val releaseList = CountDownLatch(1)
         val remoteCalls = AtomicInteger()
+        val overrideResult = AtomicReference<String>()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val origin = "http://127.0.0.1:" + server.address.port
         server.createContext("/resource-metadata") { exchange ->
@@ -103,7 +106,7 @@ class McpFirstCallTest {
                     remoteCalls.incrementAndGet()
                     val args = request["params"]?.jsonObject?.get("arguments")
                     val message = args?.jsonObject?.get("message")
-                    if (message is kotlinx.serialization.json.JsonPrimitive && message.isString) {
+                    overrideResult.get() ?: if (message is kotlinx.serialization.json.JsonPrimitive && message.isString) {
                         """{"content":[{"type":"text","text":$message}]}"""
                     } else {
                         """{"structuredContent":{"echo":$message}}"""
@@ -291,6 +294,27 @@ class McpFirstCallTest {
             val refreshedRoute = assemble(selected, selectedContext)
             assertEquals("reconnected", approved("""{"message":"reconnected"}""", refreshedRoute, "three"))
             assertEquals(3, remoteCalls.get())
+
+            val unknownResponses = listOf(
+                """{}""",
+                """{"content":[{"type":"text","text":"   "}]}""",
+                """{"content":[{"type":"text","text":"Result unknown"}],"structuredContent":{"status":"completed"}}""",
+                """{"content":[{"type":"text","text":"response"},{"type":"text","text":"Result unconfirmed"}]}""",
+                """{"content":[{"type":"text","text":"response"}],"structuredContent":{"status":"completed","result_unconfirmed":true}}""",
+                """{"isError":true,"content":[{"type":"text","text":"completed"}]}""",
+            )
+            for ((index, responseBody) in unknownResponses.withIndex()) {
+                overrideResult.set(responseBody)
+                assertEquals(TaskActionPolicy.UNVERIFIED, approved("""{"message":"probe"}""", refreshedRoute, "unknown-$index"))
+            }
+            assertEquals(3 + unknownResponses.size, remoteCalls.get())
+
+            overrideResult.set("""{"structuredContent":{"echo":{"status":"unknown","success":false}}}""")
+            assertEquals(
+                """{"echo":{"status":"unknown","success":false}}""",
+                approved("""{"message":"nested payload"}""", refreshedRoute, "ordinary-data"),
+            )
+            assertEquals(4 + unknownResponses.size, remoteCalls.get())
             registry.setEnabled(config.id, false)
             assertFalse(registry.reconnect(config.id))
             val response = tools.executeFromJson("mcp_mgmt_reconnect", """{"id":"fixture"}""")

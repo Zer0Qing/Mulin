@@ -907,7 +907,7 @@ class McpRegistry(
                             scope.launch {
                                 RuntimeRecovery.recordMinimalToolSuccess(context, "mcp:$serverId/${tool.name}")
                             }
-                            io.zer0.muse.tools.ToolResultSemantics.recordProviderReceipt(registeredName, result.structuredContent)
+                            io.zer0.muse.tools.ToolResultSemantics.recordMcpReceipt(registeredName, result)
                             McpToolResultPresentation.formatToolResult(result)
                         }
                     } catch (ce: kotlinx.coroutines.CancellationException) {
