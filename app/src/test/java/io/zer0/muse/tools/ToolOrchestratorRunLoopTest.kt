@@ -14,10 +14,11 @@ import io.zer0.muse.ui.chat.ChatToolLoopHostBridge
 import io.zer0.muse.ui.chat.ChatToolLoopRunner
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.chat.StreamRunState
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.update
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -330,8 +331,14 @@ class ToolOrchestratorRunLoopTest {
         every { chat.streamFlushIntervalMs(any()) } answers { ChatViewModel.streamFlushIntervalMs(firstArg<Int>()) }
         every { chat.collectStickyToolNames(any()) } returns emptySet()
         every { chat.sessionPermissionStore.allowedToolsThisSession(any()) } returns candidates.toSet()
+        every { chat.updateAssistant(any(), any(), any(), any(), any(), any()) } answers {
+            val id = firstArg<Uuid>()
+            val content = secondArg<String>()
+            store.messages.update { messages -> messages.map { if (it.id == id) it.copy(content = content) else it } }
+        }
         coEvery { chat.settings.getToolLoopMaxRounds() } returns 3
         coEvery { chat.requestToolApprovalForSession(any(), any(), any(), any(), any(), any()) } returns ToolApprovalState.Auto
+        coEvery { chat.mayDispatchDeviceTool("session-1", callable, any(), ToolApprovalState.Auto) } returns true
 
         for (toolCapable in listOf(false, true)) {
             val user = UIMessage(role = MessageRole.USER, content = "Use the calculator to add one and two.")
@@ -355,7 +362,6 @@ class ToolOrchestratorRunLoopTest {
                 ),
             )
             val requests = mutableListOf<Pair<List<String>, String?>>()
-            val endOfFixture = CancellationException("fixture observed the follow-up request")
             coEvery {
                 modelService.streamChat(
                     any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
@@ -363,19 +369,23 @@ class ToolOrchestratorRunLoopTest {
                 )
             } coAnswers {
                 requests += arg<List<ToolDefinition>>(4).map { it.name } to arg<String?>(5)
-                if (requests.size > 1) throw endOfFixture
-                val returned = if (toolCapable) listOf(callable) else candidates + "save_memory"
-                flowOf(
-                    *returned.mapIndexed { index, name -> ChatStreamEvent.ToolCallDelta(index, "call-$index", name, "{}") }.toTypedArray(),
-                    ChatStreamEvent.Done("tool_calls"),
-                )
+                when (requests.size) {
+                    1 -> {
+                        val returned = if (toolCapable) listOf(callable) else candidates + "save_memory"
+                        flowOf(
+                            *returned.mapIndexed { index, name -> ChatStreamEvent.ToolCallDelta(index, "call-$index", name, "{}") }.toTypedArray(),
+                            ChatStreamEvent.Done("tool_calls"),
+                        )
+                    }
+                    2 -> flowOf(ChatStreamEvent.ContentDelta("One plus two is three."), ChatStreamEvent.Done("stop"))
+                    else -> error("Unexpected provider request after the final reply")
+                }
             }
 
-            val result = runCatching {
-                // Keep the timeout on the test thread even if a runner child stops suspending.
-                withTimeout(10_000L) { withContext(Dispatchers.Default) { ChatToolLoopRunner(chat).run(state) } }
-            }
-            result.exceptionOrNull()?.let { if (it !== endOfFixture) throw it }
+            // Keep the timeout on the test thread even if a runner child stops suspending.
+            val completed = withTimeout(10_000L) { withContext(Dispatchers.Default) { ChatToolLoopRunner(chat).run(state) } }
+            assertTrue(completed)
+            assertEquals(2, requests.size)
             val first = requests.first()
             if (toolCapable) {
                 assertTrue(callable in first.first)
@@ -588,11 +598,16 @@ class ToolOrchestratorRunLoopTest {
             ToolCall("script-$i", tool, """{"code":"fixture-$i"}""")
         }
         val mcpCall = ToolCall("mcp-list", "mcp_mgmt_list", "{}")
-        scripts.forEach { tool ->
-            coEvery { registry.executeFromJson(tool, any()) } returns
+        failedCalls.forEach { call ->
+            coEvery { registry.executeFromJson(call.name, call.arguments, any()) } coAnswers {
+                // The mock rejects the fixture arguments before invoking a script handler.
+                val receipt = checkNotNull(currentCoroutineContext()[ToolResultSemantics.Capture])
+                check(receipt.toolName == call.name)
+                receipt.outcome = ToolResultSemantics.Verdict.NOT_DISPATCHED
                 """{"result":"","logs":[],"error":"invalid fixture arguments"}"""
+            }
         }
-        coEvery { registry.executeFromJson("mcp_mgmt_list", "{}") } returns """{"servers":[]}"""
+        coEvery { registry.executeFromJson("mcp_mgmt_list", "{}", any()) } returns """{"servers":[]}"""
         val requests = listOf(
             failedCalls.map { toolRound(listOf(it)) } + toolRound(listOf(mcpCall)),
             listOf(toolRound(failedCalls + mcpCall)),
@@ -601,12 +616,40 @@ class ToolOrchestratorRunLoopTest {
             val sessionId = "script-mcp-session-$index"
             every { accessor.snapshot.currentSessionId } returns sessionId
             val host = FakeToolLoopHost(ArrayDeque(rounds + finalRound()))
+            val approvals = mutableSetOf<String>()
+            val approvalHost = object : ToolLoopHost by host {
+                override suspend fun requestToolApproval(
+                    toolName: String,
+                    toolCallId: String,
+                    argsPreview: String,
+                    args: Map<String, Any?>,
+                    onWaitingForUser: suspend () -> Unit,
+                ): ToolApprovalState {
+                    if (toolName == mcpCall.name && toolCallId == mcpCall.id) return ToolApprovalState.Auto
+                    val call = failedCalls.single { it.name == toolName && it.id == toolCallId }
+                    assertEquals(toolArgsToMap(parseToolArguments(call.arguments)), args)
+                    assertTrue(approvals.add(toolCallId))
+                    onWaitingForUser()
+                    return ToolApprovalState.Approved()
+                }
+            }
             val history = mutableListOf<UIMessage>()
             // The serial and batched cases are independent chats and can reuse synthetic provider call IDs.
             val result = orchestrator().runLoop(
-                params().copy(sessionId = sessionId, turnId = "script-mcp-$index"),
+                params().copy(
+                    sessionId = sessionId,
+                    turnId = "script-mcp-$index",
+                    toolExecutionContext = ToolExecutionContext(
+                        scope = "main",
+                        spaceId = "fixture",
+                        assistantId = "default",
+                        sessionId = sessionId,
+                        requestUserMessageId = "script-mcp-request-$index",
+                        toolPkgSourceCurrent = { accessor.snapshot.currentSessionId == sessionId },
+                    ),
+                ),
                 history,
-                host,
+                approvalHost,
                 accessor,
                 coordinator,
             )
@@ -616,8 +659,12 @@ class ToolOrchestratorRunLoopTest {
             assertTrue(host.calls.none { it.forceFinalResponse })
             assertEquals(listOf("FAILED", "FAILED", "FAILED", "SUCCESS"), result.toolRounds.map { it.status })
             assertEquals("""{"servers":[]}""", history.single { it.toolCallId == mcpCall.id }.content)
+            assertEquals(failedCalls.map { it.id }.toSet(), approvals)
         }
-        coVerify(exactly = 2) { registry.executeFromJson("mcp_mgmt_list", "{}") }
+        failedCalls.forEach { call ->
+            coVerify(exactly = 2) { registry.executeFromJson(call.name, call.arguments, any()) }
+        }
+        coVerify(exactly = 2) { registry.executeFromJson("mcp_mgmt_list", "{}", any()) }
     }
 
     @Test

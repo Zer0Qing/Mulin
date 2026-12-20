@@ -5,7 +5,10 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
+import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
 import io.zer0.ai.core.ChatStreamEvent
 import io.zer0.ai.core.MessageRole
 import io.zer0.memory.fact.FactDbProvider
@@ -47,8 +50,11 @@ class BotAfterBoundTest {
     private val owner = AssistantEntity(id = "default", name = "Fixture", useGlobalMemory = true)
     private val savedCipher = PendingToolCallStore.persistenceCipher
     private var savedDirectory: java.io.File? = null
+    private var actionStoreBound = false
+    private var applicationDbMocked = false
     private lateinit var db: MuseDb
     private lateinit var provider: FactDbProvider
+    private lateinit var settings: SettingsRepository
     private lateinit var publication: PublicationService
     private lateinit var dependencies: AgentStreamCoordinatorDependencies
     private lateinit var session: String
@@ -62,6 +68,7 @@ class BotAfterBoundTest {
     fun setUp() = runBlocking {
         // The action journal inspects this directory before asking for approval.
         savedDirectory = PendingToolCallStore.swapStorageDirectory(files.newFolder("action-journal"))
+        actionStoreBound = true
         PendingToolCallStore.persistenceCipher = object : SecureKeyCipher {
             override suspend fun encrypt(plain: String) = "fixture:" + plain.reversed()
             override suspend fun decrypt(stored: String) = stored.removePrefix("fixture:").reversed()
@@ -76,6 +83,11 @@ class BotAfterBoundTest {
             })
             .allowMainThreadQueries()
             .build()
+        // The production policy store must read this fixture's current assistant through Room.
+        mockkObject(MuseDb.Companion)
+        applicationDbMocked = true
+        every { MuseDb.get(app.applicationContext) } returns db
+
         val repo = AgentBotRepository(
             taskDao = db.botTaskDao(),
             runDao = db.taskRunDao(),
@@ -95,11 +107,9 @@ class BotAfterBoundTest {
         )
         publication = PublicationService(db = db, repository = repo, sessionRepository = sessions)
         db.assistantDao().upsert(owner)
-        // The production assistant policy store looks up the owner in the application database.
-        MuseDb.get(app).assistantDao().upsert(owner)
         provider = FactDbProvider(app)
         val cases = DefaultMemoryUseCases(provider::getFactStore, PinnedMemoryStore(files.newFolder("pins")))
-        val settings = SettingsRepository(app, mockk(relaxed = true))
+        settings = SettingsRepository(app, mockk(relaxed = true))
         settings.saveCurrentSpaceId("default")
         settings.setDefaultSessionPermissionMode(SessionPermissionMode.ASK)
         val config = ToolConfigStore(app)
@@ -122,10 +132,23 @@ class BotAfterBoundTest {
 
     @After
     fun tearDown() {
-        PendingToolCallStore.persistenceCipher = savedCipher
-        PendingToolCallStore.swapStorageDirectory(savedDirectory)
-        if (::provider.isInitialized) provider.releaseAll()
-        if (::db.isInitialized) db.close()
+        try {
+            if (::settings.isInitialized) settings.shutdown()
+        } finally {
+            try {
+                if (applicationDbMocked) unmockkObject(MuseDb.Companion)
+            } finally {
+                if (actionStoreBound) {
+                    PendingToolCallStore.persistenceCipher = savedCipher
+                    PendingToolCallStore.swapStorageDirectory(savedDirectory)
+                }
+                try {
+                    if (::provider.isInitialized) provider.releaseAll()
+                } finally {
+                    if (::db.isInitialized) db.close()
+                }
+            }
+        }
     }
 
     @Test
