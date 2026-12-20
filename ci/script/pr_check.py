@@ -1,40 +1,8 @@
 #!/usr/bin/env python3
-"""
-pr_check.py — PR 作用域分类与 Lane 路由。
+"""Classify Git inputs for ci/run_ci_checks.ps1. Use --worktree for edits on disk.
 
-基于 PR 变更文件路径,分类为不同的检查作用域(scope),输出应运行的 Lane。
-GitHub Actions 通过 output 控制哪些 job 实际执行,避免纯文档 PR 触发 Android 构建。
-
-作用域分类:
-  - localization: values-* 资源文件变更
-  - android_resources: res/ 下的 XML/drawable 等资源变更
-  - android_jvm: Kotlin/Java 源码变更(需编译 + 单测)
-  - android_full: build.gradle/kts 或 manifest 变更(需完整 assemble)
-  - script: ci/script/ 下的 Python 脚本变更
-  - docs: 仅 .md 文件变更(只需快速检查)
-  - config: gradle/config 文件变更
-
-用法:
-  # 本地测试(对比 HEAD 与 main)
-  py -3 ci/script/pr_check.py --base origin/main
-
-  # CI 中使用(GitHub Actions)
-  py -3 ci/script/pr_check.py --base origin/${{ github.base_ref }} --output json
-
-输出(JSON):
-  {
-    "scopes": ["localization", "android_jvm"],
-    "lanes": {
-      "quick_checks": true,
-      "localization": true,
-      "android_resources": false,
-      "android_jvm": true,
-      "android_full": false,
-      "script": false
-    },
-    "changed_files": 42,
-    "classification": {"android_jvm": 15, "localization": 5, "docs": 22}
-  }
+The scopes describe the changed files. lanes.full, lanes.debug and lanes.unit describe
+the required build. Preview individual commands with ci/run_ci_checks.ps1 -Plan.
 """
 
 from __future__ import annotations
@@ -66,6 +34,13 @@ class WorktreeSnapshot:
     base: str
     fingerprint: str
     changes: tuple[WorktreeChange, ...]
+    staged: tuple[str, ...] = ()
+    unstaged: tuple[str, ...] = ()
+    untracked: tuple[str, ...] = ()
+
+    def paths(self) -> list[str]:
+        # Even an index change reverted on disk must influence routing.
+        return sorted({c.path for c in self.changes} | set(self.staged) | set(self.unstaged))
 
     def require_fingerprint(self, expected: str | None) -> None:
         if expected is not None and self.fingerprint != expected:
@@ -79,6 +54,11 @@ class WorktreeSnapshot:
             "source": "worktree",
             "base": self.base,
             "fingerprint": self.fingerprint,
+            "staged": len(self.staged),
+            "unstaged": len(self.unstaged),
+            "untracked": len(self.untracked),
+            "base_changes": len(self.changes),
+            "index_differs_from_disk": len(set(self.staged) & (set(self.unstaged) | set(self.untracked))),
             "statuses": dict(sorted(counts.items())),
         }
 
@@ -96,6 +76,13 @@ def capture_worktree(root: Path, base: str = "HEAD", *, read_sources: bool = Fal
     revision = worktree_git(root, "rev-parse", "--verify", "--end-of-options", base).decode("ascii").strip()
     if worktree_git(root, "ls-files", "--unmerged", "-z"):
         raise ValueError("工作树仍有未解决的合并冲突。")
+    staged_raw = worktree_git(
+        root, "diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "-z", "--",
+    )
+    staged = tuple(map(os.fsdecode, staged_raw.split(b"\0")[1::2]))
+    unstaged = tuple(map(os.fsdecode, worktree_git(
+        root, "diff", "--name-only", "--no-renames", "-z", "--",
+    ).split(b"\0")[:-1]))
     fields = worktree_git(
         root, "diff", "--name-status", "--no-renames", "--no-ext-diff", "--no-textconv",
         "-z", revision, "--",
@@ -105,8 +92,8 @@ def capture_worktree(root: Path, base: str = "HEAD", *, read_sources: bool = Fal
         for status, path in zip(fields[::2], fields[1::2], strict=True)
     }
     others = worktree_git(root, "ls-files", "--others", "--exclude-standard", "-z")
-    for raw in others.split(b"\0")[:-1]:
-        path = os.fsdecode(raw)
+    untracked = tuple(map(os.fsdecode, others.split(b"\0")[:-1]))
+    for path in untracked:
         # A file deleted from the index can still have replacement bytes on disk.
         statuses[path] = "M" if statuses.get(path) == "D" else "?"
 
@@ -119,6 +106,11 @@ def capture_worktree(root: Path, base: str = "HEAD", *, read_sources: bool = Fal
             digest = hashlib.sha256(os.fsencode(os.readlink(entry))).hexdigest()
             changes.append(WorktreeChange(path, status, "symlink", digest))
         elif entry.is_file():
+            if path.lower().endswith((".db", ".db-wal", ".db-shm")):
+                # Hygiene rejects these. Do not open local databases to calculate a content digest.
+                info = entry.stat()
+                changes.append(WorktreeChange(path, status, "forbidden", f"{info.st_size}.{info.st_mtime_ns}"))
+                continue
             digest = hashlib.sha256()
             source = None
             with entry.open("rb") as stream:
@@ -132,22 +124,29 @@ def capture_worktree(root: Path, base: str = "HEAD", *, read_sources: bool = Fal
         else:
             raise ValueError(f"无法读取工作树变更: {path}")
 
-    identity = [revision, [(c.path, c.status, c.kind, c.digest) for c in changes]]
+    identity = [revision, hashlib.sha256(staged_raw).hexdigest(), unstaged, untracked,
+                [(c.path, c.status, c.kind, c.digest) for c in changes]]
     fingerprint = hashlib.sha256(json.dumps(identity).encode("ascii")).hexdigest()
-    return WorktreeSnapshot(revision, fingerprint, tuple(changes))
+    return WorktreeSnapshot(revision, fingerprint, tuple(changes), staged, unstaged, untracked)
 
 
 # ── 作用域分类规则 ──────────────────────────────────────────────────────────
 
 # 文件路径 → 作用域的匹配规则(按优先级从高到低)
 SCOPE_RULES = [
+    ("docs", lambda p: p in {"ci/README.md", "compute-node/README.md", "compute-node/ACP.md",
+                             "compute-node/BROWSER_PROFILES.md", "compute-node/MATERIAL_HANDOFFS.md"}),
+    # These are packaged inputs, including .md and .py files.
+    ("compute_node", lambda p: p.startswith(("compute-node/", "app/src/main/assets/compute-node/"))),
+    ("android_full", lambda p: any(part in p for part in ("/assets/", "/jniLibs/", "/resources/"))
+     or p.startswith(("runtime/", "assets/"))),
+    ("android_jvm", lambda p: p.startswith("app/src/test/toolpkg/")),
+    ("localization", lambda p: p.endswith(("/AppLocales.kt", "/locales_config.xml"))),
     # localization: values-* 目录下的资源文件
     (
         "localization",
         lambda p: (
-            "/values-" in p
-            or p.startswith("app/src/main/res/values-")
-            or (p.startswith("app/src/main/res/values/") and p.endswith(".xml"))
+            "/res/values/" in p or "/values-" in p
         ),
     ),
     # script: ci/ 目录下的脚本
@@ -179,7 +178,7 @@ SCOPE_RULES = [
         lambda p: p.endswith(".kt") or p.endswith(".java"),
     ),
     # docs: Markdown 文件
-    ("docs", lambda p: p.endswith(".md")),
+    ("docs", lambda p: p.endswith(".md") and ("/" not in p or p.startswith("docs/"))),
     # config: 配置文件
     (
         "config",
@@ -193,6 +192,7 @@ SCOPE_RULES = [
 
 def classify_file(filepath: str) -> str:
     """将单个文件路径分类到作用域。"""
+    filepath = filepath.replace("\\", "/").removeprefix("./")
     for scope, matcher in SCOPE_RULES:
         if matcher(filepath):
             return scope
@@ -202,28 +202,29 @@ def classify_file(filepath: str) -> str:
 
 def get_changed_files(base: str) -> list[str]:
     """获取相对于 base 分支的变更文件列表。"""
-    try:
-        result = subprocess.run(
-            ["git", "diff", "--name-only", f"{base}...HEAD"],
-            capture_output=True,
-            text=True,
-            cwd=PROJECT_ROOT,
-            check=True,
-        )
-        files = [f.strip() for f in result.stdout.strip().split("\n") if f.strip()]
-        return files
-    except subprocess.CalledProcessError as e:
-        print(f"Error getting changed files: {e.stderr}", file=sys.stderr)
-        sys.exit(1)
-    except FileNotFoundError:
-        print("Error: git not found in PATH", file=sys.stderr)
-        sys.exit(1)
+    raw = worktree_git(PROJECT_ROOT, "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD", "--")
+    return [os.fsdecode(path) for path in raw.split(b"\0")[:-1]]
+
+
+def scopes_for(paths: list[str]) -> set[str]:
+    scopes = {classify_file(p) for p in paths}
+    if any(p.endswith("/AppLocales.kt") for p in paths):
+        scopes.add("android_jvm")
+    return scopes
+
+
+def needs_full(scopes: set[str]) -> bool:
+    """Unknown inputs, including new scope names, must never take the docs shortcut."""
+    return bool(scopes - {"docs", "localization", "android_resources", "android_jvm", "compute_node"})
 
 
 def compute_lanes(scopes: set[str]) -> dict[str, bool]:
     """根据作用域集合计算应运行的 Lane。"""
     # quick_checks 始终运行(卫生检查 + 工程纪律)
     lanes = {
+        "debug": bool(scopes - {"docs"}),
+        "unit": needs_full(scopes) or bool(scopes & {"android_jvm", "compute_node"}),
+        "full": needs_full(scopes),
         "quick_checks": True,
         "localization": "localization" in scopes,
         "android_resources": "android_resources" in scopes or "android_full" in scopes,
@@ -266,32 +267,17 @@ def main() -> int:
         except (subprocess.SubprocessError, OSError, ValueError) as error:
             print(f"无法检查工作树: {error}", file=sys.stderr)
             return 1
-        changed_files = [change.path for change in snapshot.changes]
-    elif args.files:
+        changed_files = snapshot.paths()
+    elif args.files is not None:
         changed_files = [f.strip() for f in args.files.split("\n") if f.strip()]
     else:
         changed_files = get_changed_files(args.base or "origin/main")
 
-    if not changed_files and snapshot is None:
-        if args.output == "json":
-            print(json.dumps({
-                "scopes": [],
-                "lanes": {"quick_checks": True, "localization": False, "android_resources": False,
-                          "android_jvm": False, "android_full": False, "script": False},
-                "changed_files": 0,
-                "classification": {},
-            }, indent=2))
-        else:
-            print("No changed files detected.")
-        return 0
-
     # 分类
     classification: dict[str, int] = defaultdict(int)
-    scopes: set[str] = set()
+    scopes = scopes_for(changed_files)
     for filepath in changed_files:
-        scope = classify_file(filepath)
-        classification[scope] += 1
-        scopes.add(scope)
+        classification[classify_file(filepath)] += 1
 
     # 计算 Lane
     lanes = compute_lanes(scopes)

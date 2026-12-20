@@ -19,6 +19,9 @@ check_localizations.py — Android 字符串资源完整性校验。
 """
 
 import argparse
+from contextlib import redirect_stdout
+import subprocess
+from tempfile import NamedTemporaryFile
 import os
 import re
 import sys
@@ -33,17 +36,6 @@ try:
 except Exception:  # noqa: BLE001 - 环境不支持时不应影响检查本身
     pass
 
-# 提取 <string name="key"> 的正则
-STRING_NAME_RE = re.compile(r'<string\s+name="([^"]+)"', re.IGNORECASE)
-
-# 声明为 translatable="false" 的 key 是故意不翻译的(语言自称、专有名词),
-# 不该算进各 locale 的完整性缺口;开标签正则用于把属性和 name 一起认出来。
-STRING_TAG_OPEN_RE = re.compile(r"<string\s[^>]*>", re.IGNORECASE)
-RESOURCE_TAG_OPEN_RE = re.compile(r"<(string-array|plurals|string)\b([^>]*)>", re.IGNORECASE)
-XML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-NAME_ATTR_RE = re.compile(r'name="([^"]+)"')
-NOT_TRANSLATABLE_RE = re.compile(r'translatable\s*=\s*"false"', re.IGNORECASE)
-
 # 需要扫描的文件模式
 STRING_FILE_PATTERN = "*.xml"
 # 默认 values 目录名(基准)
@@ -52,34 +44,14 @@ DEFAULT_VALUES_DIR = "values"
 LOCALE_DIR_PREFIX = "values-"
 
 
-def extract_keys_from_file(file_path: Path) -> set:
-    """从单个 XML 字符串资源文件中提取所有 string key。"""
-    if not file_path.exists():
-        return set()
-    try:
-        content = file_path.read_text(encoding="utf-8")
-    except Exception as e:
-        print(f"  WARNING: 读取 {file_path} 失败: {e}", file=sys.stderr)
-        return set()
-    return set(STRING_NAME_RE.findall(content))
+def text_resources(path: Path):
+    for item in ET.parse(path).getroot():
+        if item.tag in {"string", "plurals", "string-array"} and item.get("name"):
+            yield item
 
 
-def extract_untranslatable_keys_from_file(file_path: Path) -> set:
-    """本文件里 translatable="false" 的 string key 集合。"""
-    if not file_path.exists():
-        return set()
-    try:
-        content = file_path.read_text(encoding="utf-8")
-    except Exception as e:
-        print(f"  WARNING: 读取 {file_path} 失败: {e}", file=sys.stderr)
-        return set()
-    keys = set()
-    for tag in STRING_TAG_OPEN_RE.findall(content):
-        if NOT_TRANSLATABLE_RE.search(tag):
-            name = NAME_ATTR_RE.search(tag)
-            if name:
-                keys.add(name.group(1))
-    return keys
+def extract_untranslatable_keys_from_file(path: Path) -> set:
+    return {item.get("name") for item in text_resources(path) if item.get("translatable") == "false"}
 
 
 def extract_all_keys(values_dir: Path) -> dict:
@@ -92,8 +64,10 @@ def extract_all_keys(values_dir: Path) -> dict:
     if not values_dir.exists():
         return result
     for xml_file in sorted(values_dir.glob(STRING_FILE_PATTERN)):
-        keys = extract_keys_from_file(xml_file)
-        result[xml_file.name] = keys
+        # Arrays also hold non-language data (e.g. font certificates). Keep the cross-kind
+        # check for arrays, but require translated keys only for strings and plurals.
+        result[xml_file.name] = {item.get("name") for item in text_resources(xml_file)
+                                 if item.tag in {"string", "plurals"}}
     return result
 
 
@@ -101,11 +75,49 @@ def extract_resource_kinds(values_dir: Path) -> dict:
     """Collect named text resource kinds across files, ignoring XML comments."""
     result = {}
     for xml_file in sorted(values_dir.glob(STRING_FILE_PATTERN)):
-        content = XML_COMMENT_RE.sub("", xml_file.read_text(encoding="utf-8"))
-        for kind, attributes in RESOURCE_TAG_OPEN_RE.findall(content):
-            name = NAME_ATTR_RE.search(attributes)
-            if name:
-                result.setdefault(name.group(1), set()).add(kind.lower())
+        for item in text_resources(xml_file):
+            result.setdefault(item.get("name"), set()).add(item.tag)
+    return result
+
+
+# Android format arguments may be reordered by translators. Compare positions and
+# conversion families, ignoring %% and %n, rather than comparing the visible text.
+FORMAT = re.compile(r"%(?:(\d+)\$)?([-#+ 0,(<]*)(?:\d+)?(?:\.\d+)?([tT][a-zA-Z]|[bBhHsScCdoxXeEfgGaA%n])")
+
+
+def format_arguments(value: str) -> set[tuple[int, str]]:
+    args = set()
+    implicit = previous = 0
+    for match in FORMAT.finditer(value):
+        index, flags, conversion = match.groups()
+        if conversion in ("%", "n"):
+            continue
+        if index:
+            previous = int(index)
+        elif "<" not in flags:
+            implicit += 1
+            previous = implicit
+        family = next((label for chars, label in (("dox", "integer"), ("efga", "float"))
+                       if conversion.lower() in chars), conversion[0].lower())
+        args.add((previous, family))
+    return args
+
+
+def resource_formats(directory: Path) -> dict:
+    result = {}
+    for path in sorted(directory.glob(STRING_FILE_PATTERN)):
+        for item in text_resources(path):
+            if item.tag == "string-array" or item.get("formatted") == "false":
+                continue
+            name = item.get("name")
+            if item.tag == "string":
+                result[name, None] = format_arguments("".join(item.itertext()))
+            else:
+                for variant in item.findall("item"):
+                    quantity = variant.get("quantity", "")
+                    result[name, quantity] = format_arguments("".join(variant.itertext()))
+                if (name, "other") not in result:
+                    raise ValueError(f"{path}: plural {name} has no other form")
     return result
 
 
@@ -122,7 +134,7 @@ def find_locale_dirs(res_dir: Path) -> list:
             continue
         # 排除非语言目录(values-night, values-v31 等)
         suffix = name[len(LOCALE_DIR_PREFIX):]
-        if suffix.startswith("v") or suffix in ("night", "land", "port", "desk", "car", "television", "appliance", "watch", "small", "normal", "large", "xlarge", "hdpiv", "wdpiv"):
+        if re.match(r"v\d+", suffix) or suffix in ("night", "land", "port", "desk", "car", "television", "appliance", "watch", "small", "normal", "large", "xlarge", "hdpiv", "wdpiv"):
             continue
         locales.append(d)
     return locales
@@ -218,6 +230,7 @@ def check_locale(res_dir: Path, verbose: bool = False, strict_locales: set = Non
     default_dir = res_dir / DEFAULT_VALUES_DIR
     baseline = extract_all_keys(default_dir)
     baseline_kinds = extract_resource_kinds(default_dir)
+    formats = resource_formats(default_dir)
     # 自称/专有名词类 key 只存在于 values/,各 locale 不复制它们,所以不参与缺失比对。
     baseline_untranslatable = set()
     for xml_file in sorted(default_dir.glob(STRING_FILE_PATTERN)):
@@ -236,12 +249,17 @@ def check_locale(res_dir: Path, verbose: bool = False, strict_locales: set = Non
     print()
 
     locale_dirs = find_locale_dirs(res_dir)
+    absent = strict_locale_codes - {normalize_locale_name(d.name) for d in locale_dirs}
+    for code in sorted(absent):
+        print(f"ERROR: 缺少严格语言包 {code}", file=sys.stderr)
     if not locale_dirs:
         print("WARNING: 未找到任何 values-* locale 目录", file=sys.stderr)
-        return 0
+        return int(bool(absent))
 
     total_missing = 0
     total_type_mismatches = 0
+    optional_missing = 0
+    parameter_errors = 0
 
     for locale_dir in locale_dirs:
         locale_name = locale_dir.name
@@ -253,6 +271,17 @@ def check_locale(res_dir: Path, verbose: bool = False, strict_locales: set = Non
             if key in baseline_kinds and kinds != baseline_kinds[key]
         }
         total_type_mismatches += len(type_mismatches)
+        for (key, quantity), args in resource_formats(locale_dir).items():
+            expected = formats.get((key, quantity))
+            if quantity is not None and expected is None:
+                # Extra categories can omit a quantity (e.g. "one member") but cannot change its type.
+                expected = formats.get((key, "other"))
+                if expected is not None and args <= expected:
+                    continue
+            if expected is not None and args != expected:
+                form = f" quantity={quantity}" if quantity is not None else ""
+                print(f"    FORMAT MISMATCH {locale_name} {key}{form} expected={sorted(expected)} actual={sorted(args)}")
+                parameter_errors += 1
 
         locale_total = sum(len(keys) for keys in locale_keys.values())
         # v1.0.56: 改为跨文件 key 集合比对 — key 分布在不同 strings_*.xml 是合法的
@@ -268,6 +297,8 @@ def check_locale(res_dir: Path, verbose: bool = False, strict_locales: set = Non
         is_strict = normalize_locale_name(locale_name) in strict_locale_codes
         if is_strict:
             total_missing += missing_count
+        else:
+            optional_missing += missing_count
 
         if missing_count == 0:
             status = "OK"
@@ -291,6 +322,11 @@ def check_locale(res_dir: Path, verbose: bool = False, strict_locales: set = Non
                 print(f"    EXTRA:   {key}")
 
     print()
+    print(f"非严格语言缺失总数 {optional_missing}")
+    if parameter_errors:
+        print(f"FORMAT MISMATCH errors={parameter_errors}", file=sys.stderr)
+    if absent or parameter_errors:
+        return 1
     if total_type_mismatches:
         print(f"✗ Resource kind mismatches: {total_type_mismatches}", file=sys.stderr)
         if total_missing == 0:
@@ -301,6 +337,50 @@ def check_locale(res_dir: Path, verbose: bool = False, strict_locales: set = Non
     else:
         print(f"✗ 翻译不完整: {total_missing} 个 key 缺失(strict locales: {', '.join(sorted(strict_locales))})", file=sys.stderr)
         return 1
+
+
+def changed_keys(res: Path, base: str) -> set[str]:
+    """Compare entire resource elements, including edits on continuation lines and deleted keys."""
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=res, stderr=subprocess.PIPE)
+
+    def elements(data):
+        return {item.attrib["name"]: ET.tostring(item, encoding="unicode").strip()
+                for item in ET.fromstring(data) if "name" in item.attrib}
+
+    prefix = git("rev-parse", "--show-prefix").decode().strip()
+    paths = git("diff", "--name-only", "--no-renames", "--relative", "-z", base, "--", ".")
+    paths += git("ls-files", "--others", "--exclude-standard", "-z", "--", ".")
+    tracked = set(git("ls-tree", "-r", "-z", "--name-only", base, "--", ".").split(b"\0"))
+    changed = set()
+    for raw in set(paths.split(b"\0")):
+        path = os.fsdecode(raw)
+        if not re.fullmatch(r"values[^/]*/[^/]+\.xml", path):
+            continue
+        old = elements(git("show", f"{base}:{prefix}{path}")) if raw in tracked else {}
+        new = elements((res / path).read_bytes()) if (res / path).exists() else {}
+        changed.update(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))
+    return changed
+
+
+def compact(lines, changed: set[str]):
+    # Several locales often have exactly the same omissions. Name each changed key only once.
+    locale = None
+    missing = {}
+    for line in lines:
+        if line.startswith("  values-"):
+            locale = line.strip().split(":", 1)[0] if "(WARN)" in line else None
+        if locale and line.startswith("    MISSING: "):
+            key = line.split(": ", 1)[1].strip()
+            if key in changed:
+                missing.setdefault(key, []).append(locale)
+            continue
+        yield line
+    groups = {}
+    for key, locales in sorted(missing.items()):
+        groups.setdefault(tuple(locales), []).append(key)
+    for locales, keys in groups.items():
+        yield f"    MISSING changed ({', '.join(locales)}): {', '.join(keys)}\n"
 
 
 def main():
@@ -324,6 +404,8 @@ def main():
         default="en",
         help="缺失 key 会导致失败的 locale(逗号分隔,默认: en);其他语言缺失仅警告",
     )
+    parser.add_argument("--base", default="HEAD", help="变更键对照的 Git 基准")
+    parser.add_argument("--detail-log", type=Path, help="完整语言检查日志")
     args = parser.parse_args()
     strict_locales = {
         normalize_locale_name(locale.strip())
@@ -339,9 +421,26 @@ def main():
     app_locales = args.app_locales
     if args.res_dir is None and app_locales is None:
         app_locales = res_dir.parent / "java/io/zer0/muse/util/AppLocales.kt"
-    if app_locales is not None and check_published_locales(res_dir, app_locales) != 0:
-        sys.exit(1)
-    sys.exit(check_locale(res_dir, verbose=args.verbose, strict_locales=strict_locales))
+    published = check_published_locales(res_dir, app_locales) if app_locales else 0
+    try:
+        changed = changed_keys(res_dir, args.base)
+    except (OSError, subprocess.SubprocessError, ET.ParseError) as error:
+        print(f"变更键未知 ({type(error).__name__})，请核对完整日志", file=sys.stderr)
+        changed = set()
+    if args.detail_log:
+        log = args.detail_log.open("x", encoding="utf-8")
+    else:
+        directory = Path("build/ci")
+        directory.mkdir(parents=True, exist_ok=True)
+        log = NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
+                                 prefix="localizations-", suffix=".log", delete=False)
+    print(f"语言明细 {log.name}")
+    with log, redirect_stdout(log):
+        code = check_locale(res_dir, verbose=args.verbose, strict_locales=strict_locales)
+    with open(log.name, encoding="utf-8") as lines:
+        for line in (lines if args.verbose else compact(lines, changed)):
+            print(line, end="")
+    sys.exit(code or published)
 
 
 if __name__ == "__main__":

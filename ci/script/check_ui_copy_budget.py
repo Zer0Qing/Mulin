@@ -19,7 +19,8 @@ import re
 import sys
 from pathlib import Path
 
-from baseline_utils import require_baseline
+from baseline_utils import load_counts as load_baseline, require_baseline
+from gate_delta import capture
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = PROJECT_ROOT / "app" / "src" / "main" / "java" / "io" / "zer0" / "muse" / "ui"
@@ -32,10 +33,7 @@ EXCLUDED_TOP_DIRS = frozenset({"theme", "dev"})
 
 def scan_file(path: Path) -> list[tuple[int, str]]:
     hits: list[tuple[int, str]] = []
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return hits
+    lines = path.read_text(encoding="utf-8").splitlines()
     for idx, line in enumerate(lines):
         stripped = line.strip()
         if not stripped or stripped.startswith("//") or stripped.startswith("*"):
@@ -52,6 +50,8 @@ def scan_file(path: Path) -> list[tuple[int, str]]:
 
 def scan_all() -> dict[str, list[tuple[int, str]]]:
     result: dict[str, list[tuple[int, str]]] = {}
+    if not UI_DIR.is_dir():
+        raise FileNotFoundError(UI_DIR)
     for kt in sorted(UI_DIR.rglob("*.kt")):
         try:
             rel = kt.relative_to(UI_DIR)
@@ -63,24 +63,6 @@ def scan_all() -> dict[str, list[tuple[int, str]]]:
         if hits:
             result[str(kt.relative_to(PROJECT_ROOT)).replace("\\", "/")] = hits
     return result
-
-
-def load_baseline(path: Path) -> dict[str, int]:
-    baseline: dict[str, int] = {}
-    if not path.exists():
-        return baseline
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        file_part, sep, count_part = line.rpartition(":")
-        if not sep:
-            continue
-        try:
-            baseline[file_part.strip()] = int(count_part.strip())
-        except ValueError:
-            continue
-    return baseline
 
 
 def write_baseline(path: Path, violations: dict[str, list[tuple[int, str]]]) -> None:
@@ -120,6 +102,7 @@ def main() -> int:
         return 2
 
     baseline = load_baseline(args.baseline)
+    capture(__file__, PROJECT_ROOT, args.baseline, violations)
     failures: list[str] = []
     improved: list[str] = []
     for file, hits in sorted(violations.items()):

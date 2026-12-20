@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import subprocess
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -50,7 +52,7 @@ CHECK_EXTENSIONS = {
 IGNORE_DIRS = {"build", ".gradle", ".idea", ".git", "node_modules", "__pycache__", ".cache", "out"}
 
 # 禁止入库的文件类型(仓库卫生 R-DOC-01)
-FORBIDDEN_EXTENSIONS = {".db", ".db-wal", ".db-shm"}
+FORBIDDEN_EXTENSIONS = (".db", ".db-wal", ".db-shm")
 
 # 大文件阈值 (500KB)
 MAX_FILE_SIZE = 500 * 1024
@@ -113,6 +115,15 @@ def is_ignored_path(file_path: Path) -> bool:
     return any(part in IGNORE_DIRS or part.startswith(".work-") for part in file_path.parts)
 
 
+def source_files(root: Path):
+    # Prune before descending. Otherwise an ignored Gradle build still costs a full tree walk.
+    for directory, children, files in os.walk(root):
+        children[:] = [name for name in children if not is_ignored_path(Path(name))]
+        for name in files:
+            if not is_ignored_path(Path(name)):
+                yield Path(directory) / name
+
+
 def main():
     parser = argparse.ArgumentParser(description="Muse 仓库卫生检查")
     parser.add_argument("--path", default=".", help="检查路径(默认: 项目根目录)")
@@ -127,15 +138,21 @@ def main():
     all_issues = []
     file_count = 0
 
-    for file_path in scan_path.rglob("*"):
-        if is_ignored_path(file_path):
-            continue
+    # Git can track a forbidden file even under an ignored build directory or
+    # after its staged contents have been deleted from disk. Never open a DB.
+    forbidden = set()
+    if (scan_path / ".git").exists():
+        paths = subprocess.check_output(["git", "ls-files", "--cached", "-z"], cwd=scan_path)
+        forbidden.update(name for name in paths.decode("utf-8", "replace").split("\0")
+                         if name.lower().endswith(FORBIDDEN_EXTENSIONS))
+
+    for file_path in source_files(scan_path):
         if not file_path.is_file():
             continue
-        if file_path.suffix not in CHECK_EXTENSIONS:
+        if file_path.name.lower().endswith(FORBIDDEN_EXTENSIONS):
+            forbidden.add(file_path.relative_to(scan_path).as_posix())
             continue
-        if file_path.suffix in FORBIDDEN_EXTENSIONS:
-            all_issues.append(f"禁止入库扩展名: {file_path.name}")
+        if file_path.suffix not in CHECK_EXTENSIONS:
             continue
 
         file_count += 1
@@ -153,6 +170,7 @@ def main():
         elif file_path.suffix == ".xml":
             all_issues.extend(check_xml_syntax(file_path, content))
 
+    all_issues.extend(f"禁止入库扩展名错误: {path}" for path in sorted(forbidden))
     # 输出结果
     errors = [i for i in all_issues if "错误" in i or "冲突" in i]
     warnings = [i for i in all_issues if "警告" in i or "空白" in i or "换行" in i]

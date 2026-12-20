@@ -55,7 +55,10 @@ import re
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
+
 from pathlib import Path
+
+from gate_delta import capture
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 UI_REL = Path("app") / "src" / "main" / "java" / "io" / "zer0" / "muse" / "ui"
@@ -107,6 +110,7 @@ class FileScan:
     occurrences: int = 0
     wildcard: int = 0
     symbols: Counter[str] = field(default_factory=Counter)
+    hits: list[tuple[int, str]] = field(default_factory=list)
 
 
 def strip_comments(line: str, in_block_comment: bool) -> tuple[str, bool]:
@@ -156,19 +160,19 @@ def strip_comments(line: str, in_block_comment: bool) -> tuple[str, bool]:
 def scan_file(path: Path, rel: str) -> FileScan:
     """统计一个 .kt 文件里的 M3 直接引用（import / 通配 import / 全限定引用）。"""
     scan = FileScan(file=rel)
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError) as e:
-        print(f"WARN: 无法读取 {path}: {e}", file=sys.stderr)
-        return scan
+    lines = path.read_text(encoding="utf-8").splitlines()
     in_block = False
-    for line in lines:
+    imports = {}
+    for number, line in enumerate(lines, 1):
         code, in_block = strip_comments(line, in_block)
         if not code.strip():
             continue
         m = M3_IMPORT_RE.match(code)
         if m:
             name = m.group(1)
+            if name == "*" or name in SYMBOL_SET:
+                scan.hits.append((number, "import:" + name))
+                imports[code.strip().split()[-1] if " as " in code else name] = name
             if name == "*":
                 scan.wildcard += 1
                 scan.occurrences += 1
@@ -179,8 +183,15 @@ def scan_file(path: Path, rel: str) -> FileScan:
         for hit in M3_FQ_RE.finditer(code):
             name = hit.group(1)
             if name in SYMBOL_SET:
+                scan.hits.append((number, "qualified:" + name))
                 scan.occurrences += 1
                 scan.symbols[name] += 1
+        # Separate evidence only. Existing allowances count imports and fully qualified uses.
+        if imports:
+            for call in re.finditer(r"(?<![\w.])(\w+)\s*[(\{]", code):
+                symbol = call[1]
+                if symbol in imports or ("*" in imports and symbol in SYMBOL_SET):
+                    scan.hits.append((number, "call:" + imports.get(symbol, symbol)))
     return scan
 
 
@@ -373,6 +384,7 @@ def main() -> int:
         f"出现 {total}/{base_total}, 通配导入文件 {len(wild_files)}/{len(base_wild)}"
     )
 
+    capture(__file__, args.root, baseline_path, {scan.file: scan.hits for scan in current})
     failures, improvements = evaluate(current, baseline)
     if improvements:
         print("[component-convergence] 有改善,建议 --update-baseline 收紧:")

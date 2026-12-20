@@ -34,7 +34,8 @@ import re
 import sys
 from pathlib import Path
 
-from baseline_utils import require_baseline
+from baseline_utils import load_counts as load_baseline, require_baseline
+from gate_delta import capture
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 BASELINE_PATH = PROJECT_ROOT / "ci" / "baseline" / "row_text_width_baseline.txt"
@@ -110,10 +111,7 @@ def _extract_call(lines: list[str], start: int, max_lines: int = 40) -> tuple[st
 
 def scan_file(path: Path) -> list[tuple[int, str]]:
     """返回 [(行号, 行内容)]，每项是一处「行内有宽度竞争但文本未取宽」。"""
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return []
+    lines = path.read_text(encoding="utf-8").splitlines()
 
     findings: list[tuple[int, str]] = []
     # 每个 Row 体一个条目：[体起始深度, 子项数, 未取宽文本, 已取宽但无限行的文本]
@@ -215,7 +213,7 @@ def scan_all() -> dict[str, list[tuple[int, str]]]:
     for rel_root in SCAN_ROOTS:
         base = PROJECT_ROOT / rel_root
         if not base.is_dir():
-            continue
+            raise FileNotFoundError(base)
         for kt in sorted(base.rglob("*.kt")):
             rel = kt.relative_to(PROJECT_ROOT).as_posix()
             if rel in EXEMPT_FILES:
@@ -224,24 +222,6 @@ def scan_all() -> dict[str, list[tuple[int, str]]]:
             if hits:
                 result[rel] = hits
     return result
-
-
-def load_baseline(path: Path) -> dict[str, int]:
-    baseline: dict[str, int] = {}
-    if not path.exists():
-        return baseline
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        file_part, sep, count_part = line.rpartition(":")
-        if not sep:
-            continue
-        try:
-            baseline[file_part] = int(count_part)
-        except ValueError:
-            continue
-    return baseline
 
 
 def write_baseline(path: Path, violations: dict[str, list[tuple[int, str]]]) -> None:
@@ -286,6 +266,7 @@ def main() -> int:
         return 2
 
     baseline = load_baseline(args.baseline)
+    capture(__file__, PROJECT_ROOT, args.baseline, violations)
     failures: list[str] = []
     improved: list[str] = []
     for file, hits in sorted(violations.items()):

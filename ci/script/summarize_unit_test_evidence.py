@@ -235,6 +235,73 @@ def read_module(
     return total, cases, len(files)
 
 
+def gradle_tasks(output: str) -> dict[str, str]:
+    return {match[1]: match[2] or "EXECUTED" for match in re.finditer(
+        r"^> Task (:[^\s]+)(?: ([A-Z-]+))?[ \t]*$", output, re.MULTILINE
+    )}
+
+
+# The Android aggregate schedules the Debug test task. Only the latter owns the XML.
+TEST_PRODUCERS = {":virtual-display-server:test": ":virtual-display-server:testDebugUnitTest"}
+
+
+def current_units(root: Path, tasks: list[str], output: str, start: datetime, finish: datetime,
+                  targets: dict[str, list[str]] | None = None) -> dict:
+    """Only read XML for requested tasks actually run by this Gradle invocation."""
+    observed = gradle_tasks(output)
+    modules = {}
+    for task in tasks:
+        producer = TEST_PRODUCERS.get(task, task)
+        _, module, target = producer.split(":")
+        state = observed.get(producer, "NOT-RUN")
+        result = modules[module] = {"task": state}
+        required = (targets or {}).get(module, [])
+        issues = []
+        if task != producer:
+            result["producer"] = producer
+            result["aggregate"] = observed.get(task, "NOT-RUN")
+            if result["aggregate"] not in {"EXECUTED", "UP-TO-DATE", "FROM-CACHE"}:
+                issues.append({"code": "aggregate_incomplete"})
+            if state == "NOT-RUN":
+                issues.append({"code": "missing_test_task"})
+        if state not in ("EXECUTED", "FAILED"):
+            if required:
+                issues.append({"code": "targets_not_executed"})
+            if issues:
+                result["issues"] = issues
+            continue
+        directory = root / module / "build/test-results" / target
+        counts = Counter()
+        cases = {}
+        try:
+            checked_stat(directory, expect_dir=True)
+            files = sorted(directory.glob("TEST-*.xml"))
+            if not files:
+                raise EvidenceProblem("missing_xml")
+            for report in files:
+                try:
+                    checked_stat(report, expect_dir=False)
+                    counts.update(collect_report(parse_xml(report.read_bytes()), start, finish, cases))
+                except EvidenceProblem as error:
+                    issues.append({"file": report.name, **error.issue})
+        except EvidenceProblem as error:
+            issues.append(error.issue)
+        except OSError:
+            issues.append({"code": "unreadable_report"})
+        for spec in required:
+            owner, _, method = spec.partition("#")
+            outcomes = [value for (cls, name), value in cases.items()
+                        if owner == cls and (not method or name == method)]
+            if not outcomes:
+                issues.append({"code": "missing_target_method" if method else "missing_target_class", "target": spec})
+            elif all(value == "skipped" for value in outcomes):
+                issues.append({"code": "target_all_skipped", "target": spec})
+        result["counts"] = {key: counts[key] for key in REPORT_COUNTS}
+        if issues:
+            result["issues"] = issues
+    return modules
+
+
 def check_evidence(args: argparse.Namespace, result: dict) -> None:
     if not RUN_ID.fullmatch(args.run_id) or not SHA256.fullmatch(args.source_sha256):
         raise EvidenceProblem("invalid_expected_identity")

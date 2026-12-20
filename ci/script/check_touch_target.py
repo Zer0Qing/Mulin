@@ -20,7 +20,8 @@ import re
 import sys
 from pathlib import Path
 
-from baseline_utils import require_baseline
+from baseline_utils import load_counts as load_baseline, require_baseline
+from gate_delta import capture
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = PROJECT_ROOT / "app" / "src" / "main" / "java" / "io" / "zer0" / "muse" / "ui"
@@ -31,10 +32,7 @@ SIZE_MODIFIER = re.compile(r"Modifier\.size\((\d+(?:\.\d+)?)\.dp\)")
 
 def scan_file(path: Path) -> list[tuple[int, str]]:
     hits: list[tuple[int, str]] = []
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return hits
+    lines = path.read_text(encoding="utf-8").splitlines()
     for i, line in enumerate(lines):
         if re.search(r"IconButton\(", line):
             end = min(len(lines), i + 6)
@@ -45,7 +43,7 @@ def scan_file(path: Path) -> list[tuple[int, str]]:
             window = "\n".join(lines[i:end])
             sizes = [float(x) for x in SIZE_MODIFIER.findall(window)]
             if sizes and min(sizes) < 48:
-                hits.append((i + 1, line.strip()))
+                hits.append((i + 1, window.strip()))
         elif re.search(r"clickable\(|combinedClickable\(", line):
             sizes = [float(x) for x in SIZE_MODIFIER.findall(line)]
             if sizes and min(sizes) < 48:
@@ -55,29 +53,13 @@ def scan_file(path: Path) -> list[tuple[int, str]]:
 
 def scan_all() -> dict[str, list[tuple[int, str]]]:
     result: dict[str, list[tuple[int, str]]] = {}
+    if not UI_DIR.is_dir():
+        raise FileNotFoundError(UI_DIR)
     for kt in sorted(UI_DIR.rglob("*.kt")):
         hits = scan_file(kt)
         if hits:
             result[str(kt.relative_to(PROJECT_ROOT)).replace("\\", "/")] = hits
     return result
-
-
-def load_baseline(path: Path) -> dict[str, int]:
-    baseline: dict[str, int] = {}
-    if not path.exists():
-        return baseline
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        file_part, sep, count_part = line.rpartition(":")
-        if not sep:
-            continue
-        try:
-            baseline[file_part.strip()] = int(count_part.strip())
-        except ValueError:
-            continue
-    return baseline
 
 
 def write_baseline(path: Path, violations: dict[str, list[tuple[int, str]]]) -> None:
@@ -115,6 +97,7 @@ def main() -> int:
         return 2
 
     baseline = load_baseline(args.baseline)
+    capture(__file__, PROJECT_ROOT, args.baseline, violations)
     failures: list[str] = []
     improved: list[str] = []
     for file, hits in sorted(violations.items()):

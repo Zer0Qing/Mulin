@@ -2,7 +2,9 @@
 """Tests for release version and signing preflight helpers."""
 
 import base64
+import inspect
 import json
+import re
 import sys
 import tempfile
 import warnings
@@ -14,11 +16,7 @@ from zipfile import ZipFile
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / "script"
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from resolve_release_version import (
-    VERSION_CODE_LINE_RE,
-    VERSION_NAME_LINE_RE,
-    resolve,
-)
+from resolve_release_version import resolve
 from validate_release_signing import decode_keystore, normalize_text
 from generate_release_manifest import main as generate_manifest_main
 from generate_release_manifest import db_version_of
@@ -142,37 +140,15 @@ def test_release_requires_matching_remote_tag():
 
 
 def _read_gradle_defaults(gradle_file: Path) -> tuple[str, int]:
-    """按 resolve_release_version 的同源规则读当前默认版本,测试不随版本号过时。"""
-    lines = gradle_file.read_text(encoding="utf-8").splitlines()
-    inside = False
-    version_code: int | None = None
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("versionCode ="):
-            inside = True
-            continue
-        if inside and stripped.startswith("versionName ="):
-            break
-        if inside:
-            match = VERSION_CODE_LINE_RE.fullmatch(line)
-            if match:
-                version_code = int(match.group(1))
-    assert version_code is not None, "default versionCode not found in build.gradle.kts"
-    inside = False
-    version_name: str | None = None
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("versionName ="):
-            inside = True
-            continue
-        if inside and stripped.startswith("buildTypes"):
-            break
-        if inside:
-            match = VERSION_NAME_LINE_RE.fullmatch(line)
-            if match:
-                version_name = match.group(1)
-    assert version_name is not None, "default versionName not found in build.gradle.kts"
-    return version_name, version_code
+    """Independently read the final literal fallbacks in defaultConfig."""
+    source = re.sub(r"//[^\n]*", "", gradle_file.read_text(encoding="utf-8"))
+    match = re.search(
+        r'\bdefaultConfig\s*\{.*?\bversionCode\s*=.*?\?:\s*(\d+)\s+'
+        r'versionName\s*=.*?\?:\s*"([^"]+)"\s*(?:\n|})',
+        source, re.S,
+    )
+    assert match, "default versionCode/versionName missing"
+    return match[2], int(match[1])
 
 
 def test_release_version_matches_current_gradle_defaults():
@@ -260,7 +236,7 @@ def test_keystore_base64_decoder_ignores_transport_whitespace():
     assert decode_keystore("\ufeff" + encoded[:5] + "\r\n" + encoded[5:]) == payload
 
 
-def test_release_manifest_requires_and_records_provenance(tmp_path, monkeypatch):
+def test_release_manifest_requires_and_records_provenance(tmp_path):
     apk = tmp_path / "app-release.apk"
     secondary_apk = tmp_path / "app-arm64-release.apk"
     apk.write_bytes(b"apk")
@@ -270,7 +246,7 @@ def test_release_manifest_requires_and_records_provenance(tmp_path, monkeypatch)
     notes = tmp_path / "release_body.md"
     notes.write_text("notes", encoding="utf-8")
     output = tmp_path / "release" / "manifest.json"
-    monkeypatch.setattr(
+    with patch.object(
         sys,
         "argv",
         [
@@ -285,8 +261,8 @@ def test_release_manifest_requires_and_records_provenance(tmp_path, monkeypatch)
             "--source-ref", "v1.2.3",
             "--out", str(output),
         ],
-    )
-    assert generate_manifest_main() == 0
+    ):
+        assert generate_manifest_main() == 0
     manifest = __import__("json").loads(output.read_text(encoding="utf-8"))
     assert manifest["sourceCommit"] == "a" * 40
     assert manifest["sourceRef"] == "v1.2.3"
@@ -449,12 +425,12 @@ def test_release_manifest_multi_apk_round_trip_without_pytest_fixtures():
         ) == []
 
 
-def test_release_manifest_rejects_invalid_provenance(tmp_path, monkeypatch):
+def test_release_manifest_rejects_invalid_provenance(tmp_path):
     apk = tmp_path / "app-release.apk"
     apk.write_bytes(b"apk")
     db = tmp_path / "MuseDb.kt"
     db.write_text("val version = 42", encoding="utf-8")
-    monkeypatch.setattr(
+    with patch.object(
         sys,
         "argv",
         [
@@ -468,8 +444,8 @@ def test_release_manifest_rejects_invalid_provenance(tmp_path, monkeypatch):
             "--source-ref", "v1.2.3",
             "--out", str(tmp_path / "manifest.json"),
         ],
-    )
-    assert generate_manifest_main() == 1
+    ):
+        assert generate_manifest_main() == 1
 
 
 def test_release_workflow_publishes_only_distribution_apks():
@@ -501,21 +477,19 @@ def test_release_workflow_publishes_only_distribution_apks():
     assert publish_step.count("release/Muse_*.apk") == 1
 
 
+def _run_tests():
+    tests = [fn for name, fn in globals().items() if name.startswith("test_") and inspect.isfunction(fn)]
+    if not tests or not __debug__:
+        raise RuntimeError("Preflight requires test functions and enabled assertions")
+    for test in tests:
+        if "tmp_path" in inspect.signature(test).parameters:
+            with tempfile.TemporaryDirectory() as directory:
+                test(tmp_path=Path(directory))
+        else:
+            test()
+        print(f"PASS {test.__name__}")
+
+
 if __name__ == "__main__":
-    test_apk_layout_requires_runtime_only_for_supported_abis_and_reports_size()
-    test_candidate_refuses_dirty_checkout()
-    test_candidate_verify_rechecks_layout_only_for_new_receipts()
-    test_release_requires_matching_remote_tag()
-    with tempfile.TemporaryDirectory() as candidate_dir:
-        test_candidate_rejects_tag_on_another_commit(Path(candidate_dir))
-    test_release_version_matches_current_gradle_defaults()
-    test_release_version_rejects_tag_drift()
-    test_release_signing_never_falls_back_to_debug_keystore()
-    test_secret_text_removes_bom_and_transport_whitespace()
-    test_keystore_base64_decoder_ignores_transport_whitespace()
-    test_release_apk_glob_expansion_deduplicates_and_filters()
-    test_release_apk_verification_requires_pinned_certificate()
-    test_release_apk_verification_rejects_unexpected_certificate()
-    test_release_manifest_multi_apk_round_trip_without_pytest_fixtures()
-    test_release_workflow_publishes_only_distribution_apks()
+    _run_tests()
     print("test_release_preflight OK")

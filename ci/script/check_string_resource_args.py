@@ -14,13 +14,18 @@
 """
 from __future__ import annotations
 
+import argparse
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-JAVA = ROOT / "app/src/main/java"
-RES = ROOT / "app/src/main/res"
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--res-dir", type=Path, default=Path("app/src/main/res"))
+RES = ROOT / parser.parse_args().res_dir
+if not (RES / "values").is_dir():
+    parser.error(f"Missing values directory in {RES}")
+SOURCES = (RES.parent / "java", RES.parent / "kotlin")
 
 # 资源名 -> 模板原文（只取 values/ 默认语言）
 STR_RE = re.compile(r'<string\s+name="([^"]+)"[^>]*>(.*?)</string>', re.S)
@@ -38,7 +43,7 @@ BAD_CALL = re.compile(
 )
 
 problems: list[str] = []
-for kt in JAVA.rglob("*.kt"):
+for kt in (p for directory in SOURCES for p in directory.rglob("*.kt")):
     src = kt.read_text(encoding="utf-8", errors="ignore")
     for m in BAD_CALL.finditer(src):
         name = m.group(1)
@@ -50,7 +55,7 @@ for kt in JAVA.rglob("*.kt"):
         end = src.find("\n", m.start())
         frag = src[m.start(): end if end > 0 else len(src)]
         problems.append(
-            f"{kt.relative_to(ROOT)}:{line}\n"
+            f"{kt}:{line}\n"
             f"    资源 {name} = {template!r}\n"
             f"    {frag.strip()}"
         )

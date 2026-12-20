@@ -1,34 +1,18 @@
 #!/usr/bin/env python3
-"""
-run_gates.py — 把所有 `check_*.py` 门禁跑一遍，并按「是否回归」判定。
-
-## 为什么需要它
-
-仓库里有 20+ 个 `ci/script/check_*.py`，但**没有任何脚本统一调用它们** ——
-结果是 5 条门禁长期是红的、没人发现，而"红着"本身会让所有人对门禁脱敏。
-
-这个 runner 把状态固化成基线（`ci/baseline/gate_status.json`）：
-
-- **已知红**的门禁不阻塞（存量债，记在案）；
-- **变红**（green → red）或**新增**门禁是红 → **exit 1**；
-- 变绿会提示可以更新基线（把债还掉）。
-
-这样既不掩盖存量债，也不会因为存量债把 CI 卡死。
-
-用法：
-  py -3 ci/script/run_gates.py                 # 只报"回归"（默认）
-  py -3 ci/script/run_gates.py --all           # 任何红都失败
-  py -3 ci/script/run_gates.py --update-baseline
-  py -3 ci/script/run_gates.py --verbose       # 打印每个失败门禁的首行原因
-"""
-
+"""Run standalone checks. Historical colours are context only. Every failure stays red."""
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+import gate_delta
+from pr_check import capture_worktree
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_DIR = PROJECT_ROOT / "ci" / "script"
@@ -42,56 +26,97 @@ def discover() -> list[Path]:
     return sorted(p for p in SCRIPT_DIR.glob("check_*.py"))
 
 
-def run_gate(path: Path) -> tuple[str, str]:
-    if path.name in CONTEXTUAL_GATES:
-        return "skip", CONTEXTUAL_GATES[path.name]
+def run_command(command: list[str], log: Path | None, previous: Path | None = None,
+                timeout: int | None = TIMEOUT_SECONDS) -> tuple[int | None, str, str]:
+    """Keep stdout and stderr together. Work in a fresh directory for every invocation."""
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    env.pop("MULIN_FINDINGS", None)
+    compare = log and log.stem in gate_delta.GATES
+    if compare:
+        env["MULIN_FINDINGS"] = str(log.with_suffix(".findings.json"))
     try:
-        completed = subprocess.run(
-            [sys.executable, str(path), *GATE_ARGUMENTS.get(path.name, [])],
-            cwd=PROJECT_ROOT,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=TIMEOUT_SECONDS,
-        )
-    except subprocess.TimeoutExpired:
-        return "error", f"超时（>{TIMEOUT_SECONDS}s）"
-    except Exception as error:  # noqa: BLE001 — 单个门禁崩了不该拖垮整轮
-        return "error", f"执行失败: {error}"
+        if log:
+            with log.open("xb") as output:
+                completed = subprocess.run(command, cwd=PROJECT_ROOT, env=env, stdout=output,
+                                           stderr=subprocess.STDOUT, timeout=timeout)
+            text = log.read_text(encoding="utf-8", errors="replace")
+            sanitized = re.sub(r"https?://[^\s\"'<>]+", "[URL]", text)
+            if sanitized != text:
+                log.write_text(sanitized, encoding="utf-8")
+            text = sanitized
+        else:
+            completed = subprocess.run(command, cwd=PROJECT_ROOT, env=env, capture_output=True,
+                                       text=True, encoding="utf-8", errors="replace", timeout=timeout)
+            text = completed.stderr + "\n" + completed.stdout
+    except (subprocess.TimeoutExpired, OSError) as error:
+        if log:
+            with log.open("a", encoding="utf-8") as output:
+                print(type(error).__name__, file=output)
+        return None, "error", f"UNKNOWN ({type(error).__name__})"
+    code = completed.returncode
+    crashed = "Traceback (most recent call last):" in text
+    status = "error" if crashed or code not in (0, 1) else ("red" if code else "green")
+    reason = next((line.strip() for line in text.splitlines() if line.strip()), "")[:140] if code else ""
+    if compare:
+        reason = gate_delta.finish(log, code, previous, crashed)
+    elif crashed:
+        reason = "UNKNOWN (script exception)"
+    return code, status, reason
 
-    if completed.returncode == 0:
-        return "green", ""
-    status = "red" if completed.returncode == 1 else "error"
-    output = f"{completed.stderr}\n{completed.stdout}"
-    reason = next((line.strip() for line in output.splitlines() if line.strip()), "")
-    return status, f"exit {completed.returncode}: {reason}"
+
+def run_gate(path: Path, directory: Path | None = None, previous: Path | None = None,
+             record: dict | None = None) -> tuple[str, str]:
+    if path.name in CONTEXTUAL_GATES:
+        if record is not None:
+            record.update(status="skip", exit=None, detail=CONTEXTUAL_GATES[path.name])
+        return "skip", CONTEXTUAL_GATES[path.name]
+    command = [sys.executable, str(path), *GATE_ARGUMENTS.get(path.name, [])]
+    if directory and path.stem == "check_localizations":
+        command.extend(["--detail-log", str(directory / "localizations-full.log")])
+    code, status, reason = run_command(command, directory / f"{path.stem}.log" if directory else None, previous)
+    if record is not None:
+        record.update(status=status, exit=code, detail=reason, command=command)
+    return status, f"exit {code}: {reason}"
 
 
 def load_baseline() -> dict[str, str]:
-    if not BASELINE_PATH.exists():
-        return {}
     return json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--all", action="store_true", help="任何红都失败")
+    parser.add_argument("--all", action="store_true", help="兼容旧入口，默认已对任何红灯返回非零")
     parser.add_argument("--update-baseline", action="store_true")
     parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--compare", type=Path, help="以前一次的完整运行目录作逐项对照")
+    parser.add_argument("--log-dir", type=Path, default=PROJECT_ROOT / "build/ci")
     args = parser.parse_args()
+    args.log_dir.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="gates-", dir=args.log_dir))
+    print(f"详细日志 {directory}")
 
     gates = discover()
     if not gates:
         print("没有找到任何 check_*.py 门禁脚本。")
-        return 0
+        return 2
 
     baseline = load_baseline()
+    snapshot = capture_worktree(PROJECT_ROOT)
     results: dict[str, tuple[str, str]] = {}
+    checks = {}
     for gate in gates:
-        results[gate.name] = run_gate(gate)
+        checks[gate.stem] = {}
+        results[gate.name] = run_gate(gate, directory, args.compare, checks[gate.stem])
+    capture_worktree(PROJECT_ROOT).require_fingerprint(snapshot.fingerprint)
+    failed = any(status in {"red", "error"} for status, _ in results.values())
+    review = args.compare and any(item["detail"].startswith(("UNKNOWN", "REVIEW")) for item in checks.values())
+    receipt = {"checks": checks, "fingerprint": snapshot.fingerprint,
+               "status": "FAILED" if failed or review else "OK"}
+    (directory / "result.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
 
     if args.update_baseline:
+        if any(status == "error" for status, _ in results.values()):
+            return 1
         snapshot = {name: status for name, (status, _) in results.items()}
         BASELINE_PATH.parent.mkdir(parents=True, exist_ok=True)
         BASELINE_PATH.write_text(
@@ -100,7 +125,7 @@ def main() -> int:
         )
         red = sum(1 for v in snapshot.values() if v == "red")
         print(f"已写入基线：{BASELINE_PATH.relative_to(PROJECT_ROOT)}（{len(snapshot)} 条，其中红 {red} 条）")
-        return int("error" in snapshot.values())
+        return int(red > 0)
 
     name_width = max(len(name) for name in results) + 2
     regressions: list[str] = []
@@ -109,31 +134,31 @@ def main() -> int:
     print(f"{'门禁'.ljust(name_width)}{'当前':<8}{'基线':<8}")
     print("-" * (name_width + 16))
     for name, (current, reason) in sorted(results.items()):
-        was = baseline.get(name, "green")
+        was = baseline.get(name, "unknown")
         note = ""
         if current == "error" or (current == "red" and was != "red"):
-            note = "  ← 回归"
+            note = "  ← 异常或新失败"
             regressions.append(name)
         elif current == "green" and was == "red":
-            note = "  ← 已修复，可更新基线"
+            note = "  ← 本轮绿，旧记录红"
             improvements.append(name)
         print(f"{name.ljust(name_width)}{current:<8}{was:<8}{note}")
-        if (args.verbose or current == "error") and reason:
+        if reason and (args.verbose or current != "green" or args.compare):
             print(f"    {reason[:140]}")
 
     print()
     red_now = [name for name, (status, _) in results.items() if status == "red"]
     if improvements:
-        print(f"已修复 {len(improvements)} 条：{', '.join(improvements)}（--update-baseline 可把债销掉）")
+        print(f"本轮转绿 {len(improvements)} 条：{', '.join(improvements)}")
 
-    if regressions:
-        print(f"FAILED — {len(regressions)} 条门禁从绿变红：{', '.join(regressions)}")
+    if review:
+        print("本轮有待复核或缺失的增量证据。")
         return 1
-    if args.all and red_now:
-        print(f"FAILED（--all）— 仍有 {len(red_now)} 条红：{', '.join(sorted(red_now))}")
+    if regressions or red_now:
+        print(f"FAILED — {len(red_now)} 条红，{len(regressions)} 条异常或新失败")
         return 1
 
-    print(f"OK: 无回归（当前红 {len(red_now)} 条，均为已知存量）。")
+    print("OK: 已执行脚本通过，跳过项另列。")
     return 0
 
 
