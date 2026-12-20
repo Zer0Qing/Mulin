@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
  * 既有 `_state.xxx` / `_messages.xxx` / `_conversationTree.xxx` 引用不变。
  */
 class ChatStateStore {
+    internal val liveReplies = java.util.concurrent.ConcurrentHashMap<String, ChatLiveReply>()
     val state = MutableStateFlow(ChatUiState())
     val messages = MutableStateFlow<List<UIMessage>>(emptyList())
     val conversationTree = MutableStateFlow(ConversationTree())

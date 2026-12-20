@@ -51,7 +51,11 @@ class ChatGenerationManager(
         val lastUpdatedAt: Long = System.currentTimeMillis(),
         /** v2.5.0: 已生成字数(心跳线程与 UI 线程共用),供前台通知展示真实进度。 */
         val currentChars: Int = 0,
-    )
+        /** Monotonic time excludes deep sleep on Android. Wall clock remains available for display. */
+        val heartbeatNanos: Long = System.nanoTime(),
+    ) {
+        internal fun stale(timeoutMs: Long): Boolean = (System.nanoTime() - heartbeatNanos) / 1_000_000L > timeoutMs
+    }
 
     private val _activeGeneration = MutableStateFlow<ActiveGeneration?>(null)
     val activeGeneration: StateFlow<ActiveGeneration?> = _activeGeneration.asStateFlow()
@@ -142,20 +146,16 @@ class ChatGenerationManager(
                     block()
                 } finally {
                     heartbeatJob.cancel()
-                    // touch()/updateSessionTitle() 会用 copy() 更新显示字段，不能用对象身份判断。
-                    // 只比较不可变的 generationId，才能保证旧代 finally 不会清掉新代，
-                    // 同时保证正常完成后活跃 map 一定能被移除。
-                    synchronized(lock) {
-                        if (_activeGenerations.value[sessionId]?.generationId == generation.generationId) {
-                            _activeGenerations.value = _activeGenerations.value - sessionId
-                            val next = _activeGenerations.value.values.maxByOrNull { it.lastUpdatedAt }
-                            _activeGeneration.value = next ?: generation.copy(
-                                isStreaming = false,
-                                lastUpdatedAt = System.currentTimeMillis(),
-                            )
-                        }
+                }
+            }
+            // Cancellation can precede the first dispatch, or occur while waiting for the previous job.
+            job.invokeOnCompletion {
+                synchronized(lock) {
+                    if (_activeGenerations.value[sessionId]?.generationId == generationId) {
+                        _activeGenerations.value = _activeGenerations.value - sessionId
+                        _activeGeneration.value = _activeGenerations.value.values.maxByOrNull { it.lastUpdatedAt }
+                            ?: generation.copy(isStreaming = false, lastUpdatedAt = System.currentTimeMillis())
                     }
-                    Logger.i("ChatGenMgr", "generation finished: $sessionId")
                 }
             }
 
@@ -196,6 +196,13 @@ class ChatGenerationManager(
         }
     }
 
+    internal fun stopIfStale(observed: ActiveGeneration, timeoutMs: Long) {
+        synchronized(lock) {
+            val current = _activeGenerations.value[observed.sessionId] ?: return
+            if (current.generationId == observed.generationId && current.stale(timeoutMs)) stop(current.sessionId)
+        }
+    }
+
     internal fun stopGeneration(sessionId: String, generationId: String) {
         synchronized(lock) {
             if (_activeGenerations.value[sessionId]?.generationId == generationId) stop(sessionId)
@@ -228,7 +235,7 @@ class ChatGenerationManager(
         synchronized(lock) {
             val targetId = sessionId ?: _activeGeneration.value?.sessionId ?: return
             val current = _activeGenerations.value[targetId] ?: return
-            val touched = current.copy(lastUpdatedAt = System.currentTimeMillis())
+            val touched = current.copy(lastUpdatedAt = System.currentTimeMillis(), heartbeatNanos = System.nanoTime())
             _activeGenerations.value = _activeGenerations.value + (targetId to touched)
             _activeGeneration.value = _activeGenerations.value.values.maxByOrNull { it.lastUpdatedAt }
         }
@@ -241,7 +248,7 @@ class ChatGenerationManager(
     fun updateChars(sessionId: String, chars: Int) {
         synchronized(lock) {
             val current = _activeGenerations.value[sessionId] ?: return
-            val touched = current.copy(currentChars = chars, lastUpdatedAt = System.currentTimeMillis())
+            val touched = current.copy(currentChars = chars, lastUpdatedAt = System.currentTimeMillis(), heartbeatNanos = System.nanoTime())
             _activeGenerations.value = _activeGenerations.value + (sessionId to touched)
             _activeGeneration.value = _activeGenerations.value.values.maxByOrNull { it.lastUpdatedAt }
         }

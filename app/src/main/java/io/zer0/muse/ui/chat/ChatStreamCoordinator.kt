@@ -481,7 +481,8 @@ class ChatStreamCoordinator(
         // v1.97: msg 参数用于切页后 _state.messages 已切换到新会话、原 assistantId 不在其中的场景。
         // 生成闭包用 builder 构造 UIMessage 传入,绕过 _state.messages 查找,确保中间落盘不中断。
         val current = msg ?: accessor.messagesSnapshot.firstOrNull { it.id == assistantId } ?: return
-        if (current.isEmptyChatReply()) return
+        if (current.isEmptyChatReply() || current.id != assistantId || current.role != MessageRole.ASSISTANT) return
+        val writeGeneration = ProcessWriteGate.generation
         if (ProcessWriteGate.restoring) {
             Logger.w(tag, "备份恢复进行中，跳过流式助手快照写入")
             return
@@ -490,10 +491,10 @@ class ChatStreamCoordinator(
         // 直接挂起等待写入结束，保证最终 upsert 不会被更早的异步快照覆盖。
         withContext(NonCancellable) {
             try {
-                sessionRepository.upsertMessage(sessionId, current, skipFts = true)
+                sessionRepository.upsertMessage(sessionId, current, skipFts = true, expectedWriteGeneration = writeGeneration)
             } catch (e: Exception) {
                 Logger.e(tag, "persistCurrentAssistant failed", e)
-                // v1.65: 助手持久化失败给用户反馈
+                if (effectiveGenerationSessionId(accessor.snapshot) != sessionId) return@withContext
                 addError(
                     ChatErrorType.UNKNOWN,
                     appContext.getString(
@@ -536,7 +537,10 @@ class ChatStreamCoordinator(
             Logger.w(tag, "备份恢复进行中，跳过中断助手快照写入")
             return
         }
-        val interruptedMsg = partial.copy(content = MessageMarkers.markInterrupted(partial.content), durationMs = durationMs)
+        val receipt = partial.reasoningReceiptJson
+        val content = if (MessageMarkers.restartInterruption(receipt) != null) partial.content
+        else MessageMarkers.markInterrupted(partial.content)
+        val interruptedMsg = partial.copy(content = content, durationMs = durationMs)
         // v1.0.74 fix: 此前 partialMsg != null(切页/生成闭包场景)一律不更新 UI,
         // 导致用户停止生成后当次会话内看不到 [已中断] 标记、"继续生成"按钮不出现。
         // 改为:消息仍在当前会话列表就更新 UI(正常停止场景),不在则跳过(切页防污染)。
@@ -918,12 +922,16 @@ class ChatStreamCoordinator(
                 propagateProviderFailures = true,
                 onProgress = { done, total ->
                     accessor.update {
-                        it.copy(visionProgress = io.zer0.muse.vision.VisionProgress(false, done, total, latest.id.toString()))
+                        if (effectiveGenerationSessionId(it) == state.sessionId &&
+                            it.streamState.replyProcessGenerationId == state.generationIdentity.generationId
+                        ) it.copy(visionProgress = io.zer0.muse.vision.VisionProgress(false, done, total, latest.id.toString())) else it
                     }
                 },
             )
         } finally {
-            accessor.update { it.copy(visionProgress = null) }
+            accessor.update {
+                if (it.streamState.replyProcessGenerationId == state.generationIdentity.generationId) it.copy(visionProgress = null) else it
+            }
         }
 
         if (!prepared.success && latest.content.isBlank() && latest.attachments.isEmpty() && latest.videoFileUri.isNullOrBlank()) {

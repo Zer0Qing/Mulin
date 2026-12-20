@@ -87,6 +87,8 @@ class ChatSessionControllerTest {
         messageController: ChatMessageController = mockk(relaxed = true),
         stateStore: ChatStateStore = ChatStateStore(),
         onModeSwitchFailed: (Boolean) -> Unit = {},
+        onCancelApproval: (String?) -> Unit = {},
+        awaitHandoff: suspend (String) -> Unit = {},
         onSend: () -> Unit = {},
     ) = ChatSessionController(
         accessor = accessor,
@@ -110,7 +112,8 @@ class ChatSessionControllerTest {
             messageController = messageController,
             chatGenerationManager = generationManager,
             onClearDelegation = {},
-            onCancelPendingApprovals = {},
+            onCancelPendingApprovals = onCancelApproval,
+            awaitSendHandoff = awaitHandoff,
             treeSnapshotStore = treeSnapshotStore,
             restorePendingApprovalsForSession = {},
             activeProviderForSession = { null },
@@ -193,6 +196,59 @@ class ChatSessionControllerTest {
         coEvery { repo.createSession(assistantId = "default") } returns "new"
         controller.sendToNewChat("A note") { events += "open:${accessor.snapshot.currentSessionId}" }.join()
         assertEquals(listOf("open:new", "send:new:A note"), events)
+    }
+
+    @Test
+    fun switchingWaitsForAcceptanceAndReattachesTheUnflushedReplyWithoutCancellingApprovals() = runTest {
+        val repo = mockk<SessionRepository>(relaxed = true)
+        val manager = mockk<ChatGenerationManager>(relaxed = true)
+        val history = mockk<ChatMessageController>(relaxed = true)
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        every { settings.defaultSessionPermissionModeFlow } returns flowOf(SessionPermissionMode.ASK)
+        val question = UIMessage(role = MessageRole.USER, content = "A")
+        val reply = UIMessage(role = MessageRole.ASSISTANT, content = "", parentGroupId = question.id.toString())
+        val store = ChatStateStore()
+        val initial = ChatStreamState(isStreaming = true, isWaitingFirstToken = true, replyProcessGenerationId = "turn")
+        val live = ChatLiveReply("turn", io.zer0.common.ProcessWriteGate.generation, question.id, reply, initial)
+        val accessor = ScopedAccessor(ChatUiState(streamState = initial, sessionState = ChatSessionState(currentSessionId = "A")), this)
+        val handoff = CompletableDeferred<Unit>()
+        val denied = mutableListOf<String?>()
+        val bridge = FakeBridge()
+        for (id in listOf("A", "B")) {
+            coEvery { repo.getSessionById(id) } returns SessionEntity(id, id, 1, 1)
+            coEvery { repo.getAssistantId(id) } returns "default"
+            coEvery { repo.readComposerDraft(id) } returns ChatInputDraft("draft $id").withRevision().encode()
+            every { manager.isStreaming(id) } answers { id == "A" && handoff.isCompleted }
+            coEvery { history.loadMessagesPaged(id) } returns MessageHistoryPage(
+                if (id == "A") listOf(question) else emptyList(), null,
+            )
+        }
+        val controller = controller(
+            this, repo, bridge = bridge, accessor = accessor, stateStore = store,
+            generationManager = manager, messageController = history, settings = settings,
+            onCancelApproval = { denied += it }, awaitHandoff = { handoff.await() },
+        )
+        controller.switchSession("B")
+        runCurrent()
+        assertEquals("A", accessor.snapshot.currentSessionId)
+        store.liveReplies["A"] = live
+        handoff.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("B", accessor.snapshot.currentSessionId)
+        assertEquals("draft B", accessor.snapshot.input)
+        assertFalse(accessor.snapshot.isStreaming)
+        assertEquals(null, accessor.snapshot.streamState.replyProcessGenerationId)
+        live.publish(reply.id, "progress")
+        live.updateStream { it.copy(isWaitingFirstToken = false) }
+        controller.switchSession("A")
+        advanceUntilIdle()
+        assertEquals("draft A", accessor.snapshot.input)
+        assertTrue(accessor.snapshot.isStreaming)
+        assertFalse(accessor.snapshot.isWaitingFirstToken)
+        assertEquals("turn", accessor.snapshot.streamState.replyProcessGenerationId)
+        assertEquals(listOf("A", "progress"), store.messages.value.map { it.content })
+        assertFalse("A" in denied)
+        assertTrue(bridge.stoppedSessions.isEmpty())
     }
 
     @Test

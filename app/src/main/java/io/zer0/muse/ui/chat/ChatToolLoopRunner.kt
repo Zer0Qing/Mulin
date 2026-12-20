@@ -292,6 +292,20 @@ internal class ChatToolLoopRunner(
         var rateLimitSeen = false
         fun ownsGeneration() =
             host.chatGenerationManager.activeGenerations.value[sessionId]?.generationId == state.generationIdentity.generationId
+        val live = host.stateStore.liveReplies[sessionId]?.takeIf { it.generationId == state.generationIdentity.generationId }
+        fun currentStream() = live?.stream ?: host.stateStore.state.value.streamState
+        fun displayed() = ownsGeneration() && effectiveGenerationSessionId(host.stateStore.state.value) == sessionId &&
+            !ProcessWriteGate.restoring && ProcessWriteGate.generation == state.storageGeneration
+
+        fun updateStream(transform: (ChatUiState) -> ChatUiState) {
+            live?.updateStream { transform(ChatUiState(streamState = it)).streamState }
+            if (displayed()) host.stateStore.state.update {
+                if (effectiveGenerationSessionId(it) == sessionId && it.streamState.replyProcessGenerationId == state.generationIdentity.generationId) {
+                    transform(it)
+                } else it
+            }
+        }
+
         fun sourceIsCurrent(assistantId: Uuid): Boolean {
             val ui = host.stateStore.state.value
             val ids = host.stateStore.messages.value
@@ -311,11 +325,8 @@ internal class ChatToolLoopRunner(
             host.currentSessionIdForApproval() == sessionId && host.sessionSwitchToken() == sessionSwitchToken
         }
         // B5-01: 生成检查点 — 记录本轮用户消息与生成起始时间,供进程被杀后恢复
-        val checkpointUserMessageId = if (state.recoveredTools != null) {
-            rootQuestionId.orEmpty()
-        } else {
-            inputQuestion?.id?.toString() ?: rootQuestionId.orEmpty()
-        }
+        val checkpointUserMessageId = state.recoveredTools?.interruption?.questionId
+            ?: inputQuestion?.id?.toString() ?: rootQuestionId.orEmpty()
         val checkpointCreatedAt = streamStartedAt
         val toolKnowledgeEvidence = KnowledgeTurnEvidence()
         var probedToolPkgReply = false
@@ -433,7 +444,7 @@ internal class ChatToolLoopRunner(
         var lastTokenUpdateAt = streamStartedAt
         // v1.43: 流式中周期性落盘,避免切页/后台后丢失进度。
         var lastPersistChars = 0
-        var lastPersistAt = streamStartedAt
+        var lastPersistAt = 0L
         // v1.0.4: 自适应切片状态 — 仅对 ContentDelta(文本流)生效,不影响 Reasoning/ToolCall。
         // pendingBuilder 累积未输出到 UI 的 delta,50ms 节流触发时按 computeAdaptiveSlice() 取切片。
         val pendingBuilder = StringBuilder()
@@ -603,7 +614,9 @@ internal class ChatToolLoopRunner(
                     // runToolLoop 起点赋值一次,第 2 轮起的 exec* 媒体全部落回首轮占位 A0,
                     // 而正文/工具卡片在 A1/A2;这里每轮入口同步,使本轮工具执行(awaitAll
                     // 于下一轮 streamRound 之前完成)的媒体写入本轮占位消息。
-                    host.generationState.toolAssistantId = params.currentAssistantId
+                    if (host.generationState.activeToolSessionId == sessionId) {
+                        host.generationState.toolAssistantId = params.currentAssistantId
+                    }
                     // B5-03: 多轮 thinking 签名/加密内容累积,最终写入 assistant 消息
                     var thinkingSignature: String? = null
                     var thinkingEncryptedContent: String? = null
@@ -1026,6 +1039,15 @@ internal class ChatToolLoopRunner(
                     val pendingFlushMutex = Mutex()
                     val firstVisibleBody = ChatFirstVisibleBody(streamToUi)
 
+                    fun publishProgress(content: String, reasoning: String? = null, images: List<String>? = null) {
+                        live?.publish(
+                            params.currentAssistantId,
+                            InternalMarkupSanitizer.stripForDisplay(content),
+                            reasoning,
+                            images,
+                        )
+                    }
+
                     suspend fun flushPendingToUi() {
                         if (!streamToUi) return
                         pendingFlushMutex.withLock {
@@ -1045,9 +1067,11 @@ internal class ChatToolLoopRunner(
                                 }
                             params.builder.append(pendingBuilder.substring(0, sliceLength))
                             pendingBuilder.delete(0, sliceLength)
+                            val body = unmaskPii(params.builder.toString())
+                            publishProgress(body)
                             host.updateAssistantWithVisualTransform(
                                 params.currentAssistantId,
-                                unmaskPii(params.builder.toString()),
+                                body,
                                 isStreaming = true,
                             )
                             if (publishFirstBody) {
@@ -1077,7 +1101,8 @@ internal class ChatToolLoopRunner(
                         }
                         lastPersistChars = params.builder.length
                         lastPersistAt = now
-                        val unmaskedContent = InternalMarkupSanitizer.stripForDisplay(unmaskPii(params.builder.toString()))
+                        val received = pendingFlushMutex.withLock { params.builder.toString() + pendingBuilder }
+                        val unmaskedContent = InternalMarkupSanitizer.stripForDisplay(unmaskPii(received))
                         val unmaskedReasoning = unmaskPii(params.reasoningBuilder.toString()).ifBlank { null }
                         val persistMsg =
                             host.stateStore.messages.value
@@ -1097,11 +1122,15 @@ internal class ChatToolLoopRunner(
                                     thinkingSignature = thinkingSignature,
                                     thinkingEncryptedContent = thinkingEncryptedContent,
                                     reasoningOrigin = reasoningOrigin,
+                                    parentGroupId = rootQuestionId,
+                                    imageBase64List = imageAccumulator.toList(),
                                 )
                         suspend fun executePersist() {
                             host.chatGenerationManager.touch(sessionId)
                             // B-1: 会话已删除则跳过周期性落盘与检查点,防止删后"复活"。
-                            if (!host.generationController.isSessionWritesSuppressed(sessionId)) {
+                            if (ownsGeneration() && !ProcessWriteGate.restoring && ProcessWriteGate.generation == state.storageGeneration &&
+                                !host.generationController.isSessionWritesSuppressed(sessionId)
+                            ) {
                                 host.persistCurrentAssistant(sessionId, params.currentAssistantId, persistMsg)
                                 host.persistCheckpointAndReleaseOutbox(
                                     state = state,
@@ -1255,7 +1284,7 @@ internal class ChatToolLoopRunner(
                                                 Perf.log("chat-first-token", firstTokenTime - streamStartedAt)
                                                 // 立即清除"等待首 token"状态,ThinkingBubble 消失,StreamingCursor 接管
                                                 // F-10: 首 token 到达 → STREAMING
-                                                host.stateStore.state.update {
+                                                updateStream {
                                                     it.copy(
                                                         isWaitingFirstToken = false,
                                                         streamState = it.streamState.copy(
@@ -1265,8 +1294,8 @@ internal class ChatToolLoopRunner(
                                                         ),
                                                     )
                                                 }
-                                            } else if (frozeThinking || host.stateStore.state.value.streamState.isThinkingActive) {
-                                                host.stateStore.state.update {
+                                            } else if (frozeThinking || currentStream().isThinkingActive) {
+                                                updateStream {
                                                     it.copy(
                                                         streamState = it.streamState.copy(
                                                             phase = ChatStreamPhase.STREAMING,
@@ -1324,7 +1353,7 @@ internal class ChatToolLoopRunner(
                                                 lastTokenUpdateAt = now
                                                 if (midStreamTokenJob?.isActive != true) {
                                                     midStreamTokenJob = this@coroutineScope.launch(Dispatchers.Default) {
-                                                        host.updateContextTokenCount()
+                                                        if (displayed()) host.updateContextTokenCount()
                                                     }
                                                 }
                                             }
@@ -1340,8 +1369,8 @@ internal class ChatToolLoopRunner(
                                                 // P3-9: 首字耗时埋点(reasoning 首 token 同样计入)
                                                 Perf.log("chat-first-token", firstTokenTime - streamStartedAt)
                                             }
-                                            if (state.reasoningTimer.liveOriginMs != null && (isFirstToken || !host.stateStore.state.value.streamState.isThinkingActive)) {
-                                                host.stateStore.state.update {
+                                            if (state.reasoningTimer.liveOriginMs != null && (isFirstToken || !currentStream().isThinkingActive)) {
+                                                updateStream {
                                                     it.copy(
                                                         isWaitingFirstToken = false,
                                                         streamState = it.streamState.copy(
@@ -1376,10 +1405,13 @@ internal class ChatToolLoopRunner(
                                             ) {
                                                 val flushStartedAt = System.nanoTime()
 
+                                                val body = unmaskPii(params.builder.toString())
+                                                val reasoning = unmaskPii(params.reasoningBuilder.toString())
+                                                publishProgress(body, reasoning)
                                                 host.updateAssistant(
                                                     params.currentAssistantId,
-                                                    unmaskPii(params.builder.toString()),
-                                                    unmaskPii(params.reasoningBuilder.toString()),
+                                                    body,
+                                                    reasoning,
                                                     isStreaming = true,
                                                 )
 
@@ -1410,11 +1442,15 @@ internal class ChatToolLoopRunner(
                                             if (event.imageBase64.isNotBlank()) imageAccumulator.add(event.imageBase64)
                                             val now = System.currentTimeMillis()
                                             if (now - lastUiUpdateAt >= STREAM_UI_TIME_THRESHOLD_MS) {
+                                                val body = unmaskPii(params.builder.toString())
+                                                val reasoning = unmaskPii(params.reasoningBuilder.toString())
+                                                val images = imageAccumulator.toList()
+                                                publishProgress(body, reasoning, images)
                                                 host.updateAssistant(
                                                     params.currentAssistantId,
-                                                    unmaskPii(params.builder.toString()),
-                                                    unmaskPii(params.reasoningBuilder.toString()),
-                                                    imageAccumulator.toList(),
+                                                    body,
+                                                    reasoning,
+                                                    images,
                                                 )
                                                 state.uiFlushCount++
                                                 lastUiUpdateAt = now
@@ -1422,13 +1458,13 @@ internal class ChatToolLoopRunner(
                                         }
                                         is ChatStreamEvent.ToolCallDelta -> {
                                             // F-10: 工具调用阶段开始
-                                            val curStream = host.stateStore.state.value.streamState
+                                            val curStream = currentStream()
                                             val nextReasoningDuration = state.reasoningTimer.frozenMs
                                             if (curStream.phase != ChatStreamPhase.TOOLING ||
                                                 curStream.isThinkingActive ||
                                                 curStream.reasoningDurationMs != nextReasoningDuration
                                             ) {
-                                                host.stateStore.state.update {
+                                                updateStream {
                                                     it.copy(
                                                         streamState = it.streamState.copy(
                                                             phase = ChatStreamPhase.TOOLING,
@@ -1471,8 +1507,8 @@ internal class ChatToolLoopRunner(
                                             // v1.0.30: 某些模型（如 GLM-4-9B）全流程只发空名 tool_call，
                                             // 无 ContentDelta/ReasoningDelta，isWaitingFirstToken 全程未清。
                                             // 在 Done 事件强制清除"等待首 token"状态。
-                                            if (host.stateStore.state.value.isWaitingFirstToken) {
-                                                host.stateStore.state.update { it.copy(isWaitingFirstToken = false) }
+                                            if (currentStream().isWaitingFirstToken) {
+                                                updateStream { it.copy(isWaitingFirstToken = false) }
                                             }
                                             // The flush coroutine may still own pendingBuilder until collect returns.
                                             // Defer all content mutations until it is cancelled/joined and drained below.
@@ -1518,8 +1554,8 @@ internal class ChatToolLoopRunner(
                         } finally {
                             if (roundProviderConfig?.isToolPkgProvider == true) recordRoundUsage()
                             val duration = state.reasoningTimer.frozenMs
-                            if (duration != null && host.stateStore.state.value.streamState.isThinkingActive) {
-                                host.stateStore.state.update {
+                            if (duration != null && currentStream().isThinkingActive) {
+                                updateStream {
                                     it.copy(
                                         streamState = it.streamState.copy(
                                             isThinkingActive = false,
@@ -1529,9 +1565,16 @@ internal class ChatToolLoopRunner(
                                     )
                                 }
                             }
-                            pendingFlushJob.cancelAndJoin()
-                            midStreamTokenJob?.cancel()
-                            midStreamPersistJob?.join()
+                            withContext(NonCancellable) {
+                                pendingFlushJob.cancelAndJoin()
+                                midStreamTokenJob?.cancel()
+                                midStreamPersistJob?.join()
+                                // Cancellation skips the normal drain below. Keep the already received suffix.
+                                if (!this@coroutineScope.isActive) {
+                                    state.builder.clear().append(params.builder).append(pendingBuilder)
+                                    state.reasoningBuilder.clear().append(params.reasoningBuilder)
+                                }
+                            }
                         }
                     }
 
@@ -1667,7 +1710,7 @@ internal class ChatToolLoopRunner(
                             // v1.0.3: retry 时重新进入"等待首 token"阶段,
                             // 因为 builder 已被 streamRound 开头的 clear() 清空,
                             // UI 会重新显示 ThinkingBubble 直到首个 token 到达
-                            host.stateStore.state.update { it.copy(isWaitingFirstToken = true) }
+                            updateStream { it.copy(isWaitingFirstToken = true) }
                             return streamRound(
                                 params.copy(
                                     retryCount = if (rateLimitDecision == null) newRetryCount else params.retryCount,
@@ -1717,7 +1760,7 @@ internal class ChatToolLoopRunner(
                             lastTokenUpdateAt = streamStartedAt
                             lastPersistChars = 0
                             lastPersistAt = streamStartedAt
-                            host.stateStore.state.update { it.copy(isWaitingFirstToken = true) }
+                            updateStream { it.copy(isWaitingFirstToken = true) }
                             return streamRound(
                                 params.copy(history = overflowHistory, toolChoiceCompatibilityUsed = compatibilityRetryUsed),
                             )
@@ -1758,7 +1801,7 @@ internal class ChatToolLoopRunner(
                         // 工具循环出口统一负责向 UI 上报错误，避免同一错误出现两张卡片。
                         host.updateAssistant(
                             params.currentAssistantId,
-                            if (resumable) MessageMarkers.markInterrupted(partialContent) else partialContent,
+                            if (resumable && state.recoveredTools == null) MessageMarkers.markInterrupted(partialContent) else partialContent,
                             partialReasoning,
                             imageAccumulator.toList(),
                             isStreaming = false,
@@ -1773,14 +1816,14 @@ internal class ChatToolLoopRunner(
                                 parentGroupId = rootQuestionId,
                             )
                         val snapshot = partialAssistant.copy(
-                            content = if (resumable) {
-                                MessageMarkers.markInterrupted(partialContent.ifBlank { partialAssistant.content })
-                            } else {
-                                partialAssistant.content
+                            content = when {
+                                state.recoveredTools != null -> partialContent.ifBlank { partialAssistant.content }
+                                resumable -> MessageMarkers.markInterrupted(partialContent.ifBlank { partialAssistant.content })
+                                else -> partialAssistant.content
                             },
                             reasoning = partialReasoning.ifBlank { partialAssistant.reasoning },
                             imageBase64List = imageAccumulator.toList().ifEmpty { partialAssistant.imageBase64List },
-                        )
+                        ).let { partial -> state.recoveredTools?.retrySnapshot(partial) ?: partial }
                         if (streamErrorThrowable is ModelInputBudgetException && !resumable) {
                             host.generationController.rollbackUnstartedReply(state)
                         }
@@ -1789,14 +1832,22 @@ internal class ChatToolLoopRunner(
                             !host.generationController.isSessionWritesSuppressed(sessionId)
                         ) {
                             try {
-                                host.sessionRepository.upsertMessage(sessionId, snapshot, expectedWriteGeneration = state.storageGeneration)
+                                host.sessionRepository.finishChatStream(
+                                    sessionId, snapshot, snapshot.id.toString(), state.streamStartedAt,
+                                    state.storageGeneration, state.generationIdentity.generationId,
+                                )
+                                if (state.recoveredTools != null && ownsGeneration()) {
+                                    host.accessor.updateMessages { messages ->
+                                        messages.map { if (it.id == snapshot.id) snapshot else it }
+                                    }
+                                }
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (e: Exception) {
                                 state.replyPersistenceFailed = true
                                 keepFailedReplyCheckpoint(state, checkpointUserMessageId, snapshot)
                                 Logger.e("ChatVM", "streamError upsertMessage failed", e)
-                                host.addError(
+                                if (displayed()) host.addError(
                                     ChatErrorType.UNKNOWN,
                                     host.appContext.getString(
                                         R.string.err_chat_reply_save_failed,
@@ -1870,9 +1921,11 @@ internal class ChatToolLoopRunner(
                         imageAccumulator.toList().takeIf { it.isNotEmpty() },
                         isStreaming = false,
                     )
-                    if (!streamToUi) {
-                        host.stateStore.messages.value = host.stateStore.messages.value
-                    }
+                    publishProgress(
+                        unmaskPii(params.builder.toString()),
+                        unmaskPii(params.reasoningBuilder.toString()).takeIf { exposeRoundThinking },
+                        imageAccumulator.toList().takeIf { it.isNotEmpty() },
+                    )
 
                     val finalizedAssistant = host.stateStore.messages.value.firstOrNull { it.id == params.currentAssistantId }
                         ?: host.sessionRepository.getMessageAsUiMessage(sessionId, params.currentAssistantId.toString())?.let { prior ->
@@ -2162,7 +2215,7 @@ internal class ChatToolLoopRunner(
                 }
 
                 override fun onToolLoopError(type: ChatErrorType, message: String, recoverable: Boolean) {
-                    host.addError(type, message, recoverable)
+                    if (displayed()) host.addError(type, message, recoverable)
                 }
 
                 // v2.6.7: 提供设备通道状态,让编排器能在执行前拦下注定失败的工具调用。
@@ -2283,7 +2336,17 @@ internal class ChatToolLoopRunner(
                 ),
                 conversationHistory = conversationHistory,
                 host = toolLoopHost,
-                accessor = host.accessor,
+                accessor = object : ChatStateAccessor by host.accessor {
+                    override fun update(transform: (ChatUiState) -> ChatUiState) {
+                        if (displayed()) host.accessor.update { ui ->
+                            if (effectiveGenerationSessionId(ui) == sessionId) transform(ui) else ui
+                        }
+                    }
+
+                    override fun updateMessages(transform: (List<UIMessage>) -> List<UIMessage>) {
+                        if (displayed()) host.accessor.updateMessages { if (displayed()) transform(it) else it }
+                    }
+                },
                 taskCardCoordinator = host.taskCardCoordinator,
             )
 
@@ -2295,17 +2358,19 @@ internal class ChatToolLoopRunner(
         // 审查修复 (2.0 C-17): 收尾兜底落盘 — exec* 内已立即落盘,这里对登记过的
         // 工具媒体消息再扫一次,覆盖落盘失败/进程竞争等窗口;NonCancellable 保证
         // 取消路径也能完成(登记者在取消分支走 attachMediaToMessage,此处幂等无害)。
-        if (host.generationState.toolMediaMessages.isNotEmpty()) {
-            val sweepSession = host.generationState.activeToolSessionId ?: host.currentSessionIdForApproval()
+        if (host.generationState.activeToolSessionId == sessionId && host.generationState.toolMediaMessages.isNotEmpty()) {
+            val sweepSession = sessionId
             host.generationState.toolMediaMessages.forEach { mediaId ->
                 host.persistToolMessageMedia(sweepSession, mediaId)
             }
             host.generationState.toolMediaMessages.clear()
         }
         // A-13: 收尾递增令牌,使任何仍在途的工具执行(图片生成可达数十秒)媒体写入失效
-        host.generationState.toolAssistantId = null
-        host.generationState.activeToolSessionId = null
-        host.nextToolGenerationToken()
+        if (host.generationState.activeToolSessionId == sessionId) {
+            host.generationState.toolAssistantId = null
+            host.generationState.activeToolSessionId = null
+            host.nextToolGenerationToken()
+        }
 
         val missingVisibleReply = toolLoopResult.terminationReason == ToolLoopTerminationReason.MISSING_VISIBLE_REPLY
         if (!toolLoopResult.success && !missingVisibleReply) {
@@ -2382,6 +2447,8 @@ internal class ChatToolLoopRunner(
                 id == finalAssistant.id && answer.answer == finalAssistant.content && ownsGeneration()
             }?.second?.citations.orEmpty()
             val withArtifacts = artifactMessage.copy(
+                reasoningReceiptJson = if (state.recoveredTools == null) artifactMessage.reasoningReceiptJson
+                else MessageMarkers.clearRestartInterruption(artifactMessage.reasoningReceiptJson),
                 ragCitations = bindKnowledgeCitations(
                     selected,
                     sessionId,
@@ -2405,10 +2472,9 @@ internal class ChatToolLoopRunner(
                 content = withArtifacts.content,
                 context = host.appContext,
             )?.let { host.artifactRepository.upsert(it) }
-            host.stateStore.messages.value =
-                host.stateStore.messages.value.map { msg ->
-                    if (msg.id == withArtifacts.id) withArtifacts else msg
-                }
+            if (displayed()) host.stateStore.messages.update { messages ->
+                messages.map { msg -> if (msg.id == withArtifacts.id) withArtifacts else msg }
+            }
             if (!missingVisibleReply) conversationHistory.add(withArtifacts)
             val replyRef = withArtifacts.id.toString().take(8)
             val publishedLength = host.stateStore.messages.value.firstOrNull { it.id == withArtifacts.id }?.content?.length
@@ -2451,12 +2517,15 @@ internal class ChatToolLoopRunner(
                     terminalCommitted = true
                     // B-1: 会话已删除则跳过 artifacts 落盘,防止删后"复活"。
                 } else if (!host.generationController.isSessionWritesSuppressed(sessionId)) {
-                    host.sessionRepository.upsertMessage(
+                    host.sessionRepository.finishChatStream(
                         sessionId,
                         withArtifacts,
+                        replyId = withArtifacts.id.toString(),
+                        startedAt = state.streamStartedAt,
+                        generation = state.storageGeneration,
+                        generationId = state.generationIdentity.generationId,
                         regeneratedReplyId = regeneratedReplyId,
                         editedQuestionId = state.editedQuestionId?.toString(),
-                        expectedWriteGeneration = state.storageGeneration,
                     )
                     persisted = true
                 }
@@ -2469,7 +2538,7 @@ internal class ChatToolLoopRunner(
                 state.replyPersistenceFailed = true
                 keepFailedReplyCheckpoint(state, checkpointUserMessageId, withArtifacts)
                 Logger.e("ChatVM", "upsertMessage failed", e)
-                host.addError(
+                if (displayed()) host.addError(
                     ChatErrorType.UNKNOWN,
                     host.appContext.getString(
                         R.string.err_chat_reply_save_failed,
@@ -2485,7 +2554,7 @@ internal class ChatToolLoopRunner(
             if (delivery.isConfirmedDelivered) {
                 io.zer0.muse.data.plugin.PluginActivationBridge.publishAssistantMessage(sessionId, withArtifacts)
             }
-            host.messageController.rebuildConversationTree()
+            if (displayed()) host.messageController.rebuildConversationTree()
             val selectedLength = host.stateStore.messages.value.firstOrNull { it.id == withArtifacts.id }?.content?.length
             Logger.d("ChatVM", "reply finalized: msg=$replyRef persisted=$persisted selectedLen=$selectedLength")
         }

@@ -1063,6 +1063,41 @@ class ChatViewModelSessionMismatchTest {
     }
 
     @Test
+    fun rejectedInterjectionKeepsTheDraftAndDoesNotDispatchASecondGeneration() = runTest(testDispatcher) {
+        val previous = Job(viewModel.viewModelScope.coroutineContext.job)
+        val runtime = SessionRuntime("session-A").apply { generationJob = previous }
+        val launched = CompletableDeferred<Unit>()
+        every { sessionManager.runtime("session-A") } returns runtime
+        every { chatGenerationManager.launchGeneration("session-A", any(), any(), any(), any()) } answers {
+            launched.complete(Unit)
+            previous
+        }
+        runInitCoroutines()
+        draft("first")
+        try {
+            viewModel.send()
+            val first = awaitStarted("first")
+            awaitBehavior { launched.await() }
+            coEvery { sessionRepository.acceptOutbox(match { it.text == "follow up" }, any(), any(), any(), any()) } throws
+                java.io.IOException("synthetic outbox failure")
+            val priorErrors = viewModel.snapshot.errors.map { it.id }
+            viewModel.update { it.copy(input = "follow up") }
+            viewModel.interject()
+            previous.cancel()
+            assertEquals(first, awaitBehavior { stoppedOutbox.receive() })
+            awaitBehavior { viewModel.state.first { state -> state.errors.any { it.id !in priorErrors } } }
+            assertEquals("follow up", viewModel.snapshot.input)
+            assertTrue(viewModel.snapshot.errors.any { it.id !in priorErrors && it.message.isNotBlank() })
+            assertFalse(viewModel.snapshot.isStreaming)
+            assertEquals(setOf(first.userMessageId), persistedUsers.keys)
+            assertTrue(pendingOutbox.isEmpty())
+            verify(exactly = 1) { chatGenerationManager.launchGeneration(any(), any(), any(), any(), any()) }
+        } finally {
+            previous.cancel()
+        }
+    }
+
+    @Test
     fun interjectWaitsForThePreviousSendToSettle() = runTest(testDispatcher) {
         val parent = viewModel.viewModelScope.coroutineContext.job
         val oldGeneration = Job(parent)

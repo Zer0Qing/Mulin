@@ -77,6 +77,9 @@ internal class ChatSessionController(
             try {
                 if (switchGuard.isStale(token)) return@launch
                 val completed = saved?.await() != false
+                if (completed && source.isStreaming && !switchGuard.isStale(token)) {
+                    effectiveChatSessionId(source)?.let { sessionDeps.awaitSendHandoff(it) }
+                }
                 if (switchGuard.isStale(token)) return@launch
                 if (!completed) {
                     MuseToast.show(sessionDeps.appContext.getString(R.string.chat_draft_save_failed))
@@ -106,6 +109,18 @@ internal class ChatSessionController(
     private fun stopComposerSideEffects() {
         sessionDeps.onCancelTranslation()
         if (accessor.snapshot.isStreaming) bridge.detachStreaming()
+        accessor.update {
+            it.copy(
+                streamState = ChatStreamState(),
+                isStreaming = false,
+                isWaitingFirstToken = false,
+                toolProgressMessage = null,
+                visionProgress = null,
+                pendingToolCallCount = 0,
+                visionAssistedMessageIds = emptySet(),
+                isOcrProcessing = false,
+            )
+        }
         sessionDeps.onStopTts()
         sessionDeps.onDisposeAsr()
         sessionDeps.onNotifySessionEnd()
@@ -954,14 +969,24 @@ internal class ChatSessionController(
         if (expectedAssistantId != null && (assistant?.id != expectedAssistantId || !assistant.enabled)) return
         val permission = sessionDeps.sessionPermissionStore.getMode(sessionId, sessionDeps.settings.defaultSessionPermissionModeFlow.first())
         val weakHint = WeakToolUseDetector.getWeakToolHint(resultOf { sessionDeps.settings.getSelectedModel() }.getOrNull())
-        val transcript = finishReadingTranscript(sessionId, page, activeAtRead)
+        var transcript = finishReadingTranscript(sessionId, page, activeAtRead)
+        val running = isReplyRunning(sessionId)
         if (!canCommitSessionSwitch(token, generation, resolveTarget)) return
-        val (messages, older) = transcript.page
+        if (running && !isReplyRunning(sessionId)) {
+            transcript = finishReadingTranscript(sessionId, page, activeAtRead = true)
+            if (!canCommitSessionSwitch(token, generation, resolveTarget)) return
+        }
+        val live = sessionDeps.stateStore.liveReplies[sessionId]?.takeIf {
+            it.storageGeneration == generation && it.stream.isStreaming && sessionDeps.chatGenerationManager.isStreaming(sessionId)
+        }
+        val messages = live?.merge(transcript.page.messages) ?: transcript.page.messages
+        val older = transcript.page.older
         stopComposerSideEffects()
         transferSessionReference(effectiveChatSessionId(source), sessionId)
         sessionDeps.stateStore.messages.value = messages
         accessor.update {
-            val streaming = sessionDeps.chatGenerationManager.isStreaming(sessionId)
+            val progress = live?.stream
+            val streaming = progress?.isStreaming ?: isReplyRunning(sessionId)
             it.withRestoredComposer(composer, sessionId).copy(
                 isAgentMode = true,
                 agentSessionId = sessionId,
@@ -970,8 +995,9 @@ internal class ChatSessionController(
                 selectedModelId = sessionDeps.selectedModelForSession(sessionId),
                 isSwitchingSession = false,
                 isStreaming = streaming,
-                isWaitingFirstToken = streaming && messages.lastOrNull { message -> message.role == MessageRole.ASSISTANT }
-                    ?.let { message -> message.content.isBlank() && message.toolCalls.isNullOrEmpty() } == true,
+                streamState = progress ?: ChatStreamState(),
+                isWaitingFirstToken = streaming && (progress?.isWaitingFirstToken ?: (messages.lastOrNull()
+                    ?.let { message -> message.content.isBlank() && message.toolCalls.isNullOrEmpty() } == true)),
                 errors = emptyList(),
                 hasMoreHistory = older != null,
                 isLoadingMore = false,
@@ -1001,7 +1027,7 @@ internal class ChatSessionController(
                 pendingToolCallCount = 0,
             )
         }
-        sessionDeps.messageController.adoptHistoryPage(sessionId, transcript.page)
+        sessionDeps.messageController.adoptHistoryPage(sessionId, transcript.page.copy(messages = messages))
         sessionDeps.messageController.rebuildConversationTree(previousOverride = tree)
         onReady?.invoke()
         if (switchGuard.isStale(token)) return
@@ -1179,14 +1205,22 @@ internal class ChatSessionController(
             val composer = loadComposer(sessionId, page.messages, tree)
             val scroll = if (restoreScrollPosition) resultOf { sessionDeps.settings.getChatScrollPosition(sessionId) }.getOrNull()
                 else null // Opening a different chat starts at the newest message.
-            val transcript = finishReadingTranscript(sessionId, page, activeAtRead)
-            if (!canCommitSessionSwitch(token, generation, resolveTarget)) {
-                return@loadAfterSavingDraft
+            var transcript = finishReadingTranscript(sessionId, page, activeAtRead)
+            val running = isReplyRunning(sessionId)
+            if (!canCommitSessionSwitch(token, generation, resolveTarget)) return@loadAfterSavingDraft
+            if (running && !isReplyRunning(sessionId)) {
+                transcript = finishReadingTranscript(sessionId, page, activeAtRead = true)
+                if (!canCommitSessionSwitch(token, generation, resolveTarget)) return@loadAfterSavingDraft
             }
             if (requireEmptyComposer && !composer.isVacantForBriefing()) return@loadAfterSavingDraft
-            val (messages, older) = transcript.page
+            val live = sessionDeps.stateStore.liveReplies[sessionId]?.takeIf {
+                it.storageGeneration == generation && it.stream.isStreaming && sessionDeps.chatGenerationManager.isStreaming(sessionId)
+            }
+            val messages = live?.merge(transcript.page.messages) ?: transcript.page.messages
+            val older = transcript.page.older
 
-            if (!source.isAgentMode && origin != null && origin != sessionId && sessionDeps.stateStore.messages.value.isNotEmpty() &&
+            if (!source.isAgentMode && !source.isStreaming && origin != null && origin != sessionId &&
+                !sessionDeps.chatGenerationManager.isStreaming(origin) && sessionDeps.stateStore.messages.value.isNotEmpty() &&
                 sessionDeps.stateStore.conversationTree.value.userNodes.none {
                     it.variants.size > 1 || it.currentVariant?.assistantNodes?.any { assistantNode -> assistantNode.variants.size > 1 } == true
                 }
@@ -1198,11 +1232,15 @@ internal class ChatSessionController(
             stopComposerSideEffects()
             sessionDeps.onClearDelegation()
             origin?.let { sessionDeps.sessionPermissionStore.clearSession(it) }
-            if (!source.isAgentMode && origin != sessionId) origin?.let(sessionDeps.onCancelPendingApprovals)
+            // Pending approvals belong to the running turn. Only a stop or removal denies them.
+            if (!source.isAgentMode && origin != sessionId && origin != null &&
+                !sessionDeps.chatGenerationManager.isStreaming(origin)
+            ) sessionDeps.onCancelPendingApprovals(origin)
             transferSessionReference(origin, sessionId)
             sessionDeps.stateStore.messages.value = messages
             accessor.update {
-                val streaming = sessionDeps.chatGenerationManager.isStreaming(sessionId)
+                val progress = live?.stream
+                val streaming = progress?.isStreaming ?: isReplyRunning(sessionId)
                 it.withRestoredComposer(composer, sessionId).copy(
                     currentSessionId = sessionId,
                     isAgentMode = false,
@@ -1222,9 +1260,11 @@ internal class ChatSessionController(
                     isLoadingMore = false,
                     lastHistoryLoadCount = 0,
                     isStreaming = streaming,
-                    isWaitingFirstToken = streaming && messages.lastOrNull { message -> message.role == MessageRole.ASSISTANT }
-                        ?.let { message -> message.content.isBlank() && message.toolCalls.isNullOrEmpty() } == true,
-                    streamState = it.streamState.copy(failedEditedQuestionId = null),
+                    isWaitingFirstToken = streaming && (progress?.isWaitingFirstToken ?: messages.lastOrNull()
+                        ?.let { message -> message.role == MessageRole.USER ||
+                            (message.content.isBlank() && message.reasoning.isNullOrBlank() && message.toolCalls.isNullOrEmpty())
+                        } == true),
+                    streamState = progress ?: ChatStreamState(),
                     isSwitchingSession = false,
                     taskCards = emptyMap(),
                     pendingToolApprovals = emptyList(),
@@ -1241,7 +1281,7 @@ internal class ChatSessionController(
                     listFirstVisibleItemScrollOffset = scroll?.second ?: 0,
                 )
             }
-            sessionDeps.messageController.adoptHistoryPage(sessionId, transcript.page)
+            sessionDeps.messageController.adoptHistoryPage(sessionId, transcript.page.copy(messages = messages))
             sessionDeps.messageController.rebuildConversationTree(previousOverride = tree)
             sessionDeps.onSessionSwitched(sessionId)
             onReady?.invoke()
@@ -1276,6 +1316,9 @@ internal class ChatSessionController(
         return !switchGuard.isStale(token) && !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation
     }
 
+    private fun isReplyRunning(sessionId: String): Boolean =
+        sessionDeps.chatGenerationManager.isStreaming(sessionId) && sessionDeps.stateStore.liveReplies[sessionId]?.stream?.isStreaming != false
+
     private suspend fun finishReadingTranscript(
         sessionId: String,
         page: MessageHistoryPage,
@@ -1285,7 +1328,7 @@ internal class ChatSessionController(
         val history = sessionDeps.messageController
         val active = activeAtRead || manager.isStreaming(sessionId)
         val plans = history.restoreAgentPlansForSession(sessionId, page.messages, settleUnfinished = !active)
-        if (!active || manager.isStreaming(sessionId)) return OpenedTranscript(page, plans)
+        if (!active || isReplyRunning(sessionId)) return OpenedTranscript(page, plans)
 
         // Generation can finish while history and the composer are loading. Its final reply is now durable.
         val completed = history.loadMessagesPaged(sessionId)

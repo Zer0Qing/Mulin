@@ -10,6 +10,17 @@ import org.junit.Test
 
 class ChatGenerationManagerTest {
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun cancellationBeforeFirstDispatchReleasesTheActiveSession() = runTest {
+        val manager = ChatGenerationManager(backgroundScope, ConversationSessionManager(backgroundScope))
+        val job = manager.launchGeneration("A", "reply", "title") { error("must not dispatch") }
+        job.cancel()
+        runCurrent()
+        assertTrue(manager.activeGenerations.value.isEmpty())
+    }
+
+
     @Test
     fun `active generation is registered before background coroutine starts`() = runTest {
         val manager = ChatGenerationManager(backgroundScope, ConversationSessionManager(backgroundScope))

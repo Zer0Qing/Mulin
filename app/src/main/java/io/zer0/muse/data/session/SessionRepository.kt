@@ -127,6 +127,9 @@ class SessionRepository(
     private val messageFtsDao: MessageFtsDao get() = database.messageFtsDao()
     private val regeneratedReplyRecoveryLock = Mutex()
 
+    @Volatile
+    internal var startupChatRecovery: kotlinx.coroutines.Job? = null
+
     @Volatile private var regeneratedReplyRecoveryFinished = false
     private val urlListSerializer = ListSerializer(String.serializer())
 
@@ -827,6 +830,8 @@ class SessionRepository(
         pageSize: Int,
         selectedPathIds: List<String> = emptyList(),
     ): MessageHistoryPage = withContext(Dispatchers.IO) {
+        // Wait outside Room. The first page must include a reply recovered during startup.
+        startupChatRecovery?.join()
         database.withTransaction {
             val limit = pageSize.coerceIn(1, 100)
             val descending = readHistoryWindow(sessionId, before, limit + 1)
@@ -3302,7 +3307,7 @@ class SessionRepository(
      * - 消息不存在且无更新助手消息:重建 assistant 消息
      * - 消息不存在但有更新助手消息(已被重新生成):视为过期检查点并删除
      */
-    suspend fun recoverInterruptedGenerations() {
+    suspend fun recoverInterruptedGenerations(isRunning: (String) -> Boolean = { false }) {
         recoverRegeneratedRepliesBeforeChatReads()
         withContext(Dispatchers.IO) {
             if (ProcessWriteGate.restoring) return@withContext
@@ -3316,13 +3321,15 @@ class SessionRepository(
                 resultOf {
                     database.withTransaction {
                         if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction
+                        if (isRunning(checkpoint.sessionId)) return@withTransaction
                         // The user may delete the message or its entire turn after the initial scan.
                         if (checkpoints.getByAssistantMessageId(checkpoint.assistantMessageId) != checkpoint) return@withTransaction
                         if (isUnansweredReplyCheckpoint(checkpoint)) {
                             checkpoints.upsert(checkpoint.copy(isRegeneratedReply = true))
                         } else {
-                            restoreInterruptedCheckpoint(checkpoint)
-                            checkpoints.deleteByAssistantMessageId(checkpoint.assistantMessageId)
+                            if (restoreInterruptedCheckpoint(checkpoint)) {
+                                checkpoints.deleteByAssistantMessageId(checkpoint.assistantMessageId)
+                            }
                         }
                         check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
                     }
@@ -3350,7 +3357,8 @@ class SessionRepository(
         database.withTransaction {
             if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction
             val checkpoints = database.generationCheckpointDao()
-            val entry = checkpoints.getByAssistantMessageId(replyId) ?: return@withTransaction
+            val raw = checkpoints.getByAssistantMessageId(replyId) ?: return@withTransaction
+            val entry = raw.chatBody()?.let { raw.copy(content = it.body) } ?: raw
             if (entry.sessionId != sessionId || entry.createdAt != startedAt || entry.isRegeneratedReply ||
                 !entry.hasNoReplyProgress() || messageDao.getByMessageId(replyId) != null
             ) {
@@ -3375,36 +3383,70 @@ class SessionRepository(
             !database.toolRoundDao().hasRoundsForReply(sessionId, checkpoint.assistantMessageId)
     }
 
-    private suspend fun restoreInterruptedCheckpoint(checkpoint: GenerationCheckpointEntity) {
-        val session = sessionDao.getById(checkpoint.sessionId) ?: return
-        if (session.deletedAt != null) return
-        val existing = messageDao.getById(session.id, checkpoint.assistantMessageId)
-        if (existing?.superseded == true || existing?.deletedAt != null || (existing != null && existing.content.length >= checkpoint.content.length)) return
+    private fun GenerationCheckpointEntity.chatBody() = ChatCheckpointBody.read(
+        content, sessionId, userMessageId, assistantMessageId, createdAt,
+    )
+
+    private suspend fun restoreInterruptedCheckpoint(checkpoint: GenerationCheckpointEntity): Boolean {
+        val session = sessionDao.getById(checkpoint.sessionId) ?: return true
+        if (session.deletedAt != null) return true
+        val existing = messageDao.getByMessageId(checkpoint.assistantMessageId)
+        if (existing != null && (existing.sessionId != session.id || existing.role != MessageRole.ASSISTANT.name ||
+                existing.superseded || existing.deletedAt != null)
+        ) return true
+        val origin = checkpoint.chatBody()
+        val body = origin?.body ?: checkpoint.content
+        // An assistant room can also be driven by AgentTurnCheckpoint. Only the ChatViewModel
+        // writer binds a real question, reply, room kind and generation to its checkpoint.
+        val owner = chatCheckpointOwner(origin, session.assistantId, session.isAgentSession, session.isMiniPhone || session.externalA2aSession)
+        if (owner == CheckpointOwner.MISMATCH) return false
+        val chatOwned = owner == CheckpointOwner.CHAT
+        val question = messageDao.getById(session.id, checkpoint.userMessageId)
+        if (chatOwned && (question?.role != MessageRole.USER.name || question.deletedAt != null || question.superseded ||
+                (existing?.parentGroupId != null && existing.parentGroupId != question.id && existing.parentGroupId != question.variantGroupId))
+        ) return true
         val checkpoints = database.generationCheckpointDao()
-        if (existing == null && checkpoints.countNewerAssistantMessages(session.id, checkpoint.updatedAt) > 0) return
+        if (existing == null && checkpoints.countNewerAssistantMessages(session.id, checkpoint.updatedAt) > 0) return true
+        // A final commit closes the owned checkpoint atomically. Legacy rows need extra evidence.
+        if (existing != null && origin == null && existing.content.length >= body.length &&
+            (!chatOwned || existing.durationMs != null || existing.commitSeq > 0 || existing.content != body ||
+                messageDao.getLastBySession(session.id)?.id != existing.id)
+        ) return true
+        val latest = existing?.content?.takeIf { it.length >= body.length } ?: body
         val id = Uuid.parseOrNull(checkpoint.assistantMessageId)
         if (id == null) {
             Logger.w(TAG, "Could not restore a checkpoint with an invalid reply id")
-            return
+            return true
         }
-        val marker = if (checkpoint.pendingToolCallId.isBlank()) {
-            MessageMarkers.INTERRUPTED
-        } else {
-            MessageMarkers.INTERRUPTED + "\n" + context.getString(R.string.agent_checkpoint_tool_unknown)
+        val content = if (chatOwned || MessageMarkers.isInterrupted(latest)) latest else {
+            val marker = if (checkpoint.pendingToolCallId.isBlank()) MessageMarkers.INTERRUPTED
+            else MessageMarkers.INTERRUPTED + "\n" + context.getString(R.string.agent_checkpoint_tool_unknown)
+            if (latest.isBlank()) marker else latest + "\n\n" + marker
         }
-        val content = when {
-            MessageMarkers.isInterrupted(checkpoint.content) -> checkpoint.content
-            checkpoint.content.isBlank() -> marker
-            else -> checkpoint.content + "\n\n" + marker
-        }
-        val saved = existing?.toUIMessage()?.copy(content = content) ?: UIMessage(
+        val saved = existing?.toUIMessage()?.copy(
+            content = content,
+            parentGroupId = existing.parentGroupId ?: checkpoint.userMessageId.takeIf { chatOwned },
+        ) ?: UIMessage(
             id = id,
             role = MessageRole.ASSISTANT,
             content = content,
             createdAt = checkpoint.createdAt,
             parentGroupId = checkpoint.userMessageId.takeIf { messageDao.getById(session.id, it)?.role == MessageRole.USER.name },
         )
-        upsertMessage(session.id, saved)
+        val restored = if (chatOwned) {
+            saved.copy(
+                reasoningReceiptJson = MessageMarkers.markRestartInterrupted(
+                    saved.reasoningReceiptJson,
+                    uncertainTool = checkpoint.pendingToolCallId.isNotBlank(),
+                    pendingCallId = checkpoint.pendingToolCallId.takeIf(String::isNotBlank),
+                    spaceId = origin?.spaceId,
+                    assistantId = session.assistantId.takeIf { origin != null },
+                    questionId = checkpoint.userMessageId.takeIf { origin != null },
+                ),
+            )
+        } else saved
+        upsertMessage(session.id, restored)
+        return true
     }
 
     internal suspend fun recoverRegeneratedRepliesBeforeChatReads() {
@@ -3467,6 +3509,45 @@ class SessionRepository(
             database.generationCheckpointDao().deleteByAssistantMessageId(id)
             check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
         }
+    }
+
+    /** Atomically close just this stream. A late stop cannot replace a reply that already committed. */
+    internal suspend fun finishChatStream(
+        sessionId: String,
+        message: UIMessage?,
+        replyId: String,
+        startedAt: Long,
+        generation: Long,
+        generationId: String,
+        endRequested: Boolean = false,
+        regeneratedReplyId: String? = null,
+        editedQuestionId: String? = null,
+    ) = database.withTransaction {
+        check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+        val checkpoints = database.generationCheckpointDao()
+        val checkpoint = checkpoints.getByAssistantMessageId(replyId)
+        if (endRequested && checkpoint == null) return@withTransaction false
+        check(checkpoint == null || (checkpoint.sessionId == sessionId && checkpoint.createdAt == startedAt))
+        checkpoint?.chatBody()?.let { owner ->
+            val session = checkNotNull(sessionDao.getById(sessionId))
+            check(owner.generationId == generationId && owner.assistantId == session.assistantId &&
+                owner.agentSession == session.isAgentSession && session.deletedAt == null)
+        }
+        if (message != null) {
+            check(message.id.toString() == replyId && message.role == MessageRole.ASSISTANT)
+            val old = messageDao.getByMessageId(replyId)
+            check(old == null || (old.sessionId == sessionId && old.role == MessageRole.ASSISTANT.name &&
+                old.deletedAt == null && !old.superseded))
+            upsertMessage(
+                sessionId, message,
+                regeneratedReplyId = regeneratedReplyId,
+                editedQuestionId = editedQuestionId,
+                expectedWriteGeneration = generation,
+            )
+        }
+        if (checkpoint != null) checkpoints.deleteByAssistantMessageId(replyId)
+        check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+        true
     }
 
     /**

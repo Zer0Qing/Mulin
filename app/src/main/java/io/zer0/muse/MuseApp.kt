@@ -405,9 +405,9 @@ class MuseApp : Application(), ImageLoaderFactory {
                     kotlinx.coroutines.delay(60L * 60 * 1000)
                 }
             }
-            // B5-01: 启动时恢复被强杀的中断生成(已产出内容 + [已中断] 标记)
-            appScope.launch {
-                resultOf { sessionRepository.recoverInterruptedGenerations() }
+            // The first history read joins this job, without blocking the UI thread.
+            sessionRepository.startupChatRecovery = appScope.launch {
+                resultOf { sessionRepository.recoverInterruptedGenerations(chatGenerationManager::isStreaming) }
                     .onError { msg, t -> Logger.w("MuseApp", "恢复中断生成失败: $msg", t) }
             }
             // A9: B5-01 只处理 generation_checkpoints,回合账本里的悬挂行需要单独收敛 ——

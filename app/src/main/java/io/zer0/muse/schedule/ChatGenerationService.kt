@@ -163,13 +163,13 @@ class ChatGenerationService : Service() {
                 emptyStateStopJob?.cancel()
                 emptyStateStopJob = null
                 val stale = generations.values.firstOrNull { generation ->
-                    System.currentTimeMillis() - generation.lastUpdatedAt > HEARTBEAT_TIMEOUT_MS
+                    generation.stale(HEARTBEAT_TIMEOUT_MS)
                 }
                 if (stale != null) {
                     Logger.w("ChatGenService", "生成心跳超时,停止该会话(会话: ${stale.sessionTitle})")
                     // 多会话并发时只取消失去心跳的任务,不能把其他正常任务的前台保活
                     // 一起关掉。取消路径会由 ChatViewModel 持久化部分回复/检查点。
-                    chatGenerationManager.stop(stale.sessionId)
+                    chatGenerationManager.stopIfStale(stale, HEARTBEAT_TIMEOUT_MS)
                     return@collect
                 }
                 // 多会话并发时通知展示最近更新的任务;保活判定使用完整快照。

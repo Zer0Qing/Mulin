@@ -99,6 +99,8 @@ internal class SendControl {
     var stopped: Boolean = false
         private set
     var routing: Job? = null
+    // A focus change waits for an accepted ordinary send to hand off to its application job.
+    val handoff = CompletableDeferred<Unit>()
     var generationStarted = false
     val settled = CompletableDeferred<Boolean>()
 

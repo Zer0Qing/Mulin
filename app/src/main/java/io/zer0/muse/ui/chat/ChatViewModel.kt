@@ -2197,6 +2197,13 @@ class ChatViewModel(
                 },
                 onModeSwitchFailed = { agent -> _pendingHomeTab.value = if (agent) 1 else 0 },
                 onCancelTranslation = { translationCoordinator.cancel() },
+                awaitSendHandoff = { sessionId ->
+                    val request = generationState.activeOutboxRequests[sessionId]
+                    val routing = settings.multiAgentConfigCache
+                    if (request?.delegation == null && !(routing.enabled && routing.autoRoutingEnabled)) {
+                        request?.control?.handoff?.await()
+                    }
+                },
             ),
             switchGuard = switchGuard,
         )
@@ -2942,10 +2949,16 @@ class ChatViewModel(
         // 使用按 sessionId 的完整快照,避免另一个会话成为“最近任务”后遮蔽当前会话状态。
         viewModelScope.launch {
             chatGenerationManager.activeGenerations.collect { generations ->
-                val state = _state.value
-                val currentSessionId = if (state.isAgentMode) state.agentSessionId else state.currentSessionId
-                val streaming = currentSessionId != null && currentSessionId in generations
                 _state.update { current ->
+                    val sessionId = effectiveGenerationSessionId(current) ?: return@update current
+                    val control = generationState.activeOutboxRequests[sessionId]?.control
+                    val streaming = observedChatStreaming(
+                        generations[sessionId]?.generationId,
+                        stateStore.liveReplies[sessionId],
+                        ProcessWriteGate.generation,
+                        acceptingSend = control != null && !control.stopped && !control.generationStarted,
+                        current = current.isStreaming,
+                    )
                     if (current.isStreaming == streaming) {
                         current
                     } else {
@@ -2961,7 +2974,11 @@ class ChatViewModel(
         viewModelScope.launch {
             visionBridge.progressFlow.collect { progress ->
                 _state.update {
-                    it.copy(visionProgress = if (progress.isActive) progress else null)
+                    val sessionId = effectiveGenerationSessionId(it)
+                    // The turn-bound callback owns progress for running replies, including its idle transition.
+                    if (sessionId != null && sessionId in stateStore.liveReplies.keys) return@update it
+                    if (progress.isActive && _messages.value.none { message -> message.id.toString() == progress.messageId }) return@update it
+                    it.copy(visionProgress = progress.takeIf { value -> value.isActive })
                 }
             }
         }
@@ -7368,11 +7385,13 @@ class ChatViewModel(
         val original = snapshot
         val purpose = settlingInterjection.purpose
         val previousJob = sessionManager.runtime(sessionId)?.generationJob
-        val settled = generationController.stop()
+        val previous = stateStore.liveReplies[sessionId]
+        val settled = generationController.stop(ChatEndRequest.INTERJECT)
         viewModelScope.launch {
             try {
-                val saved = settled?.await() != false
-                if (saved) previousJob?.join()
+                val settledSend = settled?.await() != false
+                if (settledSend) previousJob?.join()
+                val saved = settledSend && previous?.saveFailed != true
                 if (composerRecipient() != recipient) return@launch
                 val current = snapshot
                 val unchanged = settlingInterjection.purpose == purpose && !current.isDrawMode && !original.isDrawMode &&
@@ -7500,7 +7519,13 @@ class ChatViewModel(
     private fun refreshDisplayedSessionFromDatabase() {
         if (_state.value.isSwitchingSession) return
         val sessionId = displayedSessionId() ?: return
-        val switchToken = switchGuard.begin()
+        // A retained ViewModel already has the live projection. Room can be one checkpoint behind.
+        fun busy() = _state.value.isStreaming || sessionId in generationState.activeOutboxRequests ||
+            chatGenerationManager.isStreaming(sessionId)
+        if (busy()) return
+        val originalMessages = _messages.value
+        val generation = ProcessWriteGate.generation
+        val switchToken = switchGuard.currentToken()
         sessionMemoryCache.remove(sessionId)
         viewModelScope.launch {
             val loaded =
@@ -7522,8 +7547,11 @@ class ChatViewModel(
                 return@launch
             }
             val treeSnapshot = withContext(Dispatchers.IO) { treeSnapshotStore?.load(sessionId) }
-            if (switchGuard.isStale(switchToken) || displayedSessionId() != sessionId) return@launch
-            updateMessages { messages }
+            if (switchGuard.isStale(switchToken) || displayedSessionId() != sessionId ||
+                busy() || _state.value.isSwitchingSession || ProcessWriteGate.restoring ||
+                generation != ProcessWriteGate.generation || _messages.value !== originalMessages
+            ) return@launch
+            if (!_messages.compareAndSet(originalMessages, messages)) return@launch
             _state.update { state ->
                 if (displayedSessionId(state) != sessionId) {
                     state
@@ -8752,14 +8780,27 @@ class ChatViewModel(
         content: String,
         createdAt: Long,
     ) {
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != state.storageGeneration ||
+            state.sessionId != sessionId || state.currentAssistantId.toString() != assistantMessageId ||
+            chatGenerationManager.activeGenerations.value[sessionId]?.generationId != state.generationIdentity.generationId
+        ) throw kotlinx.coroutines.CancellationException("Chat checkpoint owner changed")
         val pendingOutboxId = state.outboxId
+        val payload = if (state.isRegeneratedReply) content else {
+            io.zer0.muse.data.session.ChatCheckpointBody(
+                state.inputState.currentAssistant?.id ?: state.session?.assistantId ?: "default",
+                state.spaceId,
+                content,
+                state.generationIdentity.generationId,
+                agentSession = state.inputState.isAgentMode,
+            ).encode(sessionId, userMessageId, assistantMessageId, createdAt)
+        }
         val checkpoint = resultOf {
             if (pendingOutboxId != null) {
                 sessionRepository.upsertGenerationCheckpointAndDeleteOutbox(
                     sessionId = sessionId,
                     userMessageId = userMessageId,
                     assistantMessageId = assistantMessageId,
-                    content = content,
+                    content = payload,
                     createdAt = createdAt,
                     outboxId = pendingOutboxId,
                 )
@@ -8768,7 +8809,7 @@ class ChatViewModel(
                     sessionId = sessionId,
                     userMessageId = userMessageId,
                     assistantMessageId = assistantMessageId,
-                    content = content,
+                    content = payload,
                     createdAt = createdAt,
                     isRegeneratedReply = state.isRegeneratedReply && assistantMessageId == state.assistantId.toString(),
                 )

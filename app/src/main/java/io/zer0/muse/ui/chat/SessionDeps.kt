@@ -45,4 +45,5 @@ internal class SessionDeps(
     val isQueuedSendInFlight: (String, Uuid) -> Boolean = { _, _ -> false },
     val onModeSwitchFailed: (Boolean) -> Unit = {},
     val onCancelTranslation: () -> Unit = {},
+    val awaitSendHandoff: suspend (String) -> Unit = {},
 )

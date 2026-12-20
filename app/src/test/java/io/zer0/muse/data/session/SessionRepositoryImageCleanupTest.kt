@@ -100,6 +100,125 @@ class SessionRepositoryImageCleanupTest {
     }
 
     @Test
+    fun coldStartUsesOnlyAnOwnedUnfinishedReplyAndNeverCreatesAnotherOutbox() = runTest {
+        database.sessionDao().insert(SessionEntity(sessionId, "Restore", 1, 1))
+        val question = UIMessage(role = MessageRole.USER, content = "Q", createdAt = 2)
+        repository.appendMessage(sessionId, question)
+        val reply = UIMessage(
+            role = MessageRole.ASSISTANT, content = "body", reasoning = "process", favorite = true,
+            createdAt = 3, parentGroupId = question.id.toString(),
+        )
+        repository.upsertMessage(sessionId, reply, skipFts = true)
+        val id = reply.id.toString()
+        repository.upsertGenerationCheckpoint(
+            sessionId, question.id.toString(), id, ChatCheckpointBody("default", "space", reply.content, "run").encode(sessionId, question.id.toString(), id, 3), 3,
+            pendingToolCallId = "pending",
+        )
+        repository.recoverInterruptedGenerations { it == sessionId }
+        assertEquals(reply.content, repository.getMessageById(id)?.content)
+        repeat(2) { repository.recoverInterruptedGenerations() }
+        val saved = requireNotNull(repository.getMessageById(id))
+        val interruption = requireNotNull(MessageMarkers.restartInterruption(saved.reasoningReceiptJson))
+        assertTrue(interruption.uncertainTool)
+        assertEquals("pending", interruption.pendingCallId)
+        assertEquals("space", interruption.spaceId)
+        assertEquals("default", interruption.assistantId)
+        assertEquals(question.id.toString(), interruption.questionId)
+        assertEquals(reply.content, saved.content)
+        assertEquals("process", saved.reasoning)
+        assertTrue(saved.favorite)
+        assertTrue(repository.getPendingOutbox(sessionId).isEmpty())
+        assertTrue(database.generationCheckpointDao().getBySession(sessionId).isEmpty())
+    }
+
+    @Test
+    fun coldStartDistinguishesOwnedEmptyReplyFromLegacyUnansweredQuestion() = runTest {
+        database.sessionDao().insert(SessionEntity(sessionId, "Restore", 1, 1))
+        val question = UIMessage(role = MessageRole.USER, content = "Q", createdAt = 2)
+        repository.appendMessage(sessionId, question)
+        val id = Uuid.random().toString()
+        repository.upsertGenerationCheckpoint(sessionId, question.id.toString(), id, ChatCheckpointBody("default", "space", "", "run").encode(sessionId, question.id.toString(), id, 3), 3)
+        repeat(2) { repository.recoverInterruptedGenerations() }
+        val saved = requireNotNull(repository.getMessageById(id))
+        assertEquals("", saved.content)
+        assertEquals("space", MessageMarkers.restartInterruption(saved.reasoningReceiptJson)?.spaceId)
+        assertEquals(question.id.toString(), saved.parentGroupId)
+        assertTrue(repository.getPendingOutbox(sessionId).isEmpty())
+    }
+
+    @Test
+    fun onlyChatViewModelOwnedAssistantCheckpointsGetRestartMetadata() = runTest {
+        for (owner in listOf("chat", "bot", "external", "mismatch")) {
+            val room = SessionEntity(owner, owner, 1, 1, isAgentSession = true, externalA2aSession = owner == "external")
+            database.sessionDao().insert(room)
+            val question = UIMessage(role = MessageRole.USER, content = "Q", createdAt = 2)
+            repository.appendMessage(owner, question)
+            val id = Uuid.random().toString()
+            val questionId = question.id.toString()
+            val checkpoint = if (owner == "bot") "bot fragment" else {
+                ChatCheckpointBody(
+                    if (owner == "mismatch") "other" else room.assistantId, "original", "fragment", "run", agentSession = true,
+                ).encode(owner, questionId, id, 3)
+            }
+            repository.upsertGenerationCheckpoint(owner, questionId, id, checkpoint, 3)
+            repository.recoverInterruptedGenerations()
+            val saved = repository.getMessageById(id)
+            assertEquals(owner == "chat", MessageMarkers.restartInterruption(saved?.reasoningReceiptJson) != null)
+            if (owner == "bot") assertTrue(MessageMarkers.isInterrupted(requireNotNull(saved).content))
+            if (owner == "external" || owner == "mismatch") assertNull(saved)
+        }
+    }
+
+    @Test
+    fun rebindAndOldAttemptCannotClaimTheCurrentBranch() = runTest {
+        database.sessionDao().insert(SessionEntity(sessionId, "Restore", 1, 1))
+        val question = UIMessage(role = MessageRole.USER, content = "version", createdAt = 2, variantGroupId = Uuid.random().toString())
+        val questionId = question.id.toString()
+        repository.appendMessage(sessionId, question)
+        val reply = UIMessage(role = MessageRole.ASSISTANT, content = "confirmed", createdAt = 3, parentGroupId = question.variantGroupId)
+        val replyId = reply.id.toString()
+        repository.upsertMessage(sessionId, reply, skipFts = true)
+        val origin = ChatCheckpointBody("default", "space", reply.content, "current")
+        repository.upsertGenerationCheckpoint(sessionId, questionId, replyId, origin.encode(sessionId, questionId, replyId, 3), 3)
+        val late = runCatching {
+            repository.finishChatStream(
+                sessionId, reply.copy(content = "stale"), replyId, 3, ProcessWriteGate.generation, "earlier", endRequested = true,
+            )
+        }
+        assertTrue(late.isFailure)
+        repository.recoverInterruptedGenerations()
+        val row = requireNotNull(repository.getMessageById(replyId))
+        assertEquals(question.variantGroupId, row.parentGroupId)
+        assertEquals(reply.content, row.content)
+        assertEquals(questionId, MessageMarkers.restartInterruption(row.reasoningReceiptJson)?.questionId)
+    }
+
+    @Test
+    fun interjectionClosesOnlyItsOwnCheckpointAndRetainsProcessWithoutAnInterruption() = runTest {
+        database.sessionDao().insert(SessionEntity(sessionId, "Interject", 1, 1))
+        for ((index, body) in listOf("body", "", null).withIndex()) {
+            val question = UIMessage(role = MessageRole.USER, content = "turn $index")
+            repository.appendMessage(sessionId, question)
+            val id = Uuid.random()
+            val reply = body?.let {
+                UIMessage(id = id, role = MessageRole.ASSISTANT, content = it, reasoning = "process", parentGroupId = question.id.toString())
+            }
+            val startedAt = 10L + index
+            repository.upsertGenerationCheckpoint(sessionId, question.id.toString(), id.toString(), "", startedAt)
+            repository.finishChatStream(sessionId, reply, id.toString(), startedAt, ProcessWriteGate.generation, "run", endRequested = true)
+            repository.finishChatStream(
+                sessionId, reply?.copy(content = "late"), id.toString(), startedAt, ProcessWriteGate.generation, "run", endRequested = true,
+            )
+            repository.recoverInterruptedGenerations()
+            val saved = repository.getMessageById(id.toString())
+            assertEquals(body, saved?.content)
+            assertEquals(reply?.reasoning, saved?.reasoning)
+            assertNull(MessageMarkers.continuationPrefix(saved?.content.orEmpty()))
+            assertTrue(database.generationCheckpointDao().getBySession(sessionId).isEmpty())
+        }
+    }
+
+    @Test
     fun checkpointAndOutboxConsumptionCommitAtomically() = runTest {
         val now = System.currentTimeMillis()
         val assistantMessageId = UUID.randomUUID().toString()
