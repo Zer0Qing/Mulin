@@ -1,11 +1,13 @@
 package io.zer0.muse.ui.common
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -118,6 +120,10 @@ private fun DiscoveryContent(
     var managing by rememberSaveable { mutableStateOf(false) }
     val editionList = rememberLazyListState()
     val savedList = rememberLazyListState()
+    var browsingRevision by remember { mutableStateOf(0) }
+    LaunchedEffect(editionList) {
+        editionList.interactionSource.interactions.collect { if (it is DragInteraction.Start) browsingRevision++ }
+    }
     val items = remember(prefs, profile, showSaved) {
         if (showSaved) prefs.saved else prefs.edition.filter { prefs.visible(it, profile) }
     }
@@ -148,15 +154,23 @@ private fun DiscoveryContent(
         items = items, prefs = prefs, saved = showSaved,
         state = if (showSaved) savedList else editionList,
         fetching = fetching, result = result, configure = configure,
-        toggleSaved = { showSaved = !showSaved },
+        toggleSaved = {
+            browsingRevision++
+            showSaved = !showSaved
+        },
         refresh = {
             if (!fetching) {
                 fetching = true
                 result = null
+                val revision = browsingRevision
+                val first = editionList.firstVisibleItemIndex
+                val offset = editionList.firstVisibleItemScrollOffset
                 perform {
                     try {
                         result = shelf.refresh(scope)
-                        if (result in listOf(DiscoveryResult.UPDATED, DiscoveryResult.PARTIAL, DiscoveryResult.NO_NOTE)) {
+                        val stayed = browsingRevision == revision && !showSaved && !editionList.isScrollInProgress &&
+                            first == editionList.firstVisibleItemIndex && offset == editionList.firstVisibleItemScrollOffset
+                        if (stayed && result in listOf(DiscoveryResult.UPDATED, DiscoveryResult.PARTIAL, DiscoveryResult.NO_NOTE)) {
                             editionList.scrollToItem(0)
                         }
                     } finally {

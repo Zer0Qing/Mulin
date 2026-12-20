@@ -1,6 +1,7 @@
 package io.zer0.muse.ui.settings
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -15,7 +16,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,7 +35,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.LinearScrollGesture
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseSearchField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseEmptyState
@@ -43,9 +45,11 @@ import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.CardGroupScope
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.theme.MuseBreakpoints
+import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSettingsSizes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.MuseSpringTier
 
 private const val TUTORIAL_TITLE_LINES = Int.MAX_VALUE
 internal const val TUTORIAL_LIST_TAG = "tutorial-list"
@@ -172,7 +176,10 @@ private fun LazyListScope.tutorialDirectory(
     }
     items(TutorialChapter.directory, key = { it.name }) { chapter ->
         val expanded = chapter.name in expandedChapters
-        CardGroup {
+        val resize = if (MuseMotion.isReducedMotion()) Modifier else {
+            Modifier.animateContentSize(MuseMotion.spring(MuseSpringTier.STEADY))
+        }
+        CardGroup(modifier = resize) {
             navigationItem(
                 title = stringResource(chapter.titleRes),
                 icon = chapter.icon,
@@ -234,9 +241,13 @@ internal fun SettingsTutorialTopicPage(
             }
         }
         item("reading_status") {
-            TextButton(onClick = { store.updateUi106TutorialRead(topic, !read) }) {
-                Text(stringResource(if (read) R.string.ui106_settings_tutorial_mark_unread else R.string.ui106_settings_tutorial_mark_read))
-            }
+            MuseCapsuleButton(
+                text = stringResource(if (read) R.string.ui106_settings_tutorial_mark_unread else R.string.ui106_settings_tutorial_mark_read),
+                onClick = { store.updateUi106TutorialRead(topic, !read) },
+                variant = IosCapsuleButtonVariant.Text,
+                fillWidth = false,
+                labelMaxLines = TUTORIAL_TITLE_LINES,
+            )
         }
     }
 }

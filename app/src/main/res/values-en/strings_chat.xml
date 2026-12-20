@@ -211,7 +211,7 @@
     <string name="chat_list_delete_session_confirm">This action cannot be undone. Delete \"%1$s\" and all its messages?</string>
     <string name="chat_list_delete_session_title">Delete Chat</string>
     <string name="chat_list_deleted_toast">Deleted</string>
-    <string name="chat_list_empty_archived">No archived tasks yet</string>
+    <string name="chat_list_empty_archived">No archived conversations yet</string>
     <string name="chat_list_filter_archived">Archived</string>
     <string name="chat_list_folder_name_placeholder">Folder name</string>
     <string name="chat_list_folder_name_required">Enter a folder name</string>
@@ -307,6 +307,11 @@
     <string name="chat_proactive_unmuted">Proactive messages are now on for this chat</string>
     <string name="chat_process_delegating">Delegating to %1$s…</string>
     <string name="chat_process_failed_count">%1$d failed</string>
+    <string name="chat_process_active_step">%1$s · step %2$d</string>
+    <string name="chat_process_failed_items">%1$d failed</string>
+    <string name="chat_process_failure_excerpt">Error: %1$s</string>
+    <string name="chat_process_group_count">%1$d calls</string>
+    <string name="chat_process_summary_thinking">Thought %1$d times</string>
     <string name="chat_process_running">Running</string>
     <string name="chat_process_running_command">Running a command</string>
     <string name="chat_process_running_status">In progress</string>
@@ -725,6 +730,8 @@
     <string name="settings_chat_quick_scope">Your choices apply to both your messages and the assistant’s. Each message shows the actions it supports.</string>
     <string name="settings_chat_show_assistant_name">Show assistant name</string>
     <string name="settings_chat_show_user_name">Show my name</string>
+    <string name="settings_chat_show_composer_send_disclosure">Show pre-send model info</string>
+    <string name="settings_chat_show_composer_send_disclosure_desc">Show the next model and auxiliary service info above the input. Required error messages remain visible.</string>
     <string name="settings_chat_sticker_section">Sticker Library</string>
     <string name="settings_sticker_action_failed">Not changed: %1$s</string>
     <string name="settings_sticker_action_saved">Updated</string>
@@ -1381,4 +1388,13 @@
     <string name="followup_detach_action">Make independent</string>
     <string name="followup_detach_hint">All messages will stay here. You will lose the shortcut to return a conclusion to the original chat.</string>
     <string name="vision_helper_none_allowed">Images were not sent. Choose a model that accepts images, allow the vision helper, or add text.</string>
+    <string name="chat_motion_interject_wait">Finishing the previous reply…</string>
+    <string name="chat_motion_interject_changed">Draft changed. Message not sent.</string>
+    <string name="chat_motion_interject_failed">Could not save the previous reply. New message not sent.</string>
+    <string name="chat_motion_stop_check">Checking for a task…</string>
+    <string name="chat_motion_stop_failed">Could not check for a task. The reply was not stopped. Try again.</string>
+    <string name="chat_motion_stop_task">This reply is now a background task. Check Tasks for details.</string>
+    <string name="chat_motion_handoff_check">Checking the handoff…</string>
+    <string name="chat_motion_handoff_return">Returning to the conversation…</string>
+    <string name="chat_motion_group_errors">%1$d alerts · %2$s</string>
 </resources>

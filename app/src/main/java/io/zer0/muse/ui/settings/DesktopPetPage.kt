@@ -93,6 +93,15 @@ import kotlin.math.roundToInt
 
 internal enum class DesktopPetSection { ENABLE, SIZE, ACTION, SHORTCUTS, APPEARANCE }
 
+// Section ordinals are part of the existing route. The controls have independent stable anchors.
+internal val DesktopPetSection.searchTarget: SettingsSearchFocus?
+    get() = when (this) {
+        DesktopPetSection.SIZE -> SettingsSearchFocus.PetSize
+        DesktopPetSection.APPEARANCE -> SettingsSearchFocus.PetAppearance
+        DesktopPetSection.SHORTCUTS -> SettingsSearchFocus.PetShortcuts
+        DesktopPetSection.ENABLE, DesktopPetSection.ACTION -> null
+    }
+
 private enum class PermissionPurpose { ENABLE, PICK_APP }
 
 @Composable
@@ -197,7 +206,7 @@ internal fun DesktopPetPage(section: DesktopPetSection?, onBack: () -> Unit) {
             null -> null
         },
     ) {
-        item(key = DesktopPetSection.ENABLE) {
+        item(key = "pet_display") {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSettingsSizes.groupGap)) {
                 CardGroup {
                     content(key = "pet_stage") {
@@ -242,6 +251,7 @@ internal fun DesktopPetPage(section: DesktopPetSection?, onBack: () -> Unit) {
                     content(key = "pet_size") {
                         SettingsSliderRow(
                             title = stringResource(R.string.desktop_pet_size),
+                            modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.PetSize),
                             value = state.sizeDp.toFloat(),
                             valueRange = PET_MIN_DP.toFloat()..PET_MAX_DP.toFloat(),
                             steps = PET_MAX_DP - PET_MIN_DP - 1,
@@ -266,8 +276,8 @@ internal fun DesktopPetPage(section: DesktopPetSection?, onBack: () -> Unit) {
                 }
             }
         }
-        item(key = DesktopPetSection.APPEARANCE) { PetAppearanceCard(state, store) }
-        item(key = DesktopPetSection.SHORTCUTS) {
+        item(key = "pet_appearance") { PetAppearanceCard(state, store) }
+        item(key = "pet_shortcuts") {
             CardGroup(title = { Text(stringResource(R.string.ui106_looks_pet_interaction)) }) {
                 navigationItem(
                     key = "pet_motion",
@@ -279,6 +289,7 @@ internal fun DesktopPetPage(section: DesktopPetSection?, onBack: () -> Unit) {
                 )
                 navigationItem(
                     title = shortcutsTitle,
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.PetShortcuts),
                     subtitle = stringResource(R.string.desktop_pet_shortcut_count, state.shortcuts.size, PET_MAX_SHORTCUTS),
                     icon = MuseIcons.layoutColumns,
                     titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,

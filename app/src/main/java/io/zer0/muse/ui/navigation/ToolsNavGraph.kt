@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.navigation
 
+import io.zer0.muse.ui.settings.SettingsSearchLanding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -32,9 +33,11 @@ internal fun NavHostController.openConnectorsFromChannels() {
 
 internal fun NavHostController.openChannelsFromConnectors() {
     if (currentDestination?.hasRoute<ConnectorSettingsRoute>() != true) return
-    if (previousBackStackEntry?.destination?.hasRoute<AssistantChannelsRoute>() == true) {
+    val previous = previousBackStackEntry?.destination
+    if (previous?.hasRoute<AssistantChannelsRoute>() == true || previous?.hasRoute<AssistantChannelOwnerRoute>() == true) {
         popBackStack()
     } else if (!popBackStack<ChannelSettingsRoute>(inclusive = false) &&
+        !popBackStack<AssistantChannelOwnerRoute>(inclusive = false) &&
         !popBackStack<AssistantChannelsRoute>(inclusive = false)
     ) {
         navigateSingleTop(ChannelSettingsRoute)
@@ -99,7 +102,7 @@ fun NavGraphBuilder.toolsNavGraph(navController: NavHostController, sharedViewMo
         )
     }
     // v1.0.92: 消息渠道配置页(飞书/QQ 等外部 IM 桥接)
-    val channelsPage: @Composable (String?) -> Unit = { assistantId ->
+    val channelsPage: @Composable (String?, Long?) -> Unit = { assistantId, createdAt ->
         io.zer0.muse.ui.settings.ChannelSettingsScreen(
             onBack = { navController.popBackStackSafe() },
             onOpenConversations = { channelId ->
@@ -110,6 +113,7 @@ fun NavGraphBuilder.toolsNavGraph(navController: NavHostController, sharedViewMo
             },
             onOpenAssistants = { navController.navigateSingleTop(AssistantsRoute) },
             initialAssistantId = assistantId,
+            initialAssistantCreatedAt = createdAt,
             onOpenWebAccess = { navController.navigateSingleTop(SettingsWebAccessRoute) },
             onOpenConnectors = navController::openConnectorsFromChannels,
             onOpenScopedChat = { id, from, replyRouteId ->
@@ -121,10 +125,14 @@ fun NavGraphBuilder.toolsNavGraph(navController: NavHostController, sharedViewMo
         )
     }
     composable<ChannelSettingsRoute> {
-        channelsPage(null)
+        channelsPage(null, null)
     }
     composable<AssistantChannelsRoute> { entry ->
-        channelsPage(entry.toRoute<AssistantChannelsRoute>().assistantId)
+        channelsPage(entry.toRoute<AssistantChannelsRoute>().assistantId, null)
+    }
+    composable<AssistantChannelOwnerRoute> { entry ->
+        val owner = entry.toRoute<AssistantChannelOwnerRoute>()
+        channelsPage(owner.assistantId, owner.createdAt)
     }
     // v2.0.1: 渠道对话页(按渠道查看联系人对话与上下文)
     composable<ChannelConversationsRoute> { backStackEntry ->
@@ -156,12 +164,15 @@ fun NavGraphBuilder.toolsNavGraph(navController: NavHostController, sharedViewMo
         )
     }
     // v2.0: 数据管理页(从设置进入)
-    composable<DataManagementRoute> {
-        DataManagementScreen(
-            onBack = { navController.popBackStackSafe() },
-            onOpenBackups = { navController.navigateSingleTop(SettingsDataRoute) },
-            onOpenDataImport = { navController.navigateSingleTop(SettingsDataImportRoute) },
-        )
+    composable<DataManagementRoute> { entry ->
+        SettingsSearchLanding(entry) {
+            DataManagementScreen(
+                focusCache = navController.previousBackStackEntry?.destination?.hasRoute<AccountRoute>() == true,
+                onBack = { navController.popBackStackSafe() },
+                onOpenBackups = { navController.navigateSingleTop(SettingsDataRoute) },
+                onOpenDataImport = { navController.navigateSingleTop(SettingsDataImportRoute) },
+            )
+        }
     }
     // 知识库(首页大方块入口)
     composable<KnowledgeRoute> { entry ->

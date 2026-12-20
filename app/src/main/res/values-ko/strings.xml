@@ -74,15 +74,15 @@
     <string name="data_management_clear_cache">캐시 지우기</string>
     <string name="data_management_clear_cache_confirm">캐시를 모두 지우시겠습니까?</string>
     <string name="data_management_clear_cache_done">캐시가 삭제되었습니다.</string>
-    <string name="data_management_clear_chats">모든 대화 지우기</string>
+    <string name="data_management_clear_chats">대화 기록 지우기</string>
     <string name="data_management_clear_chats_confirm">모든 대화를 삭제하시겠습니까?</string>
     <string name="data_management_clear_chats_done">모든 대화가 삭제되었습니다.</string>
     <string name="data_management_db_size">데이터베이스 크기</string>
     <string name="data_management_entry">데이터 관리</string>
     <string name="data_management_memories">추억</string>
     <string name="data_management_messages">메시지</string>
-    <string name="data_management_reset_memory">메모리 재설정</string>
-    <string name="data_management_reset_memory_confirm">모든 메모리를 재설정하시겠습니까?</string>
+    <string name="data_management_reset_memory">모든 어시스턴트와 그룹 채팅 기억 초기화</string>
+    <string name="data_management_reset_memory_confirm">모든 어시스턴트의 사실, 고정 기억, 대화 요약, 맥락 체크포인트, 기억 정리 기록과 그룹 채팅 기억을 영구 삭제합니다. 대화 기록은 유지됩니다.</string>
     <string name="data_management_reset_memory_done">메모리 리셋</string>
     <string name="data_management_sessions">대화</string>
     <string name="data_management_title">데이터 관리</string>
@@ -187,7 +187,7 @@
     <string name="quote_clear">견적 취소</string>
     <string name="quote_label_assistant">견적 도우미</string>
     <string name="quote_label_user">견적 사용자</string>
-    <string name="recently_deleted_auto_clear">삭제된 대화는 7일 동안 보관돼요</string>
+    <string name="recently_deleted_auto_clear">삭제한 대화는 7일간 보관됩니다. 그룹 채팅은 여기서 복원할 수 없습니다. 삭제한 즐겨찾기는 즐겨찾기 휴지통에서 확인하세요.</string>
     <string name="recently_deleted_empty">삭제된 대화 없음</string>
     <string name="recently_deleted_permanent_delete">영구 삭제</string>
     <string name="recently_deleted_permanent_delete_confirm">영구적으로 삭제하시겠습니까?</string>

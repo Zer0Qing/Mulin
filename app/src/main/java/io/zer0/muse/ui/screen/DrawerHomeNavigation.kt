@@ -198,14 +198,11 @@ internal fun DrawerHomeNavigationOverlay(
     val reducedMotion = MuseMotion.isReducedMotion()
     val drawerTransition = drawerMotion.transition
     val closeLabel = stringResource(R.string.home_drawer_close_cd)
-    drawerTransition.AnimatedVisibility(
-        visible = { it },
-        enter = fadeIn(MuseMotion.tween(MuseAnimation.FAST_NORMAL_MS)),
-        exit = fadeOut(MuseMotion.tween(MuseAnimation.FAST_NORMAL_MS)),
-    ) {
+    if (visible || drawerMotion.isShowing) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer { alpha = drawerMotion.openness.value }
                 .background(MaterialTheme.colorScheme.scrim.copy(alpha = MuseAlpha.pressedOverlay))
                 .focusProperties { canFocus = false }
                 .clearAndSetSemantics { hideFromAccessibility() }
@@ -521,7 +518,7 @@ private fun DrawerPrimaryNavigation(
     var moreExpanded by rememberSaveable { mutableStateOf(false) }
     val primaryRows = listOfNotNull(
         Triple(R.string.home_drawer_mode_groups, R.string.home_drawer_mode_groups, MuseIcons.messages),
-        Triple(R.string.memory_screen_title, R.string.memory_screen_title, MuseIcons.memoryChip),
+        Triple(R.string.settings_screen_memory_notification, R.string.settings_screen_memory_notification, MuseIcons.memoryChip),
         Triple(R.string.home_drawer_hub_knowledge, R.string.home_drawer_hub_knowledge, MuseIcons.book),
         tools.firstOrNull { it.title == R.string.settings_assistant_favorites }
             ?.let { Triple(it.title, it.title, it.icon) },

@@ -266,18 +266,24 @@ internal fun AgentProfileDetailScreen(
             val modelLabel = stringResource(R.string.agent_profile_model_routing)
             val permissionsLabel = stringResource(R.string.agent_profile_permissions)
             CardGroup(title = { Text(stringResource(R.string.agent_profile_configuration)) }) {
-                navigationItem(settingsLabel, { onNavigate(AgentProfileDestination.ASSISTANT_SETTINGS) }, icon = MuseIcons.sliders)
-                val unconfiguredLabel = stringResource(R.string.agent_profile_not_configured)
                 navigationItem(
-                    stringResource(R.string.agent_profile_channels),
+                    settingsLabel,
+                    { onNavigate(AgentProfileDestination.ASSISTANT_SETTINGS) },
+                    subtitle = stringResource(R.string.user_persona_picker_scope, assistant.name),
+                    icon = MuseIcons.sliders,
+                )
+                val unconfiguredLabel = stringResource(R.string.agent_profile_not_configured)
+                val sharedLabel = stringResource(R.string.settings141_scope_shared)
+                navigationItem(
+                    stringResource(R.string.channel_page_title),
                     { onNavigate(AgentProfileDestination.CHANNELS) },
-                    subtitle = unconfiguredLabel.takeUnless { channelsConfigured },
+                    value = if (channelsConfigured) null else unconfiguredLabel,
                     icon = MuseIcons.messages,
                 )
                 navigationItem(
-                    stringResource(R.string.agent_profile_mcp),
+                    stringResource(R.string.section_mcp),
                     { onNavigate(AgentProfileDestination.MCP) },
-                    subtitle = unconfiguredLabel.takeUnless { mcpConfigured },
+                    value = if (mcpConfigured) sharedLabel else unconfiguredLabel,
                     icon = MuseIcons.plug,
                 )
                 if (io.zer0.muse.feature.FeatureFlags.MINI_PHONE_PROFILE_ENTRY) {
@@ -294,7 +300,7 @@ internal fun AgentProfileDetailScreen(
                     MuseSettingsIcon(MuseIcons.bookOpen)
                 }
                 navigationItem(personaLabel, onOpenPersona) { MuseSettingsIcon(MuseIcons.user) }
-                navigationItem(modelLabel, onOpenModelRouting) {
+                navigationItem(modelLabel, onOpenModelRouting, subtitle = stringResource(R.string.settings141_scope_local_routes)) {
                     MuseSettingsIcon(MuseIcons.memoryChip)
                 }
                 navigationItem(permissionsLabel, { configMenu = AgentProfileConfigMenu.PERMISSIONS }) {
@@ -307,10 +313,18 @@ internal fun AgentProfileDetailScreen(
         MuseBottomSheet(onDismissRequest = { configMenu = null }) {
             CardGroup(title = { Text(stringResource(menu.title)) }) {
                 menu.destinations.forEach { (destination, label, icon) ->
+                    val scope = when (destination) {
+                        AgentProfileDestination.EXTENSIONS, AgentProfileDestination.MEMORY,
+                        AgentProfileDestination.ASSISTANT_SETTINGS -> assistant.name
+                        AgentProfileDestination.PLUGINS, AgentProfileDestination.KNOWLEDGE,
+                        AgentProfileDestination.CHANNELS, AgentProfileDestination.MCP -> stringResource(R.string.settings141_scope_shared)
+                        AgentProfileDestination.PERMISSIONS -> stringResource(R.string.settings141_scope_device)
+                        AgentProfileDestination.APPROVALS, AgentProfileDestination.MINI_PHONE -> null
+                    }
                     navigationItem(stringResource(label), {
                         configMenu = null
                         onNavigate(destination)
-                    }) { MuseSettingsIcon(icon) }
+                    }, value = scope) { MuseSettingsIcon(icon) }
                 }
             }
         }
@@ -345,7 +359,7 @@ private enum class AgentProfileConfigMenu(
         R.string.agent_profile_permissions,
         listOf(
             AgentProfileConfigLink(AgentProfileDestination.PERMISSIONS, R.string.permission_wizard_title, MuseIcons.shieldCheck),
-            AgentProfileConfigLink(AgentProfileDestination.APPROVALS, R.string.tools_settings_title, MuseIcons.sliders),
+            AgentProfileConfigLink(AgentProfileDestination.APPROVALS, R.string.settings_nav_approval, MuseIcons.sliders),
         ),
     ),
 }

@@ -50,8 +50,8 @@ internal fun ChatFailureBanner(
         ChatErrorType.MCP_UNAVAILABLE -> R.string.chat_failure_mcp
         ChatErrorType.UNKNOWN -> R.string.chat_failure_generic
     }
-    val summary = if (error.showMessageAsSummary) error.message else stringResource(summaryRes)
-    val hasDiagnostics = !error.showMessageAsSummary && error.message.isNotBlank()
+    val summary = error.message.takeIf { error.showMessageAsSummary && it.isNotBlank() } ?: stringResource(summaryRes)
+    val hasDiagnostics = !error.showMessageAsSummary && error.message.isNotBlank() && error.message != summary
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
         contentColor = MaterialTheme.colorScheme.onErrorContainer,

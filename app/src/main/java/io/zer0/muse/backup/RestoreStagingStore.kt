@@ -57,6 +57,7 @@ class RestoreStagingStore(context: Context) {
     internal data class RecoveryCredentials(
         val rawProviders: String? = null,
         val nodes: List<RemoteComputeNodeEntity> = emptyList(),
+        val channelChoices: Map<String, String> = emptyMap(),
     )
 
     internal suspend fun writeRecoveryCredentials(entry: RestoreJournal.Entry, credentials: RecoveryCredentials) {

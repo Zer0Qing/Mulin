@@ -2,7 +2,12 @@
 
 package io.zer0.muse.ui.common.surface
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
@@ -32,7 +38,9 @@ import io.zer0.muse.ui.common.settings.SettingsSliderRow
 import io.zer0.muse.ui.common.settings.SettingsSwitchRow
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.theme.MuseAlpha
+import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MuseSettingsSizes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.mediumEmphasis
@@ -85,6 +93,7 @@ fun CardGroupScope.navigationItem(
     modifier: Modifier = Modifier,
     expanded: Boolean? = null,
     titleMaxLines: Int = TITLE_MAX_LINES,
+    wrapValue: Boolean = false,
     leadingContent: (@Composable () -> Unit)? = null,
 ) {
     item(
@@ -94,7 +103,15 @@ fun CardGroupScope.navigationItem(
             if (enabled) Modifier else Modifier.alpha(MuseAlpha.disabled),
         ),
         leadingContent = leadingContent ?: icon?.let { { MuseSettingsIcon(it) } },
-        supportingContent = subtitle?.let { { Text(text = it, maxLines = SUBTITLE_MAX_LINES, overflow = TextOverflow.Ellipsis) } },
+        supportingContent = subtitle?.let { summary ->
+            {
+                if (wrapValue) {
+                    Text(summary, modifier = Modifier.fillMaxWidth())
+                } else {
+                    Text(summary, maxLines = SUBTITLE_MAX_LINES, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        },
         trailingContent = {
             val expansionLabel = expanded?.let {
                 stringResource(if (it) R.string.common_collapse else R.string.common_expand)
@@ -103,7 +120,7 @@ fun CardGroupScope.navigationItem(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.semantics { expansionLabel?.let { stateDescription = it } },
             ) {
-                if (value != null) {
+                if (value != null && !wrapValue) {
                     Text(
                         text = value,
                         style = MaterialTheme.typography.bodySmall,
@@ -124,18 +141,60 @@ fun CardGroupScope.navigationItem(
                 if (expanded == null) {
                     ChevronRight()
                 } else {
+                    val angle = if (expanded) 180f else 0f
+                    val rotation = if (MuseMotion.isReducedMotion()) null else animateFloatAsState(
+                        targetValue = angle,
+                        animationSpec = MuseMotion.tween(MuseAnimation.FAST_NORMAL_MS),
+                        label = "settingsExpansion",
+                    )
                     Icon(
-                        imageVector = if (expanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
+                        imageVector = MuseIcons.chevronDown,
                         contentDescription = null,
-                        modifier = Modifier.size(MuseIconSizes.iconTiny),
+                        modifier = Modifier.size(MuseIconSizes.iconTiny).graphicsLayer {
+                            rotationZ = rotation?.value ?: angle
+                        },
                     )
                 }
             }
         },
         headlineContent = {
-            Text(text = title, maxLines = titleMaxLines, overflow = TextOverflow.Ellipsis)
+            if (wrapValue && value != null) {
+                FlexibleNavigationValue(title, value)
+            } else {
+                Text(text = title, maxLines = titleMaxLines, overflow = TextOverflow.Ellipsis)
+            }
         },
     )
+}
+
+@Composable
+private fun FlexibleNavigationValue(title: String, value: String) {
+    val measurer = rememberTextMeasurer()
+    val titleStyle = LocalTextStyle.current
+    val valueStyle = MaterialTheme.typography.bodySmall
+    val gap = with(LocalDensity.current) { MuseSpacing.sm.roundToPx() }
+    val valueWidth = measurer.measure(value, valueStyle, softWrap = false).size.width + 1
+    val width = measurer.measure(title, titleStyle, softWrap = false).size.width + gap + valueWidth
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (width > constraints.maxWidth || '\n' in title || '\n' in value) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                Text(title, modifier = Modifier.fillMaxWidth())
+                Text(value, modifier = Modifier.fillMaxWidth(), style = valueStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, modifier = Modifier.weight(1f), maxLines = 1)
+                Spacer(Modifier.width(MuseSpacing.sm))
+                Text(
+                    value,
+                    modifier = Modifier.width(with(LocalDensity.current) { valueWidth.toDp() }),
+                    maxLines = 1,
+                    style = valueStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
 }
 
 /** 居中主色动作行（测试连接、刷新、导入等）。[loading] 时在文字前显示转圈并忽略点击。 */

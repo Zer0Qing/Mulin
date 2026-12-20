@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
@@ -272,5 +273,37 @@ class ApCardToolApprovalTest {
         }
         val device = context.getString(R.string.apcard_device_this)
         composeTestRule.onNodeWithText(context.getString(R.string.apcard_device, device)).assertDoesNotExist()
+    }
+
+    @Test
+    fun terminalCardShowsCloseButtonAndPendingCardDoesNot() {
+        var dismissed = 0
+        val closeLabel = context.getString(R.string.common_close)
+        composeTestRule.setContent {
+            MaterialTheme {
+                Column {
+                    ToolApprovalCard(
+                        toolName = "browser_click",
+                        argumentsPreview = "",
+                        requestKey = "pending-no-close",
+                        decisionState = ToolApprovalCardState.PENDING,
+                        onApprove = {},
+                        onDeny = {},
+                        onDismiss = { dismissed++ },
+                    )
+                    ToolApprovalCard(
+                        toolName = "browser_click",
+                        argumentsPreview = "",
+                        requestKey = "approved-close",
+                        decisionState = ToolApprovalCardState.APPROVED,
+                        onApprove = {},
+                        onDeny = {},
+                        onDismiss = { dismissed++ },
+                    )
+                }
+            }
+        }
+        composeTestRule.onNodeWithContentDescription(closeLabel).assertExists().performClick()
+        assertEquals(1, dismissed)
     }
 }

@@ -12,6 +12,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,7 +37,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -43,14 +48,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -73,23 +84,23 @@ import io.zer0.muse.channel.ChannelInbox
 import io.zer0.muse.channel.ChannelManager
 import io.zer0.muse.channel.ChannelOutboundConfirmationGuard
 import io.zer0.muse.channel.ChannelPlatform
-import io.zer0.muse.channel.OutboundAttachmentPreview
-import io.zer0.muse.channel.OutboundConfirmationVerdict
-import io.zer0.muse.channel.OutboundSendConfirmation
-import io.zer0.muse.channel.OutboundSenderRole
 import io.zer0.muse.channel.ChannelPolicy
 import io.zer0.muse.channel.ManualMediaAction
 import io.zer0.muse.channel.ManualMediaRoute
 import io.zer0.muse.channel.ManualMediaStage
 import io.zer0.muse.channel.MediaKind
+import io.zer0.muse.channel.OutboundAttachmentPreview
+import io.zer0.muse.channel.OutboundConfirmationVerdict
 import io.zer0.muse.channel.OutboundMedia
+import io.zer0.muse.channel.OutboundSendConfirmation
+import io.zer0.muse.channel.OutboundSenderRole
 import io.zer0.muse.channel.WeClawContextCache
 import io.zer0.muse.channel.acceptsManualMedia
 import io.zer0.muse.channel.attachmentReferences
 import io.zer0.muse.channel.canAuthorizeChannelContext
-import io.zer0.muse.channel.conversationRouteOwner
 import io.zer0.muse.channel.channelAttachmentDisplayName
 import io.zer0.muse.channel.channelReplyScope
+import io.zer0.muse.channel.conversationRouteOwner
 import io.zer0.muse.channel.hasActiveBinding
 import io.zer0.muse.channel.manualMediaLimit
 import io.zer0.muse.channel.replyScope
@@ -109,6 +120,7 @@ import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseSpinner
@@ -120,28 +132,37 @@ import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.composer
 import io.zer0.muse.ui.theme.statusColors
 import io.zer0.muse.ui.theme.titleSmallStrong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.koin.compose.koinInject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Base64
 import java.util.Date
 import java.util.UUID
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.koin.compose.koinInject
+
+/** A measurement marker, independent of the stable lazy item key. */
+private class TakeoverTailVersion
 
 private data class TakeoverMessageListState(
     val listState: LazyListState,
     val turns: List<ChannelConversationStore.Turn>,
+    val turnKeys: List<String>,
+    val tailVersion: TakeoverTailVersion,
     val compactedSummary: String,
     val blockedItems: List<ChannelInbox.Inbound>,
 )
@@ -343,7 +364,48 @@ fun ChannelTakeoverChatScreen(
         }
     }
 
-    val listState = rememberLazyListState()
+    val listState = key(channelId, replyScope, from) { rememberLazyListState() }
+    var jumpRequest by remember(listState) { mutableIntStateOf(0) }
+    var follow by rememberSaveable(channelId, replyScope, from) {
+        mutableStateOf(listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
+    }
+    val turnKeys = remember(turns) {
+        val occurrences = mutableMapOf<String, Int>()
+        turns.map { turn ->
+            val id = "turn_${turn.at}_${turn.role}_${turn.dispatchId}_${turn.sourceMessageId}"
+            val ordinal = occurrences.getOrDefault(id, 0)
+            occurrences[id] = ordinal + 1
+            "$id:$ordinal"
+        }
+    }
+    val tailKey = turnKeys.lastOrNull() ?: "compacted_summary".takeIf { compactedSummary.isNotBlank() }
+    val total = turns.size + blockedItems.size + if (compactedSummary.isBlank()) 0 else 1
+    val tailIndex = if (turns.isEmpty()) 0 else turns.lastIndex
+    val lastTurn = turns.lastOrNull()
+    val tailVersion = remember(listState, tailKey, lastTurn, compactedSummary) { TakeoverTailVersion() }
+    val atTail by remember(listState, tailVersion) {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            val tail = layout.visibleItemsInfo.firstOrNull { it.key == tailKey }
+            tail != null && tail.contentType === tailVersion && takeoverTailVisible(
+                tail.offset, tail.size, layout.viewportStartOffset, layout.viewportEndOffset,
+                following = true, moving = false,
+            )
+        }
+    }
+    val input = remember(listState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y != 0f) follow = false
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(listState, tailVersion) {
+        snapshotFlow { listState.isScrollInProgress }.drop(1).collect { scrolling ->
+            if (!scrolling && !follow && atTail) follow = true
+        }
+    }
     val outboundGuard = remember(channelId, replyScope, from) { ChannelOutboundConfirmationGuard() }
     var pendingManualSend by remember(replyScope, from) { mutableStateOf<PendingManualSend?>(null) }
     fun submitManualSend(pending: PendingManualSend) {
@@ -386,14 +448,27 @@ fun ChannelTakeoverChatScreen(
     val readPosition = conversation?.readLedger?.unreadPosition()
     var readSaveFailed by remember(replyScope, from, readPosition) { mutableStateOf(false) }
     var readAttempt by remember(replyScope, from) { mutableStateOf(0) }
-    LaunchedEffect(lifecycle, listState, replyRouteId, from, owner?.id, readPosition, turns.size, compactedSummary, readAttempt) {
+    val window = LocalWindowInfo.current
+    val obscured = requestedTakeover != null || showContactSheet || showAttachments || previewBitmap != null ||
+        selectedAttachment != null || pendingManualSend != null
+    LaunchedEffect(lifecycle, listState, replyRouteId, from, owner?.id, readPosition, tailVersion, readAttempt, obscured) {
+        if (obscured) return@LaunchedEffect
         val assistantId = owner?.id ?: return@LaunchedEffect
         val routeId = replyRouteId ?: return@LaunchedEffect
         val position = readPosition ?: return@LaunchedEffect
-        if (turns.isEmpty() && compactedSummary.isBlank()) return@LaunchedEffect
+        if (tailKey == null) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
-                .first { it >= turns.lastIndex.coerceAtLeast(0) }
+            // 先等新内容布局。有效的阅读边界是本次会话末轮，不包含附加处理卡。
+            withFrameNanos { }
+            snapshotFlow {
+                window.isWindowFocused && follow && !listState.isScrollInProgress && atTail
+            }.first { it }
+            val current = ChannelConversationStore.conversations.value[key]
+            if (current == null || current.readLedger.unreadPosition() != position ||
+                current.turns.lastOrNull() != lastTurn ||
+                (turns.isEmpty() && current.summary != compactedSummary) ||
+                manager.channels.value.none { it.id == channelId && it.conversationRouteOwner(routeId) == assistantId }
+            ) return@repeatOnLifecycle
             readSaveFailed = try {
                 !manager.acknowledgeConversation(channelId, routeId, assistantId, from, position)
             } catch (cancelled: CancellationException) {
@@ -408,11 +483,25 @@ fun ChannelTakeoverChatScreen(
     val receiptTime = remember(readAt) {
         if (readAt > 0L) MuseDateFormats.dateTimeShort().format(Date(readAt)) else ""
     }
-    LaunchedEffect(turns.size, compactedSummary, blockedItems.size) {
-        val total = turns.size + blockedItems.size + if (compactedSummary.isBlank()) 0 else 1
-        if (total > 0) {
-            listState.animateScrollToItem(total - 1)
+    val reduced = MuseMotion.isReducedMotion()
+    var lastJump by remember(listState) { mutableIntStateOf(0) }
+    var previousTail by remember(listState) { mutableStateOf<String?>(null) }
+    LaunchedEffect(listState, tailVersion, tailIndex, jumpRequest) {
+        val updatedInPlace = previousTail == tailKey
+        previousTail = tailKey
+        val explicit = jumpRequest != lastJump
+        lastJump = jumpRequest
+        if (tailKey == null || !follow || listState.isScrollInProgress) return@LaunchedEffect
+        if (updatedInPlace && !explicit) {
+            // 等本次重排完成。描述回填没有把末边挤出视口时，不移动阅读位置。
+            snapshotFlow {
+                val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == tailKey }
+                !follow || listState.isScrollInProgress || item == null || item.contentType === tailVersion
+            }.first { it }
+            if (!follow || listState.isScrollInProgress || atTail) return@LaunchedEffect
         }
+        val completed = listState.alignTakeoverTail(tailIndex, tailKey, animate = explicit && !reduced) { follow }
+        if (!completed) follow = false
     }
 
     MusePageScaffold(
@@ -469,15 +558,31 @@ fun ChannelTakeoverChatScreen(
             TakeoverMessageList(
                 context = context,
                 state = TakeoverMessageListState(
-                    listState = listState,
+                    // 首次权限或归属回读期间不用空行覆盖已恢复的阅读锚点。
+                    listState = if (total > 0) listState else rememberLazyListState(),
                     turns = turns,
+                    turnKeys = turnKeys,
+                    tailVersion = tailVersion,
                     compactedSummary = compactedSummary,
                     blockedItems = blockedItems,
                 ),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).nestedScroll(input),
                 onPreviewImage = { bmp -> if (canView) previewBitmap = bmp },
                 onOpenAttachment = if (canSend) openAttachment else null,
             )
+
+            if (tailKey != null && !atTail && !listState.isScrollInProgress) {
+                MuseTextAction(
+                    text = stringResource(
+                        if (readPosition != null) R.string.agent_chat_history_newer else R.string.agent_hub_scroll_bottom_cd,
+                    ),
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                    onClick = {
+                        follow = true
+                        jumpRequest++
+                    },
+                )
+            }
 
             val action = pendingDelivery
             if (canSend && targetAllowed && mediaRoute != null && action != null) {
@@ -685,6 +790,39 @@ fun ChannelTakeoverChatScreen(
     )
 }
 
+/** 只按当前消息布局补齐余程。用户接管后不再启动下一次滚动。 */
+private suspend fun LazyListState.alignTakeoverTail(
+    index: Int,
+    expected: String,
+    animate: Boolean,
+    following: () -> Boolean,
+): Boolean {
+    withFrameNanos { }
+    if (!following() || isScrollInProgress) return false
+    if (layoutInfo.visibleItemsInfo.none { it.key == expected }) {
+        if (animate) animateScrollToItem(index) else scrollToItem(index)
+    }
+    if (!following() || isScrollInProgress) return false
+    val layout = layoutInfo
+    val item = layout.visibleItemsInfo.firstOrNull { it.key == expected } ?: return false
+    val remaining = takeoverTailDistance(item.offset, item.size, layout.viewportEndOffset - layout.afterContentPadding)
+    if (remaining != 0f) {
+        if (animate) animateScrollBy(remaining) else scrollBy(remaining)
+    }
+    return following()
+}
+
+internal fun takeoverTailDistance(offset: Int, size: Int, end: Int): Float = (offset + size - end).toFloat()
+
+internal fun takeoverTailVisible(
+    offset: Int,
+    size: Int,
+    start: Int,
+    end: Int,
+    following: Boolean,
+    moving: Boolean,
+): Boolean = following && !moving && size > 0 && offset + size > start && offset + size <= end
+
 @Composable
 private fun TakeoverMessageList(
     context: Context,
@@ -703,7 +841,7 @@ private fun TakeoverMessageList(
         verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
     ) {
         if (state.compactedSummary.isNotBlank()) {
-            item(key = "compacted_summary") {
+            item(key = "compacted_summary", contentType = state.tailVersion) {
                 Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
                     Ui106ChannelsHeading(stringResource(R.string.channel_chat_summary_section))
                     Text(
@@ -731,7 +869,8 @@ private fun TakeoverMessageList(
         }
         itemsIndexed(
             items = state.turns,
-            key = { index, _ -> "turn_$index" },
+            key = { index, _ -> state.turnKeys[index] },
+            contentType = { index, _ -> state.tailVersion.takeIf { index == state.turns.lastIndex } },
         ) { index, turn ->
             val previous = state.turns.getOrNull(index - 1)
             if (previous == null || turn.at - previous.at > TIME_GAP_MS) {
@@ -771,6 +910,18 @@ private fun TakeoverMessageList(
             }
         }
     }
+}
+
+internal suspend fun saveContactPolicy(
+    context: Context,
+    manager: ChannelManager,
+    config: ChannelConfig,
+    from: String,
+    allow: Boolean,
+) {
+    val saved = manager.upsertIfRouteCurrent(ChannelPolicy.updateContact(config, from, allow))
+    currentCoroutineContext().ensureActive()
+    MuseToast.show(context.getString(if (saved) R.string.channel_chat_policy_updated else R.string.channel_binding_save_failed))
 }
 
 @Composable
@@ -813,17 +964,11 @@ private fun TakeoverContactSheet(
         },
         onAllowContact = {
             val config = state.config ?: return@ContactSettingsSheet
-            scope.launch {
-                val saved = manager.upsertIfRouteCurrent(ChannelPolicy.updateContact(config, state.from, allow = true))
-                MuseToast.show(context.getString(if (saved) R.string.channel_chat_policy_updated else R.string.channel_binding_save_failed))
-            }
+            scope.launch { saveContactPolicy(context, manager, config, state.from, allow = true) }
         },
         onMuteContact = {
             val config = state.config ?: return@ContactSettingsSheet
-            scope.launch {
-                val saved = manager.upsertIfRouteCurrent(ChannelPolicy.updateContact(config, state.from, allow = false))
-                MuseToast.show(context.getString(if (saved) R.string.channel_chat_policy_updated else R.string.channel_binding_save_failed))
-            }
+            scope.launch { saveContactPolicy(context, manager, config, state.from, allow = false) }
         },
         onResetContext = {
             val replyScope = state.config?.replyScope ?: return@ContactSettingsSheet

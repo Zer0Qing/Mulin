@@ -2,6 +2,8 @@
 
 package io.zer0.muse.ui.agentbot
 
+import io.zer0.muse.ui.chat.hasDisplayableReplyBody
+import androidx.compose.ui.focus.focusRequester
 import io.zer0.muse.data.agentbot.agentReplyFailure
 
 import io.zer0.muse.ui.markdown.LocalChatLinkConsent
@@ -199,6 +201,7 @@ internal fun AgentBotScreen(
     onComposerFocusConsumed: () -> Unit = {},
     leadingUnread: Boolean = false,
     homeTranscriptActive: Boolean = true,
+    onOpenAssistantChannels: ((String, Long) -> Unit)? = null,
 ) {
     var showPermissionWizard by rememberSaveable { mutableStateOf(false) }
     if (showPermissionWizard) {
@@ -209,11 +212,17 @@ internal fun AgentBotScreen(
     val transcript by viewModel.transcript.collectAsStateWithLifecycle()
     val messageHandoff by viewModel.messageHandoff.collectAsStateWithLifecycle()
     val retrySources = remember(transcript) { agentMessageRetrySources(transcript) }
-    val showExecutionDetails by viewModel.showBotExecutionDetailsFlow.collectAsStateWithLifecycle(initialValue = false)
+    val rawShowExecutionDetails by viewModel.showBotExecutionDetailsFlow.collectAsStateWithLifecycle(initialValue = false)
     val foregroundTurns by viewModel.foregroundPresentation.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
-    val streaming by viewModel.streaming.collectAsStateWithLifecycle()
-    val foregroundMcpApproval by viewModel.foregroundMcpApproval.collectAsStateWithLifecycle()
+    val boundSessionId by viewModel.boundSessionId.collectAsStateWithLifecycle()
+    val rawStream by viewModel.streaming.collectAsStateWithLifecycle()
+    val rawApproval by viewModel.foregroundMcpApproval.collectAsStateWithLifecycle()
+    val streaming = rawStream.takeIf { !it.active || viewModel.ownsForeground(it.owner, composer.botId, boundSessionId) }
+        ?: AgentBotUiState.StreamingBubble()
+    val foregroundMcpApproval = rawApproval?.takeIf {
+        viewModel.ownsForeground(it.owner, composer.botId, boundSessionId) && viewModel.foregroundMcpApproval.value === it
+    }
     val approvalFeedback by viewModel.approvalFeedback.collectAsStateWithLifecycle()
     val reconnectFeedback by viewModel.reconnectFeedback.collectAsStateWithLifecycle()
     val scopeState by viewModel.scopeState.collectAsStateWithLifecycle()
@@ -228,7 +237,6 @@ internal fun AgentBotScreen(
     val candidatePreview by viewModel.candidatePreview.collectAsStateWithLifecycle()
     val sandboxLogs by viewModel.sandboxLogs.collectAsStateWithLifecycle()
     val activeVirtualDisplays by viewModel.activeVirtualDisplays.collectAsStateWithLifecycle()
-    val boundSessionId by viewModel.boundSessionId.collectAsStateWithLifecycle()
     val delegationApprovals = rememberDelegationApprovals(
         DelegationOrigin.Surface.AGENT,
         boundSessionId,
@@ -261,6 +269,7 @@ internal fun AgentBotScreen(
     val chatPreferences = remember(chatPreferencesSnapshot) {
         (chatPreferencesSnapshot ?: io.zer0.muse.data.ChatPreferences(botPlanVisible = false)).forReading()
     }
+    val showExecutionDetails = rawShowExecutionDetails && chatPreferences.showProcess
     val webSearchConfig by viewModel.webSearchConfigFlow.collectAsStateWithLifecycle(
         initialValue = io.zer0.muse.web.WebSearchConfig(),
     )
@@ -307,6 +316,8 @@ internal fun AgentBotScreen(
     var workbenchTab by rememberSaveable { mutableStateOf<AgentWorkbenchTab?>(null) }
     var profilePanel by rememberSaveable { mutableStateOf<AgentWorkbenchProfilePanel?>(null) }
     var showPersona by rememberSaveable { mutableStateOf(false) }
+    var returnToProfileTrigger by remember(assistantId) { mutableStateOf(false) }
+    val profileInputMode = androidx.compose.ui.platform.LocalInputModeManager.current
     BackHandler(enabled = profileOpen) { onProfileOpenChange(false) }
     var taskDisplayPreview by remember(boundSessionId) { mutableStateOf<AgentTaskDisplaySelection?>(null) }
     val setupOpen = rememberSaveable { mutableStateOf(false) }
@@ -331,9 +342,14 @@ internal fun AgentBotScreen(
         mutableStateOf<Int?>(null)
     }
 
-    fun openChannelSettings() {
-        workbenchTab = null
-        onOpenProfileDestination(AgentProfileDestination.CHANNELS, composer.botId.ifBlank { AgentBotViewModel.DEFAULT_BOT_ID })
+    fun openChannelSettings(closeWorkbench: Boolean = true) {
+        if (closeWorkbench) workbenchTab = null
+        val assistant = assistants.firstOrNull { it.id == assistantId }
+        if (assistant != null && onOpenAssistantChannels != null) {
+            onOpenAssistantChannels(assistant.id, assistant.createdAt)
+        } else {
+            onOpenProfileDestination(AgentProfileDestination.CHANNELS, assistantId)
+        }
     }
 
     val reconnectFixActions = buildMap<ReconnectActionKind, () -> Unit> {
@@ -360,15 +376,19 @@ internal fun AgentBotScreen(
         if (profileOpen || workbenchTab != null && showExecutionDetails) viewModel.refreshComputeNodes()
     }
 
-    val transcriptFollow = rememberAgentTranscriptFollow(
-        boundSessionId,
-        transcript.lastOrNull()?.messageId,
-        streaming,
-        foregroundMcpApproval?.requestId,
-        projection?.inProgress?.size,
-        busy.error,
-        chatPreferences,
-    )
+    val selectionEpoch = viewModel.transcriptEpoch
+    val transcriptFollow = key(assistantId, boundSessionId, selectionEpoch) {
+        rememberAgentTranscriptFollow(
+            boundSessionId,
+            transcript.lastOrNull()?.messageId,
+            streaming,
+            foregroundMcpApproval?.requestId,
+            projection?.inProgress?.size,
+            busy.error,
+            chatPreferences,
+            isCurrentConversation = { viewModel.isCurrentStatusScope(assistantId, boundSessionId) },
+        )
+    }
     val transcriptListState = transcriptFollow.list
     val reducedTranscriptMotion = io.zer0.muse.ui.theme.MuseMotion.isReducedMotion()
 
@@ -539,6 +559,26 @@ internal fun AgentBotScreen(
             }
         }
     val visibleTranscript = timeline.messages
+    val selection = transcriptFollow.selection
+    val selectionCopyScope = rememberCoroutineScope()
+    val selectedMessage = selection.snapshot
+    if (selectedMessage != null) {
+        val createdAt = remember(selection, selectedMessage) { activeAssistant?.createdAt }
+        val sourcePresent by remember(viewModel, selection, selectedMessage) {
+            viewModel.observeSelectionSource(
+                assistantId, boundSessionId, selectedMessage.messageId, createdAt, selectionEpoch,
+            )
+        }.collectAsStateWithLifecycle(initialValue = true)
+        val changed = (createdAt != null && activeAssistant?.createdAt != createdAt) ||
+            transcript.any { it.messageId == selectedMessage.messageId && it.publicationId != selectedMessage.versionId }
+        if (!sourcePresent || changed || profileOpen || !viewModel.isCurrentStatusScope(assistantId, boundSessionId)) {
+            SideEffect { selection.close() }
+        } else {
+            io.zer0.muse.ui.chat.ConversationSelectionPanel(selection) { text ->
+                selectionCopyScope.launch { io.zer0.muse.ui.chat.copyChatText(context, text) }
+            }
+        }
+    }
     val transcriptStartIndex = reconnectCards.size +
         (if (hasOlderTranscript) 1 else 0) + (if (reconnectFeedback.receipt != null) 1 else 0)
     val echoes by viewModel.inputEchoes.collectAsStateWithLifecycle()
@@ -558,9 +598,7 @@ internal fun AgentBotScreen(
             task.taskId in currentTaskIds || task.hasVerifiedOutputs || (showExecutionDetails && task.steps.isNotEmpty())
         }
     }
-    val foregroundApprovalIndex = transcriptStartIndex + visibleTranscript.size + pendingInputs.size + unanchoredTaskRows.size
-    val backgroundApprovalStart = foregroundApprovalIndex +
-        (if (foregroundMcpApproval != null) 1 else 0) + (if (approvalFeedback.receipt != null) 1 else 0)
+    val visiblePendingInputCount = remember { mutableIntStateOf(pendingInputs.size) }
     val isCurrentStatusScope = { viewModel.isCurrentStatusScope(assistantId, boundSessionId) }
     val openScopedTask: (String) -> Unit = { taskId ->
         if (isCurrentStatusScope()) openTask(taskId)
@@ -573,6 +611,8 @@ internal fun AgentBotScreen(
     }
     val statusTurn = viewModel.currentStatusTurn(assistantId, boundSessionId)
     val replyKey = statusTurn?.let { "${it.requestId}:${it.requestRevision}" }
+    val stopCheck by viewModel.foregroundStopCheck.collectAsStateWithLifecycle()
+    val checkingStop = isCurrentStatusScope() && viewModel.checkingCurrentStop(stopCheck)
     val stopForegroundReply = if (streaming.active) viewModel.foregroundReplyStopAction(assistantId, boundSessionId) else null
     val scopedStatusProjection = isCurrentStatusScope() &&
         projection?.let { it.sessionId == boundSessionId && it.assistantId == assistantId } == true
@@ -601,6 +641,9 @@ internal fun AgentBotScreen(
         conversation = statusConversationKey.takeIf { boundSessionId.isNotBlank() && isCurrentStatusScope() },
         enabled = chatPreferences.showAssistantReplyBubbles,
         running = streaming.active || busy.sending,
+        hasStreamingBody = chatPreferences.showAssistantReplyBubbles && streaming.active && remember(streaming.text) {
+            streaming.text.hasDisplayableReplyBody()
+        },
         latestReplyId = transcript.lastOrNull { it.role == AgentBotUiState.Role.BOT }?.messageId,
         turnKey = latestRequestId,
         cancelled = latestRequestId?.let(foregroundTurns::get)?.stopped == true || busy.error != null,
@@ -646,6 +689,28 @@ internal fun AgentBotScreen(
     val matchingBottomPlan: (AgentBotUiState.TaskRow) -> Boolean = { task ->
         visiblePlanTarget?.let { it.taskId == task.taskId && it.revision == task.revision } == true
     }
+    val visibleUnanchoredTaskRows = remember(
+        unanchoredTaskRows,
+        planVisible,
+        currentTaskIds,
+        visiblePlanTarget,
+        actionTaskIds,
+        showExecutionDetails,
+    ) {
+        unanchoredTaskRows.filter { task ->
+            (planVisible && task.taskId in currentTaskIds && !matchingBottomPlan(task)) ||
+                task.taskId in actionTaskIds ||
+                task.hasVerifiedOutputs ||
+                (showExecutionDetails && task.botExecutionSteps().isNotEmpty())
+        }
+    }
+    val foregroundApprovalIndex = {
+        transcriptStartIndex + visibleTranscript.size + visiblePendingInputCount.intValue + visibleUnanchoredTaskRows.size
+    }
+    val backgroundApprovalStart = {
+        foregroundApprovalIndex() +
+            (if (foregroundMcpApproval != null) 1 else 0) + (if (approvalFeedback.receipt != null) 1 else 0)
+    }
     val openStatusTask: (String, Int) -> Unit = { taskId, revision ->
         val target = sequenceOf(planBarNavigation.visiblePlanTarget, planBarNavigation.action?.target)
             .filterNotNull().firstOrNull { it.taskId == taskId && it.revision == revision }
@@ -687,7 +752,7 @@ internal fun AgentBotScreen(
                         actionLabel = approvalAction,
                         action = {
                             if (viewModel.foregroundMcpApproval.value?.requestId == request.requestId) {
-                                openApproval(foregroundApprovalIndex)
+                                openApproval(foregroundApprovalIndex())
                             }
                         },
                     ),
@@ -702,7 +767,7 @@ internal fun AgentBotScreen(
                             title = agentApprovalToolLabel(approval.toolName),
                             note = approvalNote,
                             actionLabel = approvalAction,
-                            action = { openApproval(backgroundApprovalStart + index) },
+                            action = { openApproval(backgroundApprovalStart() + index) },
                         ),
                     )
                 }
@@ -753,7 +818,7 @@ internal fun AgentBotScreen(
                             note = approvalNote,
                             actionLabel = approvalAction,
                             action = {
-                                openApproval(backgroundApprovalStart + pendingApprovals.size +
+                                openApproval(backgroundApprovalStart() + pendingApprovals.size +
                                     candidates.size + unanchoredChoiceCards.size + index)
                             },
                         ),
@@ -1065,7 +1130,10 @@ internal fun AgentBotScreen(
             },
             pendingTaskCount = activeBadgeCount,
             onOpenStatus = openAllBotStatus,
-            onNavigate = { onOpenProfileDestination(it, assistantId) },
+            onNavigate = { destination ->
+                if (destination == AgentProfileDestination.CHANNELS) openChannelSettings(closeWorkbench = false)
+                else onOpenProfileDestination(destination, assistantId)
+            },
             modifier = modifier,
         )
     } else CompositionLocalProvider(LocalUi106BotPlanNavigation provides planBarNavigation) {
@@ -1073,11 +1141,15 @@ internal fun AgentBotScreen(
             val compact = LocalAgentCompactConversation.current
             val compactHeader = LocalAgentCompactHeader.current
             val dockedInput = pendingInputs.lastOrNull { !it.retry }.takeUnless { compact }
-            val pendingForScroll = pendingInputs.lastOrNull()?.takeIf { it.id != dockedInput?.id }
+            val visiblePendingInputs = remember(pendingInputs, dockedInput?.id) {
+                pendingInputs.filter { it.id != dockedInput?.id }
+            }
+            SideEffect { visiblePendingInputCount.intValue = visiblePendingInputs.size }
+            val pendingForScroll = visiblePendingInputs.lastOrNull()
             FollowPendingAgentInput(
                 transcriptFollow,
                 pendingForScroll?.id,
-                transcriptStartIndex + visibleTranscript.size + pendingInputs.lastIndex,
+                transcriptStartIndex + visibleTranscript.size + visiblePendingInputs.lastIndex,
                 chatPreferences.autoScrollToBottom,
             )
             PhotoSendHandoffHost(photoHandoff, Modifier.fillMaxSize()) {
@@ -1092,6 +1164,8 @@ internal fun AgentBotScreen(
                         androidx.compose.runtime.CompositionLocalProvider(
                             LocalChatWallpaperIsDark provides backdrop.dark,
                             LocalChatLinkConsent provides rememberChatLinkConsent(boundSessionId.takeIf { it.isNotBlank() }?.let { "$assistantId:$it" }),
+                            io.zer0.muse.ui.chat.LocalConversationSelection provides transcriptFollow.selection,
+                            io.zer0.muse.ui.common.chat.LocalReadingCount provides transcriptFollow.readingCount,
                             LocalChatMessageCanvas provides MaterialTheme.colorScheme.background.takeIf {
                                 !backdrop.custom
                             },
@@ -1182,12 +1256,13 @@ internal fun AgentBotScreen(
                                         val requestId = retrySources[message.messageId]?.messageId
                                         val replyFailureCard = failedRepliesByAnchor[message.messageId]
                                         val replyFailure = replyFailureCard?.let { agentReplyFailure(it.title) } ?: turn?.replyFailure
+                                        val canInlineRetryFailure = replyFailure?.canRetry == true &&
+                                            message.messageId == latestRequestId &&
+                                            replyFailureCard != null && replyFailureCard.payloadJson != "{}"
                                         val canRetry = requestId != null && !busy.sending && !streaming.active &&
                                             foregroundTurns[requestId]?.needsVerification != true &&
                                             tasksByAnchor[requestId].orEmpty().none { it.status == BotTaskStatus.UNKNOWN }
-                                        val hasReplyFailure = requestId?.let {
-                                            it in failedRepliesByAnchor || foregroundTurns[it]?.replyFailure != null
-                                        } == true
+                                        val hasActionableReplyFailure = canInlineRetryFailure
                                         Column(
                                             modifier = Modifier.then(
                                                 if (message.role == AgentBotUiState.Role.USER) {
@@ -1237,8 +1312,8 @@ internal fun AgentBotScreen(
                                                         message = message,
                                                         assistantReplyReveal = assistantReplyReveal?.takeIf { it.messageId == message.messageId },
                                                         onAssistantBubbleRevealed = {
-                                                            if (isCurrentStatusScope() && transcriptFollow.following && !transcriptFollow.jumpRailActive &&
-                                                                chatPreferences.autoScrollToBottom && !transcriptListState.isScrollInProgress
+                                                            if (isCurrentStatusScope() &&
+                                                                transcriptFollow.mayFollow(chatPreferences.autoScrollToBottom)
                                                             ) {
                                                                 val last = transcriptListState.layoutInfo.totalItemsCount - 1
                                                                 if (last >= 0) {
@@ -1252,7 +1327,7 @@ internal fun AgentBotScreen(
                                                         reactions = annotationsByMsg[message.messageId].orEmpty(),
                                                         chatPreferences = chatPreferences,
                                                         showPublishedSources = true,
-                                                        onRetry = if (canRetry && !hasReplyFailure) {
+                                                        onRetry = if (canRetry && !hasActionableReplyFailure) {
                                                             { viewModel.retryMessage(message.messageId) }
                                                         } else {
                                                             null
@@ -1356,10 +1431,14 @@ internal fun AgentBotScreen(
                                                     onOpenRetry = viewModel::openTeamMemberRetryDetails,
                                                 )
                                             }
-                                            if (replyFailure != null) {
+                                            if (checkingStop && message.messageId == latestRequestId) {
+                                                BotConversationStatus(text = stringResource(R.string.chat_motion_stop_check))
+                                            } else if (turn?.outcomeUnverified == true) {
+                                                BotConversationStatus(text = stringResource(R.string.schedule_execution_unknown))
+                                            } else if (replyFailure != null) {
                                                 AgentReplyFailureStatus(
                                                     failure = replyFailure,
-                                                    canRetry = canRetry && replyFailureCard != null && replyFailureCard.payloadJson != "{}",
+                                                    canRetry = canRetry && canInlineRetryFailure,
                                                     onRetry = { replyFailureCard?.let(viewModel::retryReplyFailure) },
                                                 )
                                             } else if (turn?.stopped == true) {
@@ -1399,24 +1478,25 @@ internal fun AgentBotScreen(
                                         }
                                     }
 
-                                    items(pendingInputs, key = { it.id }) { input ->
-                                        if (input.id != dockedInput?.id) {
-                                            Box(
-                                                modifier = if (reducedTranscriptMotion) {
-                                                    Modifier
-                                                } else {
-                                                    Modifier.animateItem(
-                                                        fadeInSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
-                                                        fadeOutSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
-                                                        placementSpec = MuseMotion.spring(MuseSpringTier.STEADY),
-                                                    )
-                                                },
-                                            ) {
-                                                AgentInputEchoBubble(input, chatPreferences) { viewModel.retryInputEcho(input.id) }
-                                            }
+                                    items(visiblePendingInputs, key = { it.id }) { input ->
+                                        Box(
+                                            modifier = if (reducedTranscriptMotion) {
+                                                Modifier
+                                            } else {
+                                                Modifier.animateItem(
+                                                    fadeInSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
+                                                    fadeOutSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
+                                                    placementSpec = MuseMotion.spring(MuseSpringTier.STEADY),
+                                                )
+                                            },
+                                        ) {
+                                            AgentInputEchoBubble(input, chatPreferences) { viewModel.retryInputEcho(input.id) }
                                         }
                                     }
-                                    items(unanchoredTaskRows, key = { "task-outcome:${it.taskId}" }) { task ->
+                                    items(
+                                        visibleUnanchoredTaskRows,
+                                        key = { "task-outcome:${it.taskId}" },
+                                    ) { task ->
                                         Column {
                                             BotCasualTaskStatus(
                                                 task, planVisible && task.taskId in currentTaskIds && !matchingBottomPlan(task),
@@ -1440,8 +1520,8 @@ internal fun AgentBotScreen(
                                         item(key = "foreground-mcp-approval:${request.requestId}") {
                                             AgentForegroundMcpApprovalCard(
                                                 request = request,
-                                                onApprove = { viewModel.decideForegroundMcpApproval(request.requestId, true) },
-                                                onDeny = { viewModel.decideForegroundMcpApproval(request.requestId, false) },
+                                                onApprove = { viewModel.decideForegroundMcpApproval(request, true) },
+                                                onDeny = { viewModel.decideForegroundMcpApproval(request, false) },
                                                 showExecutionDetails = showExecutionDetails,
                                                 assistantName = resolvedName,
                                             )
@@ -1500,17 +1580,7 @@ internal fun AgentBotScreen(
                                     val publishedTail = assistantReplyReveal?.let { it.messageId == transcript.lastOrNull()?.messageId } == true
                                     if (streaming.hasVisibleAgentContent(chatPreferences) && !publishedTail) {
                                         item(key = "streaming-bubble:$replyKey") {
-                                            Box(
-                                                modifier = if (reducedTranscriptMotion) {
-                                                    Modifier
-                                                } else {
-                                                    Modifier.animateItem(
-                                                        fadeInSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
-                                                        fadeOutSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
-                                                        placementSpec = MuseMotion.spring(MuseSpringTier.STEADY),
-                                                    )
-                                                },
-                                            ) {
+                                            key(streaming.owner) {
                                                 AgentStreamingBubble(
                                                     streaming = streaming,
                                                     chatPreferences = chatPreferences,
@@ -1533,7 +1603,8 @@ internal fun AgentBotScreen(
                                     }
                                     if (latestRequestId != null && latestRequestId in retrySources &&
                                         !busy.sending && !streaming.active &&
-                                        latestRequestId !in failedRepliesByAnchor && foregroundTurns[latestRequestId]?.replyFailure == null &&
+                                        (latestRequestId !in failedRepliesByAnchor || failedRepliesByAnchor[latestRequestId]?.payloadJson == "{}") &&
+                                        foregroundTurns[latestRequestId]?.replyFailure == null &&
                                         busy.error in setOf(AgentBotError.PROVIDER_FAILED, AgentBotError.RATE_LIMITED, AgentBotError.MISSING_BOT_SAY) &&
                                         foregroundTurns[latestRequestId]?.needsVerification != true &&
                                         tasksByAnchor[latestRequestId].orEmpty().none { it.status == BotTaskStatus.UNKNOWN }
@@ -1615,13 +1686,25 @@ internal fun AgentBotScreen(
                             AgentConversationTopOverlay(onHeightChanged = { topOverlayHeightPx = it }) {
                                 val workbenchLabel = stringResource(R.string.agent_hub_open_workbench)
                                 val header: @Composable () -> Unit = {
+                                    val profileFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+                                    if (returnToProfileTrigger && !profileOpen) {
+                                        LaunchedEffect(profileFocus) {
+                                            androidx.compose.runtime.withFrameNanos { }
+                                            profileFocus.requestFocus()
+                                            returnToProfileTrigger = false
+                                        }
+                                    }
                                     AgentFloatingHeader(
+                                        profileModifier = Modifier.focusRequester(profileFocus),
                                         assistant = profileAssistant,
                                         leadingIcon = leadingIcon,
                                         leadingLabel = leadingLabel,
                                         leadingUnread = leadingUnread,
                                         onLeadingClick = onLeadingClick,
-                                        onOpenProfile = { onProfileOpenChange(true) },
+                                        onOpenProfile = {
+                                            returnToProfileTrigger = profileInputMode.inputMode == androidx.compose.ui.input.InputMode.Keyboard
+                                            onProfileOpenChange(true)
+                                        },
                                         onOpenSearch = onOpenSearch,
                                         quickActions = listOf(
                                             ChatQuickAction("workbench", MuseIcons.computer, workbenchLabel) {
@@ -1640,7 +1723,8 @@ internal fun AgentBotScreen(
                                                 ChatMoreRow.Action(
                                                     key = "stop_foreground_reply",
                                                     icon = MuseIcons.stop,
-                                                    label = stringResource(R.string.bot98_think_stop_reply),
+                                                    label = stringResource(if (checkingStop) R.string.chat_motion_stop_check else R.string.bot98_think_stop_reply),
+                                                    enabled = !checkingStop,
                                                     onClick = stop,
                                                 )
                                             },
@@ -2401,7 +2485,10 @@ internal fun AgentWelcomeCanvas(
                 modifier = Modifier
                     .widthIn(max = MuseBottomDockSizes.maxWidth)
                     .fillMaxWidth()
-                    .animateContentSize(animationSpec = MuseMotion.spring(MuseSpringTier.STEADY))
+                    .then(
+                        if (MuseMotion.isReducedMotion()) Modifier
+                        else Modifier.animateContentSize(animationSpec = MuseMotion.spring(MuseSpringTier.STEADY)),
+                    )
                     .testTag(AGENT_WELCOME_SUGGESTIONS_TAG),
                 verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
             ) {

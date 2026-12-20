@@ -78,7 +78,10 @@ internal fun BotCasualTranscriptJump(
 ) {
     val unread by unreadState
     val offBottom by remember(follow, autoScroll) {
-        derivedStateOf { (!follow.following || !autoScroll) && follow.list.canScrollForward }
+        derivedStateOf {
+            follow.list.canScrollForward && !follow.list.isScrollInProgress && !follow.selection.active &&
+                (!follow.following || !autoScroll || !follow.correctionPending)
+        }
     }
     val scope = rememberCoroutineScope()
     AnimatedVisibility(

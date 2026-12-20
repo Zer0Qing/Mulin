@@ -31,9 +31,11 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * H72：浏览器点击/输入（browser_click / browser_type）每次都必须真人逐次审批。
- * 即使工具被设为「始终允许」、会话是 TRUSTED，或同一会话刚允许过，也要弹审批卡；
- * 未获真人批准不可执行；点击与输入互不共用授权。
+ * Browser click/type follow the unified permission mode:
+ * - Under ASK (default), browser_click / browser_type still require approval and deny when rejected.
+ * - Under TRUSTED (完全放权), they auto-approve without popping a card unless explicitly overridden.
+ * - Explicit ASK_EVERY_TIME / ALWAYS_DENY still take precedence under TRUSTED.
+ * - Under ASK, session-allow or ALWAYS_ALLOW avoids repeated popups.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class BrowserPerCallApprovalTest {
@@ -78,6 +80,7 @@ class BrowserPerCallApprovalTest {
             every { host.settings.defaultSessionPermissionModeFlow } returns flowOf(mode)
             every { host.toolConfigStore } returns config
             every { host.toolRegistry } returns registry
+            coEvery { host.sessionPermissionStore.getMode(any(), any()) } returns mode
             every { host.sessionPermissionStore.isAllowedThisSession(any(), any()) } returns false
             every { host.sessionManager.runtime(any()) } returns null
             every { host.toolApprovalResults } returns results
@@ -99,83 +102,168 @@ class BrowserPerCallApprovalTest {
     }
 
     @Test
-    fun `browser click always shows approval card even under trusted always allow`() = runTest {
-        val fixture = Fixture(
-            scope = backgroundScope,
-            toolName = BrowserAutomationTool.TOOL_CLICK,
-            initialPolicy = ToolApprovalPolicy.ALWAYS_ALLOW,
-            mode = SessionPermissionMode.TRUSTED,
-        )
-        val coordinator = ChatToolApprovalCoordinator(host = fixture.host)
-        var cards = 0
-
-        val result = coordinator.requestToolApprovalForSession(
-            sessionId = fixture.sessionId,
-            toolName = BrowserAutomationTool.TOOL_CLICK,
-            toolCallId = "call-click",
-            argsPreview = """{"numberId":"1"}""",
-            args = mapOf("numberId" to "1"),
-        ) {
-            cards++
-            val card = fixture.host.pendingToolApprovalRecords.values.single()
-            fixture.results.getValue(card.requestId).complete(ToolApprovalState.Approved())
-        }
-
-        assertEquals("TRUSTED + ALWAYS_ALLOW 也不能跳过点击审批", 1, cards)
-        assertTrue("真人批准后返回 Approved", result is ToolApprovalState.Approved)
-    }
-
-    @Test
-    fun `browser type without human approval is denied and never auto approved`() = runTest {
-        val fixture = Fixture(
-            scope = backgroundScope,
-            toolName = BrowserAutomationTool.TOOL_TYPE,
-            initialPolicy = ToolApprovalPolicy.ALWAYS_ALLOW,
-            mode = SessionPermissionMode.TRUSTED,
-        )
-        val coordinator = ChatToolApprovalCoordinator(host = fixture.host)
-        var cards = 0
-
-        val result = coordinator.requestToolApprovalForSession(
-            sessionId = fixture.sessionId,
-            toolName = BrowserAutomationTool.TOOL_TYPE,
-            toolCallId = "call-type",
-            argsPreview = """{"numberId":"1","text":"hello"}""",
-            args = mapOf("numberId" to "1", "text" to "hello"),
-        ) {
-            cards++
-            val card = fixture.host.pendingToolApprovalRecords.values.single()
-            fixture.results.getValue(card.requestId).complete(ToolApprovalState.Denied("no"))
-        }
-
-        assertEquals("输入也必须弹审批卡", 1, cards)
-        assertTrue("未获真人批准不可执行", result is ToolApprovalState.Denied)
-    }
-
-    @Test
-    fun `session allow does not bypass click approval`() = runTest {
+    fun `browser click auto approves under trusted without explicit override`() = runTest {
         val fixture = Fixture(
             scope = backgroundScope,
             toolName = BrowserAutomationTool.TOOL_CLICK,
             initialPolicy = null,
             mode = SessionPermissionMode.TRUSTED,
         )
-        every { fixture.host.sessionPermissionStore.isAllowedThisSession(fixture.sessionId, BrowserAutomationTool.TOOL_CLICK) } returns true
         val coordinator = ChatToolApprovalCoordinator(host = fixture.host)
         var cards = 0
 
-        coordinator.requestToolApprovalForSession(
+        val result = coordinator.requestToolApprovalForSession(
             sessionId = fixture.sessionId,
+            toolName = BrowserAutomationTool.TOOL_CLICK,
+            toolCallId = "call-click-trusted",
+            argsPreview = """{"numberId":"1"}""",
+            args = mapOf("numberId" to "1"),
+        ) {
+            cards++
+        }
+
+        assertEquals("TRUSTED 完全放权下不应弹审批卡", 0, cards)
+        assertEquals(ToolApprovalState.Auto, result)
+    }
+
+    @Test
+    fun `browser type auto approves under trusted without explicit override`() = runTest {
+        val fixture = Fixture(
+            scope = backgroundScope,
+            toolName = BrowserAutomationTool.TOOL_TYPE,
+            initialPolicy = null,
+            mode = SessionPermissionMode.TRUSTED,
+        )
+        val coordinator = ChatToolApprovalCoordinator(host = fixture.host)
+        var cards = 0
+
+        val result = coordinator.requestToolApprovalForSession(
+            sessionId = fixture.sessionId,
+            toolName = BrowserAutomationTool.TOOL_TYPE,
+            toolCallId = "call-type-trusted",
+            argsPreview = """{"numberId":"1","text":"hello"}""",
+            args = mapOf("numberId" to "1", "text" to "hello"),
+        ) {
+            cards++
+        }
+
+        assertEquals("TRUSTED 完全放权下不应弹审批卡", 0, cards)
+        assertEquals(ToolApprovalState.Auto, result)
+    }
+
+    @Test
+    fun `browser click and type still prompt under ask mode and deny when rejected`() = runTest {
+        for (toolName in listOf(BrowserAutomationTool.TOOL_CLICK, BrowserAutomationTool.TOOL_TYPE)) {
+            val fixture = Fixture(
+                scope = backgroundScope,
+                toolName = toolName,
+                initialPolicy = null,
+                mode = SessionPermissionMode.ASK,
+            )
+            val coordinator = ChatToolApprovalCoordinator(host = fixture.host)
+            var cards = 0
+
+            val result = coordinator.requestToolApprovalForSession(
+                sessionId = fixture.sessionId,
+                toolName = toolName,
+                toolCallId = "call-ask-$toolName",
+                argsPreview = """{"numberId":"1"}""",
+                args = mapOf("numberId" to "1"),
+            ) {
+                cards++
+                val card = fixture.host.pendingToolApprovalRecords.values.single()
+                fixture.results.getValue(card.requestId).complete(ToolApprovalState.Denied("no"))
+            }
+
+            assertEquals("ASK 模式下 $toolName 必须弹审批卡", 1, cards)
+            assertTrue("未获批准不可执行", result is ToolApprovalState.Denied)
+        }
+    }
+
+    @Test
+    fun `explicit ask every time and always deny still apply under trusted`() = runTest {
+        val askFixture = Fixture(
+            scope = backgroundScope,
+            toolName = BrowserAutomationTool.TOOL_CLICK,
+            initialPolicy = ToolApprovalPolicy.ASK_EVERY_TIME,
+            mode = SessionPermissionMode.TRUSTED,
+        )
+        val askCoordinator = ChatToolApprovalCoordinator(host = askFixture.host)
+        var askCards = 0
+        val askResult = askCoordinator.requestToolApprovalForSession(
+            sessionId = askFixture.sessionId,
+            toolName = BrowserAutomationTool.TOOL_CLICK,
+            toolCallId = "call-click-ask-override",
+            argsPreview = """{"numberId":"1"}""",
+            args = mapOf("numberId" to "1"),
+        ) {
+            askCards++
+            val card = askFixture.host.pendingToolApprovalRecords.values.single()
+            askFixture.results.getValue(card.requestId).complete(ToolApprovalState.Approved())
+        }
+        assertEquals("显式 ASK_EVERY_TIME 仍应弹卡", 1, askCards)
+        assertTrue(askResult is ToolApprovalState.Approved)
+
+        val denyFixture = Fixture(
+            scope = backgroundScope,
+            toolName = BrowserAutomationTool.TOOL_TYPE,
+            initialPolicy = ToolApprovalPolicy.ALWAYS_DENY,
+            mode = SessionPermissionMode.TRUSTED,
+        )
+        val denyCoordinator = ChatToolApprovalCoordinator(host = denyFixture.host)
+        var denyCards = 0
+        val denyResult = denyCoordinator.requestToolApprovalForSession(
+            sessionId = denyFixture.sessionId,
+            toolName = BrowserAutomationTool.TOOL_TYPE,
+            toolCallId = "call-type-deny-override",
+            argsPreview = """{"numberId":"1","text":"x"}""",
+            args = mapOf("numberId" to "1", "text" to "x"),
+        ) {
+            denyCards++
+        }
+        assertEquals("显式 ALWAYS_DENY 不应弹卡", 0, denyCards)
+        assertTrue(denyResult is ToolApprovalState.Denied)
+    }
+
+    @Test
+    fun `session allow and always allow skip repeated click popups under ask`() = runTest {
+        val sessionFixture = Fixture(
+            scope = backgroundScope,
+            toolName = BrowserAutomationTool.TOOL_CLICK,
+            initialPolicy = null,
+            mode = SessionPermissionMode.ASK,
+        )
+        every { sessionFixture.host.sessionPermissionStore.isAllowedThisSession(sessionFixture.sessionId, BrowserAutomationTool.TOOL_CLICK) } returns true
+        var sessionCards = 0
+        val sessionResult = ChatToolApprovalCoordinator(host = sessionFixture.host).requestToolApprovalForSession(
+            sessionId = sessionFixture.sessionId,
             toolName = BrowserAutomationTool.TOOL_CLICK,
             toolCallId = "call-click-session",
             argsPreview = """{"numberId":"2"}""",
             args = mapOf("numberId" to "2"),
         ) {
-            cards++
-            val card = fixture.host.pendingToolApprovalRecords.values.single()
-            fixture.results.getValue(card.requestId).complete(ToolApprovalState.Denied("no"))
+            sessionCards++
         }
+        assertEquals("本会话允许不应重复弹点击审批", 0, sessionCards)
+        assertEquals(ToolApprovalState.Auto, sessionResult)
 
-        assertEquals("本会话允许也不能跳过点击审批", 1, cards)
+        val alwaysFixture = Fixture(
+            scope = backgroundScope,
+            toolName = BrowserAutomationTool.TOOL_CLICK,
+            initialPolicy = ToolApprovalPolicy.ALWAYS_ALLOW,
+            mode = SessionPermissionMode.ASK,
+        )
+        var alwaysCards = 0
+        val alwaysResult = ChatToolApprovalCoordinator(host = alwaysFixture.host).requestToolApprovalForSession(
+            sessionId = alwaysFixture.sessionId,
+            toolName = BrowserAutomationTool.TOOL_CLICK,
+            toolCallId = "call-click-always",
+            argsPreview = """{"numberId":"2"}""",
+            args = mapOf("numberId" to "2"),
+        ) {
+            alwaysCards++
+        }
+        assertEquals("始终允许不应重复弹点击审批", 0, alwaysCards)
+        assertEquals(ToolApprovalState.Auto, alwaysResult)
     }
 }

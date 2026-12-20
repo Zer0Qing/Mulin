@@ -80,15 +80,15 @@
     <string name="data_management_clear_cache">清理缓存</string>
     <string name="data_management_clear_cache_confirm">确定清理所有缓存？重新加载数据可能需要一些时间。</string>
     <string name="data_management_clear_cache_done">缓存已清理</string>
-    <string name="data_management_clear_chats">清空所有对话</string>
+    <string name="data_management_clear_chats">清空对话记录</string>
     <string name="data_management_clear_chats_confirm">确定清空所有对话？此操作不可撤销。</string>
     <string name="data_management_clear_chats_done">已清空所有对话</string>
     <string name="data_management_db_size">数据库大小</string>
     <string name="data_management_entry">数据管理</string>
     <string name="data_management_memories">记忆数</string>
     <string name="data_management_messages">消息数</string>
-    <string name="data_management_reset_memory">重置记忆</string>
-    <string name="data_management_reset_memory_confirm">确定重置所有记忆？AI 将忘记对你的了解。</string>
+    <string name="data_management_reset_memory">重置所有助手和群聊记忆</string>
+    <string name="data_management_reset_memory_confirm">将永久清除所有助手的记忆事实、置顶记忆、对话摘要、上下文检查点、记忆整理记录和群聊记忆。对话记录会保留。</string>
     <string name="data_management_reset_memory_done">记忆已重置</string>
     <string name="data_management_sessions">对话数</string>
     <string name="data_management_title">数据管理</string>
@@ -193,7 +193,7 @@
     <string name="quote_clear">取消引用</string>
     <string name="quote_label_assistant">引用 助手</string>
     <string name="quote_label_user">引用 用户</string>
-    <string name="recently_deleted_auto_clear">删除记录保留 7 天</string>
+    <string name="recently_deleted_auto_clear">已删除的对话保留 7 天。群聊无法在这里恢复，已删除的收藏请到收藏回收站查找。</string>
     <string name="recently_deleted_empty">暂无删除记录</string>
     <string name="recently_deleted_permanent_delete">永久删除</string>
     <string name="recently_deleted_permanent_delete_confirm">确定永久删除？此操作不可撤销。</string>

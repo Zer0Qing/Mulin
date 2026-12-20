@@ -157,18 +157,18 @@ internal enum class TutorialTopic(
 
 internal enum class TutorialDestination(@StringRes val titleRes: Int) {
     DEMO(R.string.quick_task_try_sample),
-    MODELS(R.string.common_provider),
+    MODELS(R.string.settings_paper_providers),
     ROUTING(R.string.settings_task_routing_title),
     SEARCH(R.string.settings_screen_web_search),
-    MEMORY(R.string.memory_screen_title),
+    MEMORY(R.string.settings_screen_memory_notification),
     SPEECH(R.string.settings_screen_asr),
     KNOWLEDGE(R.string.home_drawer_hub_knowledge),
     MEDIA(R.string.media_studio_title),
-    BACKUP(R.string.settings_screen_data_backup),
-    IMPORT(R.string.settings_screen_data_import),
+    BACKUP(R.string.settings_nav_backup),
+    IMPORT(R.string.settings_nav_import),
     CHANNELS(R.string.channel_page_title),
-    CONNECTORS(R.string.connector_page_title),
-    PLUGINS(R.string.provider_plugins_title),
+    CONNECTORS(R.string.settings_nav_connector),
+    PLUGINS(R.string.muse_plugins_manage),
     BROWSER(R.string.settings_screen_browser),
     ASSISTANTS(R.string.settings_assistant_manage),
     DEVICE_CONTEXT(R.string.device_context_title),
@@ -182,7 +182,14 @@ internal data class TutorialSearchEntry(val topic: TutorialTopic, val text: Stri
 internal fun tutorialSearchIndex(resolve: (Int) -> String): List<TutorialSearchEntry> = TutorialTopic.entries.map { topic ->
     val resourceIds = listOf(topic.titleRes, topic.bodyRes, topic.chapter.titleRes) +
         topic.destinations.map { it.titleRes }
-    TutorialSearchEntry(topic, resourceIds.joinToString("\n", transform = resolve))
+    val aliases = when (topic) {
+        TutorialTopic.DATA -> listOf(R.string.settings_screen_memory_notification, R.string.settings_screen_data_backup, R.string.settings_screen_data_import)
+        TutorialTopic.CONNECTIONS -> listOf(R.string.connector_page_title, R.string.provider_plugins_title, R.string.settings_directory_network)
+        TutorialTopic.MODEL -> listOf(R.string.common_provider)
+        TutorialTopic.ASSISTANTS -> listOf(R.string.settings_screen_assistant)
+        else -> emptyList()
+    }
+    TutorialSearchEntry(topic, (resourceIds + aliases).joinToString("\n", transform = resolve))
 }
 
 private val tutorialSearchWhitespace = Regex("\\s+")

@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.groupchat
 
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -69,7 +70,19 @@ internal fun Ui106GroupMembers(
     val selected = selectedId?.takeIf { it in memberIds }?.let(assistantsById::get)
     val rosterScroll = rememberScrollState()
     val detailScroll = key(selected?.id) { rememberScrollState() }
-    val close: () -> Unit = { if (selected == null) onDismiss() else selectedId = null }
+    var restoreMember by remember { mutableStateOf<String?>(null) }
+    val keyboard = androidx.compose.ui.platform.LocalInputModeManager.current
+    androidx.compose.runtime.LaunchedEffect(selectedId, selected) {
+        if (selected == null) selectedId = null
+    }
+    val close: () -> Unit = {
+        if (selected == null) {
+            onDismiss()
+        } else {
+            if (keyboard.inputMode == androidx.compose.ui.input.InputMode.Keyboard) restoreMember = selected.id
+            selectedId = null
+        }
+    }
     val mention = onMention?.takeIf { selected != null && selected.id in mentionableMembers }
 
     MuseDialog(
@@ -124,8 +137,16 @@ internal fun Ui106GroupMembers(
                                         stringResource(R.string.groupchat_member_missing)
                                     }
                                     key(id) {
+                                        val trigger = remember { androidx.compose.ui.focus.FocusRequester() }
+                                        if (restoreMember == id && assistant != null) {
+                                            androidx.compose.runtime.LaunchedEffect(id) {
+                                                androidx.compose.runtime.withFrameNanos { }
+                                                trigger.requestFocus()
+                                                restoreMember = null
+                                            }
+                                        }
                                         MuseListItem(
-                                            modifier = Modifier.testTag("ui106-group-member-$id"),
+                                            modifier = Modifier.focusRequester(trigger).testTag("ui106-group-member-$id"),
                                             onClick = assistant?.let { { selectedId = id } },
                                             headlineContent = { Text(label) },
                                             supportingContent = if (assistant != null) {

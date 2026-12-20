@@ -53,6 +53,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -84,6 +85,7 @@ internal fun ChatTypographySection(
         content(key = "font_scale_slider") {
             SettingsSliderRow(
                 title = stringResource(R.string.settings_chat_message_font_size),
+                modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.MessageFontSize),
                 value = font,
                 valueRange = ChatBodyTypography.fontScaleRange,
                 steps = 8,
@@ -167,20 +169,36 @@ internal fun persistAppearanceChoice(scope: CoroutineScope, saveFailure: String,
     }
 }
 
-/** Chat background (light wallpaper, dark wallpaper, gradient preset) section rendered under Appearance settings. */
+internal data class ChatBackgrounds(val light: String?, val dark: String?, val gradient: ChatGradient?)
+
 @Composable
-internal fun ChatBackgroundSection(settings: SettingsRepository, scope: CoroutineScope) {
-    val chatBackground by settings.chatBackgroundFlow.collectAsStateWithLifecycle(initialValue = null)
-    val darkBg by settings.chatBackgroundDarkFlow.collectAsStateWithLifecycle(initialValue = null)
-    val chatGradient by settings.chatGradientFlow.collectAsStateWithLifecycle(initialValue = null)
+internal fun rememberChatBackgrounds(settings: SettingsRepository): ChatBackgrounds? = remember(settings) {
+    combine(settings.chatBackgroundFlow, settings.chatBackgroundDarkFlow, settings.chatGradientFlow, ::ChatBackgrounds)
+}.collectAsStateWithLifecycle(initialValue = null).value
+
+/** The editor and its previews share a single snapshot. An emitted null wallpaper is a valid choice. */
+@Composable
+internal fun ChatBackgroundSection(
+    settings: SettingsRepository,
+    scope: CoroutineScope,
+    backgrounds: ChatBackgrounds? = rememberChatBackgrounds(settings),
+    translucentMoodBackground: Boolean? = null,
+) {
+    val (chatBackground, darkBg, chatGradient) = backgrounds ?: return
     val editor = rememberChatBackgroundEditor(settings, key = "appearance")
     val saveFailure = stringResource(R.string.settings_appearance_save_failed)
 
     CardGroup(title = { Text(stringResource(R.string.settings_chat_background_section)) }) {
         item(
             key = "bg_light",
+            modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Wallpaper),
             headlineContent = { Text(stringResource(R.string.settings_chat_background_title)) },
-            supportingContent = { ChatBackgroundButtons(editor, ChatBackgroundTarget.Default, chatBackground) },
+            supportingContent = {
+                Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                    Text(stringResource(R.string.settings141_chat_background_scope))
+                    ChatBackgroundButtons(editor, ChatBackgroundTarget.Default, chatBackground)
+                }
+            },
         )
         item(
             key = "bg_dark",
@@ -195,7 +213,7 @@ internal fun ChatBackgroundSection(settings: SettingsRepository, scope: Coroutin
         }
         val previewWallpaper = darkBg?.takeIf { LocalIsDarkTheme.current && it.isNotBlank() }
             ?: chatBackground?.takeIf(String::isNotBlank)
-        moodBackgroundItem(settings, scope, previewWallpaper, chatGradient)
+        moodBackgroundItem(settings, scope, previewWallpaper, chatGradient, translucentMoodBackground)
     }
 }
 

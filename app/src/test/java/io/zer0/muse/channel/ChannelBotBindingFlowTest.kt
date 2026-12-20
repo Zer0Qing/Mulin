@@ -30,6 +30,14 @@ import io.zer0.muse.ui.channel.channelHubMessages
 import io.zer0.muse.ui.channel.channelHubSelection
 import io.zer0.muse.ui.channel.channelManagementScope
 import io.zer0.muse.ui.channel.withoutWeClawAccount
+import io.zer0.muse.ui.channel.finishChannelCommit
+import io.zer0.muse.ui.channel.saveContactPolicy
+import io.zer0.muse.ui.common.feedback.MuseToast
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -104,7 +112,13 @@ class ChannelBotBindingFlowTest {
         assertEquals("bot-b", channelHubSelection(null, "bot-b", available, hasUnassignedChannels = true))
         assertEquals("bot-a", channelHubSelection("bot-a", "bot-b", available, hasUnassignedChannels = true))
         assertEquals("bot-b", channelHubSelection("deleted", "bot-b", available, hasUnassignedChannels = true))
-        assertEquals("default", channelHubSelection("deleted", "disabled", available, hasUnassignedChannels = true))
+        assertEquals("bot-a", channelHubSelection("deleted", "disabled", available, hasUnassignedChannels = true))
+        assertEquals("bot-a", channelHubSelection(null, "", available, hasUnassignedChannels = false))
+        assertEquals(null, channelHubSelection(null, null, available, hasUnassignedChannels = false))
+        assertEquals("bot-a", channelHubSelection("bot-a", null, available, hasUnassignedChannels = false))
+        assertEquals(null, channelHubSelection(null, "bot-b", available, true, initialAssistantId = "missing"))
+        assertEquals("bot-a", channelHubSelection(null, null, available, true, initialAssistantId = "bot-a"))
+        assertEquals("bot-b", channelHubSelection("bot-b", "default", available, true, initialAssistantId = "bot-a"))
         assertEquals("bot-a", channelHubSelection(null, "disabled", setOf("bot-a"), hasUnassignedChannels = false))
         assertEquals(null, channelHubSelection("deleted", "disabled", emptySet(), hasUnassignedChannels = true))
         assertEquals(
@@ -724,6 +738,105 @@ class ChannelBotBindingFlowTest {
         val blocked = journal.snapshot().single()
         assertEquals("rate_limit_deadline", blocked.dispatchErrorCode)
         assertFalse(journal.retryBlocked(blocked.dispatchId))
+    }
+
+    @Test
+    fun cancelledPageCannotUndoAnUnlinkWhenTheNextAssistantWrites() = runBlocking {
+        val manager = manager()
+        val a = connect(manager, "qq-one", ChannelPlatform.QQ, "bot-a")
+        val b = connect(manager, "qq-two", ChannelPlatform.QQ, "bot-b")
+        val resumes = LinkedBlockingQueue<Runnable>()
+        val page = java.util.concurrent.Executor { resumes.add(it) }.asCoroutineDispatcher()
+        val restarts = mutableListOf<List<ChannelConfig>>()
+        var consumed = false
+        val first = launch(page, start = CoroutineStart.UNDISPATCHED) {
+            manager.unlinkOwner(a).finishChannelCommit(a.platform) { restarts.add(manager.channels.value) }
+            consumed = true
+        }
+        // The IO save completed, but delivery to the page dispatcher is still queued.
+        val publish = checkNotNull(resumes.poll(10, TimeUnit.SECONDS))
+        val written = manager().apply { refresh() }.channels.value
+        val detached = written.single { it.id == a.id }
+        assertEquals("", detached.assistantId)
+        assertNotEquals(a.replyRouteId, detached.replyRouteId)
+        assertTrue(ChannelRouteArchive(a.replyRouteId, a.assistantId) in detached.historicalReplyRoutes)
+        assertEquals(a, manager.channels.value.first())
+        first.cancel()
+        val next = async(start = CoroutineStart.UNDISPATCHED) {
+            manager.setEnabled(b, false).finishChannelCommit(b.platform) { restarts.add(manager.channels.value) }
+        }
+        assertFalse(next.isCompleted)
+        publish.run()
+        first.join()
+        assertTrue(next.await().ok)
+        val final = manager.channels.value
+        assertEquals(detached, final.first())
+        assertEquals(a.assistantId, final.first().conversationRouteOwner(a.replyRouteId))
+        assertEquals("", final.first().conversationRouteOwner(detached.replyRouteId))
+        assertFalse(final.first().acceptsReplyRoute(a.replyRouteId, automatic = true))
+        assertFalse(final.first().acceptsReplyRoute(detached.replyRouteId, automatic = false))
+        assertEquals(final, manager().apply { refresh() }.channels.value)
+        assertEquals(listOf(written, final), restarts)
+        assertFalse(consumed)
+        assertFalse(final.last().enabled)
+        assertEquals(b.replyRouteId, final.last().replyRouteId)
+        assertFalse(manager.setEnabled(a, true).ok)
+        assertFalse(manager.sendManualReply(a.id, "peer", "reply", expectedReplyRouteId = a.replyRouteId).ok)
+    }
+
+    @Test
+    fun cancelledCredentialCheckDoesNotCommitOrRestart() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val manager = ChannelManager(context, emptyMap(), bindingValidator = {
+            entered.complete(Unit)
+            awaitCancellation()
+        })
+        val draft = ChannelConfig("draft", ChannelPlatform.QQ, appId = "fixture", appSecret = "synthetic", assistantId = "bot-a")
+        var restarted = false
+        val job = launch { manager.connectNew(draft).finishChannelCommit(draft.platform) { restarted = true } }
+        withTimeout(5_000) { entered.await() }
+        job.cancelAndJoin()
+        assertFalse(restarted)
+        assertTrue(manager.channels.value.isEmpty())
+        assertTrue(manager().apply { refresh() }.channels.value.isEmpty())
+    }
+
+    @Test
+    fun leavingContactSettingsDuringAllowOrMutePublishesWithoutOverwritingTheNextToast() = runBlocking {
+        val manager = manager()
+        val channel = connect(manager, "policy", ChannelPlatform.QQ, "bot-a")
+        val queue = LinkedBlockingQueue<Runnable>()
+        val page = java.util.concurrent.Executor { queue.add(it) }.asCoroutineDispatcher()
+        try {
+            for (allow in listOf(true, false)) {
+                val before = manager.channels.value.single()
+                var consumed = false
+                val job = launch(page, start = CoroutineStart.UNDISPATCHED) {
+                    saveContactPolicy(context, manager, before, "peer", allow)
+                    consumed = true
+                }
+                val publish = checkNotNull(queue.poll(10, TimeUnit.SECONDS))
+                val written = manager().apply { refresh() }.channels.value.single()
+                assertEquals(before, manager.channels.value.single())
+                assertNotEquals(before.replyPolicyVersion, written.replyPolicyVersion)
+                assertEquals(allow, ChannelPolicy.allows(written, "peer"))
+                assertEquals(channel.replyRouteId, written.replyRouteId)
+                assertEquals(channel.assistantId, written.assistantId)
+                job.cancel()
+                MuseToast.show("next page")
+                publish.run()
+                job.join()
+                assertEquals(written, manager.channels.value.single())
+                assertEquals("next page", MuseToast.message.value?.text)
+                assertFalse(consumed)
+            }
+            saveContactPolicy(context, manager, channel, "peer", true)
+            assertEquals(context.getString(io.zer0.muse.R.string.channel_binding_save_failed), MuseToast.message.value?.text)
+            saveContactPolicy(context, manager, manager.channels.value.single(), "peer", true)
+            assertEquals(context.getString(io.zer0.muse.R.string.channel_chat_policy_updated), MuseToast.message.value?.text)
+        } finally {
+            MuseToast.clear()
+        }
     }
 
     private fun manager(): ChannelManager = ChannelManager(

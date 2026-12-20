@@ -1,5 +1,26 @@
 package io.zer0.muse.ui.settings
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import io.zer0.muse.ui.chat.ChatUiState
+import io.zer0.muse.ui.screen.SearchScreen
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.onAllNodesWithTag
+import io.mockk.verify
+import io.zer0.muse.data.MediaConfig
+import io.zer0.muse.ui.navigation.SettingsMediaRoute
+import io.zer0.muse.ui.navigation.SettingsTaskRoutingRoute
+import io.zer0.muse.ui.navigation.SettingsDataRoute
 import android.app.Application
 import android.content.Intent
 import androidx.activity.ComponentActivity
@@ -12,6 +33,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -27,6 +49,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -37,22 +60,45 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.zer0.memory.ai.MemoryAutoSaveScheduler
+import io.zer0.memory.compile.MemoryCompiler
+import io.zer0.memory.compile.MemoryFileWriter
+import io.zer0.memory.fact.FactDbProvider
+import io.zer0.memory.fact.FactStore
+import io.zer0.memory.pin.PinnedMemoryStore
+import io.zer0.memory.reflection.MemoryContradictionStore
+import io.zer0.memory.summary.MemoryDb
+import io.zer0.memory.summary.SessionSummaryManager
+import io.zer0.memory.ticker.MemoryConfig
 import io.zer0.muse.R
 import io.zer0.muse.backup.BackupService
 import io.zer0.muse.backup.CloudBackupConfig
 import io.zer0.muse.backup.CloudBackupService
+import io.zer0.muse.data.AccountState
 import io.zer0.muse.data.AppearanceSettingsStore
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.PageDisplaySettings
+import io.zer0.muse.data.ProxyConfig
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.ShareTemplateConfig
 import io.zer0.muse.data.ThemeScheduleConfig
+import io.zer0.muse.data.groupchat.GroupChatMemoryRepository
 import io.zer0.muse.data.plugin.ToolPkgProviderService
 import io.zer0.muse.data.preset.PresetProviders
+import io.zer0.muse.data.session.SessionRepository
+import io.zer0.muse.feedback.AndroidFeedbackAttachmentStore
+import io.zer0.muse.feedback.FeedbackController
+import io.zer0.muse.feedback.FeedbackControllers
+import io.zer0.muse.feedback.FeedbackType
+import io.zer0.muse.feedback.FeedbackUiState
 import io.zer0.muse.rag.EmbeddingService
 import io.zer0.muse.rag.RagConfig
 import io.zer0.muse.tools.SessionPermissionMode
 import io.zer0.muse.ui.chat.ChatViewModel
+import io.zer0.muse.ui.navigation.AccountRoute
 import io.zer0.muse.ui.navigation.ChatDetailRoute
+import io.zer0.muse.ui.navigation.DataManagementRoute
+import io.zer0.muse.ui.navigation.FeedbackRoute
 import io.zer0.muse.ui.navigation.HomeRoute
 import io.zer0.muse.ui.navigation.SettingsAboutRoute
 import io.zer0.muse.ui.navigation.SettingsAppearanceRoute
@@ -60,19 +106,24 @@ import io.zer0.muse.ui.navigation.SettingsAppearanceSectionRoute
 import io.zer0.muse.ui.navigation.SettingsChatRoute
 import io.zer0.muse.ui.navigation.SettingsCloudBackupRoute
 import io.zer0.muse.ui.navigation.SettingsDeviceBackupRoute
+import io.zer0.muse.ui.navigation.SettingsDirectoryGroupRoute
 import io.zer0.muse.ui.navigation.SettingsLiquidGlassRoute
+import io.zer0.muse.ui.navigation.SettingsMemoryConfigRoute
 import io.zer0.muse.ui.navigation.SettingsModelRoute
 import io.zer0.muse.ui.navigation.SettingsNewProviderRoute
 import io.zer0.muse.ui.navigation.SettingsProviderPickerRoute
 import io.zer0.muse.ui.navigation.SettingsRagRoute
 import io.zer0.muse.ui.navigation.SettingsRoute
 import io.zer0.muse.ui.navigation.SettingsSearchRoute
+import io.zer0.muse.ui.navigation.SettingsSecurityRoute
 import io.zer0.muse.ui.navigation.SettingsTutorialTopicRoute
 import io.zer0.muse.ui.navigation.SettingsWebSearchRoute
 import io.zer0.muse.ui.navigation.StatsRoute
 import io.zer0.muse.ui.navigation.navigateSingleTop
 import io.zer0.muse.ui.navigation.settingsNavGraph
 import io.zer0.muse.ui.navigation.toolsNavGraph
+import io.zer0.muse.ui.speech.PlaybackState
+import io.zer0.muse.ui.speech.TtsManager
 import io.zer0.muse.ui.stats.StatsViewModel
 import io.zer0.muse.ui.theme.BaseThemeMode
 import io.zer0.muse.ui.theme.LiquidGlassConfig
@@ -83,15 +134,22 @@ import io.zer0.muse.ui.theme.ThemeDecision
 import io.zer0.muse.ui.theme.ThemeDecisionSource
 import io.zer0.muse.ui.theme.ThemeScheduler
 import io.zer0.muse.ui.theme.ThemeSettingsSnapshot
+import io.zer0.muse.update.AppUpdateDownloadState
+import io.zer0.muse.update.AppUpdateManager
 import io.zer0.muse.update.UpdateNotifier
 import io.zer0.muse.web.WebSearchConfig
 import io.zer0.muse.web.WebSearchCoordinator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.take
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -133,15 +191,54 @@ class SettingsNavigationTest {
         every { lastResponse } returns MutableStateFlow(null)
     }
     private val schedule = ThemeScheduleConfig()
+    private val sessions = mockk<SessionRepository>(relaxed = true)
+    private val facts = mockk<FactStore>(relaxed = true)
     private val services = koinApplication {
         modules(
             module {
                 single { settings }
+                single {
+                    mockk<TtsManager>(relaxUnitFun = true) {
+                        every { playbackState } returns MutableStateFlow(PlaybackState())
+                        every { isReady } returns MutableStateFlow(false)
+                        every { initFailedState } returns MutableStateFlow(false)
+                    }
+                }
+                single { sessions }
+                single { facts }
+                single { mockk<SessionSummaryManager>(relaxed = true) }
+                single { mockk<MemoryCompiler>(relaxed = true) }
+                single { mockk<FactDbProvider>(relaxed = true) }
+                single { mockk<MemoryFileWriter>(relaxed = true) }
+                single { mockk<PinnedMemoryStore>(relaxed = true) }
+                single { mockk<MemoryDb>(relaxed = true) }
+                single { mockk<MemoryAutoSaveScheduler>(relaxed = true) }
+                single { mockk<GroupChatMemoryRepository>(relaxed = true) }
+                single { mockk<MemoryContradictionStore>(relaxed = true) }
+                single {
+                    mockk<AppUpdateManager> {
+                        every { state } returns MutableStateFlow(AppUpdateDownloadState.Idle)
+                    }
+                }
+                single { mockk<AndroidFeedbackAttachmentStore>() }
+                single {
+                    val controller = mockk<FeedbackController>(relaxUnitFun = true) {
+                        every { state } returns MutableStateFlow(FeedbackUiState(loaded = true))
+                    }
+                    mockk<FeedbackControllers>().also { controllers -> every { controllers[any()] } returns controller }
+                }
                 single { mockk<ThemeScheduler>() }
                 single { mockk<UpdateNotifier>() }
                 single { presets }
                 single { mockk<ToolPkgProviderService>() }
                 single { backup }
+                single { mockk<io.zer0.muse.data.stats.AutoBackupHelper>() }
+                single { mockk<io.zer0.muse.data.audit.AuditLogger>() }
+                single {
+                    mockk<io.zer0.muse.data.stats.AutoBackupLogDao> {
+                        every { observeRecent(20) } returns flowOf(emptyList())
+                    }
+                }
                 factory {
                     mockk<StatsViewModel>(relaxUnitFun = true) {
                         every { state } returns MutableStateFlow(StatsViewModel.StatsUiState(isLoading = false, hasLoaded = true))
@@ -464,10 +561,11 @@ class SettingsNavigationTest {
         start()
         compose.runOnIdle { navigation.navigateSingleTop(SettingsSearchRoute) }
         val engine = label(R.string.settings_web_search_engine)
+        val service = label(R.string.settings_web_search_provider_list_title)
         compose.onNode(hasSetTextAction()).performTextInput(engine)
-        compose.onNode(hasText(engine) and !hasSetTextAction()).performClick()
+        compose.onNode(hasText(service) and !hasSetTextAction()).performClick()
         assertRoute<SettingsWebSearchRoute>()
-        compose.onNode(hasTestTag("settings-search-target-Engine") and hasText(engine) and hasText("Bing"))
+        compose.onNode(hasTestTag("settings-search-target-Engine") and hasText(service) and hasText("Bing"))
             .assertIsDisplayed()
             .assertHasClickAction()
         systemBack()
@@ -555,6 +653,663 @@ class SettingsNavigationTest {
         val advanced = hasText(label(R.string.settings_common_advanced))
         compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG).performScrollToNode(advanced)
         compose.onNode(advanced and SemanticsMatcher.keyIsDefined(SemanticsActions.Expand)).assertIsDisplayed()
+    }
+
+    @Test
+    fun directoryOpensBothNetworkGroupsAndPreservesTheFourOriginalDestinations() {
+        every { settings.piiGuardEnabledFlow } returns flowOf(true)
+        every { settings.proxyConfigFlow } returns flowOf(ProxyConfig())
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsRoute) }
+        for (group in SettingsNetworkGroup.entries) {
+            val label = label(group.titleRes)
+            compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG).performScrollToNode(hasText(label))
+            compose.onNodeWithText(label).performScrollTo().performClick()
+            assertRoute<SettingsDirectoryGroupRoute>()
+            compose.runOnIdle { assertEquals(group.name, navigation.currentBackStackEntry?.toRoute<SettingsDirectoryGroupRoute>()?.kind) }
+            val target = SettingsDirectoryRow.Group(SettingsGroupKind.CONNECTION, group)
+            for (entry in SettingsDirectory.sections(target).single().entries) {
+                compose.onNode(hasTestTag(SETTINGS_ENTRY_ROW_TAG) and hasText(label(SettingsDirectory.title(entry.id)))).assertIsDisplayed()
+            }
+            toolbarBack()
+            assertRoute<SettingsRoute>()
+            compose.onNodeWithText(label).assertIsDisplayed()
+        }
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsDirectory.route(SettingsGroupKind.CONNECTION)) }
+        listOf(SettingsEntryId.PROXY, SettingsEntryId.BROWSER, SettingsEntryId.CONNECTOR, SettingsEntryId.CONNECTION_SERVICE).forEach {
+            compose.onNodeWithText(label(SettingsDirectory.title(it))).performScrollTo().assertIsDisplayed()
+        }
+        systemBack()
+        assertRoute<SettingsRoute>()
+    }
+
+    @Test
+    fun memoryConfigurationOpensInTwoTapsAndReturnsWithoutWriting() {
+        every { settings.piiGuardEnabledFlow } returns flowOf(true)
+        every { settings.proxyConfigFlow } returns flowOf(ProxyConfig())
+        every { settings.memoryConfigFlow } returns flowOf(MemoryConfig())
+        every { settings.memoryEnabledFlow } returns flowOf(true)
+        every { settings.experienceEnabledFlow } returns flowOf(false)
+        every { settings.floorLimiterEnabledFlow } returns flowOf(false)
+        every { settings.floorLimitFlow } returns flowOf(16)
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsRoute) }
+        val category = label(R.string.settings_group_memory)
+        compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG).performScrollToNode(hasText(category))
+        compose.onNodeWithText(category).performScrollTo().performClick()
+        assertRoute<SettingsDirectoryGroupRoute>()
+        val config = label(R.string.settings_memory_page_title)
+        compose.onNodeWithText(config).performScrollTo().performClick()
+        assertRoute<SettingsMemoryConfigRoute>()
+        compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG).performScrollToNode(hasText(label(R.string.memory_space_manage_title)))
+        compose.onNodeWithText(label(R.string.memory_space_manage_title)).performScrollTo().assertIsDisplayed()
+        toolbarBack()
+        assertRoute<SettingsDirectoryGroupRoute>()
+        compose.onNodeWithText(config).assertIsDisplayed()
+        systemBack()
+        assertRoute<SettingsRoute>()
+        coVerify(exactly = 0) { settings.saveMemoryEnabled(any()) }
+    }
+
+    @Test
+    fun profileCacheEntryPreservesDraftAndDeletingRequiresSeparateConfirmation() {
+        every { settings.accountStateFlow } returns flowOf(AccountState(profileName = "Sample"))
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(AccountRoute) }
+        compose.onNodeWithText(label(R.string.account_shared_name_disclosure)).assertIsDisplayed()
+        compose.onNodeWithTag("ui106_about_display_name").assertIsDisplayed()
+        val nameField = compose.onNode(hasSetTextAction())
+        nameField.performTextReplacement("Draft")
+        nameField.assertTextContains("Draft")
+        compose.onNodeWithText(label(R.string.settings_nav_manage_cache)).performScrollTo().performClick()
+        assertRoute<DataManagementRoute>()
+        compose.onNodeWithText(label(R.string.data_management_clear_cache)).assertIsDisplayed()
+        compose.onNode(isDialog()).assertDoesNotExist()
+        for ((action, warning) in listOf(
+            R.string.data_management_clear_chats to R.string.storage_chats_confirm,
+            R.string.data_management_reset_memory to R.string.data_management_reset_memory_confirm,
+        )) {
+            val item = hasText(label(action)) and hasClickAction()
+            compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG).performScrollToNode(item)
+            compose.onNode(item).performScrollTo().performClick()
+            compose.onNodeWithText(label(warning)).assertIsDisplayed()
+            compose.onNodeWithText(label(R.string.common_cancel)).performClick()
+            compose.onNode(isDialog()).assertDoesNotExist()
+        }
+        coVerify(exactly = 0) { sessions.clearConversations(any()) }
+        coVerify(exactly = 0) { facts.clearAllWithLinks() }
+        coVerify(exactly = 0) { settings.logout() }
+        toolbarBack()
+        assertRoute<AccountRoute>()
+        compose.onNodeWithTag("ui106_about_display_name").performScrollTo().assertIsDisplayed()
+        nameField.assertTextContains("Draft")
+        toolbarBack()
+        compose.onNodeWithText(label(R.string.common_cancel)).performClick()
+        nameField.assertTextContains("Draft")
+        toolbarBack()
+        compose.onNodeWithText(label(R.string.settings_unsaved_discard)).performClick()
+        assertRoute<HomeRoute>()
+        coVerify(exactly = 0) { settings.updateUserProfile(any()) }
+    }
+
+    @Test
+    fun feedbackLinksOpenTheRightFormAndReturnToHelp() {
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsAboutRoute) }
+        for ((title, type) in listOf(
+            R.string.ui106_settings_feedback to FeedbackType.EXPERIENCE,
+            R.string.settings_about_feedback to FeedbackType.ISSUE,
+        )) {
+            val link = hasText(label(title)) and hasClickAction()
+            compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG).performScrollToNode(link)
+            compose.onNode(link).performScrollTo().performClick()
+            assertRoute<FeedbackRoute>()
+            compose.runOnIdle { assertEquals(type.wireName, navigation.currentBackStackEntry?.toRoute<FeedbackRoute>()?.type) }
+            toolbarBack()
+            assertRoute<SettingsAboutRoute>()
+            compose.onNode(link).assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun searchRoutesAreReadOnlyUntilTheSelectedControlIsInvoked() {
+        val saved = ChatPreferences(use24Hour = true, showTimestamp = false, showReasoning = true, forceReasoning = false)
+        every { settings.chatPreferencesFlow } returns flowOf(saved)
+        start()
+        val checks = listOf(
+            Triple("24 小时制", SettingsSearchFocus.TimeFormat, true),
+            Triple("聊天 时间戳", SettingsSearchFocus.Timestamp, false),
+            Triple("强制返回思考", SettingsSearchFocus.ForceReasoning, false),
+            Triple("思考过程", SettingsSearchFocus.Thinking, true),
+            Triple("思考档位", SettingsSearchFocus.ReasoningLevel, false),
+        )
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsSearchRoute) }
+        checks.forEachIndexed { index, (query, focus, checked) ->
+            selectFirstResult(query)
+            assertRoute<SettingsChatRoute>()
+            val control = fullyVisible(focus)
+            if (checked) control.assertIsOn() else control.assertIsOff()
+            coVerify(exactly = 0) { settings.updateChatPreferences(any()) }
+            if (index % 2 == 0) systemBack() else toolbarBack()
+            assertRoute<SettingsSearchRoute>()
+            compose.onNode(hasSetTextAction() and hasText(query)).assertIsDisplayed()
+            compose.onAllNodesWithTag("ui106-settings-result")[0].assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun goingBackRestoresANonFirstResultAtTheSameOffset() {
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsSearchRoute) }
+        val field = compose.onNode(hasSetTextAction())
+        field.performTextReplacement("模型")
+        field.performImeAction()
+        val row = compose.onNode(hasTestTag("ui106-settings-result") and hasText(label(R.string.settings_chat_show_model)))
+        row.performScrollTo().assertIsDisplayed()
+        val before = row.fetchSemanticsNode().positionInRoot.y
+        row.performClick()
+        assertRoute<SettingsChatRoute>()
+        fullyVisible(SettingsSearchFocus.ChatModel)
+        coVerify(exactly = 0) { settings.updateChatPreferences(any()) }
+        toolbarBack()
+        assertRoute<SettingsSearchRoute>()
+        compose.onNode(hasSetTextAction() and hasText("模型")).assertIsDisplayed()
+        assertEquals(before, row.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y, 1f)
+    }
+
+    @Test
+    fun defaultThinkingWaitsForProvidersAndDoesNotForceReasoning() {
+        val providers = kotlinx.coroutines.flow.MutableSharedFlow<List<io.zer0.ai.core.ProviderConfig>>(replay = 1)
+        every { settings.providersFlow } returns providers
+        every { settings.chatPreferencesFlow } returns flowOf(ChatPreferences(defaultDeepThinking = true, forceReasoning = false))
+        every { settings.selectedModelIdFlow } returns flowOf(null)
+        every { settings.defaultChatBindingFlow } returns flowOf(null)
+        every { settings.utilityModelBindingFlow } returns flowOf(null)
+        every { settings.utilityLargeModelBindingFlow } returns flowOf(null)
+        every { settings.visionSelectionFlow } returns flowOf(null to null)
+        every { settings.customCompressPromptFlow } returns flowOf(null)
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsSearchRoute) }
+        selectFirstResult("默认深度思考")
+        assertRoute<SettingsTaskRoutingRoute>()
+        compose.onNodeWithTag("settings-search-target-DefaultThinking").assertDoesNotExist()
+        compose.runOnIdle { providers.tryEmit(emptyList()) }
+        fullyVisible(SettingsSearchFocus.DefaultThinking).assertIsOn()
+        compose.onNodeWithText(label(R.string.settings_chat_force_reasoning)).assertDoesNotExist()
+        coVerify(exactly = 0) { settings.updateChatPreferences(any()) }
+        toolbarBack()
+        assertRoute<SettingsSearchRoute>()
+        compose.onNode(hasSetTextAction() and hasText("默认深度思考")).assertIsDisplayed()
+    }
+
+    @Test
+    fun similarityOpensAdvancedWithoutEditingThresholdAndKeepsResultPosition() {
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsSearchRoute) }
+        val top = selectFirstResult("相似度")
+        assertRoute<SettingsRagRoute>()
+        fullyVisible(SettingsSearchFocus.Similarity)
+        compose.onNodeWithText(label(R.string.settings_rag_similarity_threshold)).assertIsDisplayed()
+        coVerify(exactly = 0) { settings.updateRagConfig(any()) }
+        systemBack()
+        assertRoute<SettingsSearchRoute>()
+        assertEquals(top, compose.onAllNodesWithTag("ui106-settings-result")[0].fetchSemanticsNode().boundsInRoot.top, 1f)
+        compose.onNode(hasSetTextAction() and hasText("相似度")).assertIsDisplayed()
+    }
+
+    @Test
+    fun restoringTargetsTheLocalImportButtonWithoutLaunchingAPicker() {
+        every { sessions.observeSessionCount() } returns flowOf(0)
+        every { sessions.observeMessageCount() } returns flowOf(0)
+        every { sessions.observeExportableSessions() } returns flowOf(emptyList())
+        every { settings.cloudBackupConfigFlow } returns flowOf(CloudBackupConfig())
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsSearchRoute) }
+        selectFirstResult("恢复数据")
+        assertRoute<SettingsDataRoute>()
+        fullyVisible(SettingsSearchFocus.ImportBackup).assertHasClickAction().assertTextContains(label(R.string.settings_backup_import))
+        compose.onNode(isDialog()).assertDoesNotExist()
+        assertEquals(null, shadowOf(compose.activity).nextStartedActivityForResult)
+        systemBack()
+        assertRoute<SettingsSearchRoute>()
+        compose.onNode(hasSetTextAction() and hasText("恢复数据")).assertIsDisplayed()
+    }
+
+    @Test
+    fun chatShortcutsOpenTheSharedEditorsWithoutChangingTheSavedPreferences() {
+        every { settings.shareTemplateFlow } returns flowOf(ShareTemplateConfig())
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsChatRoute) }
+        val list = compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG)
+        val appearanceLink = hasText(label(R.string.settings_directory_chat_style)) and hasClickAction()
+        list.performScrollToNode(appearanceLink)
+        compose.onNode(appearanceLink).performScrollTo().performClick()
+        assertRoute<SettingsAppearanceSectionRoute>()
+        compose.runOnIdle {
+            assertEquals(AppearanceSection.CHAT_STYLE.name, navigation.currentBackStackEntry?.toRoute<SettingsAppearanceSectionRoute>()?.section)
+        }
+        toolbarBack()
+        assertRoute<SettingsChatRoute>()
+        compose.onNode(appearanceLink).assertIsDisplayed()
+
+        val shareLink = hasText(label(R.string.settings_security_share_template_section)) and hasClickAction()
+        list.performScrollToNode(shareLink)
+        compose.onNode(shareLink).performScrollTo().assertIsDisplayed()
+        val originalOffset = compose.onNode(shareLink).fetchSemanticsNode().positionInRoot.y
+        compose.onNode(shareLink).performClick()
+        assertRoute<SettingsSecurityRoute>()
+        compose.onNodeWithText(label(R.string.settings_security_share_template_section)).assertIsDisplayed()
+        systemBack()
+        assertRoute<SettingsChatRoute>()
+        compose.onNode(shareLink).assertIsDisplayed()
+        assertEquals(originalOffset, compose.onNode(shareLink).fetchSemanticsNode().positionInRoot.y, 1f)
+        coVerify(exactly = 0) { settings.updateShareTemplate(any()) }
+        coVerify(exactly = 0) { settings.updateChatPreferences(any()) }
+    }
+
+    @Test
+    fun memorySearchWaitsForTheStoredSwitchAndPreservesAnOffValue() {
+        val enabled = kotlinx.coroutines.flow.MutableSharedFlow<Boolean>(replay = 1)
+        every { settings.memoryConfigFlow } returns flowOf(MemoryConfig())
+        every { settings.memoryEnabledFlow } returns enabled
+        every { settings.experienceEnabledFlow } returns flowOf(false)
+        every { settings.floorLimiterEnabledFlow } returns flowOf(false)
+        every { settings.floorLimitFlow } returns flowOf(16)
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsSearchRoute) }
+        selectFirstResult(label(R.string.settings_assistant_memory_enable))
+        assertRoute<SettingsMemoryConfigRoute>()
+        compose.onNodeWithTag("settings-search-target-MemoryEnabled").assertDoesNotExist()
+        compose.runOnIdle { assertTrue(enabled.tryEmit(false)) }
+        fullyVisible(SettingsSearchFocus.MemoryEnabled).assertIsOff()
+        systemBack()
+        assertRoute<SettingsSearchRoute>()
+        coVerify(exactly = 0) { settings.saveMemoryEnabled(any()) }
+    }
+
+    @Test
+    fun automaticModelModeAndAutomaticServiceChangeOnlyTheirOwnField() {
+        val original = WebSearchConfig(providerName = "Bing", mode = io.zer0.muse.web.WebSearchMode.LOCAL, enabled = true)
+        val config = MutableStateFlow(original)
+        every { settings.webSearchConfigFlow } returns config
+        coEvery { settings.updateWebSearchConfig(any()) } coAnswers {
+            config.value = firstArg<(WebSearchConfig) -> WebSearchConfig>()(config.value)
+        }
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsSearchRoute) }
+        selectFirstResult(label(R.string.settings_web_search_mode_auto))
+        assertRoute<SettingsWebSearchRoute>()
+        fullyVisible(SettingsSearchFocus.WebMode)
+        coVerify(exactly = 0) { settings.updateWebSearchConfig(any()) }
+        compose.onNodeWithText(label(R.string.settings141_scope_service_mode)).performClick()
+        compose.onNodeWithText(label(R.string.settings_web_search_mode_auto)).performClick()
+        compose.runOnIdle {
+            assertEquals(original.copy(mode = io.zer0.muse.web.WebSearchMode.AUTO), config.value)
+            config.value = original
+        }
+        toolbarBack()
+        selectFirstResult(label(R.string.settings_search_auto_provider))
+        assertRoute<io.zer0.muse.ui.navigation.SettingsWebSearchProviderRoute>()
+        compose.runOnIdle {
+            assertEquals("Auto", navigation.currentBackStackEntry?.toRoute<io.zer0.muse.ui.navigation.SettingsWebSearchProviderRoute>()?.providerKey)
+        }
+        val toggle = fullyVisible(SettingsSearchFocus.AutoService).assertIsOff()
+        coVerify(exactly = 1) { settings.updateWebSearchConfig(any()) }
+        toggle.performClick()
+        compose.runOnIdle { assertEquals(original.copy(providerName = "Auto"), config.value) }
+        coVerify(exactly = 2) { settings.updateWebSearchConfig(any()) }
+        systemBack()
+        assertRoute<SettingsSearchRoute>()
+        compose.onNode(hasSetTextAction() and hasText(label(R.string.settings_search_auto_provider))).assertIsDisplayed()
+    }
+
+    @Test
+    fun disabledWebSearchExplainsTheModeWithoutTurningItOn() {
+        every { settings.webSearchConfigFlow } returns flowOf(
+            WebSearchConfig(enabled = false, mode = io.zer0.muse.web.WebSearchMode.OFF, providerName = "Bing"),
+        )
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsSearchRoute) }
+        selectFirstResult("自动优先模型搜索")
+        fullyVisible(SettingsSearchFocus.WebMode)
+        compose.onNodeWithText(label(R.string.settings_search_mode_off)).assertIsDisplayed()
+        coVerify(exactly = 0) { settings.updateWebSearchConfig(any()) }
+    }
+
+    @Test
+    fun delayedChatPreferenceWaitsWithoutWritingAndFailureCanBeRetried() {
+        val deferred = kotlinx.coroutines.flow.MutableSharedFlow<Int>(replay = 1)
+        var reads = 0
+        every { settings.sessionCacheSizeFlow } returns kotlinx.coroutines.flow.flow {
+            reads++
+            if (reads == 1) throw java.io.IOException("fixture unavailable")
+            emit(deferred.first())
+        }
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsChatRoute) }
+        compose.onNodeWithText(label(R.string.settings_chat_loading_failed)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.common_retry)).performClick()
+        compose.onNodeWithText(label(R.string.settings_chat_show_timestamp)).assertDoesNotExist()
+        compose.runOnIdle { assertTrue(deferred.tryEmit(8)) }
+        compose.onNodeWithText(label(R.string.settings_chat_show_timestamp)).performScrollTo().assertIsDisplayed()
+        coVerify(exactly = 0) { settings.updateChatPreferences(any()) }
+        coVerify(exactly = 0) { settings.saveSessionCacheSize(any()) }
+        toolbarBack()
+        assertRoute<HomeRoute>()
+    }
+
+    @Test
+    fun delayedBindingDoesNotExposeASyntheticDefaultModel() {
+        val binding = kotlinx.coroutines.flow.MutableSharedFlow<io.zer0.muse.data.routing.UtilityModelBinding?>(replay = 1)
+        every { settings.selectedModelIdFlow } returns flowOf(null)
+        every { settings.defaultChatBindingFlow } returns binding
+        every { settings.utilityModelBindingFlow } returns flowOf(null)
+        every { settings.utilityLargeModelBindingFlow } returns flowOf(null)
+        every { settings.visionSelectionFlow } returns flowOf(null to null)
+        every { settings.customCompressPromptFlow } returns flowOf(null)
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsSearchRoute) }
+        selectFirstResult("默认模型")
+        compose.onNodeWithTag("settings-search-target-ShareDefault").assertDoesNotExist()
+        compose.runOnIdle { assertTrue(binding.tryEmit(null)) }
+        fullyVisible(SettingsSearchFocus.ShareDefault)
+        val guidance = label(R.string.settings_agent_no_models_hint).trimEnd('.', '。')
+        val subtitle = compose.activity.getString(R.string.settings141_scope_shared_model, guidance)
+        assertTrue(label(R.string.settings_paper_providers) in subtitle)
+        assertTrue(".." !in subtitle && "。。" !in subtitle)
+        compose.onNodeWithText(subtitle, useUnmergedTree = true).assertIsDisplayed()
+        coVerify(exactly = 0) { settings.updateChatPreferences(any()) }
+    }
+
+    private class DelayedPreference<T : Any>(private val failures: Int = 0) {
+        private val values = MutableSharedFlow<T>(replay = 1)
+        var attempts = 0
+        var active = 0
+        var peak = 0
+        val source = flow {
+            attempts++
+            active++
+            peak = maxOf(peak, active)
+            try {
+                if (attempts <= failures) throw java.io.IOException("synthetic preference read")
+                emitAll(values)
+            } finally {
+                active--
+            }
+        }
+
+        fun publish(value: T) = assertTrue(values.tryEmit(value))
+    }
+
+    @Test
+    fun messageFontWaitsEightSecondsThenRecoversFromTheOriginalStream() {
+        checkFirstPreference(SettingsSearchFocus.MessageFontSize, failures = 0)
+    }
+
+    @Test
+    fun messageFontRecoversAfterAnExplicitRetryFailsAndAnotherSucceeds() {
+        checkFirstPreference(SettingsSearchFocus.MessageFontSize, failures = 2)
+    }
+
+    @Test
+    fun pitchWaitsEightSecondsThenRecoversFromTheOriginalStream() {
+        checkFirstPreference(SettingsSearchFocus.Pitch, failures = 0)
+    }
+
+    @Test
+    fun pitchRecoversAfterAnExplicitRetryFailsAndAnotherSucceeds() {
+        checkFirstPreference(SettingsSearchFocus.Pitch, failures = 2)
+    }
+
+    private fun checkFirstPreference(focus: SettingsSearchFocus, failures: Int) {
+        val chatSource = DelayedPreference<ChatPreferences>(failures)
+        val speechSource = DelayedPreference<MediaConfig>(failures)
+        val speech = focus == SettingsSearchFocus.Pitch
+        val source = if (speech) speechSource else chatSource
+        val query = if (speech) "Pitch" else "消息字号"
+        if (speech) every { settings.mediaConfigFlow } returns speechSource.source
+        else every { settings.chatPreferencesFlow } returns chatSource.source
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsSearchRoute) }
+        val offset = selectFirstResult(query)
+        if (speech) {
+            assertRoute<SettingsMediaRoute>()
+        } else {
+            assertRoute<SettingsAppearanceSectionRoute>()
+            compose.runOnIdle {
+                assertEquals(AppearanceSection.CHAT_STYLE.name, navigation.currentBackStackEntry?.toRoute<SettingsAppearanceSectionRoute>()?.section)
+            }
+        }
+        val tag = "settings-search-target-${focus.name}"
+        val title = label(if (speech) R.string.settings_media_pitch else R.string.settings_chat_message_font_size)
+        val control = compose.onNodeWithTag(tag)
+        val retry = compose.onNodeWithText(label(R.string.common_retry))
+        val error = compose.onNodeWithText(label(R.string.common_load_failed))
+        control.assertDoesNotExist()
+        compose.onNodeWithText(title).assertDoesNotExist()
+        if (failures == 0) {
+            compose.mainClock.advanceTimeBy(7_000)
+            retry.assertDoesNotExist()
+            error.assertDoesNotExist()
+            compose.mainClock.advanceTimeBy(1_500)
+            error.assertIsDisplayed()
+            retry.assertIsDisplayed()
+            control.assertDoesNotExist()
+            compose.runOnIdle {
+                assertEquals(1, source.attempts)
+                assertEquals(1, source.active)
+            }
+        } else {
+            repeat(failures) { index ->
+                error.assertIsDisplayed()
+                compose.runOnIdle { assertEquals(index + 1, source.attempts) }
+                retry.assertIsDisplayed().performClick()
+                control.assertDoesNotExist()
+            }
+            retry.assertDoesNotExist()
+        }
+        compose.runOnIdle {
+            assertEquals(failures + 1, source.attempts)
+            assertEquals(1, source.active)
+            if (speech) speechSource.publish(MediaConfig(ttsPitch = 1.4f, ttsSpeechRate = 0.8f))
+            else chatSource.publish(ChatPreferences(messageFontScale = 1.2f))
+        }
+        error.assertDoesNotExist()
+        retry.assertDoesNotExist()
+        val node = fullyVisible(focus)
+        val inside = hasAnyAncestor(hasTestTag(tag))
+        compose.onNode(inside and hasText(title)).assertIsDisplayed()
+        compose.onNode(inside and hasText(if (speech) "1.4x" else "120%")).assertIsDisplayed()
+        val before = node.fetchSemanticsNode().positionInRoot.y
+        compose.mainClock.advanceTimeBy(2_000)
+        assertEquals(before, fullyVisible(focus).fetchSemanticsNode().positionInRoot.y, 1f)
+        compose.runOnIdle {
+            assertEquals(1, source.peak)
+            assertEquals(failures + 1, source.attempts)
+        }
+        if (failures == 0) toolbarBack() else systemBack()
+        assertRoute<SettingsSearchRoute>()
+        compose.onNode(hasSetTextAction() and hasText(query)).assertIsDisplayed()
+        assertEquals(offset, compose.onAllNodesWithTag("ui106-settings-result")[0].fetchSemanticsNode().boundsInRoot.top, 1f)
+        compose.runOnIdle { assertEquals(0, source.active) }
+        assertNoSpeechOrChatWrites()
+    }
+
+    private fun assertNoSpeechOrChatWrites() {
+        coVerify(exactly = 0) {
+            settings.updateChatPreferences(any())
+            settings.updateMediaConfig(any())
+            settings.saveMediaConfig(any())
+        }
+        verify(exactly = 0) {
+            settings.saveSpeechControls(rate = any())
+            settings.saveSpeechControls(pitch = any())
+        }
+    }
+
+    @Test
+    fun backFromEmptyChatAndTimedOutSpeechCancelsTheRetryWithoutWrites() {
+        val speech = DelayedPreference<MediaConfig>()
+        every { settings.chatPreferencesFlow } returns emptyFlow()
+        every { settings.mediaConfigFlow } returns speech.source
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsSearchRoute) }
+        selectFirstResult("消息字号")
+        assertRoute<SettingsAppearanceSectionRoute>()
+        compose.onNodeWithText(label(R.string.common_load_failed)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.common_retry)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.settings_chat_message_font_size)).assertDoesNotExist()
+        toolbarBack()
+        assertRoute<SettingsSearchRoute>()
+        compose.onNode(hasSetTextAction() and hasText("消息字号")).assertIsDisplayed()
+        selectFirstResult("Pitch")
+        assertRoute<SettingsMediaRoute>()
+        compose.mainClock.advanceTimeBy(8_500)
+        compose.onNodeWithText(label(R.string.common_retry)).assertIsDisplayed().performClick()
+        compose.onNodeWithText(label(R.string.common_retry)).assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.settings_media_pitch)).assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(2, speech.attempts)
+            assertEquals(1, speech.active)
+            assertEquals(1, speech.peak)
+        }
+        systemBack()
+        assertRoute<SettingsSearchRoute>()
+        compose.runOnIdle {
+            assertEquals(0, speech.active)
+            speech.publish(MediaConfig(ttsPitch = 1.4f))
+        }
+        compose.onNode(hasSetTextAction() and hasText("Pitch")).assertIsDisplayed()
+        compose.onNodeWithTag("settings-search-target-Pitch").assertDoesNotExist()
+        assertNoSpeechOrChatWrites()
+    }
+
+    @Test
+    fun mediaRefreshPreservesAnEditedFieldAndTheBackGuard() {
+        val initial = MediaConfig(ttsEngine = "openai", ttsFollowProvider = false, ttsEndpoint = "fixture-start")
+        val source = DelayedPreference<MediaConfig>()
+        every { settings.mediaConfigFlow } returns flow {
+            emitAll(source.source.take(2))
+            throw java.io.IOException("synthetic refresh error")
+        }
+        start()
+        compose.runOnIdle { navigation.navigateSingleTop(SettingsMediaRoute) }
+        compose.runOnIdle { source.publish(initial) }
+        compose.onNode(hasSetTextAction() and hasText("fixture-start")).performTextReplacement("fixture-draft")
+        compose.runOnIdle { source.publish(initial.copy(ttsVoice = "fixture-voice", ttsPitch = 1.4f)) }
+        compose.runOnIdle { assertEquals(0, source.active) }
+        compose.onNodeWithText(label(R.string.common_retry)).assertDoesNotExist()
+        compose.onNode(hasSetTextAction() and hasText("fixture-draft")).assertExists()
+        systemBack()
+        compose.onNodeWithText(label(R.string.settings_unsaved_changes_title)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.common_cancel)).performClick()
+        compose.onNode(hasSetTextAction() and hasText("fixture-draft")).assertExists()
+        toolbarBack()
+        compose.onNodeWithText(label(R.string.settings_unsaved_discard)).performClick()
+        assertRoute<HomeRoute>()
+        compose.runOnIdle {
+            assertEquals(1, source.attempts)
+            assertEquals(0, source.active)
+        }
+        assertNoSpeechOrChatWrites()
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w760dp-h840dp-mdpi")
+    fun settingsResultFollowsWindowChangesUntilTheReaderScrolls() = checkResize(global = false, scale = 1.3f)
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w760dp-h840dp-mdpi")
+    fun globalResultFollowsWindowChangesUntilTheReaderScrolls() = checkResize(global = true, scale = 1.6f)
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w760dp-h840dp-mdpi")
+    fun settingsResultRetainsTheActualControlWithExtraLargeText() = checkResize(global = false, scale = 1.6f)
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w760dp-h840dp-mdpi")
+    fun globalResultRetainsTheActualControlWithLargeText() = checkResize(global = true, scale = 1.3f)
+
+    private fun checkResize(global: Boolean, scale: Float) {
+        val query = "强制返回思考"
+        val wide = mutableStateOf(false)
+        val search = mockk<ChatViewModel>(relaxed = true)
+        every { search.state } returns MutableStateFlow(ChatUiState(searchQuery = query, searchTab = 0))
+        compose.setContent {
+            val controller = rememberNavController()
+            SideEffect { navigation = controller }
+            KoinIsolatedContext(services) {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    MuseTheme {
+                        Box(if (wide.value) Modifier.size(700.dp, 320.dp) else Modifier.size(400.dp, 700.dp)) {
+                            NavHost(controller, startDestination = HomeRoute) {
+                                composable<HomeRoute> {
+                                    if (global) {
+                                        SearchScreen(
+                                            onBack = {},
+                                            onOpenSession = { false },
+                                            onOpenMessage = { _, _, _ -> false },
+                                            onConversationOpened = {},
+                                            onOpenKnowledge = { _, _ -> },
+                                            onOpenPlugin = {},
+                                            onOpenTask = {},
+                                            onOpenSetting = { record ->
+                                                val destination = requireNotNull(record.action as? SettingsEntryAction.Navigate)
+                                                controller.openSettingsResult(destination, record.focus)
+                                            },
+                                            viewModel = search,
+                                        )
+                                    }
+                                }
+                                settingsNavGraph(controller, chat)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val tag = if (global) "settings-global-result" else "ui106-settings-result"
+        val results = compose.onAllNodesWithTag(tag)
+        if (!global) {
+            compose.runOnIdle { navigation.navigateSingleTop(SettingsSearchRoute) }
+            compose.onNode(hasSetTextAction()).performTextReplacement(query)
+        }
+        val original = results[0].assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
+        results[0].performClick()
+        assertRoute<SettingsChatRoute>()
+        val target = SettingsSearchFocus.ForceReasoning
+        fullyVisible(target).assertIsOff()
+        compose.runOnIdle { wide.value = true }
+        val rotated = fullyVisible(target).assertIsOff().fetchSemanticsNode().positionInRoot.y
+        compose.mainClock.advanceTimeBy(2_000)
+        assertEquals(rotated, fullyVisible(target).fetchSemanticsNode().positionInRoot.y, 1f)
+        compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG).performTouchInput { swipeUp() }
+        val row = compose.onNodeWithTag("settings-search-target-${target.name}")
+        row.assertIsNotDisplayed()
+        compose.runOnIdle { wide.value = false }
+        row.assertIsNotDisplayed()
+        systemBack()
+        if (global) assertRoute<HomeRoute>() else assertRoute<SettingsSearchRoute>()
+        compose.onNode(hasSetTextAction() and hasText(query)).assertIsDisplayed()
+        assertEquals(original, results[0].assertIsDisplayed().fetchSemanticsNode().positionInRoot.y, 1f)
+        coVerify(exactly = 0) { settings.updateChatPreferences(any()) }
+    }
+
+    private fun selectFirstResult(query: String): Float {
+        compose.onNode(hasSetTextAction()).performTextReplacement(query)
+        val row = compose.onAllNodesWithTag("ui106-settings-result")[0].assertIsDisplayed()
+        val top = row.fetchSemanticsNode().boundsInRoot.top
+        row.performClick()
+        return top
+    }
+
+    private fun fullyVisible(target: SettingsSearchFocus): androidx.compose.ui.test.SemanticsNodeInteraction {
+        val row = compose.onNodeWithTag("settings-search-target-${target.name}").assertIsDisplayed()
+        val viewport = compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG).fetchSemanticsNode().boundsInRoot
+        val node = row.fetchSemanticsNode()
+        val top = node.positionInRoot.y
+        assertTrue(target.name, top >= viewport.top - 1 && top + node.size.height <= viewport.bottom + 1)
+        return row
     }
 
     private fun searchForSetting(title: String) {

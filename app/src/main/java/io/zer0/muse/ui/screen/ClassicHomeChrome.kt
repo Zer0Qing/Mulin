@@ -1,8 +1,11 @@
 package io.zer0.muse.ui.screen
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,11 +15,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,11 +34,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
@@ -46,6 +56,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.constrainHeight
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -54,19 +65,23 @@ import io.zer0.muse.ui.theme.GlassIsland
 import io.zer0.muse.ui.theme.GlassRole
 import io.zer0.muse.ui.theme.LiquidGlassConfig
 import io.zer0.muse.ui.theme.MuseActionColors
+import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseBottomDockSizes
 import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.MuseSpringTier
 import io.zer0.muse.ui.theme.bodyLargeStrong
 import io.zer0.muse.ui.theme.classicHomeTitle
 import io.zer0.muse.ui.theme.classicHomeWordmark
 import io.zer0.muse.ui.theme.drawerWordmark
 import io.zer0.muse.ui.theme.pill
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 internal fun ClassicHomeHeaderLayout(
@@ -90,8 +105,8 @@ internal fun ClassicHomeHeaderLayout(
     ) { (leadingSlot, centerSlot, trailingSlot), constraints ->
         val sideConstraints = constraints.copy(minWidth = 0, minHeight = 0)
         val start = leadingSlot.measure(sideConstraints)
-        val end = trailingSlot.measure(sideConstraints.copy(maxWidth = constraints.maxWidth - start.width))
-        // Reserve the wider side on both edges so the middle stays on the screen centerline.
+        val end = trailingSlot.measure(sideConstraints.copy(maxWidth = (constraints.maxWidth - start.width).coerceAtLeast(0)))
+        // 两侧对称预留较宽一侧的空间，中心槽位才能稳定落在屏幕正中且不压住固定按钮。
         val reserve = maxOf(start.width, end.width) + MusePaddings.contentGap.roundToPx()
         val middle = centerSlot.measure(
             sideConstraints.copy(maxWidth = (constraints.maxWidth - 2 * reserve).coerceAtLeast(0)),
@@ -243,31 +258,63 @@ internal fun ClassicHomeBottomBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val tabRow: @Composable () -> Unit = {
-                Row(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .selectableGroup()
-                        .heightIn(min = MuseBottomDockSizes.dockHeight)
-                        .padding(horizontal = MuseBottomDockSizes.innerPadding),
-                    horizontalArrangement = Arrangement.spacedBy(tabGap),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .height(MuseBottomDockSizes.dockHeight)
+                        .padding(MuseBottomDockSizes.innerPadding),
                 ) {
-                    tabs.forEachIndexed { index, label ->
-                        val selected = selectedIndex == index
-                        val fraction = (1f - abs(selectedIndex + pageOffset() - index)).coerceIn(0f, 1f)
+                    if (tabs.isNotEmpty()) {
+                        val segmentWidth = (maxWidth - tabGap * (tabs.size - 1).coerceAtLeast(0)) / tabs.size.toFloat()
+                        val trackWidth = constraints.maxWidth
+                        val indicatorPosition = (selectedIndex + pageOffset()).coerceIn(0f, tabs.lastIndex.toFloat())
                         Surface(
                             shape = MuseShapes.pill,
-                            color = colors.surfaceContainer.copy(alpha = fraction),
-                            contentColor = lerp(colors.onSurfaceVariant, colors.onSurface, fraction),
+                            color = colors.surfaceContainer,
+                            contentColor = colors.onSurface,
                             modifier = Modifier
-                                .weight(1f)
-                                .clip(MuseShapes.pill)
-                                .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(index) }),
+                                .offset {
+                                    // 用同一次像素取整确定两端，避免末项多出一道缝。
+                                    val travel = trackWidth - segmentWidth.roundToPx()
+                                    IntOffset((travel * indicatorPosition / tabs.lastIndex.coerceAtLeast(1)).roundToInt(), 0)
+                                }
+                                .width(segmentWidth)
+                                .fillMaxHeight(),
+                        ) {}
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(tabGap),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            ClassicHomeTabLabel(
-                                label = label,
-                                icon = ClassicHomeTabIcons[index],
-                            )
+                            tabs.forEachIndexed { index, label ->
+                                val selected = selectedIndex == index
+                                val fraction = (1f - abs(indicatorPosition - index)).coerceIn(0f, 1f)
+                                val interactionSource = remember(index) { MutableInteractionSource() }
+                                val pressed by interactionSource.collectIsPressedAsState()
+                                val emphasis = if (pressed) 1f - fraction else fraction
+                                Surface(
+                                    shape = MuseShapes.pill,
+                                    color = Color.Transparent,
+                                    contentColor = lerp(colors.onSurfaceVariant, colors.onSurface, emphasis),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(MuseShapes.pill)
+                                        .selectable(
+                                            selected = selected,
+                                            interactionSource = interactionSource,
+                                            indication = null,
+                                            role = Role.Tab,
+                                            onClick = { onSelect(index) },
+                                        ),
+                                ) {
+                                    ClassicHomeTabLabel(
+                                        label = label,
+                                        icon = ClassicHomeTabIcons[index],
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -290,20 +337,43 @@ internal fun ClassicHomeBottomBar(
                     modifier = Modifier.weight(1f),
                 ) { tabRow() }
             }
-            if (createLabel != null) {
+            // 页面改变时销毁旧点击节点，未抬手的按压随原目标取消。
+            if (createLabel != null) key(selectedIndex) {
+                val createInteraction = remember { MutableInteractionSource() }
+                val createPressed by createInteraction.collectIsPressedAsState()
+                val reducedMotion = MuseMotion.isReducedMotion()
+                val createScale by animateFloatAsState(
+                    targetValue = if (createPressed && !reducedMotion) 0.94f else 1f,
+                    animationSpec = MuseMotion.spring(MuseSpringTier.RESPONSIVE),
+                    label = "home_create_scale",
+                )
                 Box(
                     modifier = Modifier
                         .width(createWidth)
                         .heightIn(min = MuseIconSizes.touchTarget)
-                        .clip(MuseShapes.pill)
-                        .clickable(role = Role.Button, onClick = onCreate),
+                        .clickable(
+                            interactionSource = createInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = onCreate,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(
                         shape = MuseShapes.pill,
                         color = MuseActionColors.container,
-                        contentColor = MuseActionColors.content,
-                        modifier = Modifier.fillMaxWidth().height(MuseBottomDockSizes.fabHeight),
+                        contentColor = if (createPressed && reducedMotion) {
+                            lerp(MuseActionColors.content, MuseActionColors.container, MuseAlpha.handle)
+                        } else {
+                            MuseActionColors.content
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(MuseBottomDockSizes.fabHeight)
+                            .graphicsLayer {
+                                scaleX = createScale
+                                scaleY = createScale
+                            },
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(

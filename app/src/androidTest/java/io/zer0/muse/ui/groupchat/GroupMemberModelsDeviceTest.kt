@@ -129,7 +129,7 @@ class GroupMemberModelsDeviceTest {
 
     private fun openModels() {
         compose.onNodeWithContentDescription(label(R.string.chat_top_menu_cd)).performClick()
-        compose.onNodeWithText(label(R.string.groupchat_edit_provider)).performClick()
+        compose.onNodeWithText(label(R.string.settings141_chat_member_models)).performClick()
     }
 
     private fun chooseProvider(provider: ProviderConfig) {

@@ -170,7 +170,7 @@ private fun MemoryAboutProfile(profile: UserProfile?, onEdit: (() -> Unit)?) {
                 fields.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
             }
             if (onEdit != null) {
-                Ui106MemoryRow(stringResource(R.string.ui107_memory_edit_profile), MuseIcons.edit, onEdit)
+                Ui106MemoryRow(stringResource(R.string.settings141_scope_edit_profile), MuseIcons.edit, onEdit)
             }
         }
     }

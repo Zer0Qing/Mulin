@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.screen
 
+import io.zer0.muse.ui.settings.SettingsSearchFocus
+import io.zer0.muse.ui.settings.settingsSearchTarget
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -88,6 +90,7 @@ fun DataManagementScreen(
     contradictionStore: MemoryContradictionStore = koinInject(),
     onOpenBackups: (() -> Unit)? = null,
     onOpenDataImport: (() -> Unit)? = null,
+    focusCache: Boolean = false,
 ) {
     val context = LocalContext.current
     val app = context.applicationContext
@@ -164,8 +167,11 @@ fun DataManagementScreen(
         }
     }
 
+    val showLinks = onOpenBackups != null || onOpenDataImport != null
     SettingsSubPageScaffold(
-        title = stringResource(R.string.data_management_title),
+        title = stringResource(R.string.settings_nav_storage),
+        // The usage and counts cards are followed by optional backup links, then cache.
+        initialItemIndex = if (!focusCache) 0 else if (showLinks) 3 else 2,
         onBack = onBack,
     ) {
         item(key = "storage_usage") {
@@ -173,7 +179,7 @@ fun DataManagementScreen(
         }
         item(key = "storage_counts") {
             val unavailable = stringResource(R.string.ui106_safety_unavailable)
-            CardGroup(title = { Text(stringResource(R.string.settings_backup_usage_stats)) }) {
+            CardGroup(title = { Text(stringResource(R.string.settings_nav_usage)) }) {
                 content {
                     Column(
                         modifier = Modifier.padding(MusePaddings.cardInner),
@@ -186,14 +192,14 @@ fun DataManagementScreen(
                 }
             }
         }
-        if (onOpenBackups != null || onOpenDataImport != null) {
+        if (showLinks) {
             item(key = "storage_backup_links") {
                 CardGroup {
                     onOpenBackups?.let { open ->
-                        navigationItem(title = stringResource(R.string.ui107_backup_data_title), icon = MuseIcons.archive, onClick = open)
+                        navigationItem(title = stringResource(R.string.settings_nav_backup), icon = MuseIcons.archive, onClick = open)
                     }
                     onOpenDataImport?.let { open ->
-                        navigationItem(title = stringResource(R.string.settings_import_page_title), icon = MuseIcons.download, onClick = open)
+                        navigationItem(title = stringResource(R.string.settings_nav_import), icon = MuseIcons.download, onClick = open)
                     }
                 }
             }
@@ -365,9 +371,9 @@ internal fun ClearCacheCard(cacheBytes: Long?, measuring: Boolean, canRun: Boole
     CardGroup {
         item(
             onClick = onClick.takeIf { enabled },
-            modifier = if (enabled) Modifier else Modifier
-                .alpha(MuseAlpha.disabled)
-                .semantics(mergeDescendants = true) { disabled() },
+            modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Cache, ready = !measuring).then(
+                if (enabled) Modifier else Modifier.alpha(MuseAlpha.disabled).semantics(mergeDescendants = true) { disabled() },
+            ),
             leadingContent = { MuseSettingsIcon(MuseIcons.database) },
             headlineContent = { Text(stringResource(R.string.data_management_clear_cache)) },
             trailingContent = if (enabled) ({ ChevronRight() }) else null,

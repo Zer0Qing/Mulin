@@ -16,6 +16,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +46,7 @@ import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.media.AssistantAvatar
 import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.MuseListItem
@@ -61,7 +63,11 @@ import org.koin.compose.koinInject
  * 助手约定页：按助手分别管理「绝对不要」与「尽量做到」两条长期约定列表。
  */
 @Composable
-fun AgentDirectivesPage(onBack: () -> Unit, onOpenVoiceSettings: () -> Unit = {}) {
+fun AgentDirectivesPage(
+    onBack: () -> Unit,
+    onOpenVoiceSettings: () -> Unit = {},
+    initialAssistantId: String? = null,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { AgentDirectiveStore.of(context) }
@@ -75,13 +81,26 @@ fun AgentDirectivesPage(onBack: () -> Unit, onOpenVoiceSettings: () -> Unit = {}
     }
     val assistantRepository: AssistantRepository = koinInject()
 
-    val assistants by assistantRepository.observeAll.collectAsStateWithLifecycle(initialValue = emptyList())
+    val snapshot by assistantRepository.observeAll.collectAsStateWithLifecycle(initialValue = null)
+    val assistants = snapshot.orEmpty()
     val allDirectives by store.all.collectAsStateWithLifecycle()
-    var selectedAgent by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedAgent by rememberSaveable(initialAssistantId) { mutableStateOf(initialAssistantId) }
 
+    var selectedCreation by rememberSaveable(initialAssistantId) { mutableStateOf<Long?>(null) }
+    var selectedGeneration by rememberSaveable(initialAssistantId) { mutableStateOf(ProcessWriteGate.generation) }
+    val candidate = assistants.firstOrNull { it.id == selectedAgent && it.enabled }
+    LaunchedEffect(selectedAgent, candidate?.createdAt, snapshot != null) {
+        if (snapshot != null && selectedAgent != null && selectedCreation == null) {
+            selectedCreation = candidate?.createdAt
+            if (candidate == null) selectedAgent = null
+        }
+    }
     val agentId = AgentDirectivesUiState.resolveAgentId(
         selected = selectedAgent,
-        assistantIds = assistants.map { it.id },
+        assistantIds = assistants.filter {
+            it.enabled && (selectedCreation == null || selectedCreation == it.createdAt) &&
+                selectedGeneration == ProcessWriteGate.generation
+        }.map { it.id },
     )
     val sections = remember(allDirectives, agentId) {
         AgentDirectivesUiState.sectionsFor(allDirectives, agentId)
@@ -92,16 +111,47 @@ fun AgentDirectivesPage(onBack: () -> Unit, onOpenVoiceSettings: () -> Unit = {}
         AgentDirectivesUiState.omittedCount(forbidden + desired)
     }
 
+    suspend fun ownsCurrentSelection(): Boolean {
+        if (agentId.isBlank() || selectedAgent != agentId || ProcessWriteGate.restoring) return false
+        val owner = io.zer0.common.resultOf { assistantRepository.getById(agentId) }
+            .onError { _, cause -> io.zer0.common.Logger.w("AgentDirectives", "Could not verify assistant", cause) }
+            .getOrNull()
+        return owner?.enabled == true && owner.id == agentId && selectedAgent == agentId &&
+            owner.createdAt == candidate?.createdAt && selectedGeneration == ProcessWriteGate.generation &&
+            !ProcessWriteGate.restoring
+    }
+
+    fun editDirective(id: String, write: suspend () -> io.zer0.common.Result<Unit>) {
+        val generation = ProcessWriteGate.generation
+        scope.launch {
+            if (ownsCurrentSelection() && !ProcessWriteGate.restoring && generation == ProcessWriteGate.generation &&
+                store.all.value.any { it.id == id && it.agentId == agentId }
+            ) {
+                report(write())
+            } else {
+                MuseToast.show(saveError)
+            }
+        }
+    }
+
     AgentDirectivesContent(
         assistants = assistants,
+        loading = snapshot == null,
+        selectionMissing = selectedAgent != null && agentId.isBlank(),
         agentId = agentId,
         forbidden = forbidden,
         desired = desired,
         omittedCount = omittedCount,
         onBack = onBack,
-        onSelectAgent = { selectedAgent = it },
+        onSelectAgent = { id ->
+            assistants.firstOrNull { it.enabled && it.id == id }?.let {
+                selectedCreation = it.createdAt
+                selectedGeneration = ProcessWriteGate.generation
+                selectedAgent = it.id
+            }
+        },
         onSave = { polarity, text ->
-            if (agentId.isBlank() || io.zer0.common.resultOf { assistantRepository.getById(agentId) }.getOrNull() == null) {
+            if (!ownsCurrentSelection()) {
                 MuseToast.show(saveError)
                 false
             } else {
@@ -109,11 +159,7 @@ fun AgentDirectivesPage(onBack: () -> Unit, onOpenVoiceSettings: () -> Unit = {}
             }
         },
         onSaveRule = { original, polarity, text, condition, channel ->
-            if (agentId.isBlank() || original?.agentId?.let { it != agentId } == true ||
-                io.zer0.common.resultOf { assistantRepository.getById(agentId) }
-                    .onError { _, cause -> io.zer0.common.Logger.w("AgentDirectives", "Could not verify assistant", cause) }
-                    .getOrNull() == null
-            ) {
+            if (original?.agentId?.let { it != agentId } == true || !ownsCurrentSelection()) {
                 MuseToast.show(saveError)
                 false
             } else {
@@ -122,9 +168,9 @@ fun AgentDirectivesPage(onBack: () -> Unit, onOpenVoiceSettings: () -> Unit = {}
                 report(result)
             }
         },
-        onToggle = { id, enabled -> scope.launch { report(store.setEnabled(id, enabled)) } },
-        onMove = { id, delta -> scope.launch { report(store.move(id, delta)) } },
-        onDelete = { id -> scope.launch { report(store.remove(id)) } },
+        onToggle = { id, enabled -> editDirective(id) { store.setEnabled(id, enabled) } },
+        onMove = { id, delta -> editDirective(id) { store.move(id, delta) } },
+        onDelete = { id -> editDirective(id) { store.remove(id) } },
         onOpenTimbre = onOpenVoiceSettings,
     )
 }
@@ -143,10 +189,14 @@ internal fun AgentDirectivesContent(
     onMove: (String, Int) -> Unit,
     onDelete: (String) -> Unit,
     onOpenTimbre: () -> Unit,
+    loading: Boolean = false,
+    selectionMissing: Boolean = false,
     onSaveRule: (suspend (AgentDirective?, DirectivePolarity, String, String, ProactiveDeliveryChannel?) -> Boolean)? = null,
 ) {
-    val canAdd = agentId.isNotBlank() && assistants.any { it.id == agentId }
+    val owner = assistants.firstOrNull { it.id == agentId && it.enabled && agentId.isNotBlank() }
+    val canAdd = owner != null
     var draftOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    var draftCreation by rememberSaveable { mutableStateOf<Long?>(null) }
     var drafting by rememberSaveable { mutableStateOf<DirectivePolarity?>(null) }
     var deletingId by rememberSaveable { mutableStateOf<String?>(null) }
     var draftSnapshot by rememberSaveable { mutableStateOf<String?>(null) }
@@ -159,14 +209,36 @@ internal fun AgentDirectivesContent(
             draftSnapshot = AppJson.encodeToString(AgentDirective.serializer(), directive)
             draftGeneration = ProcessWriteGate.generation
             draftOwner = agentId
+            draftCreation = owner?.createdAt
             drafting = directive.polarity
         }
     }
     val enabledCount = forbidden.count { it.enabled } + desired.count { it.enabled }
     val deleting = (forbidden + desired).firstOrNull { it.id == deletingId }
 
-    SettingsSubPageScaffold(title = stringResource(R.string.settings_screen_agent_directives), onBack = onBack) {
-        if (assistants.size > 1) {
+    SettingsSubPageScaffold(title = stringResource(SettingsDirectory.title(SettingsEntryId.AGENT_DIRECTIVES)), onBack = onBack) {
+        item(key = "directives_owner") {
+            val ownerName = owner?.name?.takeIf(String::isNotBlank)
+                ?: stringResource(R.string.settings_agent_unnamed_assistant)
+            CardGroup {
+                item(
+                    key = "owner",
+                    leadingContent = { if (owner != null) AssistantAvatar(owner) },
+                    headlineContent = {
+                        Text(
+                            when {
+                                loading -> stringResource(R.string.settings_agent_loading)
+                                owner != null -> stringResource(R.string.settings141_scope_editing, ownerName)
+                                assistants.none { it.enabled } -> stringResource(R.string.settings141_scope_no_owner)
+                                selectionMissing -> stringResource(R.string.settings141_scope_reselect)
+                                else -> stringResource(R.string.settings141_scope_choose_owner)
+                            },
+                        )
+                    },
+                )
+            }
+        }
+        if (assistants.size > 1 || (owner == null && assistants.isNotEmpty())) {
             item(key = "directives_assistant_picker") {
                 Row(
                     modifier = Modifier.selectableGroup()
@@ -177,7 +249,8 @@ internal fun AgentDirectivesContent(
                     assistants.forEach { assistant ->
                         MuseChip(
                             chipRole = MuseChipRole.RadioButton,
-                            label = assistant.name,
+                            label = assistant.name.ifBlank { stringResource(R.string.settings_agent_unnamed_assistant) },
+                            enabled = assistant.enabled,
                             selected = assistant.id == agentId,
                             modifier = Modifier.heightIn(min = MusePaddings.touchTarget),
                             onClick = { onSelectAgent(assistant.id) },
@@ -208,6 +281,7 @@ internal fun AgentDirectivesContent(
             canAdd = canAdd,
             onAdd = {
                 draftOwner = agentId
+                draftCreation = owner?.createdAt
                 draftSnapshot = null
                 draftGeneration = ProcessWriteGate.generation
                 drafting = DirectivePolarity.MUST_NOT
@@ -228,6 +302,7 @@ internal fun AgentDirectivesContent(
             canAdd = canAdd,
             onAdd = {
                 draftOwner = agentId
+                draftCreation = owner?.createdAt
                 draftSnapshot = null
                 draftGeneration = ProcessWriteGate.generation
                 drafting = DirectivePolarity.SHOULD
@@ -263,10 +338,10 @@ internal fun AgentDirectivesContent(
                 drafting = null
                 draftSnapshot = null
             },
-            targetAvailable = canAdd && draftOwner == agentId && !ProcessWriteGate.restoring &&
+            targetAvailable = canAdd && draftOwner == agentId && draftCreation == owner.createdAt && !ProcessWriteGate.restoring &&
                 draftGeneration == ProcessWriteGate.generation,
             onSave = { text, condition, channel ->
-                val valid = canAdd && draftOwner == agentId && !ProcessWriteGate.restoring &&
+                val valid = canAdd && draftOwner == agentId && draftCreation == owner.createdAt && !ProcessWriteGate.restoring &&
                     draftGeneration == ProcessWriteGate.generation
                 valid && (onSaveRule?.invoke(original, polarity, text, condition, channel) ?: onSave(polarity, text))
             },
@@ -536,10 +611,10 @@ internal fun ProactiveDeliveryChannel.labelRes(): Int = when (this) {
 
 @Composable
 private fun VoiceTimbreEntry(onOpenTimbre: () -> Unit) {
-    CardGroup(title = { Text(stringResource(R.string.agent_directives_voice_section)) }) {
+    CardGroup {
         navigationItem(
             key = "voice_timbre",
-            title = stringResource(R.string.voice_timbre_entry),
+            title = stringResource(R.string.settings141_scope_global_voice),
             leadingContent = {
                 Icon(
                     imageVector = MuseIcons.microphone,

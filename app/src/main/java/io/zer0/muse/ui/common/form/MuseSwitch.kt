@@ -29,6 +29,7 @@ import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MuseSwitchSizes
 import io.zer0.muse.ui.theme.accentColors
+import io.zer0.muse.ui.theme.edgeGlowIndication
 
 /**
  * v1.51: 开关 — 替代 Material3 默认 [androidx.compose.material3.Switch]。
@@ -62,7 +63,7 @@ fun MuseSwitch(
             .toggleable(
                 value = checked,
                 interactionSource = interactionSource,
-                indication = null,
+                indication = if (onCheckedChange == null) null else edgeGlowIndication(),
                 onValueChange = { onCheckedChange?.invoke(it) },
                 enabled = onCheckedChange != null,
                 role = Role.Switch,

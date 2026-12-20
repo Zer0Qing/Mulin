@@ -39,6 +39,26 @@ internal object HideReasoningReceiptMigration : DataMigration<Preferences> {
     override suspend fun cleanUp() = Unit
 }
 
+internal object TranslucentMoodBackgroundDefaultOffMigration : DataMigration<Preferences> {
+    internal val migrated = booleanPreferencesKey("translucent_mood_background_default_off_migrated")
+    private const val TRANSLUCENT_MOOD_KEY = "translucentMoodBackground"
+
+    override suspend fun shouldMigrate(currentData: Preferences): Boolean = currentData[migrated] != true
+
+    override suspend fun migrate(currentData: Preferences): Preferences = currentData.toMutablePreferences().apply {
+        // Force the switch off for every existing profile once; keep unknown fields intact.
+        currentData[KEY_CHAT_PREFERENCES]?.let { raw ->
+            val json = runCatching { AppJson.parseToJsonElement(raw) }.getOrNull() as? JsonObject
+            if (json != null && TRANSLUCENT_MOOD_KEY in json) {
+                this[KEY_CHAT_PREFERENCES] = JsonObject(json + (TRANSLUCENT_MOOD_KEY to JsonPrimitive(false))).toString()
+            }
+        }
+        this[migrated] = true
+    }
+
+    override suspend fun cleanUp() = Unit
+}
+
 /**
  * P2-2 拆分：聊天行为设置子仓库。
  *

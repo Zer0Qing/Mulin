@@ -7,7 +7,7 @@
     <string name="cover_empty_title">まだカバーがありません</string>
     <string name="cover_generate">カバーを生成</string>
     <string name="cover_generate_failed">カバー生成に失敗: %1$s</string>
-    <string name="cover_generate_no_provider">画像モデルが未設定です。「設定 → モデルとサービス」で設定してから再試行してください。</string>
+    <string name="cover_generate_no_provider">画像モデルが未設定です。「設定 → プロバイダーとモデル」で設定してから再試行してください。</string>
     <string name="cover_generating">カバーを生成中…</string>
     <string name="cover_import">カバーをインポート</string>
     <string name="cover_import_failed">カバーのインポートに失敗: %1$s</string>
@@ -78,4 +78,6 @@
     <string name="media_studio_task_http_status">HTTP ステータスコード %1$d</string>
     <string name="media_studio_task_image_download_incomplete">未ダウンロードの画像があります</string>
     <string name="media_studio_task_result_unconfirmed">生成結果を確認できません</string>
+    <string name="image_preview_enlarge">画像を拡大</string>
+    <string name="image_preview_reset_zoom">画像の倍率をリセット</string>
 </resources>

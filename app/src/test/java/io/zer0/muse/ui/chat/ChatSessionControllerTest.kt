@@ -511,6 +511,40 @@ class ChatSessionControllerTest {
     }
 
     @Test
+    fun briefingRejectsStoredAndLateDraftsAndActiveGenerationBeforeReplacingTheSource() = runTest {
+        val repo = mockk<SessionRepository>(relaxed = true)
+        val target = SessionEntity("target", "Target", 1L, 1L)
+        coEvery { repo.getAssistantId("target") } returns "default"
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        every { settings.defaultSessionPermissionModeFlow } returns flowOf(SessionPermissionMode.ASK)
+        val page = mockk<ChatMessageController>(relaxed = true)
+        coEvery { page.loadMessagesPaged("target") } returns MessageHistoryPage(emptyList(), null)
+        val original = ChatUiState(sessionState = ChatSessionState(currentSessionId = "original"))
+        val accessor = ScopedAccessor(original, this)
+        val manager = mockk<ChatGenerationManager>(relaxed = true)
+        val controller = controller(
+            this, repo, settings = settings, accessor = accessor, messageController = page, generationManager = manager,
+        )
+        coEvery { repo.getSearchConversation("target") } returns target.copy(inputDraft = "saved")
+        assertEquals(null, controller.switchToBriefingSession("target") { true })
+        assertEquals(original, accessor.snapshot)
+        coEvery { repo.getSearchConversation("target") } returns target
+        every { manager.isStreaming("target") } returns true
+        assertEquals(null, controller.switchToBriefingSession("target") { true })
+        assertEquals(original, accessor.snapshot)
+        every { manager.isStreaming("target") } returns false
+        coEvery { repo.readComposerDraft("target") } returns ChatInputDraft("late").withRevision().encode()
+        assertEquals(null, controller.switchToBriefingSession("target") { true })
+        assertEquals(original, accessor.snapshot)
+        coEvery { repo.readComposerDraft("target") } returns ""
+        var checks = 0
+        assertEquals(null, controller.switchToBriefingSession("target") { ++checks == 1 })
+        assertEquals(2, checks)
+        assertEquals(original, accessor.snapshot)
+        coVerify(exactly = 0) { repo.saveInputDraft(any(), any()) }
+    }
+
+    @Test
     fun `a message removed during search navigation cannot take over the previous conversation`() = runTest {
         val repo = mockk<SessionRepository>(relaxed = true)
         val hit = SessionEntity("hit", "Search result", 1L, 1L, archived = true)

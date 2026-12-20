@@ -100,13 +100,14 @@ internal fun Ui106ProviderSecretField(
     onValueChange: (String) -> Unit,
     label: String,
     error: String?,
+    modifier: Modifier = Modifier,
 ) {
     var visible by remember { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { visible = false }
     MuseTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         label = { Text(label) },
         isError = error != null,
         supportingText = error?.let { message -> { Text(message) } },

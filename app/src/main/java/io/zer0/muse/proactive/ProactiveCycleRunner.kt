@@ -80,6 +80,7 @@ class ProactiveCycleRunner(
     /** 准备阶段的产物。任一为 null 说明这轮不该继续。 */
     private data class Prepared(
         val config: ProactiveMessageConfig,
+        val sender: ReminderSender,
         val assistant: AssistantEntity,
         val sessionId: String,
         val context: ProactiveContextLoader.SessionContext,
@@ -108,12 +109,17 @@ class ProactiveCycleRunner(
      * @param force 手动测试：跳过总开关与四问里的时机限制，但**不越过账本** ——
      *              没有牵挂就没有内容可生成，强行发只会生成空洞的话。
      */
-    suspend fun execute(trigger: String, force: Boolean, scheduledThought: PendingThoughtEntity? = null): Outcome {
+    suspend fun execute(
+        trigger: String,
+        force: Boolean,
+        scheduledThought: PendingThoughtEntity? = null,
+        expectedSender: ReminderSender? = null,
+    ): Outcome {
         val entry = guard.tryEnter(System.currentTimeMillis())
             ?: return skipped(trigger)
         var sent = false
         return try {
-            run(trigger, force, entry, scheduledThought).also { sent = it.sent }
+            run(trigger, force, entry, scheduledThought, expectedSender).also { sent = it.sent }
         } finally {
             guard.leave(entry, sent)
         }
@@ -137,7 +143,8 @@ class ProactiveCycleRunner(
         force: Boolean,
         entry: ProactiveCycleGuard.Entry,
         scheduledThought: PendingThoughtEntity?,
-    ): Outcome = when (val prepared = gateBlock(force) ?: assemble(trigger, entry, scheduledThought)) {
+        expectedSender: ReminderSender?,
+    ): Outcome = when (val prepared = gateBlock(force) ?: assemble(trigger, entry, scheduledThought, expectedSender)) {
         is Preparation.Blocked -> prepared.outcome
         is Preparation.Ready -> runPrepared(trigger, prepared.value, force)
     }
@@ -319,15 +326,23 @@ class ProactiveCycleRunner(
     }
 
     /** 把一轮巡检要的材料凑齐。拿不到的就降级为一次 Blocked。 */
-    private suspend fun assemble(trigger: String, entry: ProactiveCycleGuard.Entry, scheduledThought: PendingThoughtEntity?): Preparation {
+    private suspend fun assemble(
+        trigger: String,
+        entry: ProactiveCycleGuard.Entry,
+        scheduledThought: PendingThoughtEntity?,
+        expectedSender: ReminderSender?,
+    ): Preparation {
+        val generation = ProcessWriteGate.generation
         val config = runtime.settings.proactiveMessageConfigFlow.first()
         val now = System.currentTimeMillis()
 
         // 助手是后面所有步骤的前提，拿不到就没必要继续凑材料
         val assistant = loader.loadAssistant(
             scheduledThought?.assistantId ?: config.agentId,
-            allowFallback = scheduledThought == null,
-        ) ?: return blocked("没有可用助手")
+            scheduled = scheduledThought != null,
+        ) ?: return blocked("发送助手不可用，请重新选择")
+        val sender = expectedSender ?: ReminderSender(assistant.id, assistant.createdAt, generation)
+        if (!sender.matches(assistant)) return blocked("发送助手已变化，请重新选择")
 
         // 例行清理 + 推导新牵挂，全是本地操作，不花钱。
         // 主动消息关着的时候也做：账本照常积累，用户打开时才有东西可说。
@@ -338,6 +353,9 @@ class ProactiveCycleRunner(
         val expired = stores.outcomes.expireOverdue(now)
         if (expired > 0) Logger.i(TAG, "主动消息过期收尾 | 条数=$expired")
 
+        if (!sender.matches(runtime.assistants.getById(assistant.id)) ||
+            !greetingOwnerUnchanged(config.agentId, runtime.settings.proactiveMessageConfigFlow.first().agentId, scheduledThought != null)
+        ) return blocked("发送助手已变化，请重新选择")
         val relation = stores.relations.getOrCreate(assistant.id, now)
         val sessionId =
             if (trigger == ProactiveScheduler.TRIGGER_MANUAL) {
@@ -400,6 +418,7 @@ class ProactiveCycleRunner(
             else -> Preparation.Ready(
                 Prepared(
                     config = config,
+                    sender = sender,
                     assistant = assistant,
                     sessionId = sessionId,
                     context = context,
@@ -470,6 +489,7 @@ class ProactiveCycleRunner(
         return withTimeoutOrNull(COMPOSE_TIMEOUT_MS) {
             GenerationGate.withPermit {
                 runtime.requireProactiveSession(ready.sessionId)
+                if (!senderCurrent(ready)) return@withPermit ProactiveReplyParser.Result.Skip("发送助手已变化，请重新选择")
                 // 请求期间尚无结果账，用尝试时间防止巡检提前再触发。
                 guard.markAttempt(System.currentTimeMillis())
                 composer.compose(
@@ -505,9 +525,15 @@ class ProactiveCycleRunner(
      *
      * 跨表事务避免 thought 同时被 backlog lane 发布，也避免消息已写而结果账或额度缺失。
      */
+    private suspend fun senderCurrent(ready: Prepared): Boolean {
+        val config = runtime.settings.proactiveMessageConfigFlow.first()
+        return greetingOwnerUnchanged(ready.config.agentId, config.agentId, scheduled = ready.scheduledThoughtId != null) &&
+            ready.sender.matches(runtime.assistants.getById(ready.assistant.id))
+    }
+
     private suspend fun greetingTargetCurrent(ready: Prepared, force: Boolean): Boolean {
         if (!runtime.canPublish(force = force)) return false
-        if (runtime.assistants.getById(ready.assistant.id)?.enabled != true) return false
+        if (!ready.sender.matches(runtime.assistants.getById(ready.assistant.id))) return false
         val config = runtime.settings.proactiveMessageConfigFlow.first()
         if (!greetingOwnerUnchanged(ready.config.agentId, config.agentId, scheduled = ready.scheduledThoughtId != null)) return false
         return force || config.greetingDelivery(System.currentTimeMillis(), assistantId = ready.assistant.id).shouldDeliverInApp
@@ -541,7 +567,7 @@ class ProactiveCycleRunner(
         val written = try {
             composer.withDelivery(ready.assistant.id) { defaults, rules ->
                 if (ProactiveDeliveryPlan.resolve(defaults, rules, ready.candidateThoughts) != delivery ||
-                    runtime.assistants.getById(ready.assistant.id)?.enabled != true
+                    !ready.sender.matches(runtime.assistants.getById(ready.assistant.id))
                 ) {
                     throw ThoughtAlreadyHandled()
                 }

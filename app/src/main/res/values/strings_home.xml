@@ -573,4 +573,5 @@
 
     <!-- H44/K13.04 临时归并：锁屏公开版通知只显示通用标题，不带会话名或正文 -->
     <string name="finish_j_notification_public_title">Mulin 通知</string>
+    <string name="briefing_feed_checked">已检查今日拾光</string>
 </resources>

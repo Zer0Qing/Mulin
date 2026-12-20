@@ -7,6 +7,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.ai.core.MessageRole
 import io.zer0.common.ProcessWriteGate
+import io.zer0.memory.runtime.ConversationMemoryAuthorization
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.tools.AgentCapability
 import io.zer0.muse.transformer.RegexTransformer
@@ -231,5 +232,28 @@ class AssistantRoleRevisionTest {
         repo.update(original.id) { it.copy(capabilitiesJson = "{}") }
         assertFalse(repo.saveCapabilityLabels(original.id, before, listOf("code", "unsafe"), ProcessWriteGate.generation))
         assertEquals("{}", repo.getById(original.id)?.capabilitiesJson)
+    }
+
+    @Test
+    fun targetTicketsExpireOnAvailabilityAndIdentityChangesOnly() = runBlocking {
+        val initial = AssistantEntity(id = "briefing-owner", name = "Fixture", createdAt = 100L, memoryPolicyChangedAt = 7L)
+        repo.upsert(initial)
+        val unrelated = checkNotNull(ConversationMemoryAuthorization.capture("other-assistant"))
+        val first = checkNotNull(ConversationMemoryAuthorization.capture(initial.id))
+        repo.setEnabled(initial.id, false)
+        repo.setEnabled(initial.id, true)
+        assertFalse(first.isCurrent())
+        val second = checkNotNull(ConversationMemoryAuthorization.capture(initial.id))
+        repo.upsert(initial.copy(enabled = false))
+        repo.upsert(initial)
+        assertFalse(second.isCurrent())
+        val third = checkNotNull(ConversationMemoryAuthorization.capture(initial.id))
+        repo.upsert(initial.copy(createdAt = 200L))
+        assertFalse(third.isCurrent())
+        val fourth = checkNotNull(ConversationMemoryAuthorization.capture(initial.id))
+        repo.update(initial.id) { it.copy(sortIndex = 9) }
+        assertTrue(fourth.isCurrent())
+        assertTrue(unrelated.isCurrent())
+        assertEquals(7L, checkNotNull(repo.getById(initial.id)).memoryPolicyChangedAt)
     }
 }

@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
@@ -45,7 +46,12 @@ class DailyPaperInteractionTest {
         DailyBriefingRecord("2026-12-12", "Trip outline", read = true),
     )
 
-    private fun render(pages: List<DailyBriefingRecord>, animatorScale: Float = 1f) {
+    private fun render(
+        pages: List<DailyBriefingRecord>,
+        animatorScale: Float = 1f,
+        refresh: (() -> Unit)? = null,
+        switch: (() -> Unit)? = null,
+    ) {
         val conversations = mockk<BriefingConversations>()
         val settings = mockk<SettingsRepository>()
         compose.setContent {
@@ -57,6 +63,8 @@ class DailyPaperInteractionTest {
                         settings = settings,
                         space = "default",
                         modalOpen = false,
+                        onRefreshBriefing = refresh,
+                        onSwitchToFeed = switch,
                         actions = { entry ->
                             BriefingRecordActions(
                                 onMenu = { selectedByMenu.add(entry.date) },
@@ -124,5 +132,25 @@ class DailyPaperInteractionTest {
         compose.onNodeWithText(entries[1].text).assertIsDisplayed()
         papers.performTouchInput { longClick() }
         compose.runOnIdle { assertEquals(listOf(entries[1].date), selectedByMenu) }
+    }
+
+    @Test fun finaleActionsBelongToTheSettledPaperOnly() {
+        var checked = 0
+        var switched = 0
+        render(entries.take(1), refresh = { checked++ }, switch = { switched++ })
+        val refresh = compose.activity.getString(R.string.briefing_paper_refresh_cta)
+        val feed = compose.activity.getString(R.string.briefing_paper_switch_to_feed)
+        compose.onNodeWithText(feed).assertDoesNotExist()
+        compose.onNodeWithText(refresh).assertDoesNotExist()
+        compose.onNodeWithTag("papers").performTouchInput { swipeLeft() }
+        compose.onNodeWithText(refresh).performClick()
+        compose.onNodeWithText(feed).performClick()
+        compose.runOnIdle {
+            assertEquals(1, checked)
+            assertEquals(1, switched)
+        }
+        compose.onNodeWithTag("papers").performTouchInput { swipeRight() }
+        compose.onNodeWithText(feed).assertDoesNotExist()
+        compose.onNodeWithText(refresh).assertDoesNotExist()
     }
 }

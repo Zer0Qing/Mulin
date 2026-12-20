@@ -32,7 +32,7 @@ internal fun GroupChatComposerToolSheet(
     }
     val entries = buildList {
         if (canEditMemberModels) {
-            add(ComposerTool.MODEL.entry(title = stringResource(R.string.groupchat_edit_provider)) { select(onEditMemberModels) })
+            add(ComposerTool.MODEL.entry(title = stringResource(R.string.settings141_chat_member_models)) { select(onEditMemberModels) })
         }
         add(ComposerTool.FULLSCREEN.entry { select(onExpandInput) })
         add(

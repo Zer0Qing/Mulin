@@ -205,10 +205,16 @@ fun RecentlyDeletedScreen(
                     items(matches, key = { it.id }) { session ->
                         val title = displaySessionTitle(session.title, stringResource(R.string.chat_new_session))
                         val remaining = session.deletedAt?.let { ui106FindRemaining(it, cutoff) }
+                        val preview = io.zer0.muse.ui.chat.sessionPreviewText(
+                            session.lastMessagePreview,
+                            stringResource(R.string.msg_interrupted_note),
+                            stringResource(R.string.err_reply_truncated),
+                            stringResource(R.string.chat_reply_missing),
+                        )
                         Ui106FindRow(
                             title = AnnotatedString(title),
                             icon = MuseIcons.trash,
-                            preview = AnnotatedString(session.lastMessagePreview),
+                            preview = AnnotatedString(preview),
                             metadata = ui106FindMetadata(assistantNames[session.assistantId], remaining),
                             enabled = session.id !in pendingIds,
                             onClick = {
@@ -247,8 +253,14 @@ fun RecentlyDeletedScreen(
                 },
                 content = {
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-                        if (session.lastMessagePreview.isNotBlank()) {
-                            Text(session.lastMessagePreview, style = MaterialTheme.typography.bodyLarge)
+                        val detailPreview = io.zer0.muse.ui.chat.sessionPreviewText(
+                            session.lastMessagePreview,
+                            stringResource(R.string.msg_interrupted_note),
+                            stringResource(R.string.err_reply_truncated),
+                            stringResource(R.string.chat_reply_missing),
+                        )
+                        if (detailPreview.isNotBlank()) {
+                            Text(detailPreview, style = MaterialTheme.typography.bodyLarge)
                         }
                         DeletedSessionIdentity(assistantNames[session.assistantId], session.deletedAt)
                         val remaining = session.deletedAt?.let { ui106FindRemaining(it, cutoff) }

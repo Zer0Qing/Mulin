@@ -2,14 +2,10 @@
 
 package io.zer0.muse.ui.common.surface
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,28 +18,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import io.zer0.muse.ui.common.form.LocalMuseActionMenu
-import io.zer0.muse.ui.theme.MuseAlpha
-import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseFloatingMenuSizes
 import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.theme.MuseListItemSizes
-import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSettingsSizes
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.MuseSpringTier
 import io.zer0.muse.ui.theme.anchoredMenuRow
 import io.zer0.muse.ui.theme.edgeGlowIndication
 
@@ -112,43 +101,16 @@ fun MuseListItem(
     val menu = LocalMuseActionMenu.current
     val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
-    // v2.x: 行按压视觉反馈 — 轻微背景提亮(与既有触觉同步;原仅触觉无视觉)
-    val pressed by interactionSource.collectIsPressedAsState()
-    val rowBgColor by animateColorAsState(
-        targetValue = if (pressed && onClick != null) {
-            if (menu) {
-                MaterialTheme.colorScheme.surfaceContainer
-            } else {
-                MaterialTheme.colorScheme.onSurface.copy(alpha = MuseAlpha.rowPressed)
-            }
-        } else {
-            Color.Transparent
-        },
-        animationSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
-        label = "listItemPress",
-    )
-    // F3.1: 列表行轻微按压缩放（0.98，跟手档弹簧；reduced-motion 由工厂统一即时化）
-    val rowScale by animateFloatAsState(
-        targetValue = if (pressed && onClick != null && !menu) 0.98f else 1f,
-        animationSpec = MuseMotion.spring(MuseSpringTier.RESPONSIVE),
-        label = "listItemScale",
-    )
-
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = minHeight)
-            .graphicsLayer {
-                scaleX = rowScale
-                scaleY = rowScale
-            }
             .then(if (menu) Modifier.clip(MuseShapes.anchoredMenuRow) else Modifier)
-            .background(rowBgColor)
             .then(
                 when {
                     onClick != null && onLongClick != null -> Modifier.combinedClickable(
                         interactionSource = interactionSource,
-                        indication = if (menu) null else edgeGlowIndication(),
+                        indication = edgeGlowIndication(),
                         role = Role.Button,
                         onClick = {
                             MuseHaptics.light(haptic)
@@ -161,7 +123,7 @@ fun MuseListItem(
                     )
                     onClick != null -> Modifier.clickable(
                         interactionSource = interactionSource,
-                        indication = if (menu) null else edgeGlowIndication(),
+                        indication = edgeGlowIndication(),
                         role = Role.Button,
                         onClick = {
                             MuseHaptics.light(haptic)

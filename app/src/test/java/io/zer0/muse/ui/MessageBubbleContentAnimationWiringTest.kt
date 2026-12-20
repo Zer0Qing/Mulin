@@ -8,17 +8,25 @@ import java.nio.file.Path
 
 class MessageBubbleContentAnimationWiringTest {
     @Test
-    fun `only the streaming tail bubble animates content size`() {
+    fun streamingAndHistoryColumnsUseMeasuredHeightWithoutASizeTween() {
         val source = readUi("chat/MessageBubble.kt")
-
-        assertTrue(
-            "content-size animation must be gated by the streaming tail state",
-            source.contains("val isAnimating = isLastAssistant && isStreaming"),
-        )
-        assertFalse(
-            "completed history bubbles must not keep a layout animation on every scroll frame",
-            source.contains("val isAnimating = !(isLastAssistant && isStreaming)"),
-        )
+        assertFalse("no whole-column size animation in either state", source.contains("animateContentSize"))
+        assertFalse("no substitute layout tween on each line", source.contains("animateDpAsState"))
+        assertFalse("do not keep a redundant animation switch", source.contains("val isAnimating ="))
+        assertTrue("the measured column is shared", source.contains("horizontalAlignment = horizontalAlignment"))
+        assertTrue("the cursor belongs only to the live assistant tail",
+            source.contains("val showStreamingCursor = !isUser && isLastAssistant && isStreaming"))
+        assertTrue("the cursor is still rendered", source.substringAfter("if (showStreamingCursor) {", "")
+            .trimStart().startsWith("StreamingCursor("))
+        assertTrue("the streaming surface tracks the message version", source.contains("messageKey = msg.id.toString()"))
+        assertTrue("the live split body uses the same tail predicate", source.contains("streaming = showStreamingCursor"))
+        val screen = readUi("chat/ChatScreen.kt")
+        assertTrue(screen.contains("isLastAssistant = isLast && msg.role == MessageRole.ASSISTANT"))
+        assertTrue(screen.contains("selectedRow.messageId == message.id.toString()"))
+        assertTrue(screen.contains("idleOverflow = listState.canScrollForward && !listState.isScrollInProgress"))
+        val rows = readUi("chat/ChatMessageRenderRows.kt")
+        assertTrue(rows.contains("if (isStreaming && isLastMessage)"))
+        assertTrue(rows.contains("\$messageId:message"))
     }
 
     private fun readUi(relative: String): String {

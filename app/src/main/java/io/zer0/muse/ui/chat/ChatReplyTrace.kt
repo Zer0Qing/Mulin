@@ -38,6 +38,67 @@ internal data class ChatReplyTraceProjection(
     val taskOperationIds: Set<String>,
 )
 
+internal data class ChatReplyTraceIndex(
+    val receiptsByOwner: Map<String, List<UIMessage>>,
+    val ownerByHiddenReceipt: Map<String, String>,
+) {
+    val ownerIds: Set<String> get() = receiptsByOwner.keys
+}
+
+internal fun buildChatReplyTraceIndexFromParents(
+    receiptsByOwner: Map<String, List<UIMessage>>,
+    pinnedReceiptIds: Set<String> = emptySet(),
+): ChatReplyTraceIndex {
+    val ownerByHiddenReceipt = linkedMapOf<String, String>()
+    receiptsByOwner.forEach { (ownerId, receipts) ->
+        receipts.forEach { receipt ->
+            val receiptId = receipt.id.toString()
+            if (isReplyTraceOnlyReceipt(receipt) && receiptId !in pinnedReceiptIds) {
+                ownerByHiddenReceipt[receiptId] = ownerId
+            }
+        }
+    }
+    return ChatReplyTraceIndex(
+        receiptsByOwner = receiptsByOwner,
+        ownerByHiddenReceipt = ownerByHiddenReceipt,
+    )
+}
+
+internal fun buildChatReplyTraceIndex(
+    messages: List<UIMessage>,
+    includeOperations: Boolean,
+    includeReasoning: Boolean,
+    selectionMode: Boolean = false,
+    pinnedReceiptIds: Set<String> = emptySet(),
+): ChatReplyTraceIndex {
+    if (selectionMode || (!includeOperations && !includeReasoning)) {
+        return ChatReplyTraceIndex(emptyMap(), emptyMap())
+    }
+    return buildChatReplyTraceIndexFromParents(
+        receiptsByOwner = toolReceiptParents(messages, includeOperations = includeOperations),
+        pinnedReceiptIds = pinnedReceiptIds,
+    )
+}
+
+@Suppress("LongParameterList")
+internal fun isRenderableChatWindowMessage(
+    message: UIMessage,
+    showToolCallDetails: Boolean,
+    showProcess: Boolean,
+    planMessageIds: Set<String>,
+    traceIndex: ChatReplyTraceIndex,
+    taskCardOwnerIds: Set<String>,
+    hasMultipleBranches: Boolean,
+    baseRenderable: (UIMessage) -> Boolean,
+): Boolean {
+    val id = message.id.toString()
+    if (id in traceIndex.ownerByHiddenReceipt) return false
+    if (id in planMessageIds || hasMultipleBranches) return true
+    if (id in traceIndex.ownerIds) return true
+    if (showToolCallDetails && id in taskCardOwnerIds) return true
+    return baseRenderable(message)
+}
+
 internal fun toolReceiptParents(messages: List<UIMessage>, includeOperations: Boolean = true): Map<String, List<UIMessage>> {
     val owners = messages.filter { it.role == MessageRole.ASSISTANT && it.toolCallInfo == null }
         .mapTo(hashSetOf()) { it.id.toString() }
@@ -77,7 +138,7 @@ internal fun projectChatReplyTrace(
     val order = mutableListOf<ReplyProcessEntry>()
     val seenReasoning = hashSetOf<String>()
     val ownerReasoning = owner.visibleReasoning()
-    val matchingDraftReceipt = if (trace.toolRoundActive && ownerReasoning.isNotBlank()) {
+    val matchingDraftReceipt = if (trace.active && ownerReasoning.isNotBlank()) {
         trace.receipts.lastOrNull {
             !thinkingActive && it.toolCallInfo?.processEvidence?.generationId == trace.generationId &&
                 it.visibleReasoning() == ownerReasoning

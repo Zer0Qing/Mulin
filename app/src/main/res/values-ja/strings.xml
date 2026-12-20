@@ -74,15 +74,15 @@
     <string name="data_management_clear_cache">キャッシュをクリアする</string>
     <string name="data_management_clear_cache_confirm">キャッシュをすべてクリアしますか?</string>
     <string name="data_management_clear_cache_done">キャッシュがクリアされました</string>
-    <string name="data_management_clear_chats">すべての会話をクリアする</string>
+    <string name="data_management_clear_chats">会話履歴を消去</string>
     <string name="data_management_clear_chats_confirm">すべての会話をクリアしますか?</string>
     <string name="data_management_clear_chats_done">すべての会話がクリアされました</string>
     <string name="data_management_db_size">データベースのサイズ</string>
     <string name="data_management_entry">データ管理</string>
     <string name="data_management_memories">思い出</string>
     <string name="data_management_messages">メッセージ</string>
-    <string name="data_management_reset_memory">メモリをリセットする</string>
-    <string name="data_management_reset_memory_confirm">すべてのメモリをリセットしますか?</string>
+    <string name="data_management_reset_memory">全アシスタントとグループの記憶をリセット</string>
+    <string name="data_management_reset_memory_confirm">全アシスタントの事実、固定した記憶、会話の要約、コンテキストのチェックポイント、記憶の整理履歴とグループの記憶を完全に削除します。会話履歴は残ります。</string>
     <string name="data_management_reset_memory_done">メモリリセット</string>
     <string name="data_management_sessions">会話</string>
     <string name="data_management_title">データ管理</string>
@@ -187,7 +187,7 @@
     <string name="quote_clear">見積のキャンセル</string>
     <string name="quote_label_assistant">見積アシスタント</string>
     <string name="quote_label_user">ユーザーを見積もる</string>
-    <string name="recently_deleted_auto_clear">削除した会話は7日間保持されます</string>
+    <string name="recently_deleted_auto_clear">削除した会話は7日間保存されます。グループはここから復元できません。削除したお気に入りは専用のゴミ箱で確認できます。</string>
     <string name="recently_deleted_empty">削除された会話はありません</string>
     <string name="recently_deleted_permanent_delete">完全に削除</string>
     <string name="recently_deleted_permanent_delete_confirm">永久に削除しますか?</string>

@@ -75,6 +75,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
@@ -414,7 +415,8 @@ internal fun InputBar(
                 QuickBarAction(
                     // v2.x: 联网搜索图标从"翻译"语义(languages)修正为 globe
                     icon = MuseIcons.globe,
-                    contentDescription = stringResource(R.string.chat_web_search_cd),
+                    contentDescription = stringResource(R.string.settings141_chat_global_search),
+                    showLabel = true,
                     active = isWebSearchEnabled,
                     onClick = {
                         onToggleWebSearch()
@@ -494,10 +496,13 @@ internal fun InputBar(
                     Surface(
                         shape = MuseShapes.medium,
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        modifier = Modifier.padding(top = MusePaddings.tightGap).clickable(
-                            enabled = doc.workspacePath != null,
-                            onClick = { previewDocumentPath = doc.workspacePath },
-                        ),
+                        modifier = Modifier
+                            .padding(top = MusePaddings.tightGap)
+                            .clip(MuseShapes.medium)
+                            .clickable(
+                                enabled = doc.workspacePath != null,
+                                onClick = { previewDocumentPath = doc.workspacePath },
+                            ),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -681,7 +686,7 @@ internal fun InputBar(
                             color = MaterialTheme.colorScheme.primary,
                         )
                         Text(
-                            text = replyQuoteOverride ?: msg.content,
+                            text = io.zer0.muse.transformer.InternalMarkupSanitizer.plainTextPreview(replyQuoteOverride ?: msg.content),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
@@ -797,6 +802,7 @@ internal fun InputBar(
                                 Box(
                                     modifier = Modifier
                                         .size(MuseIconSizes.touchTarget)
+                                        .clip(CircleShape)
                                         .combinedClickable(
                                             enabled = !isStreaming && host.toolsEnabled,
                                             onClick = {
@@ -855,6 +861,7 @@ internal fun InputBar(
                                             icon = MuseIcons.globe,
                                             title = stringResource(R.string.chat_web_search_cd),
                                             titleRes = R.string.chat_web_search_cd,
+                                            subtitle = stringResource(R.string.settings141_chat_global),
                                             isActive = isWebSearchEnabled,
                                             showArrow = false,
                                             onClick = {
@@ -1347,13 +1354,10 @@ private fun DraftAttachmentSendLabel.labelRes(): Int = when (this) {
 }
 
 @Composable
-private fun docChipSubtitle(doc: io.zer0.muse.ui.chat.PendingDocument): String {
-    val subtitle = when {
-        doc.charCount > 0 -> stringResource(R.string.chat_doc_char_count, doc.charCount)
-        doc.sizeBytes > 0 -> io.zer0.common.FileSizeFormatter.format(doc.sizeBytes)
-        else -> doc.workspacePath.orEmpty()
-    }
-    return subtitle
+private fun docChipSubtitle(doc: io.zer0.muse.ui.chat.PendingDocument): String = when {
+    doc.charCount > 0 -> stringResource(R.string.chat_doc_char_count, doc.charCount)
+    doc.sizeBytes > 0 -> io.zer0.common.FileSizeFormatter.format(doc.sizeBytes)
+    else -> doc.workspacePath.orEmpty()
 }
 
 /**
@@ -1494,6 +1498,7 @@ private fun QuickBarAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
     active: Boolean,
+    showLabel: Boolean = false,
     onClick: () -> Unit,
 ) {
     // v2.x: 交互动效 — 按压缩放 + 激活态颜色过渡(自绘反馈,无涟漪)
@@ -1524,7 +1529,10 @@ private fun QuickBarAction(
                 scaleX = pressScale
                 scaleY = pressScale
             }
-            .size(MuseIconSizes.touchTarget)
+            .then(
+                if (showLabel) Modifier.heightIn(min = MuseIconSizes.touchTarget).semantics { selected = active }
+                else Modifier.size(MuseIconSizes.touchTarget),
+            )
             .clip(RoundedCornerShape(MuseCornerRadius.BUTTON.dp))
             .background(bgColor)
             .clickable(
@@ -1534,12 +1542,19 @@ private fun QuickBarAction(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = fgColor,
-            modifier = Modifier.size(MuseIconSizes.iconMedium),
-        )
+        Row(
+            modifier = if (showLabel) Modifier.padding(horizontal = MuseSpacing.sm) else Modifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription.takeUnless { showLabel },
+                tint = fgColor,
+                modifier = Modifier.size(MuseIconSizes.iconMedium),
+            )
+            if (showLabel) Text(contentDescription, style = MaterialTheme.typography.labelMedium, color = fgColor)
+        }
     }
 }
 

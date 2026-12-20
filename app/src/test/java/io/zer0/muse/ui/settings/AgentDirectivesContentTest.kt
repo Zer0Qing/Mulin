@@ -1,6 +1,9 @@
 package io.zer0.muse.ui.settings
 
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -26,11 +29,8 @@ import org.robolectric.annotation.GraphicsMode
  * **测到哪一层，写清楚**：Robolectric 下 `LazyColumn` 只组合首屏，
  * 位于后面分节的节点（语音档位、音色入口）在这里断言不到，
  * 硬写"数量 == 1"只会得到恒真的 0==0 —— 那是假判据，不写。
- * 那些判断改由纯函数层钉住：`AgentDirectivesUiStateTest`（作用域回落、分组、超量计数）
+ * 那些判断改由纯函数层钉住：`AgentDirectivesUiStateTest`（作用域解析、分组、超量计数）
  * 与 `VoiceReplyPolicyTest`（档位政策与默认档不注入），都做过变异验证。
- *
- * 共享组件 `MuseChip` 也没有 `selectable` 语义（选中只体现在颜色上），
- * 所以"哪一颗被选中"在 UI 层无法断言；这条限制留给组件层去补，不在我这里绕。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "zh-rCN")
@@ -96,6 +96,7 @@ class AgentDirectivesContentTest {
     fun `单个助手时不出现助手选择条`() {
         renderWith(listOf(AssistantEntity(id = AGENT, name = "阿绫")))
         assertEquals("只有一个助手还让用户选一次是多余的一步", 0, countOf("阿绫"))
+        rule.onNodeWithText("正在编辑「阿绫」的约定").assertExists()
     }
 
     /**
@@ -114,6 +115,42 @@ class AgentDirectivesContentTest {
         )
         assertEquals(1, countOf("阿绫"))
         assertEquals(1, countOf("阿远"))
+    }
+
+    @Test
+    fun staleOwnerRequiresExplicitReselectionEvenWithOneRemainingAssistant() {
+        val selected = androidx.compose.runtime.mutableStateOf("sender")
+        val assistants = androidx.compose.runtime.mutableStateOf(
+            listOf(AssistantEntity("a1", "甲"), AssistantEntity("default", "乙"), AssistantEntity("sender", "丙")),
+        )
+        rule.setContent {
+            val current = AgentDirectivesUiState.resolveAgentId(selected.value, assistants.value.map { it.id })
+            AgentDirectivesContent(
+                assistants = assistants.value,
+                agentId = current,
+                selectionMissing = current.isBlank(),
+                forbidden = emptyList(),
+                desired = emptyList(),
+                omittedCount = 0,
+                onBack = {},
+                onSelectAgent = { selected.value = it },
+                onSave = { _, _ -> error("Selecting an assistant must not save a rule") },
+                onToggle = { _, _ -> },
+                onMove = { _, _ -> },
+                onDelete = {},
+                onOpenTimbre = {},
+            )
+        }
+        rule.onNodeWithText("正在编辑「丙」的约定").assertExists()
+        rule.onNodeWithText("丙").assertIsSelected()
+        rule.runOnIdle { assistants.value = assistants.value.take(1) }
+        rule.onNodeWithText("助手不可用，请重新选择").assertExists()
+        rule.onNodeWithText("添加一条「不要做」").assertHasNoClickAction()
+        rule.onNodeWithText("甲").performClick()
+        rule.onNodeWithText("正在编辑「甲」的约定").assertExists()
+        rule.onNodeWithText("添加一条「不要做」").performScrollTo().performClick()
+        rule.onNode(hasSetTextAction()).assertExists()
+        rule.runOnIdle { assertEquals("a1", selected.value) }
     }
 
     @Test

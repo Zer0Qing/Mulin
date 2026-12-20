@@ -1246,7 +1246,7 @@
     <string name="ui107_rolebook_ledger_expired">Caducado</string>
     <string name="ui107_rolebook_team_handoffs">Ver traspasos entre asistentes</string>
     <string name="ui107_toolpolicy_title">Aprobación de herramientas del asistente</string>
-    <string name="ui107_toolpolicy_scope">Se aplica a %1$s en chats normales y con BOT. Las tareas en segundo plano usan sus propias solicitudes de aprobación.</string>
+    <string name="ui107_toolpolicy_scope">Se aplica a los chats normales y al chat exclusivo con el asistente %1$s. Las tareas en segundo plano usan sus propias solicitudes de aprobación.</string>
     <string name="ui107_toolpolicy_inherit">Permitir según las reglas globales</string>
     <string name="ui107_toolpolicy_ask">Preguntar antes de usar</string>
     <string name="ui107_toolpolicy_deny">Bloquear</string>

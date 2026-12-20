@@ -438,6 +438,7 @@ private fun TeamCard(team: AgentTeam, assistants: List<AssistantEntity>, onClick
     MuseSurface(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(MuseShapes.largeCard)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {

@@ -1,11 +1,10 @@
 package io.zer0.muse.ui.common.form
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,11 +36,11 @@ import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseButtonSizes
-import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.MuseSpringTier
 import io.zer0.muse.ui.theme.labelLargeStrong
 import io.zer0.muse.ui.theme.labelMediumStrong
 import io.zer0.muse.ui.theme.pill
@@ -88,6 +87,7 @@ fun MuseCapsuleButton(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val reducedMotion = MuseMotion.isReducedMotion()
+    val focused by interactionSource.collectIsFocusedAsState()
 
     val (backgroundColor, preferredContentColor) = when {
         destructive -> Color.Transparent to MaterialTheme.colorScheme.error
@@ -102,16 +102,11 @@ fun MuseCapsuleButton(
     val contentAlpha = if (clickable || loading) 1f else MuseAlpha.disabledContent
     val pressScale by animateFloatAsState(
         targetValue = if (!reducedMotion && isPressed && clickable) 0.965f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 800f),
+        animationSpec = MuseMotion.spring(MuseSpringTier.RESPONSIVE),
         label = "capsule_press_scale",
     )
-    val pressSurface = if (transparentContainer) preferredContentColor else backgroundColor
-    val pressedSurfaceColor by animateColorAsState(
-        targetValue = if (isPressed && clickable) pressSurface.copy(alpha = 0.06f) else Color.Transparent,
-        animationSpec = MuseMotion.tween(MuseAnimation.TACTILE_MS),
-        label = "capsule_press_surface",
-    )
-    val overlayColor = pressedSurfaceColor
+    val highlighted = clickable && (focused || reducedMotion && isPressed)
+    val overlayColor = if (highlighted) preferredContentColor.copy(alpha = MuseAlpha.pressedOverlay) else Color.Transparent
     val contentColor = if (transparentContainer) {
         preferredContentColor
     } else {

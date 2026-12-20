@@ -6,6 +6,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
@@ -15,9 +17,11 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.R
 import io.zer0.muse.ui.navigation.AssistantsRoute
@@ -48,6 +52,74 @@ class SettingsGroupScreenTest {
     private fun string(resId: Int): String = context.getString(resId)
 
     @Test
+    fun allHomeRowsDispatchTheirDeclaredDestinations() {
+        val destinations = mutableListOf<SettingsEntryAction.Navigate>()
+        composeTestRule.setContent {
+            MaterialTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    RenderDirectory { destinations.add(SettingsEntryAction.Navigate(it)) }
+                }
+            }
+        }
+        val rows = SettingsDirectory.home.flatMap { it.rows }
+        assertEquals(25, rows.size)
+        rows.forEachIndexed { index, row ->
+            val (label, expected) = when (row) {
+                is SettingsDirectoryRow.Entry -> SettingsDirectory.title(row.id) to SettingsCatalog.entry(row.id).action
+                is SettingsDirectoryRow.Page -> row.titleRes to row.action
+                is SettingsDirectoryRow.Group -> row.titleRes to SettingsEntryAction.Navigate(SettingsDirectory.route(row))
+            }
+            composeTestRule.onNodeWithText(string(label)).performScrollTo().assertIsDisplayed().performClick()
+            assertEquals(index + 1, destinations.size)
+            assertEquals(string(label), expected, destinations.last())
+        }
+    }
+
+    @Test
+    fun everyDirectoryGroupDispatchesTheRightActionAndOnlyPrivacyChangesInline() {
+        val groups = SettingsDirectory.home.flatMap { it.rows }.filterIsInstance<SettingsDirectoryRow.Group>()
+        val current = mutableStateOf(groups.first())
+        val routes = mutableListOf<SettingsEntryAction.Navigate>()
+        val toggles = mutableListOf<SettingsToggleKey>()
+        composeTestRule.setContent {
+            MaterialTheme {
+                val group = current.value
+                key(group.routeName) {
+                    SettingsGroupScreen(
+                        kind = group.kind,
+                        fromDirectory = true,
+                        directoryKey = group.routeName,
+                        onBack = {},
+                        onNavigate = { routes.add(SettingsEntryAction.Navigate(it)) },
+                        toggleState = { toggle -> SettingsToggleUiState(false) { toggles.add(toggle) } },
+                    )
+                }
+            }
+        }
+        assertEquals(9, groups.size)
+        var total = 0
+        for (group in groups) {
+            composeTestRule.runOnIdle { current.value = group }
+            composeTestRule.onNodeWithText(string(group.titleRes)).assertIsDisplayed()
+            for (entry in SettingsDirectory.sections(group).flatMap { it.entries }) {
+                val label = string(SettingsDirectory.title(entry.id))
+                val row = hasTestTag(SETTINGS_ENTRY_ROW_TAG) and hasText(label)
+                composeTestRule.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG).performScrollToNode(row)
+                composeTestRule.onNode(row).performScrollTo().assertIsDisplayed().performClick()
+                when (val action = entry.action) {
+                    is SettingsEntryAction.Navigate -> assertEquals(label, action, routes.last())
+                    is SettingsEntryAction.Toggle -> assertEquals(SettingsToggleKey.PII_GUARD, toggles.single())
+                    is SettingsEntryAction.Action -> error("Unexpected direct command for $label")
+                }
+                total++
+                assertEquals(label, total, routes.size + toggles.size)
+            }
+        }
+        assertEquals(41, total)
+        assertEquals(listOf(SettingsToggleKey.PII_GUARD), toggles)
+    }
+
+    @Test
     fun `home shows the grouped category rows in the intended order`() {
         composeTestRule.setContent {
             MaterialTheme {
@@ -58,19 +130,20 @@ class SettingsGroupScreenTest {
         }
 
         val intendedGroups = listOf(
-            SettingsGroupKind.MEMORY,
-            SettingsGroupKind.MEDIA,
-            SettingsGroupKind.CONNECTION,
-            SettingsGroupKind.TOOLS,
-            SettingsGroupKind.AUTOMATION,
-            SettingsGroupKind.DATA_STORAGE,
-            SettingsGroupKind.PRIVACY_SECURITY,
-            SettingsGroupKind.DEVELOPER,
+            R.string.settings_group_memory,
+            R.string.settings_paper_media,
+            R.string.settings_nav_browser_proxy,
+            R.string.settings_nav_connections,
+            R.string.settings_group_tools,
+            R.string.settings_paper_automation,
+            R.string.settings_directory_manage_data,
+            R.string.settings_group_privacy_security,
+            R.string.settings_directory_diagnostics,
         )
         val rows = composeTestRule.onAllNodesWithTag(SETTINGS_GROUP_ROW_TAG)
         rows.assertCountEquals(intendedGroups.size)
-        intendedGroups.forEachIndexed { index, kind ->
-            rows[index].assert(hasText(string(SettingsDirectory.title(kind)))).performScrollTo().assertIsDisplayed()
+        intendedGroups.forEachIndexed { index, title ->
+            rows[index].assert(hasText(string(title))).performScrollTo().assertIsDisplayed()
         }
     }
 
@@ -130,8 +203,33 @@ class SettingsGroupScreenTest {
         assertEquals(SettingsChatRoute, navigated)
         composeTestRule.onNodeWithText(string(SettingsDirectory.title(SettingsEntryId.AGENT))).performScrollTo().performClick()
         assertEquals(io.zer0.muse.ui.navigation.SettingsAgentRoute, navigated)
-        composeTestRule.onNodeWithText(string(R.string.settings_chat_sticker_section)).performScrollTo().performClick()
-        assertEquals(io.zer0.muse.ui.navigation.StickerSettingsRoute, navigated)
+        composeTestRule.onNodeWithText(string(R.string.ux89_settings_proactive_reminders)).performScrollTo().performClick()
+        assertEquals(io.zer0.muse.ui.navigation.SettingsProactiveRoute, navigated)
+        composeTestRule.onNodeWithText(string(R.string.settings_chat_sticker_section)).assertDoesNotExist()
+        composeTestRule.onNodeWithText(string(R.string.desktop_pet_title)).assertDoesNotExist()
+    }
+
+    @Test
+    fun focusingThePrivacySwitchShowsItsScopeWithoutChangingTheValue() {
+        var writes = 0
+        composeTestRule.setContent {
+            MaterialTheme {
+                SettingsGroupScreen(
+                    kind = SettingsGroupKind.PRIVACY_SECURITY,
+                    fromDirectory = true,
+                    focusEntryId = SettingsEntryId.PII_GUARD.name,
+                    onBack = {},
+                    onNavigate = {},
+                    toggleState = { SettingsToggleUiState(true) { writes++ } },
+                )
+            }
+        }
+        val toggle = composeTestRule.onNodeWithText(string(R.string.settings_screen_pii_guard))
+        toggle.assertIsDisplayed()
+        composeTestRule.onNodeWithText(string(R.string.ux89_settings_pii_scope)).assertIsDisplayed()
+        assertEquals(0, writes)
+        toggle.performClick()
+        assertEquals(1, writes)
     }
 
     @Composable
@@ -147,10 +245,13 @@ class SettingsGroupScreenTest {
             }
         }
 
-        composeTestRule.onAllNodesWithTag(SETTINGS_ENTRY_ROW_TAG).assertCountEquals(3)
-        listOf(SettingsEntryId.MEMORY, SettingsEntryId.RAG, SettingsEntryId.SESSION_TERMS).forEach { id ->
-            val title = string(SettingsCatalog.entries.first { it.id == id }.titleRes)
-            composeTestRule.onNode(hasTestTag(SETTINGS_ENTRY_ROW_TAG) and hasText(title)).assertIsDisplayed()
+        composeTestRule.onAllNodesWithTag(SETTINGS_ENTRY_ROW_TAG).assertCountEquals(6)
+        listOf(
+            SettingsEntryId.MEMORY, SettingsEntryId.MEMORY_CONFIG, SettingsEntryId.PREFERENCES,
+            SettingsEntryId.SESSION_TERMS, SettingsEntryId.KNOWLEDGE_MANAGE, SettingsEntryId.RAG,
+        ).forEach { id ->
+            val title = string(SettingsDirectory.title(id))
+            composeTestRule.onNode(hasTestTag(SETTINGS_ENTRY_ROW_TAG) and hasText(title)).performScrollTo().assertIsDisplayed()
         }
     }
 
@@ -165,7 +266,7 @@ class SettingsGroupScreenTest {
         composeTestRule.onAllNodesWithTag(SETTINGS_ENTRY_ROW_TAG).assertCountEquals(8)
         composeTestRule.onNodeWithText(string(R.string.groupchat_archived_title)).performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText(string(R.string.recently_deleted_title)).performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText(string(R.string.settings_screen_stats)).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText(string(R.string.settings_directory_usage)).performScrollTo().assertIsDisplayed()
     }
 
     @Test

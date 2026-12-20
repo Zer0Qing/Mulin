@@ -354,4 +354,5 @@
     <string name="reminder_notified">Notificação enviada</string>
     <string name="reminder_already_recorded">Lembrete já registrado (%1$s, %2$s)</string>
     <string name="reminder_notification_settings">Configurações de notificação</string>
+    <string name="briefing_feed_checked">Busca por novas histórias concluída</string>
 </resources>

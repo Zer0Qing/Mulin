@@ -168,6 +168,17 @@ class ProactiveRelationRepository(
         return result
     }
 
+    /** A settings preview must not create a row or consume the next day's budget reset. */
+    suspend fun preview(assistantId: String, now: Long): ProactiveRelationEntity {
+        val today = dateKey(now)
+        val saved = dao.get(assistantId) ?: return ProactiveRelationEntity(assistantId = assistantId, budgetDate = today)
+        return if (ProactiveTimingEngine.needsBudgetReset(saved, today)) {
+            saved.copy(budgetDate = today, spentToday = 0, earnedToday = 0f)
+        } else {
+            saved
+        }
+    }
+
     /** 发出一条主动消息后消耗额度。 */
     suspend fun consume(assistantId: String) {
         dao.incrementSpent(assistantId)

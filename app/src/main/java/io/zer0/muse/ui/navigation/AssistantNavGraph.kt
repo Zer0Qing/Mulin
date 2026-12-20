@@ -34,6 +34,7 @@ import io.zer0.muse.ui.common.media.WindowWidthClass
 import io.zer0.muse.ui.common.media.rememberWindowWidthClass
 import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.memory.MemoryScreen
+import io.zer0.muse.ui.settings.SettingsSearchLanding
 import io.zer0.muse.ui.screen.FavoritesScreen
 import io.zer0.muse.ui.screen.LorebookScreen
 import io.zer0.muse.ui.screen.PromptInjectionScreen
@@ -50,8 +51,8 @@ private const val SELECTED_PROMPT_TEMPLATE = "selectedPromptTemplate"
  * ASSISTANTS 页在 Expanded 模式下使用双列布局(左列表 + 右详情)。
  */
 fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedViewModel: ChatViewModel) {
-    val openChannels: (String) -> Unit = { assistantId ->
-        navController.navigateSingleTop(AssistantChannelsRoute(assistantId))
+    val openChannels: (String, Long) -> Unit = { assistantId, createdAt ->
+        navController.navigateSingleTop(AssistantChannelOwnerRoute(assistantId, createdAt))
     }
     val assistantResources: @Composable () -> Unit = {
         AssistantEntriesSection(
@@ -64,57 +65,59 @@ fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedVi
             onOpenSkills = { navController.navigateSingleTop(SkillsRoute) },
         )
     }
-    composable<AssistantsRoute> {
-        CompositionLocalProvider(LocalMuseAnimatedVisibilityScope provides this) {
-            // P1-4 平板适配:Expanded 模式下双列布局(左 AssistantScreen 40% + 右 AssistantDetailPage 60%)
-            val widthClass = rememberWindowWidthClass()
-            var selectedAssistantId by rememberAssistantSelection(widthClass) { id ->
-                navController.navigateSingleTop(AssistantDetailRoute(id))
-            }
-            if (widthClass == WindowWidthClass.Expanded) {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    // 左列:助手列表(onBack 仍可返回上级;onOpenDetail 切换右栏)
-                    Box(modifier = Modifier.weight(0.4f).fillMaxSize()) {
-                        AssistantScreen(
-                            viewModel = sharedViewModel,
-                            onBack = { navController.popBackStackSafe() },
-                            onOpenDetail = { id -> selectedAssistantId = id },
-                            resourcesSection = assistantResources,
-                        )
-                    }
-                    // 右列:助手详情页(无选中时显示空状态)
-                    Box(modifier = Modifier.weight(0.6f).fillMaxSize()) {
-                        val currentId = selectedAssistantId
-                        if (currentId != null) {
-                            AssistantDetailPage(
-                                assistantId = currentId,
-                                onBack = null,
-                                onOpenBasic = { navController.navigateSingleTop(AssistantBasicRoute(currentId)) },
-                                onOpenPrompt = { navController.navigateSingleTop(AssistantPromptRoute(currentId)) },
-                                onOpenExtensions = { navController.navigateSingleTop(AssistantExtensionsRoute(currentId)) },
-                                onOpenMemory = { navController.navigateSingleTop(AssistantMemoryRoute(currentId)) },
-                                onOpenAdvanced = { navController.navigateSingleTop(AssistantAdvancedRoute(currentId)) },
-                                onOpenChannels = openChannels,
-                            )
-                        } else {
-                            // P1-4: 未选中助手时的占位空状态(右侧详情区空提示)
-                            MuseEmptyState(
-                                icon = MuseIcons.user,
-                                title = stringResource(R.string.assistant_detail_title_default),
-                                modifier = Modifier.fillMaxSize(),
+    composable<AssistantsRoute> { entry ->
+        SettingsSearchLanding(entry) {
+            CompositionLocalProvider(LocalMuseAnimatedVisibilityScope provides this) {
+                // P1-4 平板适配:Expanded 模式下双列布局(左 AssistantScreen 40% + 右 AssistantDetailPage 60%)
+                val widthClass = rememberWindowWidthClass()
+                var selectedAssistantId by rememberAssistantSelection(widthClass) { id ->
+                    navController.navigateSingleTop(AssistantDetailRoute(id))
+                }
+                if (widthClass == WindowWidthClass.Expanded) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        // 左列:助手列表(onBack 仍可返回上级;onOpenDetail 切换右栏)
+                        Box(modifier = Modifier.weight(0.4f).fillMaxSize()) {
+                            AssistantScreen(
+                                viewModel = sharedViewModel,
+                                onBack = { navController.popBackStackSafe() },
+                                onOpenDetail = { id -> selectedAssistantId = id },
+                                resourcesSection = assistantResources,
                             )
                         }
+                        // 右列:助手详情页(无选中时显示空状态)
+                        Box(modifier = Modifier.weight(0.6f).fillMaxSize()) {
+                            val currentId = selectedAssistantId
+                            if (currentId != null) {
+                                AssistantDetailPage(
+                                    assistantId = currentId,
+                                    onBack = null,
+                                    onOpenBasic = { navController.navigateSingleTop(AssistantBasicRoute(currentId)) },
+                                    onOpenPrompt = { navController.navigateSingleTop(AssistantPromptRoute(currentId)) },
+                                    onOpenExtensions = { navController.navigateSingleTop(AssistantExtensionsRoute(currentId)) },
+                                    onOpenMemory = { navController.navigateSingleTop(AssistantMemoryRoute(currentId)) },
+                                    onOpenAdvanced = { navController.navigateSingleTop(AssistantAdvancedRoute(currentId)) },
+                                    onOpenAssistantChannels = openChannels,
+                                )
+                            } else {
+                                // P1-4: 未选中助手时的占位空状态(右侧详情区空提示)
+                                MuseEmptyState(
+                                    icon = MuseIcons.user,
+                                    title = stringResource(R.string.assistant_detail_title_default),
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
                     }
+                } else {
+                    AssistantScreen(
+                        viewModel = sharedViewModel,
+                        onBack = { navController.popBackStackSafe() },
+                        onOpenDetail = { id -> navController.navigateSingleTop(AssistantDetailRoute(id)) },
+                        resourcesSection = assistantResources,
+                    )
                 }
-            } else {
-                AssistantScreen(
-                    viewModel = sharedViewModel,
-                    onBack = { navController.popBackStackSafe() },
-                    onOpenDetail = { id -> navController.navigateSingleTop(AssistantDetailRoute(id)) },
-                    resourcesSection = assistantResources,
-                )
             }
-        } // 关闭共享元素作用域注入
+        }
     }
     // v0.37: 助手详情聚合页(头部 + 5 个子页入口)
     composable<AssistantDetailRoute> { backStackEntry ->
@@ -128,7 +131,7 @@ fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedVi
                 onOpenExtensions = { navController.navigateSingleTop(AssistantExtensionsRoute(assistantId)) },
                 onOpenMemory = { navController.navigateSingleTop(AssistantMemoryRoute(assistantId)) },
                 onOpenAdvanced = { navController.navigateSingleTop(AssistantAdvancedRoute(assistantId)) },
-                onOpenChannels = openChannels,
+                onOpenAssistantChannels = openChannels,
             )
         } // 关闭共享元素作用域注入
     }
@@ -202,7 +205,6 @@ fun NavGraphBuilder.assistantNavGraph(navController: NavHostController, sharedVi
         AssistantAdvancedPage(
             assistantId = assistantId,
             onOpenCollaboration = { navController.navigateSingleTop(SettingsMultiAgentRoute()) },
-            onOpenChannels = openChannels,
             onOpenModelManagement = { navController.navigateSingleTop(SettingsModelRoute) },
             onBack = { navController.popBackStackSafe() },
         )

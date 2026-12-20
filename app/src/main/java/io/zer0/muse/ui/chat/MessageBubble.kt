@@ -5,7 +5,6 @@ package io.zer0.muse.ui.chat
 import io.zer0.common.avatarInitial
 import io.zer0.muse.ui.theme.labelLargeStrong
 import android.content.Intent
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -86,6 +85,7 @@ import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.ContextMenuItem
 import io.zer0.muse.ui.common.media.DesktopContextMenu
 import io.zer0.muse.ui.common.chat.AssistantReactionBubbleCorner
+import io.zer0.muse.ui.common.chat.ReplyProcessExpansion
 import io.zer0.muse.ui.common.chat.LocalChatMessageCanvas
 import io.zer0.muse.ui.common.chat.chatMessageBodyColors
 import io.zer0.muse.ui.common.chat.chatMessageSurface
@@ -118,14 +118,12 @@ import io.zer0.muse.ui.theme.Ink
 import io.zer0.muse.ui.theme.bubbleOutline
 import io.zer0.muse.ui.theme.bubblePadding
 import io.zer0.muse.ui.theme.bubbleShape
-import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseBubbleStyles
 import io.zer0.muse.ui.theme.LocalBubbleSurfaceColor
 import io.zer0.muse.ui.theme.rememberBubbleColors
 import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
@@ -369,6 +367,9 @@ internal fun MessageBubble(
     onToggleMoodExpanded: () -> Unit = {},
     onToggleReasoningExpanded: () -> Unit = {},
     onToggleReflectionExpanded: () -> Unit = {},
+    /** 过程时间线内各思考块/工具组的展开状态（按 ownerMessageId 持有）。 */
+    processExpansion: ReplyProcessExpansion? = null,
+    onProcessExpansionChange: ((ReplyProcessExpansion) -> Unit)? = null,
     // HTML/SVG 代码块全屏预览回调(参数为完整 HTML 源码,SVG 已包装)
     onHtmlPreview: (String) -> Unit = {},
     /** v1.0.92: 卡片回传回调(脚本消息/保存工件)。
@@ -490,7 +491,8 @@ internal fun MessageBubble(
     // 语言子菜单属于完整菜单层；否则快捷翻译会先落到精简点按菜单。
     // 全屏「选择文本」面板：点「选择文本」直接铺满一屏纯文本，长按即出系统菜单。
     // 取代旧行为（只把气泡切到可选 + 弹提示，用户还要在窄气泡里再长按一次）。
-    var textSelection by remember { mutableStateOf<String?>(null) }
+    val pageSelection = LocalConversationSelection.current
+    var textSelection by remember(msg.id) { mutableStateOf<String?>(null) }
     // P2-13: 桌面端右键上下文菜单(仅 Expanded 窗口 + 物理键盘场景显示)
     var showDesktopContextMenu by remember { mutableStateOf(false) }
     // v1.60-B: 全屏媒体查看器状态 — 图片列表 + 初始索引
@@ -506,7 +508,6 @@ internal fun MessageBubble(
     var showInfoSheet by remember { mutableStateOf(false) }
     // 末尾 AI 流式时光标显示
     val showStreamingCursor = !isUser && isLastAssistant && isStreaming
-    val isAnimating = isLastAssistant && isStreaming
     // 触觉反馈句柄(长按菜单 / 复制 / 收藏 / 重新生成 / TTS 切换时触发)
     val hapticFeedback = LocalHapticFeedback.current
     val context = LocalContext.current
@@ -563,15 +564,17 @@ internal fun MessageBubble(
             hiddenBodyText,
             missingReplyNote,
             isMissingReply,
+            showStreamingCursor,
         ) {
             if (!rendersBody) return@remember ""
             if (isMissingReply) return@remember missingReplyNote
-            val raw = hiddenBodyText ?: displayBody ?: if (isUser) {
+            val sanitized = hiddenBodyText ?: displayBody ?: if (isUser) {
                 // 用户消息不做内部标签清洗（用户可能贴了含 <think> 的代码），但卡片状态尾巴必须剥。
                 InternalMarkupSanitizer.stripCardState(if (msg.quotedContent != null) msg.content else parsedBody)
             } else {
                 InternalMarkupSanitizer.displayContent(if (msg.quotedContent != null) msg.content else parsedBody)
             }
+            val raw = if (showStreamingCursor) sanitized.withoutPendingReplyMarker() else sanitized
             val mediaStatusTexts = setOf(mediaImgGenerating, mediaImgGenerated, mediaVidGenerating, mediaVidGenerated)
                 .map { it.trim() }
                 .toSet()
@@ -666,6 +669,7 @@ internal fun MessageBubble(
         }
     }
     // P2-13: 桌面快捷键总开关(Expanded 窗口 + 物理键盘)— 控制右键菜单是否启用
+    io.zer0.muse.ui.common.chat.KeepMessagePosition(showActionMenu || showDesktopContextMenu || showReactionSheet)
     val desktopShortcutsEnabled = rememberDesktopShortcutsEnabled()
     val openMessageMenu: () -> Unit = {
         MuseHaptics.medium(hapticFeedback)
@@ -694,8 +698,7 @@ internal fun MessageBubble(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .then(if (isAnimating) Modifier.animateContentSize(MuseMotion.tween(MuseAnimation.NORMAL_MS)) else Modifier),
+                .fillMaxWidth(),
             horizontalAlignment = horizontalAlignment,
         ) {
             // B7-01: 多选模式指示
@@ -737,7 +740,7 @@ internal fun MessageBubble(
                         onToggle = onToggleMoodExpanded,
                         translucentBackground = chatPrefs.translucentMoodBackground,
                         isStreaming = isLastAssistant && isStreaming && body.isBlank(),
-                        allowSelection = false,
+                        allowSelection = !selectionMode && !showStreamingCursor,
                         modifier = Modifier
                             .padding(horizontal = MusePaddings.screen)
                             .widthIn(max = 360.dp)
@@ -759,6 +762,10 @@ internal fun MessageBubble(
                     translucentBackground = chatPrefs.translucentMoodBackground,
                     modifier = reasoningModifier,
                     onCardAction = onTaskCardCardAction,
+                    expansion = processExpansion,
+                    onExpansionChange = onProcessExpansionChange,
+                    stateKey = msg.id.toString(),
+                    showProcessResults = chatPrefs.showProcessResults,
                     nativeDetails = {
                         if (nativeTaskInsideTrace && taskCard != null) {
                             taskCardContent(taskCard.copy(title = stringResource(R.string.ux91_traceui_operation_record)))
@@ -777,6 +784,8 @@ internal fun MessageBubble(
                         reasoningDurationMs = msg.reasoningDurationMs ?: liveReasoningDurationMs,
                         cacheKey = msg.id.toString(),
                         modifier = reasoningModifier,
+                        expansion = processExpansion,
+                        onExpansionChange = onProcessExpansionChange,
                     )
                 }
             }
@@ -1297,11 +1306,9 @@ internal fun MessageBubble(
                             resolvedSkin.style.bubbleOutline()
                         }
                         val isCompressed = msg.role == MessageRole.SYSTEM && msg.content.startsWith("[COMPRESSED]")
-                        val holdStreamingBody = chatPrefs.showAssistantReplyBubbles &&
-                            msg.role == MessageRole.ASSISTANT && isAnimating
                         val bubbleText =
-                            remember(rendersBody, holdStreamingBody, msg.content, msg.imageUrls, msg.imageBase64List, body, isCompressed) {
-                                if (!rendersBody || holdStreamingBody) {
+                            remember(rendersBody, msg.content, msg.imageUrls, msg.imageBase64List, body, isCompressed) {
+                                if (!rendersBody) {
                                     BubbleText("", "")
                                 } else {
                                     deriveBubbleText(
@@ -1316,7 +1323,7 @@ internal fun MessageBubble(
                         val bodyContent = bubbleText.bodyContent
                         val hasInlineEffect = remember(bodyContent) { MoodSkinParser.containsInlineEffect(bodyContent) }
                         val splitParts = rememberAssistantReplyParts(
-                            enabled = chatPrefs.showAssistantReplyBubbles && rendersBody && !isAnimating &&
+                            enabled = chatPrefs.showAssistantReplyBubbles && rendersBody &&
                                 msg.role == MessageRole.ASSISTANT && !wasInterrupted && !wasTruncated &&
                                 !isVoiceOnlyPlaceholder && !hasInlineEffect && !isCompressed && !hiddenByRule &&
                                 msg.imageUrls.isEmpty() && msg.imageBase64List.isEmpty() && msg.videoFileUri == null &&
@@ -1325,6 +1332,8 @@ internal fun MessageBubble(
                                 msg.callReceipt == null && taskCard == null && voiceUri == null && !isSynthesizingVoice &&
                                 highlightText.isNullOrBlank(),
                             text = bodyContent,
+                            streaming = showStreamingCursor,
+                            messageKey = msg.id.toString(),
                         )
                         val assistantPadding = resolvedSkin?.style?.bubblePadding() ?: if (chatPrefs.bubbleFullWidth) {
                             PaddingValues(
@@ -1568,7 +1577,7 @@ internal fun MessageBubble(
                                 // 流式期间每个 chunk 都会触发重组，长消息的清理代价随正文长度增长。
                                 // 仅在正文、图片或压缩状态变化时重新清理。
                                 val content = bubbleText.content
-                                if (rendersBody && !holdStreamingBody && !isVoiceOnlyPlaceholder && content.isNotBlank()) {
+                                if (rendersBody && !isVoiceOnlyPlaceholder && content.isNotBlank()) {
                                     val quoteContent: @Composable () -> Unit = {
                                         quote?.let { excerpt ->
                                             Ui106MessageQuote(
@@ -1600,6 +1609,10 @@ internal fun MessageBubble(
                                         CompositionLocalProvider(LocalNativeChatLinkSource provides nativeLinkSource) {
                                             AssistantReplyBubbles(
                                                 parts = splitParts,
+                                                streaming = showStreamingCursor,
+                                                cardId = msg.id.toString(),
+                                                onHtmlPreview = onHtmlPreview,
+                                                onCardAction = onCardAction,
                                                 reveal = assistantReplyReveal,
                                                 bubbleless = bubbleless,
                                                 fullWidth = chatPrefs.bubbleFullWidth,
@@ -1895,7 +1908,6 @@ internal fun MessageBubble(
                                 actionSurface = MessageActionSurface.Extended
                             },
                             contentDescription = stringResource(R.string.action_more),
-                            modifier = Modifier.chatWallpaperActionBackdrop(),
                             tint = chatWallpaperActionColor(),
                             size = MuseIconSizes.touchTarget,
                             iconSize = MuseIconSizes.iconSmall,
@@ -2143,7 +2155,10 @@ internal fun MessageBubble(
                         )
                         if (copyBody.isNotBlank()) {
                             val selectLabel = stringResource(R.string.action_select_text)
-                            messageAction(MuseIcons.square, selectLabel, selectLabel) { textSelection = copyBody }
+                            messageAction(MuseIcons.square, selectLabel, selectLabel) {
+                                if (pageSelection == null) textSelection = copyBody
+                                else pageSelection.open(msg.id.toString(), msg.variantGroupId?.toString().orEmpty(), copyBody, rendersBody)
+                            }
                         }
                         if (onFollowupSelection != null && body.isNotBlank()) {
                             // H32：进入原文选择对话框，选一句后单独聊；没选内容不会发起。

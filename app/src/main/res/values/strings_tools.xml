@@ -1993,7 +1993,7 @@
     <string name="skill_image_failed">图片生成失败： %1$s</string>
     <string name="skill_image_generated">已根据「%1$s」生成图片：\n%2$s</string>
     <string name="skill_image_no_result">图片生成无结果： %1$s</string>
-    <string name="skill_image_not_configured">图片生成暂不可用，请先在「设置 → 模型供应商」中配置支持绘图的模型</string>
+    <string name="skill_image_not_configured">图片生成暂不可用，请先在「设置 → 供应商与模型」中配置支持绘图的模型</string>
     <string name="skill_impl_not_configured">文件工具未配置</string>
     <string name="skill_install_conflict">拒绝安装： id \'%1$s\' 与内置技能冲突，不允许覆盖内置技能</string>
     <string name="skill_install_db_failed">入库失败： %1$s</string>
@@ -2680,7 +2680,7 @@
     <string name="tts_preview_action">试听</string>
     <string name="tts_preview_failed">试听失败：%1$s</string>
     <string name="tts_preview_sample_text">你好，这是这个声音听起来的样子。</string>
-    <string name="video_no_video_model_hint">当前模型供应商没有支持视频输出的模型。请在「设置 → 模型供应商」中为模型开启「视频输出」能力。</string>
+    <string name="video_no_video_model_hint">当前模型供应商没有支持视频输出的模型。请在「设置 → 供应商与模型」中为模型开启「视频输出」能力。</string>
     <string name="voice_release_to_cancel">松开取消</string>
     <string name="wake_diagnostics_attempts">已尝试 %1$d 次</string>
     <string name="wake_diagnostics_battery">电池优化豁免：%1$s</string>

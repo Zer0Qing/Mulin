@@ -3,6 +3,7 @@ package io.zer0.muse.ui.knowledge
 import android.icu.text.ListFormatter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -299,6 +304,7 @@ internal fun KnowledgeDocumentReader(
     citedPassage: EvidenceSourceResolution? = null,
     searchPassage: KnowledgeSearchPassage? = null,
     entrySearchQuery: String? = null,
+    entryResolved: Boolean = true,
     isExcerptSourceCurrent: () -> Boolean = { false },
 ) {
     val database: MuseDb = koinInject()
@@ -338,7 +344,7 @@ internal fun KnowledgeDocumentReader(
         }
         return
     }
-    key(access.source.version, access.source.generation) {
+    key(doc.id, access.source.version, access.source.generation) {
         val session = rememberKnowledgeReaderSession(database, access.source)
         val reading = access.text
         val record = session.record
@@ -361,19 +367,25 @@ internal fun KnowledgeDocumentReader(
         val currentPage = page.coerceAtMost(reading.pages.lastIndex)
         val pageStart = reading.pages[currentPage]
         val pageText = remember(reading, currentPage) { reading.pageText(currentPage) }
+        val entryPosition = remember { KnowledgeEntryPosition() }
+        fun takeOver() {
+            entryPosition.takeOver()
+            initialPositionSet = true
+            pendingJump = null
+        }
+        LaunchedEffect(scroll) {
+            scroll.interactionSource.interactions.collect {
+                if (it is DragInteraction.Start) takeOver()
+            }
+        }
         fun jumpTo(offset: Int, highlight: Boolean = false) {
+            takeOver()
             if (offset !in reading.body.indices) return
             page = reading.pageAt(offset)
             pendingJump = KnowledgeReaderJump(offset, highlight)
         }
         fun locate(offset: Int) = jumpTo(offset, highlight = true)
 
-        LaunchedEffect(record != null, session.loading) {
-            if (!initialPositionSet && !session.loading) {
-                initialPositionSet = true
-                record?.position?.takeIf { it > 0 }?.let(::jumpTo)
-            }
-        }
         val verifiedCitation = remember(reading, citedPassage) {
             citedPassage?.takeIf { it.canOpenDocument && it.docId == doc.id }?.let { citation ->
                 val excerpt = citation.snapshotText.ifBlank { citation.sourceText.orEmpty() }
@@ -381,13 +393,18 @@ internal fun KnowledgeDocumentReader(
             }
         }
         val entryMatch = remember(reading, searchPassage) { searchPassage?.let(reading::locateMatch) }
-        LaunchedEffect(initialPositionSet, reading, searchPassage, citedPassage, verifiedCitation) {
-            if (initialPositionSet) {
-                val offset = verifiedCitation?.second ?: entryMatch?.first ?: searchPassage
+        LaunchedEffect(entryResolved, session.loading, reading, searchPassage, citedPassage, verifiedCitation) {
+            if (!initialPositionSet && entryResolved && !session.loading) {
+                val hit = verifiedCitation?.second ?: entryMatch?.first ?: searchPassage
                     ?.takeIf { it.matchedRange == null }
                     ?.let { reading.locate(it.text, it.locator, it.bodyOffset) }
-                entryUnlocated = offset == null && (searchPassage != null || citedPassage != null)
-                offset?.let(::locate)
+                entryUnlocated = hit == null && (searchPassage != null || citedPassage != null)
+                val offset = entryPosition.claim(entryResolved, !session.loading, hit, record?.position)
+                initialPositionSet = true
+                if (offset != null && offset in reading.body.indices) {
+                    page = reading.pageAt(offset)
+                    pendingJump = KnowledgeReaderJump(offset, highlight = hit != null)
+                }
             }
         }
         if (searchingBody) {
@@ -621,6 +638,21 @@ internal fun KnowledgeDocumentReader(
                         modifier = Modifier
                             .widthIn(max = MusePaddings.dialogContentMaxHeight * 2)
                             .fillMaxSize()
+                            .onPreviewKeyEvent {
+                                takeOver()
+                                false
+                            }
+                            .pointerInput(entryPosition) {
+                                // Observe at Initial so a selection press also owns the viewport.
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        if (event.type == PointerEventType.Press || event.type == PointerEventType.Scroll) {
+                                            takeOver()
+                                        }
+                                    }
+                                }
+                            }
                             .verticalScroll(scroll)
                             .padding(MusePaddings.screen),
                     ) {
@@ -705,6 +737,7 @@ internal fun KnowledgeDocumentReader(
                                     scroll = scroll,
                                     viewportTop = { viewportTop },
                                     pendingJump = pendingJump,
+                                    isJumpCurrent = { pendingJump === it },
                                     onJumpHandled = { pendingJump = null },
                                     onPosition = { offset ->
                                         if (initialPositionSet && pendingJump == null) session.savePosition(offset)

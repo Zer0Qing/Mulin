@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.agentbot
 
+import io.zer0.muse.ui.chat.withoutPendingReplyMarker
+import io.zer0.muse.data.agentbot.ForegroundReplyOwner
 import io.zer0.memory.runtime.ConversationMemoryAuthorization
 import io.zer0.muse.data.agentbot.BotCasualContinuation
 import io.zer0.muse.data.agentbot.BotCasualNearContext
@@ -295,7 +297,6 @@ class AgentBotViewModel(
     val taskBoard: StateFlow<AgentBotUiState.TaskBoard> = ui.taskBoard
     val foregroundMcpApproval: StateFlow<AgentBotUiState.ForegroundMcpApproval?> = ui.foregroundMcpApproval
     private var foregroundMcpApprovalDecision: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
-    private var foregroundMcpApprovalRequestId: String? = null
     val busy: StateFlow<AgentBotUiState.Busy> = ui.busy
     val streaming: StateFlow<AgentBotUiState.StreamingBubble> = ui.streaming
     private val _foregroundPresentation = MutableStateFlow<Map<String, BotForegroundPresentation>>(emptyMap())
@@ -655,8 +656,13 @@ class AgentBotViewModel(
 
     /** 当前前台回合的 Job。stopReply() 只取消它。 */
     private var foregroundTurnJob: Job? = null
-    private val casualBurstQueue = BotCasualSegments.BotCasualBurstQueue()
-    private var activeForegroundTurnIdentity: io.zer0.muse.data.agentbot.AgentTurnIdentity? = null
+    private val checkingStop = MutableStateFlow<Job?>(null)
+    internal val foregroundStopCheck = checkingStop.asStateFlow()
+    internal fun checkingCurrentStop(job: Job?) = job != null && job == foregroundTurnJob
+    private var casualBurstQueue = BotCasualSegments.BotCasualBurstQueue()
+    @Volatile private var activeForegroundTurnIdentity: AgentTurnIdentity? = null
+    @Volatile private var foregroundOwner: ForegroundReplyOwner? = null
+    @Volatile private var stoppedOwner: ForegroundReplyOwner? = null
     internal val botActionGate = BotActionGate()
     @Volatile private var botActionScreenActive = false
     @Volatile private var botActionEpoch = 0L
@@ -671,7 +677,7 @@ class AgentBotViewModel(
     @Volatile private var currentBotId: String = DEFAULT_BOT_ID
     @Volatile private var currentSessionId: String = ""
     @Volatile private var scopeGeneration = 0L
-    private var restartingContext = false
+    @Volatile private var restartingContext = false
     internal val liveConversation: BotLiveConversation = BotLiveConversation(
         repository = repository,
         launches = viewModelScope,
@@ -684,7 +690,8 @@ class AgentBotViewModel(
         wakeTask = { scheduler.wakeLiveTask(it) },
         unavailable = { showPreferenceMessage(R.string.agent_task_details_unavailable) },
     )
-    private var transcriptEpoch = 0L
+    private val transcriptEpochFlow = MutableStateFlow(0L)
+    internal val transcriptEpoch: Long get() = transcriptEpochFlow.value
     private var removedTranscriptRestoreGeneration = ProcessWriteGate.generation
     private val removedTranscriptMessageIds = mutableSetOf<String>()
     @Volatile private var composerDraftGeneration = 0L
@@ -772,13 +779,16 @@ class AgentBotViewModel(
         viewModelScope.launch {
             combine(scopeRequest, scopeRetry) { request, token -> request to token }
                 .flatMapLatest { (request, token) ->
-                    if (request == null) {
+                    val states = if (request == null) {
                         flowOf<AgentBotScopeState>(AgentBotScopeState.Loading)
                     } else {
                         resolveScopeStates(request, token)
                     }
+                    states.map { state -> request to state }
                 }
-                .collect { state -> onScopeState(state) }
+                .collect { (request, state) ->
+                    if (request == scopeRequest.value) onScopeState(state)
+                }
         }
         settingsRepository?.let { repo ->
             viewModelScope.launch {
@@ -2600,6 +2610,7 @@ class AgentBotViewModel(
         val assistantId: String,
         val sessionId: String,
         val preserveBinding: Boolean = false,
+        val binding: Long,
     )
 
     /**
@@ -2617,6 +2628,13 @@ class AgentBotViewModel(
         val scopeChanged = assistantId != previousBotId || draftStorageGeneration != ProcessWriteGate.generation ||
             (originSessionId.isNotBlank() && originSessionId != currentSessionId)
         if (scopeChanged) {
+            scopeGeneration += 1L
+            discardForeground()
+            restartingContext = false
+            ui.replacePublished(emptyList())
+            transcriptEpochFlow.update { it + 1L }
+            _boundSessionId.value = ""
+            _scopeState.value = AgentBotScopeState.Loading
             draftStorageGeneration = ProcessWriteGate.generation
             failedDraft = null
             pendingDraft = null
@@ -2633,7 +2651,6 @@ class AgentBotViewModel(
                     asr.dispose()
                 }
             }
-            scopeGeneration += 1L
             removedTranscriptMessageIds.clear()
             composerDraftGeneration += 1L
             pendingComposerSubmission = null
@@ -2653,18 +2670,15 @@ class AgentBotViewModel(
             closeCandidatePreview()
             ui.setSending(false)
             ui.setError(null)
-            activeForegroundTurnIdentity = null
             _foregroundPresentation.value = emptyMap()
-            foregroundTurnJob?.cancel()
-            foregroundTurnJob = null
             // 切走之前先给上一个会话收尾：短会话永远不会攒够轮数，只能靠这里留记忆。
             flushSessionMemory(previousSessionId, previousBotId)
         }
         currentBotId = assistantId
         currentSessionId = resolveBoundSession(assistantId, previousBotId, originSessionId)
         liveConversation.bind(assistantId, currentSessionId)
-        ui.setComposerBot(assistantId)
         if (scopeChanged) {
+            ui.replaceComposer(AgentBotUiState.Composer(botId = assistantId))
             ui.setEditingMessage(null, "")
             ui.setQuotedMessage(null)
             ui.replacePendingImages(emptyList())
@@ -2672,6 +2686,8 @@ class AgentBotViewModel(
             composerDraftBoundSession = ""
             _agentTextDrafts.value = null
             _liveComposerAttachments.value = emptyList()
+        } else {
+            ui.setComposerBot(assistantId)
         }
         refreshCandidates()
         if (scopeChanged) {
@@ -2684,7 +2700,7 @@ class AgentBotViewModel(
         }
         // 对话流也必须从库里重建：只在内存里累加的话，重启/切会话后是空白。
         reloadTranscript()
-        scopeRequest.value = ScopeRequest(assistantId, originSessionId, preserveBinding)
+        scopeRequest.value = ScopeRequest(assistantId, originSessionId, preserveBinding, scopeGeneration)
         observeAboutYou()
     }
 
@@ -2759,7 +2775,11 @@ class AgentBotViewModel(
         }
         // 解析期间可能已经切走：旧作用域的会话不得覆盖新的 currentSessionId。
         currentCoroutineContext().ensureActive()
-        if (currentSessionId.isNotBlank() && currentSessionId != sessionId) invalidateBotAction()
+        if (request != scopeRequest.value || currentBotId != request.assistantId) return@flow
+        if (currentSessionId.isNotBlank() && currentSessionId != sessionId) {
+            bind(request.assistantId, sessionId, request.preserveBinding)
+            return@flow
+        }
         currentSessionId = sessionId
         liveConversation.bind(request.assistantId, sessionId)
         _boundSessionId.value = sessionId
@@ -3088,7 +3108,9 @@ class AgentBotViewModel(
     private suspend fun ensureAgentSessionLocked(botId: String): SessionResolution {
         val currentSession = currentSessionId.takeIf { currentBotId == botId }.orEmpty()
         if (currentSession.isNotBlank()) return SessionResolution.Ready(currentSession)
+        val bindingGeneration = scopeGeneration
         val binding = readCanonicalBinding(botId)
+        if (scopeGeneration != bindingGeneration || currentBotId != botId) return SessionResolution.BindingUnreadable
         return when (binding) {
             is CanonicalBinding.Unreadable -> SessionResolution.BindingUnreadable
             is CanonicalBinding.Found -> {
@@ -3118,10 +3140,12 @@ class AgentBotViewModel(
     }
 
     private suspend fun createAndBindAgentSession(botId: String): SessionResolution {
+        val bindingGeneration = scopeGeneration
         val created = runCatching { sessions.createAgentSession(botId) }
             .onFailure { Logger.e("AgentBotVM", "自动创建 Agent 会话失败", it) }
             .getOrNull()
             ?: return SessionResolution.CannotCreate
+        if (bindingGeneration != scopeGeneration || botId != currentBotId) return SessionResolution.BindingUnreadable
         adoptCanonicalSession(botId, created)
         runCatching { repository.ensureBinding(botId, created) }
             .onFailure { Logger.w("AgentBotVM", "写入 canonical 会话绑定失败: ${it.message}") }
@@ -3131,13 +3155,13 @@ class AgentBotViewModel(
 
     private fun adoptCanonicalSession(botId: String, sessionId: String) {
         if (currentBotId != botId) return
-        if (currentSessionId.isNotBlank() && currentSessionId != sessionId) invalidateBotAction()
+        if (currentSessionId.isNotBlank() && currentSessionId != sessionId) return
         currentSessionId = sessionId
         liveConversation.bind(botId, sessionId)
         _boundSessionId.value = sessionId
         // 首次发送前绑定可能是空的；拿到会话后让页面开始按它投影。
         if (scopeRequest.value?.sessionId != sessionId) {
-            scopeRequest.value = ScopeRequest(botId, sessionId)
+            scopeRequest.value = ScopeRequest(botId, sessionId, binding = scopeGeneration)
         }
     }
     fun onComposerTextChange(text: String) {
@@ -4803,8 +4827,9 @@ class AgentBotViewModel(
                     true
                 }
             }
-            val isCurrentScope = currentBotId == botId && currentSessionId == sessionId &&
-                scopeGeneration == scopeGenerationAtSubmit
+            fun stillBound() = isCurrentStatusScope(botId, sessionId) && scopeGeneration == scopeGenerationAtSubmit &&
+                storageGenerationAtSubmit == ProcessWriteGate.generation && !ProcessWriteGate.restoring
+            val isCurrentScope = stillBound()
             if (isCurrentScope) {
                 if (accepted.removedMessageIds.isNotEmpty()) {
                     removeFromVisibleTranscript(accepted.removedMessageIds)
@@ -4869,9 +4894,9 @@ class AgentBotViewModel(
             val nativeTask = accepted.nativeTask
             if (nativeTask != null && routedInput != null) {
                 liveConversation.showReceiptAndWake(nativeTask, routedInput.scope) { receipt ->
-                    if (isCurrentScope) ui.appendPublished(receipt.toPublishedMessage())
+                    if (stillBound()) ui.appendPublished(receipt.toPublishedMessage())
                 }
-                if (routedInput.readOnlyQuestion == null) return@admission
+                if (routedInput.readOnlyQuestion == null || !stillBound()) return@admission
             }
             if (!isCurrentScope || !isNewestAccepted) return@admission
             val acceptedPlanCommand = planInput
@@ -4951,7 +4976,7 @@ class AgentBotViewModel(
     private fun launchForegroundReply(identity: AgentTurnIdentity, reply: suspend () -> Unit) {
         activeForegroundTurnIdentity?.requestId?.takeIf { streaming.value.active }?.let(::finishForegroundPresentation)
         foregroundTurnJob?.cancel()
-        activeForegroundTurnIdentity = identity
+        activateForeground(identity)
         foregroundTurnJob = viewModelScope.launch { reply() }
     }
 
@@ -5177,6 +5202,7 @@ class AgentBotViewModel(
         generation: Long,
         mood: String? = null,
         modelReply: AgentStreamCoordinator.TurnOutcome? = null,
+        owner: ForegroundReplyOwner? = null,
     ): io.zer0.muse.data.agentbot.BotLiveTaskReceipt {
         check(text.isNotBlank())
         val result = publication.publish(
@@ -5191,6 +5217,7 @@ class AgentBotViewModel(
             reasoningDurationMsByItem = listOf(modelReply?.reasoningDurationMs),
             reasoningReceiptJson = modelReply?.reasoningReceiptJson,
             agentRestoreGeneration = generation,
+            foregroundOwner = owner,
             requireSourceAnchor = true,
         )
         val messageId = checkNotNull(result.messageIds.singleOrNull()) { "Task receipt was not committed" }
@@ -5225,6 +5252,7 @@ class AgentBotViewModel(
         mood: String? = null,
         modelReply: AgentStreamCoordinator.TurnOutcome? = null,
     ): String? = inputAdmission.withLock {
+        val owner = foregroundOwner?.takeIf { it.turn === identity } ?: return@withLock null
         if (!isCurrentForegroundTurn(identity) || !liveConversation.isCurrent(scope)) return@withLock null
         val admission = dispatch?.let {
             resultOf {
@@ -5234,16 +5262,18 @@ class AgentBotViewModel(
                 )
                 repository.acceptNativeLiveTask(it) {
                     check(BotLiveFeatures.enabled(identity.assistantId))
-                    recordBotLiveTaskReceipt(identity, sourceText.trim(), reply, scope.generation, mood, modelReply)
+                    recordBotLiveTaskReceipt(identity, sourceText.trim(), reply, scope.generation, mood, modelReply, owner)
                         .also { check(BotLiveFeatures.enabled(identity.assistantId)) }
                 }
             }.onError { _, error -> Logger.w("AgentBotVM", "Could not save a live task", error) }.getOrNull()
         }
         if (admission == null) {
-            publishLiveChatAnswer(identity, scope, botLiveCopy(failureResource))
+            publishLiveChatAnswer(identity, scope, botLiveCopy(failureResource), requestCurrent = { isCurrentForegroundTurn(identity) })
             return@withLock null
         }
-        liveConversation.showReceiptAndWake(admission, scope) { ui.appendPublished(it.toPublishedMessage()) }
+        liveConversation.showReceiptAndWake(admission, scope) {
+            if (isCurrentForegroundTurn(identity)) ui.appendPublished(it.toPublishedMessage())
+        }
         admission.receipt?.messageId
     }
 
@@ -5305,7 +5335,7 @@ class AgentBotViewModel(
                 trackWakeForeground(identity)
                 suppressComposerPrediction()
                 ui.setTyping(true)
-                ui.setStreaming(AgentBotUiState.StreamingBubble(active = true))
+                ui.setStreaming(AgentBotUiState.StreamingBubble(active = true, owner = foregroundOwner))
                 answerLiveChatQuestion(
                     identity, input, merged, images, questionScope, questionSpaceRevision, visibleText,
                 )
@@ -5332,7 +5362,7 @@ class AgentBotViewModel(
             trackWakeForeground(identity)
             suppressComposerPrediction()
             ui.setTyping(true)
-            ui.setStreaming(AgentBotUiState.StreamingBubble(active = true))
+            ui.setStreaming(AgentBotUiState.StreamingBubble(active = true, owner = foregroundOwner))
             try {
                 answerLiveChatQuestion(
                     identity, input, question, images, questionScope, questionSpaceRevision, visibleText,
@@ -5575,6 +5605,7 @@ class AgentBotViewModel(
                 items = listOf(PublicationService.Item(PublicationKind.TEXT, answer)),
                 modelId = modelId,
                 agentRestoreGeneration = scope.generation,
+                foregroundOwner = foregroundOwner?.takeIf { it.turn === identity },
                 retry = identity.retry,
                 foregroundCurrent = { liveConversation.isScopeCurrent(scope, requireEnabled, requireScreen) && requestCurrent() },
                 requireSourceAnchor = true,
@@ -5646,8 +5677,10 @@ class AgentBotViewModel(
             )
         }
 
+        val owner = foregroundOwner?.takeIf { it.turn === identity } ?: return null
         val turn = coordinator.runTurn(
             identity = identity,
+            foregroundOwner = owner,
             history = history,
             userText = buildModelUserText(userText, refineContext),
             currentRequestRevision = {
@@ -5656,6 +5689,7 @@ class AgentBotViewModel(
             inputImageBase64List = imageBase64List,
             replyPreference = replyPreference,
             selectedSkillInstructions = selectedSkillInstructions,
+            restoreGeneration = identity.retry?.generation ?: draftStorageGeneration,
             foregroundCurrent = { isCurrentForegroundTurn(identity) },
         ) ?: return null
         if (turn.requestSuperseded) return null
@@ -5727,7 +5761,8 @@ class AgentBotViewModel(
                         ),
                         moodByItem = listOf(turn.mood.ifBlank { null }),
                         retry = identity.retry,
-                        agentRestoreGeneration = identity.retry?.generation,
+                        agentRestoreGeneration = identity.retry?.generation ?: draftStorageGeneration,
+                        foregroundOwner = owner,
                         foregroundCurrent = { isCurrentForegroundTurn(identity) },
                     )
                 } catch (e: CancellationException) {
@@ -5808,13 +5843,18 @@ class AgentBotViewModel(
         nativeLiveScope: BotLiveChatScope? = null,
         allowTaskTools: Boolean = true,
     ): String? {
-        val isCurrentScope = { isCurrentForegroundTurn(identity) }
+        val owner = foregroundOwner
+        val job = currentCoroutineContext()[Job]
+        val isCurrentScope = {
+            owner != null && owner.turn === identity && ownsForeground(owner, identity.assistantId, identity.sessionId)
+        }
+        if (relayEvent == null && !isCurrentScope()) return null
         val turnStartedAt = android.os.SystemClock.elapsedRealtime()
         if (isCurrentScope()) {
             suppressComposerPrediction()
             _foregroundPresentation.update { it - identity.requestId }
             ui.setTyping(true)
-            ui.setStreaming(AgentBotUiState.StreamingBubble(active = true))
+            ui.setStreaming(AgentBotUiState.StreamingBubble(active = true, owner = foregroundOwner))
         }
         val restoreGeneration = ProcessWriteGate.generation
         try {
@@ -5897,9 +5937,10 @@ class AgentBotViewModel(
             } else null
             val outcome = streamingEngine.runStreamingTurn(
                 continuation = continuation,
+                foregroundOwner = owner.takeIf { relayEvent == null },
                 relayEvent = relayEvent,
                 relayCurrent = relayCurrent,
-                foregroundCurrent = { relayEvent != null || isCurrentScope() },
+                foregroundCurrent = { relayEvent != null || (isCurrentScope() && job?.isActive == true) },
                 identity = identity,
                 systemPrompt = staticSystemPrompt,
                 dynamicSystemPrompt = dynamicSystemPrompt,
@@ -5912,7 +5953,7 @@ class AgentBotViewModel(
                 userActionWebsiteText = userActionSource?.text.orEmpty(),
                 deferDispatchReply = allowTaskTools && nativeLiveScope != null,
                 allowTaskTools = allowTaskTools,
-                onUserActionStarted = { botActionTurnIdentity = identity },
+                onUserActionStarted = { if (isCurrentScope()) botActionTurnIdentity = identity },
                 inputImageBase64List = imageBase64List,
                 providerConfig = turnProvider,
                 model = turnModel,
@@ -5941,10 +5982,12 @@ class AgentBotViewModel(
                     isCurrentScope() && scheduler.steerTask(target, instruction, restoreGeneration, expectedRunId = runId)
                 },
                 onDraft = { draft ->
-                    if (isCurrentScope()) {
-                        ui.setStreaming(
+                    if (owner != null && isCurrentScope() && job?.isActive == true) {
+                        ui.updateForegroundDraft(
+                            owner,
                             AgentBotUiState.StreamingBubble(
                                 active = true,
+                                owner = owner,
                                 text = draft.text,
                                 reasoning = draft.reasoning,
                                 reasoningStartedAtMs = draft.reasoningStartedAtMs,
@@ -5966,18 +6009,21 @@ class AgentBotViewModel(
                     }
                 },
                 onMcpApproval = approval@{ request ->
+                    if (job?.isActive != true || (relayEvent == null && !isCurrentScope())) return@approval false
                     if (!request.requireFreshApproval && request.serverId != null &&
                         allowances.isAllowed(identity.sessionId, request.toolName)
                     ) {
                         return@approval true
                     }
+                    if (!isCurrentScope()) return@approval false
                     val decision = kotlinx.coroutines.CompletableDeferred<Boolean>()
                     foregroundMcpApprovalDecision = decision
-                    foregroundMcpApprovalRequestId = request.requestId
                     if (isCurrentScope()) {
                         ui.setForegroundMcpApproval(
                             AgentBotUiState.ForegroundMcpApproval(
                                 requestId = request.requestId,
+                                deadlineUptimeMs = request.deadlineUptimeMs,
+                                owner = owner,
                                 serverId = mcpRegistry?.servers?.value
                                     ?.firstOrNull { it.id == request.serverId }?.name ?: request.serverId,
                                 toolName = request.toolName,
@@ -5989,25 +6035,24 @@ class AgentBotViewModel(
                         decision.complete(false)
                     }
                     try {
-                        decision.await() && isCurrentScope()
+                        decision.await() && isCurrentScope() && job.isActive
                     } finally {
-                        if (foregroundMcpApprovalRequestId == request.requestId) {
+                        if (foregroundMcpApprovalDecision === decision) {
                             foregroundMcpApprovalDecision = null
-                            foregroundMcpApprovalRequestId = null
                             ui.setForegroundMcpApproval(null)
                         }
                     }
                 },
             )
-            if (outcome.publishedMessageId.isNotBlank() && isCurrentScope()) {
+            if (owner != null && outcome.publishedMessageId.isNotBlank() && isCurrentScope()) {
                 retireVisibleReply(identity, outcome.publishedMessageId)
-                ui.setStreaming(ui.streaming.value.copy(replyPublished = true))
+                ui.updateForegroundDraft(owner, ui.streaming.value.copy(replyPublished = true))
             }
             if (outcome.requestSuperseded || (relayEvent != null && outcome.publishedMessageId.isBlank())) return null
             currentCoroutineContext().ensureActive()
             if (relayEvent == null && !isCurrentScope()) return null
             if (outcome.userActionHandled) {
-                if (outcome.publishedMessageId.isNotBlank()) {
+                if (outcome.publishedMessageId.isNotBlank() && isCurrentScope()) {
                     ui.appendPublished(
                         AgentBotUiState.PublishedMessage(
                             messageId = outcome.publishedMessageId,
@@ -6377,7 +6422,7 @@ class AgentBotViewModel(
             }
             return replyMessageId.takeIf(String::isNotBlank)
         } finally {
-            if (botActionTurnIdentity == identity) botActionTurnIdentity = null
+            if (botActionTurnIdentity === identity) botActionTurnIdentity = null
             if (isCurrentScope()) {
                 finishForegroundPresentation(identity.requestId)
                 ui.setTyping(false)
@@ -6413,10 +6458,45 @@ class AgentBotViewModel(
         }
     }
 
-    private fun isCurrentForegroundTurn(identity: io.zer0.muse.data.agentbot.AgentTurnIdentity): Boolean =
-        activeForegroundTurnIdentity == identity &&
-            currentBotId == identity.assistantId &&
-            currentSessionId == identity.sessionId
+    private fun clearForegroundApproval() {
+        val pending = foregroundMcpApprovalDecision
+        foregroundMcpApprovalDecision = null
+        ui.setForegroundMcpApproval(null)
+        pending?.cancel()
+    }
+
+    /** Detach before cancellation. A late finally must not own the next attempt. */
+    private fun discardForeground() {
+        casualBurstQueue = BotCasualSegments.BotCasualBurstQueue()
+        activeForegroundTurnIdentity = null
+        foregroundOwner = null
+        stoppedOwner = null
+        checkingStop.value = null
+        ui.clearStreaming()
+        ui.setTyping(false)
+        clearForegroundApproval()
+        foregroundTurnJob?.cancel()
+        foregroundTurnJob = null
+    }
+
+    private fun activateForeground(identity: AgentTurnIdentity) {
+        foregroundOwner = ForegroundReplyOwner(identity, scopeGeneration, ProcessWriteGate.generation)
+        activeForegroundTurnIdentity = identity
+        stoppedOwner = null
+        ui.clearStreaming()
+        ui.setTyping(false)
+        clearForegroundApproval()
+    }
+
+    private fun isCurrentForegroundTurn(identity: AgentTurnIdentity): Boolean =
+        activeForegroundTurnIdentity === identity && currentBotId == identity.assistantId &&
+            currentSessionId == identity.sessionId && !ProcessWriteGate.restoring &&
+            draftStorageGeneration == ProcessWriteGate.generation
+
+    internal fun ownsForeground(owner: ForegroundReplyOwner?, assistant: String, session: String): Boolean =
+        owner != null && owner.owns(foregroundOwner, activeForegroundTurnIdentity) &&
+            owner.matches(assistant, session, scopeGeneration, ProcessWriteGate.generation) &&
+            isCurrentForegroundTurn(owner.turn)
 
     internal fun setBotActionScreenActive(active: Boolean) {
         if (botActionScreenActive == active) return
@@ -6536,9 +6616,10 @@ class AgentBotViewModel(
             val identity = AgentTurnIdentity(botId, session.sessionId, questionId, 1L)
             val request = parseBotAction("""{"kind":"demo"}""", identity, questionId) ?: return@launch
             if (submittedComposer != null && ui.composer.value == submittedComposer) onComposerTextChange("")
+            activateForeground(identity)
             localBotActionId = request.id
             botActionStorageGeneration = generation
-            ui.setStreaming(AgentBotUiState.StreamingBubble(active = true))
+            ui.setStreaming(AgentBotUiState.StreamingBubble(active = true, owner = foregroundOwner))
             try {
                 AgentForegroundUserAction.await(botActionGate, request)
             } finally {
@@ -6976,10 +7057,12 @@ class AgentBotViewModel(
                     else repository.restartConversationContext(botId, sessionId, generation)
                 }.onError { _, error -> Logger.w("AgentBotVM", "Could not reset conversation context", error) }.getOrNull()
                 if (restart != null) memoryHistory.discard(sessionId)
-                if (scope != scopeGeneration || generation != ProcessWriteGate.generation) return@launch
+                if (scope != scopeGeneration || generation != ProcessWriteGate.generation ||
+                    !isCurrentStatusScope(botId, sessionId) || ProcessWriteGate.restoring
+                ) return@launch
                 if (restart != null) {
                     localContextRestart = generation to restart
-                    transcriptEpoch++
+                    transcriptEpochFlow.update { it + 1L }
                     ui.replacePublished(emptyList())
                     cancelEditingMessage()
                     setQuotedMessage(null)
@@ -6988,7 +7071,8 @@ class AgentBotViewModel(
                     liveConversation.dismissChoice()
                     _planChatRequest.value = null
                     closeTaskDetails()
-                    stopReply()
+                    discardForeground()
+                    _foregroundPresentation.value = emptyMap()
                     ui.setError(null)
                     discardComposerPrediction()
                     showPreferenceMessage(
@@ -6998,7 +7082,7 @@ class AgentBotViewModel(
                     showPreferenceMessage(R.string.common_save_failed)
                 }
             } finally {
-                restartingContext = false
+                if (scope == scopeGeneration) restartingContext = false
             }
         }
     }
@@ -7083,8 +7167,9 @@ class AgentBotViewModel(
         _approvalFeedback.update { state -> if (state.receipt == receipt) state.copy(receipt = null) else state }
     }
 
-    fun decideForegroundMcpApproval(requestId: String, approved: Boolean) {
-        if (foregroundMcpApprovalRequestId != requestId) return
+    fun decideForegroundMcpApproval(request: AgentBotUiState.ForegroundMcpApproval, approved: Boolean) {
+        if (ui.foregroundMcpApproval.value !== request || !ownsForeground(request.owner, currentBotId, currentSessionId)) return
+        if (request.deadlineUptimeMs?.let { foregroundSecondsLeft(it) == 0L } == true) return
         foregroundMcpApprovalDecision?.complete(approved)
     }
 
@@ -7100,6 +7185,7 @@ class AgentBotViewModel(
                 ProcessWriteGate.restoring || ProcessWriteGate.generation != restoreGeneration ||
                 foregroundTurnJob != job || !job.isActive || !streaming.value.active || streaming.value.replyPublished
             ) return false
+            if (!ownsForeground(streaming.value.owner, assistantId, sessionId)) return false
             if (localActionId != null) return localBotActionId == localActionId
             if (turn == null || !isCurrentForegroundTurn(turn)) return false
             val projection = lastProjection?.takeIf { it.assistantId == assistantId && it.sessionId == sessionId }
@@ -7109,14 +7195,29 @@ class AgentBotViewModel(
         if (!isCurrent()) return null
         return {
             viewModelScope.launch {
-                if (!isCurrent()) return@launch
-                if (localActionId == null && turn != null) {
-                    val hasTask = resultOf { repository.hasTaskForRequest(turn) }
-                        .onError { _, error -> Logger.w("AgentBotVM", "无法核对前台回复是否已创建后台任务", error) }
-                        .getOrNull()
-                    if (hasTask != false) return@launch
+                if (!isCurrent() || checkingStop.value == job) return@launch
+                checkingStop.value = job
+                try {
+                    if (localActionId == null && turn != null) {
+                        val hasTask = resultOf { repository.hasTaskForRequest(turn) }
+                            .onError { _, error -> Logger.w("AgentBotVM", "无法核对前台回复是否已创建后台任务", error) }
+                            .getOrNull()
+                        val taskVisible = lastProjection?.takeIf { it.assistantId == assistantId && it.sessionId == sessionId }
+                            ?.taskRows?.any { it.requestMessageId == turn.requestId } == true
+                        if (hasTask != false || taskVisible) {
+                            if (isCurrentStatusScope(assistantId, sessionId) && scopeGeneration == scope &&
+                                foregroundTurnJob == job && !ProcessWriteGate.restoring && ProcessWriteGate.generation == restoreGeneration
+                            ) {
+                                val label = if (hasTask == true || taskVisible) R.string.chat_motion_stop_task else R.string.chat_motion_stop_failed
+                                appContext?.let { MuseToast.show(it.getString(label)) }
+                            }
+                            return@launch
+                        }
+                    }
+                    if (isCurrent()) stopReply(clearSending = false)
+                } finally {
+                    checkingStop.compareAndSet(job, null)
                 }
-                if (isCurrent()) stopReply(clearSending = false)
             }
         }
     }
@@ -7134,24 +7235,32 @@ class AgentBotViewModel(
 
     private fun stopReply(clearSending: Boolean) {
         val partial = ui.streaming.value
-        invalidateBotAction()
-        val requestId = activeForegroundTurnIdentity?.requestId
-        if (partial.active && requestId != null) {
-            updateForegroundPresentation(requestId) { it.finish(android.os.SystemClock.elapsedRealtime()).copy(stopped = true) }
+        val owner = partial.owner
+        val identity = owner?.turn
+        val owned = partial.active && ownsForeground(owner, currentBotId, currentSessionId) &&
+            activeForegroundTurnIdentity == identity
+        if (owned && identity != null) {
+            updateForegroundPresentation(identity.requestId) {
+                it.finish(android.os.SystemClock.elapsedRealtime()).copy(
+                    stopped = false, outcomeUnverified = !partial.replyPublished, replyFailure = null,
+                )
+            }
         }
-        val botId = currentBotId
-        val sessionId = currentSessionId
         activeForegroundTurnIdentity = null
+        foregroundOwner = null
+        clearForegroundApproval()
+        invalidateBotAction()
         foregroundTurnJob?.cancel()
         foregroundTurnJob = null
         if (clearSending) ui.setSending(false)
         ui.setTyping(false)
         ui.clearStreaming()
-        if (partial.active && !partial.replyPublished &&
-            (partial.text.isNotBlank() || partial.mood.isNotBlank()) && sessionId.isNotBlank()
-        ) {
+        if (owned && owner != null && identity != null && !partial.replyPublished && !restartingContext) {
+            stoppedOwner = owner
+            fun current() = stoppedOwner === owner && !restartingContext && !ProcessWriteGate.restoring &&
+                owner.matches(currentBotId, currentSessionId, scopeGeneration, ProcessWriteGate.generation)
             val savedId = kotlin.uuid.Uuid.random()
-            val savedText = io.zer0.muse.transformer.InternalMarkupSanitizer.stripForDisplay(partial.text).trimEnd()
+            val savedText = io.zer0.muse.transformer.InternalMarkupSanitizer.stripForDisplay(partial.text).withoutPendingReplyMarker().trimEnd()
             val savedMood = partial.mood.ifBlank {
                 io.zer0.muse.transformer.InternalMarkupSanitizer.extractMood(partial.text).orEmpty()
             }.trim().ifBlank { null }
@@ -7162,40 +7271,53 @@ class AgentBotViewModel(
             }).takeIf { savedReasoning != null }
             val savedCitations = partial.citationUrls
             val now = System.currentTimeMillis()
-            if (savedText.isBlank() && savedMood == null) return
-            if (currentBotId == botId && currentSessionId == sessionId) {
-                ui.appendPublished(
-                    AgentBotUiState.PublishedMessage(
-                        messageId = savedId.toString(),
-                        role = AgentBotUiState.Role.BOT,
-                        text = savedText,
-                        createdAt = now,
-                        reasoning = savedReasoning.orEmpty(),
-                        reasoningDurationMs = savedReasoningDurationMs,
-                        reasoningReceiptJson = savedReasoningMetadata,
-                        mood = savedMood.orEmpty(),
-                        citationUrls = savedCitations,
-                    ),
+            viewModelScope.launch {
+                val message = if (savedText.isBlank() && savedMood == null) null else io.zer0.ai.core.UIMessage(
+                    id = savedId,
+                    role = io.zer0.ai.core.MessageRole.ASSISTANT,
+                    content = savedText,
+                    reasoning = savedReasoning,
+                    reasoningDurationMs = savedReasoningDurationMs,
+                    reasoningReceiptJson = savedReasoningMetadata,
+                    mood = savedMood,
+                    citationUrls = savedCitations,
+                    parentMessageId = identity.requestId,
+                    createdAt = now,
                 )
-            }
-            viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
-                runCatching {
-                    sessions.appendMessage(
-                        sessionId,
-                        io.zer0.ai.core.UIMessage(
-                            id = savedId,
-                            role = io.zer0.ai.core.MessageRole.ASSISTANT,
-                            content = savedText,
-                            reasoning = savedReasoning,
-                            reasoningDurationMs = savedReasoningDurationMs,
-                            reasoningReceiptJson = savedReasoningMetadata,
-                            mood = savedMood,
-                            citationUrls = savedCitations,
-                            parentMessageId = requestId,
-                            createdAt = now,
-                        ),
-                    )
-                }.onFailure { Logger.w("AgentBotVM", "停止生成保存部分回复失败: ${it.message}", it) }
+                try {
+                    if (!current()) return@launch
+                    val saved = if (message == null) false else resultOf {
+                        publication.saveStoppedReply(owner, message, ::current)
+                    }.onError { _, error -> Logger.w("AgentBotVM", "Could not persist stopped reply", error) }.getOrNull()
+                    if (!current()) return@launch
+                    val committed = if (saved == true) null else {
+                        val id = when (val check = resultOf { publication.committedAfterStop(owner) }) {
+                            is io.zer0.common.Result.Success -> check.data
+                            is io.zer0.common.Result.Error -> {
+                                Logger.w("AgentBotVM", "Could not verify committed reply", check.throwable)
+                                return@launch
+                            }
+                        }
+                        if (!current() || saved == null && id == null) return@launch
+                        if (id == null) null else resultOf {
+                            sessions.getMessageAsUiMessage(identity.sessionId, id)
+                        }.onError { _, error -> Logger.w("AgentBotVM", "Could not load committed reply", error) }
+                            .getOrNull()?.takeIf { it.parentMessageId == identity.requestId && it.id.toString() == id }
+                            ?: return@launch
+                    }
+                    if (!current()) return@launch
+                    if (committed != null) {
+                        retireVisibleReply(identity, committed.id.toString())
+                        ui.appendPublished(committed.toAgentTranscriptMessage())
+                    } else if (saved == true && message != null) {
+                        ui.appendPublished(message.toAgentTranscriptMessage())
+                    }
+                    updateForegroundPresentation(identity.requestId) {
+                        it.copy(stopped = committed == null, outcomeUnverified = false, replyFailure = null)
+                    }
+                } finally {
+                    if (stoppedOwner === owner) stoppedOwner = null
+                }
             }
         }
     }
@@ -8858,7 +8980,7 @@ class AgentBotViewModel(
                 acceptedRevisionByScope[key] = maxOf(acceptedRevisionByScope[key] ?: 0L, revision)
             }
             val identity = AgentTurnIdentity(botId, sessionId, userSource.messageId, revision, retry = retry)
-            activeForegroundTurnIdentity = identity
+            activateForeground(identity)
             val replacementId = runForegroundTurn(identity, userSource.text, sourceImages)
             if (!stillInOrigin() || !isCurrentForegroundTurn(identity)) return@launch
             if (replacementId == null) {
@@ -8906,7 +9028,10 @@ class AgentBotViewModel(
             val restart = repository.latestContextRestart(botId, sessionId)
             val boundary = restart?.let { it.payloadRef.toLongOrNull() ?: return@launch } ?: 0L
             val revision = repository.latestUserInputSequence(botId, sessionId)
-            if (!stillInOrigin() || revision <= 0 || restart?.let { it.sequence >= revision } == true) return@launch
+            val latestUserAnchor = transcript.lastOrNull { it.hasAgentUserInput() }?.messageId
+            if (!stillInOrigin() || revision <= 0 || restart?.let { it.sequence >= revision } == true ||
+                (latestUserAnchor != null && card.anchorMessageId != latestUserAnchor)
+            ) return@launch
             val source = transcript[sourceIndex]
             val question = io.zer0.muse.knowledge.retrieval.KnowledgeDocumentSelection.displayText(source.text)
             val retryAssistant = assistantRepository?.getById(botId)
@@ -8937,20 +9062,26 @@ class AgentBotViewModel(
                 reasoningBySession.value[botId to sessionId],
             )
             if (!stillInOrigin()) return@launch
-            activeForegroundTurnIdentity = identity
+            activateForeground(identity)
             val isCurrent = { stillInOrigin() && isCurrentForegroundTurn(identity) }
             ui.setError(null)
             ui.setTyping(true)
-            ui.setStreaming(AgentBotUiState.StreamingBubble(active = true))
+            ui.setStreaming(AgentBotUiState.StreamingBubble(active = true, owner = foregroundOwner))
             try {
                 val outcome = engine.retryReply(
                     identity, messages, question, selected.provider, selected.model, reasoning.requested, generation,
                     currentRequestRevision = { repository.latestUserInputSequence(botId, sessionId) },
                     foregroundCurrent = isCurrent,
+                    foregroundOwner = foregroundOwner,
                 )
                 if (!isCurrent() || outcome.requestSuperseded) return@launch
-                updateForegroundPresentation(identity.requestId) { it.copy(stopped = false, replyFailure = outcome.replyFailure) }
+                updateForegroundPresentation(identity.requestId) {
+                    it.copy(stopped = false, outcomeUnverified = false, replyFailure = outcome.replyFailure)
+                }
                 if (outcome.publishedMessageId.isNotBlank()) {
+                    foregroundOwner?.let { owner ->
+                        ui.updateForegroundDraft(owner, ui.streaming.value.copy(replyPublished = true))
+                    }
                     val published = sessions.getMessageAsUiMessage(sessionId, outcome.publishedMessageId)
                     if (isCurrent() && published != null) ui.appendPublished(published.toAgentTranscriptMessage())
                 }
@@ -9048,6 +9179,28 @@ class AgentBotViewModel(
         return true
     }
 
+    internal fun observeSelectionSource(
+        assistantId: String,
+        sessionId: String,
+        messageId: String,
+        assistantCreatedAt: Long?,
+        epoch: Long,
+    ): Flow<Boolean> {
+        val storage = ProcessWriteGate.generation
+        return combine(
+            publication.observeSelectionSource(assistantId, sessionId, messageId, assistantCreatedAt),
+            transcriptEpochFlow,
+            ProcessWriteGate.restoreChanges,
+        ) { present, currentEpoch, _ ->
+            present && currentEpoch == epoch && isCurrentStatusScope(assistantId, sessionId) &&
+                !ProcessWriteGate.restoring && storage == ProcessWriteGate.generation
+        }.catch { cause ->
+            if (cause is CancellationException) throw cause
+            Logger.w("AgentBotVM", "Cannot verify selection source", cause)
+            emit(false)
+        }
+    }
+
     private fun retireVisibleReply(identity: AgentTurnIdentity, published: String) {
         val retry = identity.retry?.takeIf { it.replacementId == published } ?: return
         val replaced = setOf(retry.previousId)
@@ -9060,6 +9213,7 @@ class AgentBotViewModel(
         if (botActionGate.pending.value?.questionId in removed || activeForegroundTurnIdentity?.requestId in removed) {
             invalidateBotAction()
         }
+        if (ui.streaming.value.owner?.turn?.requestId in removed) discardForeground()
         if (removedTranscriptRestoreGeneration != ProcessWriteGate.generation) {
             removedTranscriptRestoreGeneration = ProcessWriteGate.generation
             removedTranscriptMessageIds.clear()

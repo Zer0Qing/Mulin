@@ -125,3 +125,66 @@ private fun separatorEnd(text: String, start: Int): Int {
     }
     return index
 }
+
+// The display sanitizer removes complete blocks. Withhold only an ambiguous tag suffix
+// until the next chunk can distinguish it from a link, comparison, or literal text.
+private val streamingMarkers = listOf(
+    "mood", "mod", "think", "thinking", "reflection", "moodfx", "proactive_thought",
+    "analysis", "reasoning", "draft", "scratchpad", "card_state", "!--",
+)
+
+internal fun String.withoutPendingReplyMarker(): String {
+    // The invisible delimiters distinguish a protocol marker from a literal [card_state].
+    val open = io.zer0.muse.transformer.InternalMarkupSanitizer.CARD_STATE_OPEN
+    val delimiter = lastIndexOf(open.first())
+    if (delimiter >= 0 && length - delimiter < open.length && open.startsWith(substring(delimiter))) {
+        return substring(0, delimiter).trimEnd()
+    }
+    val start = lastIndexOfAny(charArrayOf('<', '['))
+    if (start < 0 || length - start > 24) return this
+    val suffix = substring(start + 1).removePrefix("/").trimStart()
+    return if (streamingMarkers.any { it.startsWith(suffix, ignoreCase = true) }) {
+        substring(0, start).trimEnd()
+    } else {
+        this
+    }
+}
+
+/** Keep complete bubbles in place when the growing tail becomes a structured Markdown block. */
+internal class StreamingReplyParts {
+    private var previousText = ""
+    private var previousParts: List<String> = emptyList()
+
+    fun project(text: String): List<String> {
+        if (text.isBlank()) return emptyList()
+        val parts = splitChatBubbleText(text)
+        if (previousParts.size < 2 || !text.startsWith(previousText)) return parts
+        // A closing delimiter can invalidate a split in any earlier bubble. Prefer the
+        // complete inline parse. Only a block-level fallback needs the old prefix.
+        if (parts.size > 1 || (!structuredChatText.containsMatchIn(text) && !richChatText.containsMatchIn(text))) {
+            return parts
+        }
+        val spans = inlineMarkdownSpan.findAll(text).iterator()
+        var span = if (spans.hasNext()) spans.next() else null
+        var boundary = 0
+        var keep = 0
+        for (index in 0 until previousParts.lastIndex) {
+            val next = boundary + previousParts[index].length
+            while (span != null && span.range.last < next) span = if (spans.hasNext()) spans.next() else null
+            if (span != null && span.range.first < next) break
+            boundary = next
+            keep++
+        }
+        return previousParts.take(keep) + text.substring(boundary)
+    }
+
+    fun commit(text: String, parts: List<String>) {
+        previousText = text
+        previousParts = parts
+    }
+}
+
+internal fun String.hasDisplayableReplyBody(): Boolean {
+    val clean = io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(this).withoutPendingReplyMarker()
+    return clean.isNotBlank() && io.zer0.muse.ui.common.chat.VisibleReplyPolicy.hasText(clean)
+}

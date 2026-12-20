@@ -147,6 +147,14 @@ fun FavoritesScreen(
     val favoritesList = rememberLazyListState()
     var favoriteReaderOrigin by remember { mutableStateOf<kotlin.uuid.Uuid?>(null) }
     var returnedFavorite by remember { mutableStateOf<kotlin.uuid.Uuid?>(null) }
+    var originIndex by remember(restoreRevision) { mutableStateOf<Int?>(null) }
+    var adjacentFocus by remember(restoreRevision) { mutableStateOf<kotlin.uuid.Uuid?>(null) }
+    var focusPending by remember(restoreRevision) { mutableStateOf(false) }
+    var skipFocusId by remember(restoreRevision) { mutableStateOf<kotlin.uuid.Uuid?>(null) }
+    fun focusNeighbour(excluding: kotlin.uuid.Uuid? = null) {
+        skipFocusId = excluding
+        focusPending = true
+    }
     val returnCueDuration = MuseMotion.duration(MuseAnimation.NORMAL_MS) +
         MuseMotion.duration(MuseAnimation.FAST_MS) + MuseAnimation.FAST_NORMAL_MS
     LaunchedEffect(returnedFavorite, returnCueDuration) {
@@ -217,6 +225,22 @@ fun FavoritesScreen(
     }
 
     val visibleIds = remember(visibleFavorites) { visibleFavorites.mapTo(HashSet()) { it.id } }
+    LaunchedEffect(focusPending, visibleIds, fullTextTargetId, unavailableTarget) {
+        if (focusPending && fullTextTargetId == null && !unavailableTarget) {
+            withFrameNanos { }
+            val index = originIndex
+            if (index != null) {
+                adjacentFocus = favoritesList.layoutInfo.visibleItemsInfo
+                    .filter { row ->
+                        val key = row.key as? kotlin.uuid.Uuid
+                        key != null && key != skipFocusId && key in visibleIds
+                    }
+                    .minByOrNull { kotlin.math.abs(it.index - index) }?.key as? kotlin.uuid.Uuid
+            }
+            focusPending = false
+            originIndex = null
+        }
+    }
     val selectedVisibleIds = selectedIds intersect visibleIds
     LaunchedEffect(visibleIds) { selectedIds = selectedIds intersect visibleIds }
 
@@ -310,6 +334,8 @@ fun FavoritesScreen(
                     visibleFavorites = visibleFavorites,
                     listState = favoritesList,
                     returnedFavorite = returnedFavorite,
+                    adjacentFocus = adjacentFocus,
+                    onFocusHandled = { adjacentFocus = null },
                     searching = searchQuery.isNotBlank() || sourceFilter != 0,
                     dateFormat = dateFormat,
                     staleFavoriteIds = state.staleFavoriteIds,
@@ -319,7 +345,10 @@ fun FavoritesScreen(
                     onOpenFullText = {
                         focusManager.clearFocus()
                         returnedFavorite = null
+                        focusPending = false
+                        adjacentFocus = null
                         favoriteReaderOrigin = it.id
+                        originIndex = favoritesList.layoutInfo.visibleItemsInfo.firstOrNull { row -> row.key == it.id }?.index
                         fullTextTargetId = it.id.toString()
                     },
                     onEditTag = {
@@ -369,11 +398,13 @@ fun FavoritesScreen(
                     onSourceAttempt = { attemptedSource = msg },
                     dateFormat = dateFormat,
                     viewModel = viewModel,
-                    onDismiss = {
+                    onDismiss = { justRemoved ->
                         fullTextTargetId = null
+                        val missing = removed || justRemoved || msg.id !in visibleIds
                         returnedFavorite = favoriteReaderOrigin?.takeIf { origin ->
-                            favoritesList.layoutInfo.visibleItemsInfo.any { it.key == origin }
+                            !missing && favoritesList.layoutInfo.visibleItemsInfo.any { it.key == origin }
                         }
+                        if (missing || returnedFavorite == null) focusNeighbour(msg.id) else originIndex = null
                         favoriteReaderOrigin = null
                     },
                     onSourceOpened = onSourceOpened,
@@ -382,11 +413,15 @@ fun FavoritesScreen(
         }
     }
     if (unavailableTarget) {
+        val closeUnavailable = {
+            unavailableTarget = false
+            focusNeighbour()
+        }
         MuseDialog(
             title = stringResource(R.string.ui107_search_favorites),
-            onDismissRequest = { unavailableTarget = false },
+            onDismissRequest = closeUnavailable,
             dismissText = stringResource(R.string.common_close),
-            onDismiss = { unavailableTarget = false },
+            onDismiss = closeUnavailable,
             content = { Text(stringResource(R.string.ui107_search_source_unavailable)) },
         )
     }
@@ -496,6 +531,8 @@ private fun FavoritesListArea(
     visibleFavorites: List<UIMessage>,
     listState: LazyListState,
     returnedFavorite: kotlin.uuid.Uuid?,
+    adjacentFocus: kotlin.uuid.Uuid?,
+    onFocusHandled: () -> Unit,
     searching: Boolean,
     dateFormat: SimpleDateFormat,
     staleFavoriteIds: Set<kotlin.uuid.Uuid>,
@@ -540,11 +577,13 @@ private fun FavoritesListArea(
                 val returning = msg.id == returnedFavorite
                 val focus = remember { FocusRequester() }
                 val keyboardNavigation = LocalInputModeManager.current.inputMode == InputMode.Keyboard
-                LaunchedEffect(returning) {
-                    if (returning && keyboardNavigation) {
+                val adjacent = msg.id == adjacentFocus
+                LaunchedEffect(returning, adjacent) {
+                    if ((returning || adjacent) && keyboardNavigation) {
                         withFrameNanos { }
                         focus.requestFocus()
                     }
+                    if (adjacent) onFocusHandled()
                 }
                 val returnCue = if (returning) rememberChatMessageLocationCue(msg.id.toString()) else Modifier
                 Box(modifier = museAnimateItem().then(returnCue)) {
@@ -894,7 +933,7 @@ private fun FavoriteReader(
     onSourceAttempt: () -> Unit,
     dateFormat: SimpleDateFormat,
     viewModel: ChatViewModel,
-    onDismiss: () -> Unit,
+    onDismiss: (justRemoved: Boolean) -> Unit,
     onSourceOpened: (() -> Unit)?,
 ) {
     val context = LocalContext.current
@@ -966,32 +1005,13 @@ private fun FavoriteReader(
             chooserTitle = localizedResources.getString(R.string.common_share),
         )
     }
-    if (viewingPhotos && photos.isNotEmpty()) {
-        FullScreenMediaViewer(photos, initialIndex = 0, onDismiss = { viewingPhotos = false })
-        return
-    }
-    previewHtml?.let { html ->
-        Dialog(
-            onDismissRequest = { previewHtml = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-        ) {
-            MuseDialogWindowEffect(forceFullScreen = true)
-            HtmlPreviewScreen(
-                html = html,
-                title = roleLabel,
-                onBack = { previewHtml = null },
-            )
-        }
-        return
-    }
-
     FullScreenDocumentReader(
         title = plan?.plan?.title ?: roleLabel,
         subtitle = subtitle,
         content = planText ?: displayBody,
         mode = if (planText == null) ArtifactRenderMode.Markdown else ArtifactRenderMode.PlainText,
         citationUrls = message.citationUrls,
-        onDismiss = { if (!busy) onDismiss() },
+        onDismiss = { if (!busy) onDismiss(false) },
         bannerNote = note?.let { stringResource(it) },
         onCopy = { scope.launch { copyChatText(context, copyBody) } },
         copyEnabled = copyBody.isNotBlank(),
@@ -1021,7 +1041,7 @@ private fun FavoriteReader(
                             when (viewModel.openFavoriteSource(message.id.toString())) {
                                 FavoriteSourceOpenResult.OPENED -> {
                                     opened = true
-                                    onDismiss()
+                                    onDismiss(false)
                                     navigate()
                                 }
                                 FavoriteSourceOpenResult.UNAVAILABLE -> source = FavoriteSourceLookup.Missing
@@ -1050,6 +1070,24 @@ private fun FavoriteReader(
             ),
         ),
     )
+    // Keep the reader, both scroll states and its selection mounted behind the child window.
+    if (viewingPhotos && photos.isNotEmpty()) {
+        FullScreenMediaViewer(photos, initialIndex = 0, onDismiss = { viewingPhotos = false })
+    }
+    previewHtml?.let { html ->
+        Dialog(
+            onDismissRequest = { previewHtml = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            MuseDialogWindowEffect(forceFullScreen = true)
+            HtmlPreviewScreen(
+                html = html,
+                title = roleLabel,
+                onBack = { previewHtml = null },
+            )
+        }
+    }
+
     if (shareConfirm) {
         MuseDialog(
             onDismissRequest = { shareConfirm = false },
@@ -1071,7 +1109,7 @@ private fun FavoriteReader(
                 val removed = viewModel.updateFavorites(setOf(message.id), MessageFavoriteChange.SetFavorite(false))
                 if (removed) {
                     confirmingRemoval = false
-                    onDismiss()
+                    onDismiss(true)
                 }
                 removed
             },

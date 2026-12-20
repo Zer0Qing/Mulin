@@ -186,7 +186,7 @@
     <string name="chat_list_delete_session_confirm">Esta acción no se puede deshacer. ¿Eliminar «%1$s» y todos sus mensajes?</string>
     <string name="chat_list_delete_session_title">Eliminar chat</string>
     <string name="chat_list_deleted_toast">Eliminado</string>
-    <string name="chat_list_empty_archived">Aún no hay tareas archivadas</string>
+    <string name="chat_list_empty_archived">Todavía no hay conversaciones archivadas</string>
     <string name="chat_list_filter_archived">Archivado</string>
     <string name="chat_list_folder_name_placeholder">Nombre de la carpeta</string>
     <string name="chat_list_knowledge_count">%1$d documentos</string>
@@ -1012,4 +1012,13 @@
     <string name="favorite_retained">Originales guardados</string>
     <string name="favorite_retained_empty">No hay originales sin marcar</string>
     <string name="favorite_legacy_copy">Este original se guardó desde Mini Phone. El chat ya no está disponible.</string>
+    <string name="chat_motion_interject_wait">Finalizando la respuesta anterior…</string>
+    <string name="chat_motion_interject_changed">El borrador cambió. No se envió el mensaje.</string>
+    <string name="chat_motion_interject_failed">No se pudo guardar la respuesta anterior. No se envió el nuevo mensaje.</string>
+    <string name="chat_motion_stop_check">Comprobando la tarea…</string>
+    <string name="chat_motion_stop_failed">No se pudo comprobar la tarea. La respuesta sigue en curso. Inténtalo de nuevo.</string>
+    <string name="chat_motion_stop_task">La tarea se ejecuta en segundo plano. Puedes verla en Tareas.</string>
+    <string name="chat_motion_handoff_check">Comprobando los datos del encargo…</string>
+    <string name="chat_motion_handoff_return">Volviendo a la conversación…</string>
+    <string name="chat_motion_group_errors">Avisos (%1$d) · %2$s</string>
 </resources>

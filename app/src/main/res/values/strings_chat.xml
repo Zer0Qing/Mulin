@@ -207,7 +207,7 @@
     <string name="chat_list_delete_session_confirm">此操作不可撤销，确认删除「%1$s」及其所有消息？</string>
     <string name="chat_list_delete_session_title">删除会话</string>
     <string name="chat_list_deleted_toast">已删除</string>
-    <string name="chat_list_empty_archived">还没有归档的任务</string>
+    <string name="chat_list_empty_archived">还没有已归档的对话</string>
     <string name="chat_list_filter_archived">归档</string>
     <string name="chat_list_folder_name_placeholder">文件夹名称</string>
     <string name="chat_list_folder_name_required">请填写文件夹名称</string>
@@ -303,6 +303,11 @@
     <string name="chat_proactive_unmuted">本会话的主动消息已开启</string>
     <string name="chat_process_delegating">正在委派给 %1$s…</string>
     <string name="chat_process_failed_count">%1$d 次未成功</string>
+    <string name="chat_process_active_step">%1$s · 第 %2$d 步</string>
+    <string name="chat_process_failed_items">%1$d 项失败</string>
+    <string name="chat_process_failure_excerpt">错误：%1$s</string>
+    <string name="chat_process_group_count">%1$d 次</string>
+    <string name="chat_process_summary_thinking">已思考 %1$d 次</string>
     <string name="chat_process_running">执行中</string>
     <string name="chat_process_running_command">正在运行命令</string>
     <string name="chat_process_running_status">进行中</string>
@@ -721,6 +726,8 @@
     <string name="settings_chat_quick_scope">自定义适用于你和助手的消息。每条消息只显示适用的按钮。</string>
     <string name="settings_chat_show_assistant_name">显示助手名字</string>
     <string name="settings_chat_show_user_name">显示我的名字</string>
+    <string name="settings_chat_show_composer_send_disclosure">显示发送前的模型提示</string>
+    <string name="settings_chat_show_composer_send_disclosure_desc">显示输入框上方的待用模型和辅助服务信息；模型缺失等错误仍会提示。</string>
     <string name="settings_chat_sticker_section">表情包库</string>
     <string name="settings_sticker_action_failed">没改成：%1$s</string>
     <string name="settings_sticker_action_saved">已更新</string>
@@ -1377,4 +1384,13 @@
     <string name="followup_detach_action">改为独立会话</string>
     <string name="followup_detach_hint">保留所有消息，解除关联后就不能从这里带结论回原文了。</string>
     <string name="vision_helper_none_allowed">图片未发送。请选择能看图的模型、允许辅助识图，或补充文字。</string>
+    <string name="chat_motion_interject_wait">正在结束上一条回复…</string>
+    <string name="chat_motion_interject_changed">草稿已更改，未发送。</string>
+    <string name="chat_motion_interject_failed">上一条回复未能保存，未发送新消息。</string>
+    <string name="chat_motion_stop_check">正在核对任务…</string>
+    <string name="chat_motion_stop_failed">暂时无法核对任务，未停止回复。请重试。</string>
+    <string name="chat_motion_stop_task">已转为后台任务，可在任务中查看。</string>
+    <string name="chat_motion_handoff_check">正在核对交办信息…</string>
+    <string name="chat_motion_handoff_return">正在返回对话…</string>
+    <string name="chat_motion_group_errors">%1$d 条提示 · %2$s</string>
 </resources>

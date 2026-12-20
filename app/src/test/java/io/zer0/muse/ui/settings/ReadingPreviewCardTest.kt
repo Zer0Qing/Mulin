@@ -58,7 +58,7 @@ class ReadingPreviewCardTest {
                 }
             }
         }
-        val approve = compose.onNodeWithText(context.getString(R.string.reading_preview_approval))
+        val approve = compose.onNodeWithText(context.getString(R.string.settings141_chat_simulate))
         approve.assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
         compose.onNodeWithText(context.getString(R.string.reading_preview_approval_done)).assertExists()
         // 长设备名完整出现，不做省略截断。

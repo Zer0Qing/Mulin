@@ -445,7 +445,7 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(manager) {
         onDispose {
             // 返回 headless:页面继续保留,AI 可继续操作
             manager.detachFromDisplay()

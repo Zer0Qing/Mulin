@@ -237,14 +237,7 @@ fun MuseTheme(
             shapes = MuseShapes,
             motionScheme = motionScheme,
         ) {
-            // v1.0.92: 全局移除圆形按压遮罩(ripple)。
-            // CMP-03 恢复的 M3 默认 ripple 在整行宽卡片上会扩散出覆盖大半张卡的大灰圆
-            // (M3 bounded ripple 半径按触摸点到最远角计算),按产品决策全部去掉:
-            //  - LocalIndication 换静默实现(Foundation clickable / 裸控件路径);
-            //  - LocalRippleConfiguration 置 null(M3 组件内部 ripple() 路径,
-            //    Material3 1.3+ 的官方开关:configuration 为 null 时 ripple() 返回空实现)。
-            // 需要按压反馈的组件走自绘(MuseDialogButton 按压缩放等)。
-            // 业务代码不再硬编码裸色(同步注入语义状态色与代码高亮色)。
+            // Foundation 控件保留轮廓内压感，关闭系统动画时静态切换。关闭 Material 涟漪。
             val statusColors = if (darkTheme) DarkStatusColors else LightStatusColors
             val codeColors = if (darkTheme) DarkCodeColors else LightCodeColors
             val channelBrandColors = if (darkTheme) DarkChannelBrandColors else LightChannelBrandColors
@@ -258,13 +251,7 @@ fun MuseTheme(
                 LocalMuseThemeId provides resolvedPalette.manualThemeId,
                 LocalMusePaletteSettings provides palette,
                 LocalMuseHighContrast provides highContrast,
-                LocalIndication provides
-                    if (MuseMotion.isReducedMotion()) {
-                        // 系统关闭动画：维持零覆盖，凝光不产生任何动画循环。
-                        MuseNoRippleIndication
-                    } else {
-                        edgeGlowIndication()
-                    },
+                LocalIndication provides edgeGlowIndication(darkTheme),
                 LocalRippleConfiguration provides null,
                 LocalStatusColors provides statusColors,
                 LocalMuseAccentColors provides resolvedPalette.accentColors,

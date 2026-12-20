@@ -86,7 +86,7 @@ class GroupChatComposerToolsComposeTest {
             label(R.string.home_drawer_hub_knowledge) to "knowledge",
             label(R.string.native_chat_prompts) to "template",
             label(R.string.chat_input_action_fullscreen) to "fullscreen",
-            label(R.string.groupchat_edit_provider) to "models",
+            label(R.string.settings141_chat_member_models) to "models",
             label(R.string.chat_tool_skills) to "skills",
         )
         for ((name, _) in toolActions) {

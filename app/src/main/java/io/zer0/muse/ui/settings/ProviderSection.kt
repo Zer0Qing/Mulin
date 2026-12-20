@@ -26,8 +26,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.ai.core.ProviderCategory
@@ -101,6 +103,7 @@ internal fun LazyListScope.providerListSection(
     isTestingAll: Boolean = false,
     onTestAll: () -> Unit = {},
     hasUsableProvider: Boolean = false,
+    deletions: Map<String, Int> = emptyMap(),
 ) {
     if (providers.isEmpty()) {
         item(key = "providers_empty") {
@@ -169,6 +172,7 @@ internal fun LazyListScope.providerListSection(
                                 onEdit = { onEdit(config) },
                                 onActivate = { onActivate(config.id) },
                                 onDelete = { onDelete(config.id) },
+                                deletion = deletions[config.id],
                                 testStatus = testStatuses[config.id] ?: ProviderTestStatus.Idle,
                             )
                         }
@@ -319,8 +323,10 @@ internal fun ProviderRow(
     onActivate: () -> Unit,
     onDelete: () -> Unit,
     testStatus: ProviderTestStatus = ProviderTestStatus.Idle,
+    deletion: Int? = null,
 ) {
     var actionsOpen by remember { mutableStateOf(false) }
+    val deleting = deletion == R.string.account_loading
     var confirmDelete by remember { mutableStateOf(false) }
     if (confirmDelete) {
         ConfirmDeleteDialog(
@@ -361,7 +367,7 @@ internal fun ProviderRow(
         Row(
             modifier = Modifier.weight(1f)
                 .heightIn(min = MuseListItemSizes.minHeight)
-                .clickable(role = Role.Button, onClick = onEdit)
+                .clickable(enabled = !deleting, role = Role.Button, onClick = onEdit)
                 .padding(MusePaddings.cardInner),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
@@ -389,6 +395,14 @@ internal fun ProviderRow(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
+                if (deletion != null) {
+                    Text(
+                        stringResource(deletion),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (deleting) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
                 ProviderTestStatusChip(testStatus)
             }
         }
@@ -396,6 +410,7 @@ internal fun ProviderRow(
         Box {
             MuseTactileButton(
                 icon = MuseIcons.moreHorizontal,
+                enabled = !deleting,
                 onClick = { actionsOpen = true },
                 contentDescription = stringResource(R.string.action_more),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -417,7 +432,7 @@ internal fun ProviderRow(
                                 onActivate()
                             },
                             headlineContent = {
-                                Text(stringResource(R.string.settings_provider_action_activate))
+                                Text(stringResource(R.string.settings141_scope_choose_default))
                             },
                         )
                     }

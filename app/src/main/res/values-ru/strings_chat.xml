@@ -190,7 +190,7 @@
     <string name="chat_list_delete_session_confirm">Это действие нельзя отменить. Удалить «%1$s» и все сообщения?</string>
     <string name="chat_list_delete_session_title">Удалить чат</string>
     <string name="chat_list_deleted_toast">Удалено</string>
-    <string name="chat_list_empty_archived">Заархивированных задач пока нет</string>
+    <string name="chat_list_empty_archived">Пока нет архивных диалогов</string>
     <string name="chat_list_filter_archived">В архиве</string>
     <string name="chat_list_folder_name_placeholder">Имя папки</string>
     <string name="chat_list_knowledge_count">%1$d документы</string>
@@ -1015,4 +1015,13 @@
     <string name="favorite_retained">Сохранённые оригиналы</string>
     <string name="favorite_retained_empty">Нет оригиналов, убранных из избранного</string>
     <string name="favorite_legacy_copy">Оригинал сохранён в мини-телефоне. Исходный чат больше недоступен.</string>
+    <string name="chat_motion_interject_wait">Завершаем предыдущий ответ…</string>
+    <string name="chat_motion_interject_changed">Черновик изменён. Сообщение не отправлено.</string>
+    <string name="chat_motion_interject_failed">Не удалось сохранить предыдущий ответ. Новое сообщение не отправлено.</string>
+    <string name="chat_motion_stop_check">Проверяем задачу…</string>
+    <string name="chat_motion_stop_failed">Не удалось проверить задачу. Ответ не остановлен. Повторите попытку.</string>
+    <string name="chat_motion_stop_task">Задача выполняется в фоне. Откройте раздел «Задачи».</string>
+    <string name="chat_motion_handoff_check">Проверяем данные поручения…</string>
+    <string name="chat_motion_handoff_return">Возвращаемся в чат…</string>
+    <string name="chat_motion_group_errors">Уведомления (%1$d) · %2$s</string>
 </resources>

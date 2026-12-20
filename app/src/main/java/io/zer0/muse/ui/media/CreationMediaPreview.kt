@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -108,6 +109,7 @@ internal fun CreationImageViewer(
     bottomContent: @Composable (MediaGenAssetEntity, File?, Boolean) -> Unit,
 ) {
     val initial = assets.getOrNull(initialIndex) ?: return
+    val pager = rememberPagerState(initialPage = initialIndex) { assets.size }
     val context = LocalContext.current
     val localizedResources = LocalResources.current
     val publicWrite = rememberPublicMediaWrite()
@@ -127,6 +129,7 @@ internal fun CreationImageViewer(
         images = files.map { it?.file?.let { file -> Uri.fromFile(file).toString() } },
         initialIndex = initialIndex,
         onDismiss = onDismiss,
+        pager = pager,
         pageKey = { assets[it].id },
         onPageSettled = { selectedId = assets[it].id },
         emptyPage = { index ->
@@ -135,11 +138,19 @@ internal fun CreationImageViewer(
             Box(Modifier.fillMaxSize().padding(MuseSpacing.lg), contentAlignment = Alignment.Center) {
                 Surface(shape = MuseShapes.large) {
                     Box(Modifier.padding(MuseSpacing.lg)) {
-                        CreationPreviewStatus(preview) {
-                            selectedId = key.id
-                            results.remove(key)
-                            retry++
-                        }
+                        CreationPreviewStatus(
+                            preview,
+                            onRetry = if (source != key || pager.isScrollInProgress || pager.settledPage != index) null else {
+                                {
+                                    if (!pager.isScrollInProgress && pager.settledPage == index &&
+                                        selectedId == key.id && results[key] == CreationPreview.Failed
+                                    ) {
+                                        results.remove(key)
+                                        retry++
+                                    }
+                                }
+                            },
+                        )
                     }
                 }
             }

@@ -135,11 +135,7 @@ internal fun EmptyChatGuide(
     onToggleIgnoreMemory: (Boolean) -> Unit = {},
     showConfiguredOpening: Boolean = false,
 ) {
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(MusePaddings.screen),
-    ) {
+    androidx.compose.ui.layout.Layout(modifier = modifier, content = {
         val currentAssistant = assistant
         val avatarCd = if (currentAssistant != null) {
             stringResource(R.string.chat_avatar_assistant_cd)
@@ -237,6 +233,24 @@ internal fun EmptyChatGuide(
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
                 )
+            }
+        }
+    }) { measurables, constraints ->
+        val gap = MusePaddings.screen.roundToPx()
+        val natural = constraints.copy(minWidth = 0, minHeight = 0, maxHeight = androidx.compose.ui.unit.Constraints.Infinity)
+        val (avatar, opening, memory) = measurables.map { it.measure(natural) }
+        val visible = when (emptyGuideRows(constraints.maxHeight, avatar.height, opening.height, memory.height, gap)) {
+            3 -> listOf(avatar, opening, memory)
+            2 -> listOf(opening, memory)
+            1 -> listOf(memory)
+            else -> emptyList()
+        }
+        val height = visible.sumOf { it.height } + gap * (visible.size - 1).coerceAtLeast(0)
+        layout(constraints.maxWidth, height.coerceAtLeast(constraints.minHeight)) {
+            var y = 0
+            for (row in visible) {
+                row.placeRelative((constraints.maxWidth - row.width) / 2, y)
+                y += row.height + gap
             }
         }
     }

@@ -11,6 +11,7 @@
 
 package io.zer0.muse.ui.settings
 
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -24,6 +25,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
@@ -33,11 +36,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -80,6 +87,7 @@ import io.zer0.muse.ui.theme.MuseListItemSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.statusColors
+import kotlinx.coroutines.flow.first
 
 internal fun ProviderProbeFailure.messageRes(): Int = when (this) {
     ProviderProbeFailure.AUTH -> R.string.onboarding_connect_error_unauthorized
@@ -240,10 +248,44 @@ internal fun ConfigTab(
     LaunchedEffect(coreValidationRequest) {
         if (coreValidationRequest > 0) listState.scrollToItem(0)
     }
-    LaunchedEffect(advancedValidationRequest) {
-        if (advancedValidationRequest > 0) {
+    val firstError = when {
+        type == ProviderType.ANTHROPIC && providerCacheTtl(anthropicPromptCacheTtl) == null -> AdvancedField.TTL
+        advancedErrors == null -> null
+        advancedErrors.requestsPerMinute == null -> AdvancedField.RATE
+        advancedErrors.concurrentRequests == null -> AdvancedField.CONCURRENCY
+        advancedErrors.invalidHeaderLine != null -> AdvancedField.HEADERS
+        advancedErrors.invalidBody -> AdvancedField.BODY
+        else -> null
+    }
+    val requester = remember { BringIntoViewRequester() }
+    var placed by remember(firstError, showAdvanced) { mutableStateOf(false) }
+    var consumed by rememberSaveable { mutableIntStateOf(0) }
+    var dragged by remember { mutableIntStateOf(0) }
+    LaunchedEffect(listState, advancedValidationRequest) {
+        listState.interactionSource.interactions.collect {
+            if (it is DragInteraction.Start) dragged = advancedValidationRequest
+        }
+    }
+    LaunchedEffect(advancedValidationRequest, firstError, dragged, showAdvanced) {
+        if (!showAdvanced || firstError == null || consumed == advancedValidationRequest || dragged == advancedValidationRequest) {
+            return@LaunchedEffect
+        }
+        if (listState.isScrollInProgress) return@LaunchedEffect
+        if (listState.layoutInfo.visibleItemsInfo.none { it.key == "provider_advanced_card" }) {
             listState.scrollToItem(leadingErrorCount + if (hasVertex) 4 else 3)
         }
+        snapshotFlow { placed || listState.isScrollInProgress }.first { it }
+        if (placed && !listState.isScrollInProgress && dragged != advancedValidationRequest) {
+            requester.bringIntoView()
+            consumed = advancedValidationRequest
+        }
+    }
+    fun errorTarget(field: AdvancedField): Modifier = if (field == firstError) {
+        Modifier.bringIntoViewRequester(requester)
+            .onGloballyPositioned { placed = it.isAttached && it.size.height > 0 }
+            .semantics { liveRegion = LiveRegionMode.Polite }
+    } else {
+        Modifier
     }
 
     LazyColumn(
@@ -425,7 +467,7 @@ internal fun ConfigTab(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = stringResource(R.string.settings_provider_action_activate),
+                                text = stringResource(R.string.settings141_scope_choose_default),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -556,6 +598,7 @@ internal fun ConfigTab(
                             SettingField(
                                 label = stringResource(R.string.settings_provider_rate_limit_rpm),
                                 value = requestLimitPerMinuteText,
+                                modifier = errorTarget(AdvancedField.RATE),
                                 onValueChange = onRequestLimitPerMinuteTextChange,
                                 placeholder = stringResource(R.string.settings_provider_rate_limit_rpm_hint),
                                 error = if (advancedErrors != null && advancedErrors.requestsPerMinute == null) {
@@ -568,6 +611,7 @@ internal fun ConfigTab(
                             SettingField(
                                 label = stringResource(R.string.settings_provider_max_concurrent),
                                 value = maxConcurrentRequestsText,
+                                modifier = errorTarget(AdvancedField.CONCURRENCY),
                                 onValueChange = onMaxConcurrentRequestsTextChange,
                                 placeholder = stringResource(R.string.settings_provider_max_concurrent_hint),
                                 error = if (advancedErrors != null && advancedErrors.concurrentRequests == null) {
@@ -644,6 +688,7 @@ internal fun ConfigTab(
                                         )
                                         Ui106ProviderSecretField(
                                             value = customHeadersText,
+                                            modifier = errorTarget(AdvancedField.HEADERS),
                                             onValueChange = onCustomHeadersTextChange,
                                             label = stringResource(R.string.settings_provider_custom_headers),
                                             error = advancedErrors?.invalidHeaderLine?.let {
@@ -652,6 +697,7 @@ internal fun ConfigTab(
                                         )
                                         Ui106ProviderSecretField(
                                             value = customBodyText,
+                                            modifier = errorTarget(AdvancedField.BODY),
                                             onValueChange = onCustomBodyTextChange,
                                             label = stringResource(R.string.settings_provider_custom_body),
                                             error = if (advancedErrors?.invalidBody == true) {
@@ -707,6 +753,7 @@ internal fun ConfigTab(
                                         )
                                         Ui106ProviderSecretField(
                                             value = openAICustomHeadersText,
+                                            modifier = errorTarget(AdvancedField.HEADERS),
                                             onValueChange = onOpenAICustomHeadersTextChange,
                                             label = stringResource(R.string.settings_provider_custom_headers),
                                             error = advancedErrors?.invalidHeaderLine?.let {
@@ -715,6 +762,7 @@ internal fun ConfigTab(
                                         )
                                         Ui106ProviderSecretField(
                                             value = openAICustomBodyText,
+                                            modifier = errorTarget(AdvancedField.BODY),
                                             onValueChange = onOpenAICustomBodyTextChange,
                                             label = stringResource(R.string.settings_provider_custom_body),
                                             error = if (advancedErrors?.invalidBody == true) {
@@ -746,6 +794,7 @@ internal fun ConfigTab(
                                     SettingField(
                                         label = stringResource(R.string.settings_provider_prompt_cache_ttl),
                                         value = anthropicPromptCacheTtl,
+                                        modifier = errorTarget(AdvancedField.TTL),
                                         onValueChange = onAnthropicPromptCacheTtlChange,
                                         error = if (providerCacheTtl(anthropicPromptCacheTtl) == null) {
                                             stringResource(R.string.provider_cache_duration_invalid)
@@ -1005,3 +1054,5 @@ private fun AuthorizationSummaryLines(summary: io.zer0.muse.data.provider.Provid
         )
     }
 }
+
+private enum class AdvancedField { RATE, CONCURRENCY, HEADERS, BODY, TTL }

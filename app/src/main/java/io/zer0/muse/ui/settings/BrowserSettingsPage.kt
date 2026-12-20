@@ -94,6 +94,7 @@ fun BrowserSettingsPage(onBack: () -> Unit) {
             ) {
                 navigationItem(
                     title = stringResource(R.string.settings_browser_search_title),
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.AddressBar),
                     value = browserEngineLabel(engine),
                     icon = MuseIcons.search,
                     onClick = { showEngines = true },

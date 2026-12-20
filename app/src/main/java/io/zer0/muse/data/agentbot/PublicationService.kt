@@ -1,5 +1,7 @@
 package io.zer0.muse.data.agentbot
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.room.withTransaction
 import io.zer0.ai.core.MessageRole
 import io.zer0.common.Hashing
@@ -144,6 +146,7 @@ class PublicationService(
         foregroundCurrent: () -> Boolean = { true },
         requireSourceAnchor: Boolean = false,
         retry: AgentReplyRetry? = null,
+        foregroundOwner: ForegroundReplyOwner? = null,
     ): Result = withContext(Dispatchers.IO) {
         if (items.isEmpty()) return@withContext Result(0, 0, 0, emptyList())
         if (originSessionId.isBlank()) {
@@ -159,6 +162,14 @@ class PublicationService(
                     )
             ) {
                 return@withTransaction Result(0, items.size, 0, emptyList())
+            }
+            if (foregroundOwner != null) {
+                val turn = foregroundOwner.turn
+                if (foregroundOwner.storage != agentRestoreGeneration || relayEvent != null ||
+                    turn.assistantId != botId || turn.sessionId != originSessionId ||
+                    turn.requestId != causeEventIds || turn.requestRevision != requestRevision ||
+                    (retry != null && turn.retry !== retry) || hasForegroundOutcome(foregroundOwner)
+                ) return@withTransaction Result(0, items.size, 0, emptyList())
             }
             val persistedRevision = if (requestRevision > 0L) {
                 db.botEventDao().latestUserInputSequence(botId, originSessionId) ?: 0L
@@ -180,8 +191,17 @@ class PublicationService(
                     return@withTransaction Result(0, items.size, 0, emptyList())
                 }
             }
+            if (agentRestoreGeneration != null && relayEvent == null) {
+                val session = db.sessionDao().getById(originSessionId)
+                if (session == null || session.assistantId != botId || !session.isAgentSession ||
+                    session.deletedAt != null || session.externalA2aSession || session.isMiniPhone ||
+                    !repository.belongsToAgentContext(botId, originSessionId, causeEventIds)
+                ) return@withTransaction Result(0, items.size, 0, emptyList())
+            }
             val anchor = conversationAnchor(originSessionId, causeEventIds)
-            if (requireSourceAnchor && anchor == null || agentRestoreGeneration != null && !foregroundCurrent()) {
+            if ((requireSourceAnchor || foregroundOwner != null) && anchor == null ||
+                agentRestoreGeneration != null && !foregroundCurrent()
+            ) {
                 return@withTransaction Result(0, items.size, 0, emptyList())
             }
             if (replyRecoveryCardId != null) {
@@ -228,7 +248,7 @@ class PublicationService(
                 requestRevision = requestRevision,
                 taskRevision = relay?.task?.revision ?: taskRevision,
                 items = items.map { it.kind to it.payload },
-                publicationId = relay?.publicationId ?: java.util.UUID.randomUUID().toString(),
+                publicationId = foregroundOwner?.publicationId ?: relay?.publicationId ?: java.util.UUID.randomUUID().toString(),
             )
             val result = commitPending(
                 publicationId = publicationId,
@@ -247,6 +267,10 @@ class PublicationService(
             if (agentRestoreGeneration != null || items.any { it.imageUrls.isNotEmpty() }) {
                 // A recoverable response or live-only image must commit with its whole message.
                 check(result.committed == items.size && result.allCommitted)
+            }
+            if (foregroundOwner != null && retry == null && result.committed > 0) {
+                // commitPending writes directly to the DAO. Retry already refreshes the timeline below.
+                db.sessionDao().setMessageCount(originSessionId, db.messageDao().countBySession(originSessionId))
             }
             if (agentRestoreGeneration != null) check(foregroundCurrent())
             if (replyRecoveryCardId != null) {
@@ -315,6 +339,75 @@ class PublicationService(
             true
         }
     }
+
+    // An allocated ID can outlive rollback. Both candidates verify persisted evidence
+    // inside their own Room write transaction before touching the original or inserting.
+    private suspend fun hasForegroundOutcome(owner: ForegroundReplyOwner): Boolean =
+        storedReply(owner.turn, owner.stoppedMessageId) || committedForegroundMessageId(owner) != null
+
+    private suspend fun storedReply(turn: AgentTurnIdentity, id: String?): Boolean {
+        if (id == null) return false
+        val row = db.messageDao().getById(turn.sessionId, id) ?: return false
+        return row.role == MessageRole.ASSISTANT.name && row.parentMessageId == turn.requestId
+    }
+
+    internal suspend fun committedForegroundMessageId(owner: ForegroundReplyOwner): String? {
+        val turn = owner.turn
+        val replacement = turn.retry?.replacementId
+        if (storedReply(turn, replacement)) return replacement
+        return db.publicationOutboxDao().listByPublication(owner.publicationId).firstOrNull {
+            it.status == PublicationStatus.COMMITTED && it.messageId.isNotEmpty() &&
+                it.botId == turn.assistantId && it.originSessionId == turn.sessionId &&
+                it.causeEventIds == turn.requestId && it.requestRevision == turn.requestRevision
+        }?.messageId
+    }
+
+    // 与发布事务串行，空稿也要等已经开始的正式写入提交或回滚。
+    internal suspend fun committedAfterStop(owner: ForegroundReplyOwner): String? =
+        db.withTransaction { committedForegroundMessageId(owner) }
+
+    internal suspend fun saveStoppedReply(
+        owner: ForegroundReplyOwner,
+        message: io.zer0.ai.core.UIMessage,
+        current: () -> Boolean,
+    ): Boolean = db.withTransaction {
+        val turn = owner.turn
+        fun valid() = current() && !ProcessWriteGate.restoring && ProcessWriteGate.generation == owner.storage
+        if (!valid() || message.parentMessageId != turn.requestId || message.role != MessageRole.ASSISTANT) {
+            return@withTransaction false
+        }
+        val session = db.sessionDao().getById(turn.sessionId) ?: return@withTransaction false
+        if (!session.isAgentSession || session.assistantId != turn.assistantId || session.deletedAt != null ||
+            session.externalA2aSession || session.isMiniPhone || session.archived ||
+            repository.latestUserInputSequence(turn.assistantId, turn.sessionId) != turn.requestRevision ||
+            !repository.belongsToAgentContext(turn.assistantId, turn.sessionId, turn.requestId) ||
+            !hasAgentReplySource(turn) || hasForegroundOutcome(owner) || !valid()
+        ) return@withTransaction false
+        owner.stoppedMessageId = message.id.toString()
+        sessionRepository.appendImportedMessage(turn.sessionId, message)
+        check(valid())
+        true
+    }
+
+    internal fun observeSelectionSource(
+        assistantId: String,
+        sessionId: String,
+        messageId: String,
+        assistantCreatedAt: Long?,
+    ): kotlinx.coroutines.flow.Flow<Boolean> = db.invalidationTracker.createFlow("messages", "sessions", "assistants")
+        .map {
+            db.withTransaction {
+                val session = db.sessionDao().getById(sessionId) ?: return@withTransaction false
+                if (session.assistantId != assistantId || !session.isAgentSession || session.deletedAt != null ||
+                    session.externalA2aSession || session.isMiniPhone
+                ) return@withTransaction false
+                if (assistantCreatedAt != null && db.assistantDao().getById(assistantId)?.createdAt != assistantCreatedAt) {
+                    return@withTransaction false
+                }
+                val message = db.messageDao().getById(sessionId, messageId) ?: return@withTransaction false
+                message.deletedAt == null && !message.superseded
+            }
+        }.distinctUntilChanged()
 
     internal suspend fun hasAgentReplySource(identity: AgentTurnIdentity): Boolean =
         conversationAnchor(identity.sessionId, identity.requestId) != null

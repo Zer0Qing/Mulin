@@ -570,4 +570,5 @@
     <string name="finish_h_quick_ask_recovery_delete">Delete this draft</string>
 
     <string name="finish_j_notification_public_title">Mulin notification</string>
+    <string name="briefing_feed_checked">Checked for new stories</string>
 </resources>

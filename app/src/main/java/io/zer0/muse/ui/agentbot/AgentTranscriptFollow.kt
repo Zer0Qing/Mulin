@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.agentbot
 
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.launch
 import android.os.SystemClock
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
@@ -38,6 +40,9 @@ internal class AgentTranscriptFollow(
     val list: LazyListState,
     followingState: MutableState<Boolean>,
 ) {
+    val readingCount = mutableIntStateOf(0)
+    val selection = io.zer0.muse.ui.chat.ConversationTextSelection()
+    var correctionPending by mutableStateOf(false)
     var following by followingState
     var jumpRailActive by mutableStateOf(false)
         private set
@@ -50,9 +55,22 @@ internal class AgentTranscriptFollow(
     val readableItemKeys by derivedStateOf { list.visibleAgentMessageKeys() }
 
     private val connection = object : NestedScrollConnection {
+        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+            if (source == NestedScrollSource.UserInput && available.y > 0f) following = false
+            return Offset.Zero
+        }
+
+        override suspend fun onPostFling(
+            consumed: androidx.compose.ui.unit.Velocity,
+            available: androidx.compose.ui.unit.Velocity,
+        ): androidx.compose.ui.unit.Velocity {
+            if (!jumpRailActive && consumed.y < 0f && !list.canScrollForward) following = true
+            return androidx.compose.ui.unit.Velocity.Zero
+        }
+
         override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
             if (!jumpRailActive && source == NestedScrollSource.UserInput && consumed.y != 0f) {
-                following = !list.canScrollForward
+                following = !io.zer0.muse.ui.chat.readingAfterScroll(!following, consumed.y, list.canScrollForward)
             }
             return Offset.Zero
         }
@@ -73,7 +91,8 @@ internal class AgentTranscriptFollow(
         following = !active && !list.canScrollForward
     }
 
-    fun mayFollow(autoScroll: Boolean) = autoScroll && following && !jumpRailActive
+    fun mayFollow(autoScroll: Boolean) = autoScroll && following && !jumpRailActive &&
+        !list.isScrollInProgress && readingCount.intValue == 0 && !selection.active
 
     suspend fun scrollToEnd(reducedMotion: Boolean) {
         val last = list.layoutInfo.totalItemsCount - 1
@@ -134,19 +153,20 @@ internal fun rememberAgentTranscriptFollow(
     inProgressCount: Int?,
     error: AgentBotError?,
     preferences: ChatPreferences,
+    isCurrentConversation: () -> Boolean = { true },
 ): AgentTranscriptFollow {
     val list = key(sessionId) { rememberLazyListState() }
     val following = rememberSaveable(sessionId) { mutableStateOf(true) }
     val follow = remember(list, following) { AgentTranscriptFollow(list, following) }
-    val currentStream by rememberUpdatedState(streaming)
+    val currentConversation by rememberUpdatedState(isCurrentConversation)
     val currentPreferences by rememberUpdatedState(preferences)
     val reducedMotion = MuseMotion.isReducedMotion()
 
-    LaunchedEffect(sessionId, lastMessageId, streaming.active, approvalId, inProgressCount, error, reducedMotion) {
-        if (!follow.mayFollow(currentPreferences.autoScrollToBottom)) return@LaunchedEffect
+    LaunchedEffect(follow, lastMessageId, streaming.active, approvalId, inProgressCount, error, reducedMotion) {
+        if (!currentConversation() || !follow.mayFollow(currentPreferences.autoScrollToBottom)) return@LaunchedEffect
         snapshotFlow { list.layoutInfo.totalItemsCount }.first { it > 0 }
         withFrameNanos { }
-        if (follow.mayFollow(currentPreferences.autoScrollToBottom)) follow.scrollToEnd(reducedMotion)
+        if (currentConversation() && follow.mayFollow(currentPreferences.autoScrollToBottom)) follow.scrollToEnd(reducedMotion)
     }
     LaunchedEffect(follow) {
         snapshotFlow {
@@ -158,24 +178,30 @@ internal fun rememberAgentTranscriptFollow(
                 return@collectLatest
             }
             withFrameNanos { }
-            if (follow.mayFollow(currentPreferences.autoScrollToBottom)) follow.scrollToEnd(reducedMotion = true)
+            if (currentConversation() && follow.mayFollow(currentPreferences.autoScrollToBottom)) follow.scrollToEnd(reducedMotion = true)
         }
     }
-    LaunchedEffect(sessionId, streaming.active, reducedMotion) {
-        if (!streaming.active) return@LaunchedEffect
-        var lastScrollAt = 0L
+    LaunchedEffect(follow) {
+        // Layout, not token arrival, tells us when the final line actually overflows.
+        var nextScrollAt = 0L
         snapshotFlow {
-            val stream = currentStream
-            val display = currentPreferences
-            (if (display.showAssistantReplyBubbles) 0 else stream.text.length) +
-                (if (display.agentShowThinking) stream.reasoning.length else 0) +
-                (if (display.agentShowMood) stream.mood.length else 0)
-        }.collect { length ->
-            if (length <= 0 || !follow.mayFollow(currentPreferences.autoScrollToBottom)) return@collect
-            val now = SystemClock.uptimeMillis()
-            if (now - lastScrollAt >= 280L) {
-                lastScrollAt = now
-                follow.scrollToEnd(reducedMotion)
+            val info = list.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()
+            Triple(last?.index, last?.size, list.canScrollForward && !list.isScrollInProgress)
+        }.conflate().collect { (_, _, overflow) ->
+            if (!overflow || !currentConversation() || !follow.mayFollow(currentPreferences.autoScrollToBottom)) return@collect
+            follow.correctionPending = true
+            try {
+                kotlinx.coroutines.delay((nextScrollAt - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+                withFrameNanos { }
+                launch {
+                    if (currentConversation() && list.canScrollForward && follow.mayFollow(currentPreferences.autoScrollToBottom)) {
+                        nextScrollAt = SystemClock.uptimeMillis() + 280L
+                        follow.scrollToEnd(reducedMotion = true)
+                    }
+                }.join()
+            } finally {
+                follow.correctionPending = false
             }
         }
     }

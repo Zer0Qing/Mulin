@@ -54,6 +54,7 @@ internal class BriefingFeedRefresh(
     val scheduleEnabled: Boolean?,
     val loading: Boolean,
     val failed: Boolean,
+    val checked: Boolean,
     val retry: () -> Unit,
 )
 
@@ -70,13 +71,16 @@ internal fun rememberBriefingFeedRefresh(
     val enabled = memoryEnabled == true && scheduleEnabled == true
     var loading by remember(space, enabled, attempt) { mutableStateOf(enabled) }
     var failed by remember(space, enabled, attempt) { mutableStateOf(false) }
+    var checked by remember(space, enabled, attempt) { mutableStateOf(false) }
     LaunchedEffect(space, enabled, summaryService, lifecycle, attempt) {
         if (space == null || !enabled) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             loading = true
             failed = false
+            checked = false
             try {
                 summaryService.refreshLocalFeed()
+                checked = attempt > 0
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -88,8 +92,13 @@ internal fun rememberBriefingFeedRefresh(
         }
     }
     return BriefingFeedRefresh(
-        memoryEnabled, scheduleEnabled, loading || memoryEnabled == null || scheduleEnabled == null, failed,
-    ) { attempt++ }
+        memoryEnabled, scheduleEnabled, loading || memoryEnabled == null || scheduleEnabled == null, failed, checked,
+    ) {
+        if (enabled && space != null && !loading) {
+            loading = true
+            attempt++
+        }
+    }
 }
 
 

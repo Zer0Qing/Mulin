@@ -1021,6 +1021,48 @@ class ChatViewModelSessionMismatchTest {
     }
 
     @Test
+    fun interjectionCannotBecomeAnImageWhileTheOldRequestSettles() = runTest(testDispatcher) {
+        val old = Job(viewModel.viewModelScope.coroutineContext.job)
+        val runtime = SessionRuntime("session-A").apply { generationJob = old }
+        val launched = CompletableDeferred<Unit>()
+        val settlement = CompletableDeferred<Unit>()
+        releaseSettlement = settlement
+        every { sessionManager.runtime("session-A") } returns runtime
+        every { chatGenerationManager.launchGeneration("session-A", any(), any(), any(), any()) } answers {
+            launched.complete(Unit)
+            old
+        }
+        runInitCoroutines()
+        draft("old")
+        try {
+            viewModel.send()
+            val first = awaitStarted("old")
+            awaitBehavior { launched.await() }
+            viewModel.update { it.copy(input = "keep this draft") }
+            viewModel.interject()
+            old.cancel()
+            assertEquals(first, awaitBehavior { stoppedOutbox.receive() })
+            assertTrue(viewModel.isInterjectionSettling())
+            viewModel.toggleDrawMode()
+            assertTrue(viewModel.snapshot.isDrawMode)
+            viewModel.send()
+            settlement.complete(Unit)
+            awaitBehavior { viewModel.interjectionRecipient.first { it == null } }
+            runCurrent()
+            assertEquals("keep this draft", viewModel.snapshot.input)
+            assertTrue(viewModel.snapshot.isDrawMode)
+            assertFalse(viewModel.snapshot.isGeneratingImage)
+            assertEquals(setOf(first.userMessageId), persistedUsers.keys)
+            coVerify(exactly = 0) { imageService.generate(any(), any(), any()) }
+            coVerify(exactly = 1) { sessionRepository.acceptOutbox(any(), any(), any(), any(), any()) }
+            verify(exactly = 1) { chatGenerationManager.launchGeneration(any(), any(), any(), any(), any()) }
+        } finally {
+            settlement.complete(Unit)
+            old.cancel()
+        }
+    }
+
+    @Test
     fun interjectWaitsForThePreviousSendToSettle() = runTest(testDispatcher) {
         val parent = viewModel.viewModelScope.coroutineContext.job
         val oldGeneration = Job(parent)

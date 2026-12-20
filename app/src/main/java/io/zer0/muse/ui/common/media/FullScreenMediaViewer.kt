@@ -91,6 +91,7 @@ internal fun FullScreenMediaViewer(
                 if (model != null) {
                     ZoomableImage(
                         model = model,
+                        active = page == currentIndex && !pagerState.isScrollInProgress,
                         contentDescription = stringResource(R.string.chat_image_page_cd, page + 1, images.size),
                         onSingleTap = { showChrome = !showChrome },
                         onPreviewError = { if (page == currentIndex) showChrome = true },

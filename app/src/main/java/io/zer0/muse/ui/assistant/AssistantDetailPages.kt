@@ -185,6 +185,7 @@ fun AssistantDetailPage(
     onOpenMemory: () -> Unit,
     onOpenAdvanced: () -> Unit,
     onOpenChannels: ((String) -> Unit)? = null,
+    onOpenAssistantChannels: ((String, Long) -> Unit)? = null,
 ) {
     val assistantResult = rememberUi106AssistantResult(assistantId)
     val assistant = assistantResult?.getOrNull()
@@ -258,15 +259,17 @@ fun AssistantDetailPage(
     var enabling by remember(assistantId) { mutableStateOf(false) }
     val repository: AssistantRepository = koinInject()
 
+    val pages = key(assistantId) { androidx.compose.runtime.saveable.rememberSaveableStateHolder() }
     if (toolsOpen) {
+        androidx.activity.compose.BackHandler { toolsOpen = false }
         AssistantToolsPage(assistantId, onBack = { toolsOpen = false })
         return
     }
-    SettingsSubPageScaffold(title = titleDefault, onBack = onBack) {
+    val profileItems: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = profile@{
         val a = assistant
         if (a == null) {
             item { Ui106AssistantUnavailable(assistantResult) }
-            return@SettingsSubPageScaffold
+            return@profile
         }
         item(key = "assistant_profile") {
             var avatarViewerOpen by rememberSaveable(assistantId) { mutableStateOf(false) }
@@ -394,7 +397,9 @@ fun AssistantDetailPage(
                 content(key = "default_workspace_directory") {
                     AssistantDefaultWorkspaceRow(a.openingOwner, a.enabled, repository)
                 }
-                if (onOpenChannels != null) {
+                if (onOpenAssistantChannels != null) {
+                    assistantChannelsRow { onOpenAssistantChannels(a.id, a.createdAt) }
+                } else if (onOpenChannels != null) {
                     assistantChannelsRow { onOpenChannels(a.id) }
                 }
             }
@@ -505,6 +510,9 @@ fun AssistantDetailPage(
             }
         }
     }
+    pages.SaveableStateProvider(assistantId) {
+        SettingsSubPageScaffold(title = titleDefault, onBack = onBack, content = profileItems)
+    }
 
     // v1.0.28: 模型选择对话框(与 AssistantBasicPage 共用同一 UI 模式)
     if (showModelPicker) {
@@ -555,7 +563,7 @@ internal fun AssistantModelPickerDialog(
         footerContent = onOpenModelManagement?.let { open ->
             {
                 MuseCapsuleButton(
-                    text = stringResource(R.string.ui107_assistant_manage_models),
+                    text = stringResource(R.string.settings_paper_providers),
                     onClick = {
                         onDismiss()
                         open()
@@ -692,6 +700,15 @@ fun AssistantBasicPage(assistantId: String, onBack: () -> Unit) {
                 })
             }
         }
+        item(key = "assistant_role_voices") {
+            AssistantRoleVoiceCard(a, update)
+        }
+        item(key = "assistant_voice_reply") {
+            AssistantVoiceReplyCard(
+                assistantId = a.id,
+                modifier = museAnimateItem(),
+            )
+        }
     }
 
     AssistantAvatarDialogs(avatarEditor)
@@ -720,7 +737,6 @@ fun AssistantPromptPage(
 ) {
     val assistantResult = rememberUi106AssistantResult(assistantId)
     val assistant = assistantResult?.getOrNull()
-    val update = rememberAssistantUpdater(assistantId)
     var preview by rememberSaveable(assistantId) { mutableStateOf(false) }
     val focus = LocalFocusManager.current
 
@@ -829,15 +845,6 @@ fun AssistantPromptPage(
         }
         item(key = "assistant_role_history") {
             AssistantRoleHistoryCard(a, canRestore = !editor.dirty && !editor.saving)
-        }
-        item(key = "assistant_role_voices") {
-            AssistantRoleVoiceCard(a, update)
-        }
-        item(key = "assistant_voice_reply") {
-            AssistantVoiceReplyCard(
-                assistantId = a.id,
-                modifier = museAnimateItem(),
-            )
         }
     }
 }
@@ -1059,10 +1066,10 @@ private fun AssistantMemoryContent(assistantId: String, spaceId: String, onBack:
         item {
             CardGroup(modifier = museAnimateItem()) {
                 item(
-                    headlineContent = { Text(stringResource(R.string.assistant_detail_enable_memory)) },
+                    headlineContent = { Text(stringResource(R.string.settings141_scope_assistant_memory)) },
                     trailingContent = {
                         MuseSwitch(
-                            contentDescription = stringResource(R.string.assistant_detail_enable_memory),
+                            contentDescription = stringResource(R.string.settings141_scope_assistant_memory),
                             checked = a.memoryEnabled,
                             onCheckedChange = { v -> update { it.copy(memoryEnabled = v) } },
                         )
@@ -1136,18 +1143,14 @@ private fun AssistantMemoryContent(assistantId: String, spaceId: String, onBack:
                     modifier = museAnimateItem(),
                     title = {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(stringResource(R.string.assistant_detail_global_pinned_count, pinnedMemories.size))
-                            Text(
-                                text = stringResource(
-                                    if (a.useGlobalMemory) {
-                                        R.string.assistant_detail_global_pinned_enabled
-                                    } else {
-                                        R.string.assistant_detail_global_pinned_disabled
-                                    },
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Text(stringResource(R.string.settings141_scope_pin_count, pinnedMemories.size))
+                            if (pinnedMemories.any { it.assistantId == null }) {
+                                Text(
+                                    text = stringResource(R.string.settings141_scope_pin_impact),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     },
                 ) {
@@ -1158,8 +1161,15 @@ private fun AssistantMemoryContent(assistantId: String, spaceId: String, onBack:
                                 Text(entry.content, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             },
                             supportingContent = {
+                                val date = if (entry.isLegacy) {
+                                    stringResource(R.string.memory_unbound_pin, entry.createdAt)
+                                } else entry.createdAt
                                 Text(
-                                    if (entry.isLegacy) stringResource(R.string.memory_unbound_pin, entry.createdAt) else entry.createdAt,
+                                    stringResource(
+                                        if (entry.assistantId == null) R.string.settings141_scope_global_pin
+                                        else R.string.settings141_scope_personal_pin,
+                                        date,
+                                    ),
                                 )
                             },
                             // 置顶记忆可单条取消：此前这里只能看，没有任何操作入口。
@@ -1177,7 +1187,10 @@ private fun AssistantMemoryContent(assistantId: String, spaceId: String, onBack:
                                             refreshKey++
                                         }
                                     },
-                                    contentDescription = stringResource(R.string.assistant_detail_pinned_remove_cd),
+                                    contentDescription = stringResource(
+                                        if (entry.assistantId == null) R.string.settings141_scope_global_unpin
+                                        else R.string.assistant_detail_pinned_remove_cd,
+                                    ),
                                     tint = MaterialTheme.colorScheme.error,
                                 )
                             },

@@ -149,6 +149,7 @@ internal fun QuickMessageLibrary(
     var deleteTarget by remember { mutableStateOf<QuickMessageEntity?>(null) }
     var writing by remember { mutableStateOf(false) }
     var writeError by remember { mutableStateOf<Int?>(null) }
+    var fillingId by remember(assistantId) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(repository, pinStore, assistantId, loadAttempt) {
         loadFailed = false
@@ -188,6 +189,7 @@ internal fun QuickMessageLibrary(
                         writeError = error
                     }
             } finally {
+                fillingId = null
                 writing = false
             }
         }
@@ -302,8 +304,14 @@ internal fun QuickMessageLibrary(
                             assistantName = namesById[entry.assistantId],
                             writing = writing || deleteTarget != null,
                             pinned = entry.pinKey in pins,
+                            filling = fillingId == entry.id,
                             onFill = if (onFill != null && entry.enabled && entry.id in eligibleIds) {
-                                { write(R.string.ui107_chat_quick_fill_failed, { onFill(entry) }, onBack) }
+                                {
+                                    if (!writing) {
+                                        fillingId = entry.id
+                                        write(R.string.ui107_chat_quick_fill_failed, { onFill(entry) }, onBack)
+                                    }
+                                }
                             } else {
                                 null
                             },
@@ -374,6 +382,7 @@ private fun QuickMessageCard(
     onDelete: () -> Unit,
     writing: Boolean,
     pinned: Boolean,
+    filling: Boolean,
     onFill: (() -> Unit)?,
     onToggleEnabled: (Boolean) -> Unit,
 ) {
@@ -438,6 +447,7 @@ private fun QuickMessageCard(
                 MuseCapsuleButton(
                     text = stringResource(R.string.ui107_chat_quick_fill),
                     onClick = onFill,
+                    loading = filling,
                     enabled = !writing,
                     variant = IosCapsuleButtonVariant.Text,
                     fillWidth = false,

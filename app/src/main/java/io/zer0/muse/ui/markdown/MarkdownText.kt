@@ -38,6 +38,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -117,9 +118,6 @@ import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.bubbleCodeBackground
 import io.zer0.muse.ui.theme.readableBubbleLink
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -246,13 +244,15 @@ internal fun MarkdownText(
         val source = LocalNativeChatLinkSource.current
         key(cardId, cardSegment, source, renderCover, disableLinks) {
             val parser = remember { IncrementalMarkdownParser() }
-            val parserLock = remember { Mutex() }
-            val streamed by produceState<StreamingMarkdownBlocks?>(null, bodyText) {
-                delay(16)
-                val parsed = withContext(Dispatchers.Default) {
-                    parserLock.withLock { parser.parse(bodyText) }
-                }
-                value = StreamingMarkdownBlocks(bodyText, parsed)
+            // One parser per identity. A newer chunk must not cancel the first parse in flight.
+            val latestBody by rememberUpdatedState(bodyText)
+            val streamed by produceState<StreamingMarkdownBlocks?>(null, parser) {
+                collectStreamingMarkdown(
+                    chunks = snapshotFlow { latestBody },
+                    latest = { latestBody },
+                    parse = { chunk -> withContext(Dispatchers.Default) { parser.parse(chunk) } },
+                    publish = { value = it },
+                )
             }
             streamed?.takeIf { bodyText.startsWith(it.text) }?.blocks.orEmpty()
         }
@@ -714,8 +714,6 @@ internal fun codeBlockExpanded(userChoice: Int, lineCount: Int, threshold: Int =
         2 -> false
         else -> lineCount <= threshold
     }
-
-private data class StreamingMarkdownBlocks(val text: String, val blocks: List<MarkdownBlock>)
 
 private const val STREAMING_BLOCK_CAP = 30
 

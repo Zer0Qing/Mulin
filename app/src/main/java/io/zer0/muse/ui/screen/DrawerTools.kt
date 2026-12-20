@@ -49,7 +49,7 @@ internal fun drawerTools(
     link(library, R.string.home_drawer_hub_workspace, MuseIcons.folderOpen, onOpenWorkspace)
     link(library, R.string.home_drawer_hub_artifacts, MuseIcons.packageIcon, onOpenArtifactCenter)
     link(library, R.string.home_drawer_hub_knowledge, MuseIcons.book, onOpenKnowledgeBase)
-    link(library, R.string.memory_screen_title, MuseIcons.memoryChip, onOpenMemory)
+    link(library, R.string.settings_screen_memory_notification, MuseIcons.memoryChip, onOpenMemory)
     favoritesDrawerTool(onOpenDrawerDestination)?.let { add(it) }
     val create = R.string.paper_home_tools_create
     link(create, R.string.media_studio_title, MuseIcons.photoLibrary, onOpenMediaStudio)

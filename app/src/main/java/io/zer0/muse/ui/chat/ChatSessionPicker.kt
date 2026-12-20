@@ -87,10 +87,14 @@ internal fun ChatSessionPicker(
                                     null
                                 },
                             ).joinToString(" · ")
+                            val interruptedText = stringResource(R.string.msg_interrupted_note)
+                            val truncatedText = stringResource(R.string.err_reply_truncated)
+                            val missingReplyText = stringResource(R.string.chat_reply_missing)
                             val details = listOfNotNull(
                                 draftSummary.takeIf(String::isNotBlank),
                                 folderDisplayPath(session.folderId, foldersById),
-                                session.lastMessagePreview.takeIf(String::isNotBlank),
+                                sessionPreviewText(session.lastMessagePreview, interruptedText, truncatedText, missingReplyText)
+                                    .takeIf(String::isNotBlank),
                             ).joinToString(" · ")
                             MuseListItem(
                                 headlineContent = {

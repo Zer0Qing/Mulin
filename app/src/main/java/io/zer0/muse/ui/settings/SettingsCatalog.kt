@@ -14,6 +14,7 @@ import io.zer0.muse.ui.navigation.ConnectorSettingsRoute
 import io.zer0.muse.ui.navigation.DataManagementRoute
 import io.zer0.muse.ui.navigation.DebugRoute
 import io.zer0.muse.ui.navigation.KeepAliveSettingsRoute
+import io.zer0.muse.ui.navigation.KnowledgeBaseManageRoute
 import io.zer0.muse.ui.navigation.MiniPhoneRoute
 import io.zer0.muse.ui.navigation.NotificationListenerRoute
 import io.zer0.muse.ui.navigation.PluginManageRoute
@@ -35,9 +36,11 @@ import io.zer0.muse.ui.navigation.SettingsExperimentsRoute
 import io.zer0.muse.ui.navigation.SettingsMcpRoute
 import io.zer0.muse.ui.navigation.SettingsMediaGenRoute
 import io.zer0.muse.ui.navigation.SettingsMediaRoute
+import io.zer0.muse.ui.navigation.SettingsMemoryConfigRoute
 import io.zer0.muse.ui.navigation.SettingsMemoryRoute
 import io.zer0.muse.ui.navigation.SettingsModelRoute
 import io.zer0.muse.ui.navigation.SettingsPermissionWizardRoute
+import io.zer0.muse.ui.navigation.SettingsPreferenceRoute
 import io.zer0.muse.ui.navigation.SettingsProactiveRoute
 import io.zer0.muse.ui.navigation.SettingsProxyRoute
 import io.zer0.muse.ui.navigation.SettingsRagRoute
@@ -143,12 +146,14 @@ enum class SettingsEntryId {
     DEBUG_LOG,
     CRASH_REPORT,
     AUDIT_LOG,
+    MEMORY_CONFIG,
+    PREFERENCES,
+    KNOWLEDGE_MANAGE,
 }
 
 /** 条目在设置仓库里对应的开关键；写回逻辑集中在 [writeToggle]。 */
 enum class SettingsToggleKey {
     PII_GUARD,
-    BOT_EXECUTION_DETAILS,
 }
 
 /** 不跳转、由界面直接执行的条目动作。 */
@@ -196,7 +201,7 @@ data class SettingsEntrySpec(
 /**
  * 分类页里的一张卡片。
  *
- * 分类需要再分段时才给 [labelRes]；目前的 14 个分类都是整类一张不带标题的卡片。
+ * [labelRes] 只用于同页分区。旧分类链接与当前目录共用条目及动作。
  */
 data class SettingsSectionSpec(
     @StringRes val labelRes: Int? = null,
@@ -301,7 +306,7 @@ object SettingsCatalog {
                     R.string.settings_screen_assistant,
                     MuseIcons.robot,
                     SettingsEntryAction.Navigate(AssistantsRoute),
-                    keywords = listOf("助手", "assistant", "角色", "人设", "zhushou", "juese", "renshe", "zs", "js", "rs"),
+                    keywords = listOf("助手", "助手管理", "assistant", "角色", "人设", "zhushou", "juese", "renshe", "zs", "js", "rs"),
                 ),
                 entry(
                     SettingsEntryId.AGENT,
@@ -309,7 +314,7 @@ object SettingsCatalog {
                     MuseIcons.users,
                     SettingsEntryAction.Navigate(SettingsAgentRoute),
                     keywords = listOf(
-                        "Agent", "BOT", "Agent 设置", "Agent 后台", "助手专聊", "代理", "智能体", "自主",
+                        "Agent", "BOT", "BOT 对话", "BOT chat", "BOT chats", "Agent 设置", "Agent 后台", "助手专聊", "助手专聊设置", "代理", "智能体", "自主",
                         "daili", "zhinengti", "zizhu", "dl", "znt",
                     ),
                 ),
@@ -319,7 +324,7 @@ object SettingsCatalog {
                     MuseIcons.bell,
                     SettingsEntryAction.Navigate(SettingsAgentDirectivesRoute),
                     keywords = listOf(
-                        "约定", "规矩", "希望", "不希望", "别叫我", "directive",
+                        "约定", "助手约定", "规矩", "希望", "不希望", "别叫我", "directive",
                         "yueding", "guiju", "xiwang", "buwang", "biejiaowozhenming",
                     ),
                 ),
@@ -359,9 +364,11 @@ object SettingsCatalog {
                     MuseIcons.provider,
                     SettingsEntryAction.Navigate(SettingsModelRoute),
                     keywords = listOf(
-                        "供应商", "模型", "provider", "API", "密钥", "gongyingshang", "moxing", "miyao",
+                        "供应商", "模型供应商", "供应商与模型", "模型", "provider", "API", "密钥", "gongyingshang", "moxing", "miyao",
                         "gys", "mx", "my", "绘图", "Agnes", "DALL-E", "绘图供应商",
                         "model", "models", "model provider", "llm", "endpoint",
+                        "Model Providers", "Provider Management", "Models & Services", "Models and Providers",
+                        "プロバイダ管理", "공급자 관리", "Управление провайдерами", "Gestión de proveedores", "Gerenciamento de Provedores",
                     ),
                 ),
                 entry(
@@ -370,7 +377,7 @@ object SettingsCatalog {
                     MuseIcons.taskRouting,
                     SettingsEntryAction.Navigate(SettingsTaskRoutingRoute),
                     keywords = listOf(
-                        "辅助模型", "任务路由", "路由", "小工具", "大工具", "视觉", "模型", "主对话模型", "默认模型",
+                        "辅助模型", "任务路由", "任务用模", "路由", "小工具", "大工具", "视觉", "模型", "主对话模型", "默认模型",
                         "fuzhumoxing", "renwuluyou", "luyou", "xiaogongju", "dagongju", "shijue",
                         "moxing", "zhuduihua", "moren", "fzmx", "rwly", "ly", "xgj", "dgj", "sj",
                         "mx", "zdh", "mr",
@@ -382,7 +389,7 @@ object SettingsCatalog {
                     MuseIcons.download,
                     SettingsEntryAction.Navigate(SettingsRuntimeRoute),
                     keywords = listOf(
-                        "运行时", "运行环境", "Node", "Python", "runtime", "terminal", "终端",
+                        "运行时", "本机运行环境", "运行环境", "Node", "Python", "runtime", "terminal", "终端",
                         "离线资源", "下载", "语音模型", "SenseVoice", "offline", "download", "asr",
                         "yunxingshi", "yunxinghuanjing", "zhongduan", "yxs", "yxhj", "zd",
                         "lixianziyuan", "xiazai", "yuyinmoxing", "lxzy", "xz", "yymx",
@@ -472,14 +479,21 @@ object SettingsCatalog {
                     ),
                 ),
                 entry(
-                    SettingsEntryId.RAG,
-                    R.string.settings_screen_rag,
-                    MuseIcons.book,
-                    SettingsEntryAction.Navigate(SettingsRagRoute),
+                    SettingsEntryId.MEMORY_CONFIG,
+                    R.string.settings_memory_page_title,
+                    MuseIcons.sliders,
+                    SettingsEntryAction.Navigate(SettingsMemoryConfigRoute),
                     keywords = listOf(
-                        "RAG", "知识库", "rag", "检索", "向量", "文档", "zhishiku", "jiansuo",
-                        "xiangliang", "wendang", "zsk", "js", "xl", "wd",
+                        "记忆", "记忆配置", "记忆设置", "记忆系统", "memory", "memory settings", "jiyi", "jiyipeizhi",
+                        "jiyishezhi", "jiyixitong", "jy", "jypz", "jysz",
                     ),
+                ),
+                entry(
+                    SettingsEntryId.PREFERENCES,
+                    R.string.ui107_preference_title,
+                    MuseIcons.heart,
+                    SettingsEntryAction.Navigate(SettingsPreferenceRoute),
+                    keywords = listOf("长期偏好", "偏好", "preferences", "changqipianhao"),
                 ),
                 entry(
                     SettingsEntryId.SESSION_TERMS,
@@ -487,7 +501,24 @@ object SettingsCatalog {
                     MuseIcons.book,
                     SettingsEntryAction.Navigate(SettingsSessionTermsRoute),
                     keywords = listOf(
-                        "术语", "黑话", "新词", "称呼", "terms", "shiyu", "heihua", "xinci", "chenghu", "sy", "hh",
+                        "术语", "助手术语", "黑话", "新词", "称呼", "terms", "shiyu", "heihua", "xinci", "chenghu", "sy", "hh",
+                    ),
+                ),
+                entry(
+                    SettingsEntryId.KNOWLEDGE_MANAGE,
+                    R.string.settings_rag_manage_kbs,
+                    MuseIcons.folder,
+                    SettingsEntryAction.Navigate(KnowledgeBaseManageRoute),
+                    keywords = listOf("管理知识库", "学习主题", "knowledge base", "guanlizhishiku"),
+                ),
+                entry(
+                    SettingsEntryId.RAG,
+                    R.string.settings_screen_rag,
+                    MuseIcons.book,
+                    SettingsEntryAction.Navigate(SettingsRagRoute),
+                    keywords = listOf(
+                        "RAG", "知识库", "rag", "检索", "向量", "文档", "zhishiku", "jiansuo",
+                        "xiangliang", "wendang", "zsk", "js", "xl", "wd",
                     ),
                 ),
             ),
@@ -527,7 +558,7 @@ object SettingsCatalog {
                     R.string.settings_screen_mcp,
                     MuseIcons.plug,
                     SettingsEntryAction.Navigate(SettingsMcpRoute),
-                    keywords = listOf("MCP", "mcp", "工具与扩展", "Tools and Extensions", "服务器", "Model Context Protocol", "工具协议", "fuwuqi", "gongjixieyi", "fwq", "gjxy"),
+                    keywords = listOf("MCP", "已连接的服务器", "mcp", "工具与扩展", "Tools and Extensions", "服务器", "Model Context Protocol", "工具协议", "fuwuqi", "gongjixieyi", "fwq", "gjxy"),
                 ),
             ),
         ),
@@ -579,7 +610,7 @@ object SettingsCatalog {
                     R.string.automation_settings_title,
                     MuseIcons.computer,
                     SettingsEntryAction.Navigate(SettingsAutomationRoute),
-                    keywords = listOf("UI自动化", "自动操作", "屏幕读取", "手势", "zidonghua", "zidongcaozuo", "pingmu", "shoushi"),
+                    keywords = listOf("UI自动化", "UI 自动化", "自动操作", "屏幕读取", "手势", "zidonghua", "zidongcaozuo", "pingmu", "shoushi"),
                 ),
                 entry(
                     SettingsEntryId.KEEP_ALIVE,
@@ -606,7 +637,7 @@ object SettingsCatalog {
                     MuseIcons.database,
                     SettingsEntryAction.Navigate(DataManagementRoute),
                     keywords = listOf(
-                        "数据管理", "数据", "存储", "清理", "缓存", "shujuguanli", "shuju", "cunchu", "qingli",
+                        "数据管理", "管理本机数据", "数据", "存储", "清理", "缓存", "shujuguanli", "shuju", "cunchu", "qingli",
                         "huancun", "sjgl", "sj", "cc", "ql", "hc",
                     ),
                 ),
@@ -626,7 +657,7 @@ object SettingsCatalog {
                     MuseIcons.cloud,
                     SettingsEntryAction.Navigate(SettingsDataRoute),
                     keywords = listOf(
-                        "备份", "云备份", "换机数据", "迁移", "cloud", "backup", "S3", "WebDAV", "同步",
+                        "备份", "完整备份", "恢复数据", "恢复备份", "restore", "huifushuju", "hfsj", "云备份", "换机数据", "迁移", "cloud", "backup", "S3", "WebDAV", "同步",
                         "beifen", "yunbeifen", "tongbu", "bf", "ybf", "tb",
                     ),
                 ),
@@ -635,14 +666,14 @@ object SettingsCatalog {
                     R.string.settings_screen_data_import,
                     MuseIcons.cloudUpload,
                     SettingsEntryAction.Navigate(SettingsDataImportRoute),
-                    keywords = listOf("数据导入", "导入", "import", "恢复数据", "shujudaoru", "daoru", "huifushuju", "sjdr", "dr", "hfsj"),
+                    keywords = listOf("数据导入", "导入", "其他应用", "第三方导入", "import", "shujudaoru", "daoru", "sjdr", "dr"),
                 ),
                 entry(
                     SettingsEntryId.ARCHIVED_CHATS,
                     R.string.settings_screen_entry_archived,
                     MuseIcons.archive,
                     SettingsEntryAction.Navigate(ArchivedChatsRoute),
-                    keywords = listOf("归档", "archive", "已归档", "guidang", "gd"),
+                    keywords = listOf("归档", "archive", "已归档", "归档聊天", "guidang", "gd"),
                 ),
                 entry(
                     SettingsEntryId.ARCHIVED_GROUP_CHATS,
@@ -681,7 +712,7 @@ object SettingsCatalog {
                         flow = { repository -> repository.piiGuardEnabledFlow },
                     ),
                     keywords = listOf(
-                        "PII", "隐私", "脱敏", "遮蔽", "手机号", "邮箱", "身份证", "pii", "yinsi", "tuomin", "zhebi", "shenfenzheng",
+                        "个人信息保护", "PII", "隐私", "脱敏", "遮蔽", "手机号", "邮箱", "身份证", "pii", "yinsi", "tuomin", "zhebi", "shenfenzheng",
                     ),
                 ),
                 entry(
@@ -697,7 +728,7 @@ object SettingsCatalog {
                     MuseIcons.shieldCheck,
                     SettingsEntryAction.Navigate(ToolsSettingsRoute),
                     keywords = listOf(
-                        "工具批准", "批准模式", "审批", "自动批准", "始终允许", "始终拒绝", "工具权限",
+                        "工具批准", "工具批准模式", "批准模式", "审批", "自动批准", "始终允许", "始终拒绝", "工具权限",
                         "gongjupizhun", "pizhunmoshi", "shenpi", "zidongpizhun", "shizhongyunxu",
                         "gjpz", "pzms", "sp", "zdpz", "szzx",
                     ),
@@ -734,7 +765,7 @@ object SettingsCatalog {
                     R.string.connector_page_title,
                     MuseIcons.globe,
                     SettingsEntryAction.Navigate(ConnectorSettingsRoute),
-                    keywords = listOf("连接器", "授权", "OAuth", "connector", "oauth", "shouquan", "lianjieqi", "sjq", "lqq", "sq"),
+                    keywords = listOf("连接器", "网络与服务", "授权", "OAuth", "connector", "oauth", "shouquan", "lianjieqi", "sjq", "lqq", "sq"),
                 ),
                 entry(
                     SettingsEntryId.BROWSER,
@@ -804,10 +835,7 @@ object SettingsCatalog {
                     SettingsEntryId.BOT_EXECUTION_DETAILS,
                     R.string.settings_show_bot_execution_details,
                     MuseIcons.terminal,
-                    SettingsEntryAction.Toggle(
-                        key = SettingsToggleKey.BOT_EXECUTION_DETAILS,
-                        flow = { repository -> repository.showBotExecutionDetailsFlow },
-                    ),
+                    SettingsEntryAction.Navigate(SettingsAgentRoute),
                     keywords = listOf("BOT", "执行详情", "工具步骤", "execution details", "tool steps", "zhixing", "gongju"),
                 ),
                 entry(
@@ -824,7 +852,7 @@ object SettingsCatalog {
                     R.string.settings_screen_experiments,
                     MuseIcons.flask,
                     SettingsEntryAction.Navigate(SettingsExperimentsRoute),
-                    keywords = listOf("实验性", "实验", "experimental", "beta", "试验", "shiyanxing", "shiyan", "syx", "sy"),
+                    keywords = listOf("实验性", "高级设置", "实验", "experimental", "beta", "试验", "shiyanxing", "shiyan", "syx", "sy"),
                 ),
                 entry(
                     SettingsEntryId.DEBUG_LOG,

@@ -1,5 +1,8 @@
 package io.zer0.muse.ui
 
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.Box
 import android.app.Application
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
@@ -166,6 +169,136 @@ class ChatMessageBodyColorWiringTest {
         assertEquals(theirs, style("Group assistant message").color)
         assertEquals(theirs, style("Group live reply").color)
         assertNotEquals(theirs, style("History speaker", substring = true).color)
+    }
+
+    @Test
+    fun splitPreferenceShowsAllThreeLiveRepliesBeforePublication() {
+        val prefs = colors.copy(showAssistantReplyBubbles = true)
+        val suffix = mutableStateOf("Tail.")
+        val original = UIMessage(role = MessageRole.ASSISTANT, content = "<think>hidden</think>Ordinary. ")
+        compose.setContent {
+            MuseTheme(darkTheme = false) {
+                Column {
+                    MessageBubble(
+                        msg = original.copy(content = original.content + suffix.value),
+                        chatPrefs = prefs, isStreaming = true, isLastAssistant = true,
+                        isTranslating = false, onEdit = {}, onQuote = {}, onRegenerate = {}, onTranslate = {},
+                    )
+                    AgentStreamingBubble(
+                        AgentBotUiState.StreamingBubble(active = true, text = "<analysis>hidden</analysis>Bot. " + suffix.value),
+                        chatPreferences = prefs,
+                    )
+                    GroupChatLiveReply(
+                        GroupLiveReply("speaker", null, "Speaker", 10L, false, null, null, "Group. " + suffix.value),
+                        prefs,
+                    )
+                }
+            }
+        }
+        for (tail in listOf("Tail.", "Replacement.")) {
+            compose.runOnIdle { suffix.value = tail }
+            compose.waitUntil(timeoutMillis = 5_000) {
+                compose.onAllNodesWithText(tail, useUnmergedTree = true).fetchSemanticsNodes().size == 3
+            }
+            for (first in listOf("Ordinary.", "Bot.", "Group.")) {
+                assertEquals(1, compose.onAllNodesWithText(first, useUnmergedTree = true).fetchSemanticsNodes().size)
+            }
+            assertEquals(3, compose.onAllNodesWithText(tail, useUnmergedTree = true).fetchSemanticsNodes().size)
+            assertTrue(compose.onAllNodesWithText("hidden", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        }
+    }
+
+    @Test
+    fun completedFirstBubbleStaysVisibleWhenTheTailBecomesMarkdown() {
+        val prefs = colors.copy(showAssistantReplyBubbles = true)
+        val text = mutableStateOf("First.")
+        compose.setContent {
+            MuseTheme(darkTheme = false) {
+                AgentStreamingBubble(
+                    AgentBotUiState.StreamingBubble(active = true, text = text.value),
+                    chatPreferences = prefs,
+                    replyKey = "fixture",
+                )
+            }
+        }
+        awaitText("First.")
+        compose.runOnIdle { text.value = "First. Second." }
+        awaitText("Second.")
+        compose.runOnIdle { text.value = "First. Second.\n# Heading" }
+        compose.onNodeWithText("First.", useUnmergedTree = true).assertExists()
+        awaitText("Heading")
+        compose.onNodeWithText("First.", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun closingBoldSpansInALiveReplyMatchesThePublishedSemanticText() {
+        val body = mutableStateOf("前言。**甲。乙")
+        val active = mutableStateOf(true)
+        val initial = UIMessage(role = MessageRole.ASSISTANT, content = body.value)
+        compose.setContent {
+            MuseTheme(darkTheme = false) {
+                MessageBubble(
+                    msg = initial.copy(content = body.value),
+                    chatPrefs = colors.copy(showAssistantReplyBubbles = true),
+                    isStreaming = active.value,
+                    isLastAssistant = true,
+                    isTranslating = false, onEdit = {}, onQuote = {}, onRegenerate = {}, onTranslate = {},
+                )
+            }
+        }
+        awaitText("前言。")
+        compose.runOnIdle { body.value += "**" }
+        awaitText("甲。乙")
+        for (live in listOf(true, false)) {
+            compose.runOnIdle { active.value = live }
+            compose.onNodeWithText("前言。", useUnmergedTree = true).assertExists()
+            compose.onNodeWithText("甲。乙", useUnmergedTree = true).assertExists()
+            assertTrue(compose.onAllNodesWithText("**", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        }
+    }
+
+    @Test
+    fun liveHeightChangesDirectlyOnceTheNewMarkdownLayoutIsReady() {
+        val tail = mutableStateOf("First line")
+        val reply = UIMessage(role = MessageRole.ASSISTANT, content = tail.value)
+        val heights = mutableListOf<Int>()
+        compose.setContent {
+            MuseTheme(darkTheme = false) {
+                Box(Modifier.onSizeChanged { heights.add(it.height) }) {
+                    MessageBubble(
+                        msg = reply.copy(content = tail.value), chatPrefs = colors, isStreaming = true,
+                        isLastAssistant = true, isTranslating = false, onEdit = {}, onQuote = {},
+                        onRegenerate = {}, onTranslate = {},
+                    )
+                }
+            }
+        }
+        awaitText("First line")
+        val original = compose.runOnIdle { heights.last().also { heights.clear() } }
+        compose.runOnIdle { tail.value = "First line\n\nFinal line" }
+        awaitText("Final line")
+        compose.runOnIdle {
+            assertEquals(1, heights.distinct().size)
+            assertTrue(heights.last() > original)
+        }
+    }
+
+    @Test
+    fun selectedSnapshotRemainsInTheDialogWhenSourceLeavesComposition() {
+        val selection = io.zer0.muse.ui.chat.ConversationTextSelection()
+        val mounted = mutableStateOf(true)
+        compose.setContent {
+            MuseTheme(darkTheme = false) {
+                if (mounted.value) androidx.compose.material3.Text("source")
+                io.zer0.muse.ui.chat.ConversationSelectionPanel(selection)
+            }
+        }
+        val body = "字".repeat(8001)
+        compose.runOnIdle { selection.open("message", "version", body) }
+        compose.runOnIdle { mounted.value = false }
+        compose.onNodeWithText(body, useUnmergedTree = true).assertExists()
+        compose.runOnIdle { selection.close() }
+        compose.onNodeWithText(body, useUnmergedTree = true).assertDoesNotExist()
     }
 
     private fun awaitText(text: String) {

@@ -29,13 +29,13 @@ class UpdateCheckerEndpointFallbackTest {
     private fun releaseJson(tag: String) = """
         {
           "tag_name": "$tag",
-          "name": "Muse $tag",
-          "html_url": "https://github.com/Zer0Qing/Muse/releases/tag/$tag",
+          "name": "Mulin $tag",
+          "html_url": "https://github.com/Zer0Qing/Mulin/releases/tag/$tag",
           "published_at": "2026-10-03T19:19:31Z",
           "assets": [
             {
-              "name": "Muse_${tag}_arm64-v8a.apk",
-              "browser_download_url": "https://github.com/Zer0Qing/Muse/releases/download/$tag/Muse_${tag}_arm64-v8a.apk",
+              "name": "Mulin_${tag}_arm64-v8a.apk",
+              "browser_download_url": "https://github.com/Zer0Qing/Mulin/releases/download/$tag/Mulin_${tag}_arm64-v8a.apk",
               "size": 85553209
             }
           ]
@@ -59,7 +59,7 @@ class UpdateCheckerEndpointFallbackTest {
     fun `自建镜像端点常量指向官网且为 https`() {
         val url = UpdateChecker.OFFICIAL_LATEST_URL
         assertTrue("必须是 https：$url", url.startsWith("https://"))
-        assertTrue("必须指向自家域名：$url", url.contains("museai.ltd"))
+        assertTrue("必须指向自家域名：$url", url.contains("getmulin.com"))
         assertTrue("必须指向 latest.json：$url", url.endsWith("/api/latest.json"))
     }
 
@@ -99,13 +99,13 @@ class UpdateCheckerEndpointFallbackTest {
                 """
                 {
                   "tag_name": "v2.4.2",
-                  "name": "Muse v2.4.2",
-                  "html_url": "https://github.com/Zer0Qing/Muse/releases/tag/v2.4.2",
+                  "name": "Mulin v2.4.2",
+                  "html_url": "https://github.com/Zer0Qing/Mulin/releases/tag/v2.4.2",
                   "published_at": "2026-10-03T19:19:31Z",
                   "assets": [
                     {
-                      "name": "Muse_v2.4.2_arm64-v8a.apk",
-                      "browser_download_url": "https://github.com/Zer0Qing/Muse/releases/download/v2.4.2/Muse_v2.4.2_arm64-v8a.apk",
+                      "name": "Mulin_v2.4.2_arm64-v8a.apk",
+                      "browser_download_url": "https://github.com/Zer0Qing/Mulin/releases/download/v2.4.2/Mulin_v2.4.2_arm64-v8a.apk",
                       "size": 85553209
                     }
                   ]

@@ -475,7 +475,7 @@
     <string name="settings_home_glass_status">Verre : %1$s</string>
     <string name="settings_home_intelligence">Modèles et mémoire</string>
     <string name="settings_home_layout_classic">Trois onglets</string>
-    <string name="settings_home_layout_classic_desc">Basculez entre Discussions, Agent et Groupe dans la barre du bas.</string>
+    <string name="settings_home_layout_classic_desc">Basculez entre %1$s, %2$s et %3$s dans la barre du bas.</string>
     <string name="settings_home_layout_drawer">Menu latéral</string>
     <string name="settings_home_layout_drawer_desc">Ouvrez directement la discussion. Le menu latéral regroupe vos conversations et vos outils.</string>
     <string name="settings_home_layout_preview_dark">Aperçu sombre</string>

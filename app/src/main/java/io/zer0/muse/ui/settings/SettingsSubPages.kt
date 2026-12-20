@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,6 +41,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.pm.PackageInfoCompat
@@ -80,6 +84,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -96,13 +101,22 @@ fun SettingsSubPageScaffold(
     body: (@Composable () -> Unit)? = null,
     titleMaxLines: Int = SETTINGS_DIRECTORY_TITLE_LINES,
     titleModifier: Modifier = Modifier,
+    initialItemIndex: Int = 0,
+    bodyInteractions: InteractionSource? = null,
     content: LazyListScope.() -> Unit = {},
 ) {
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = LocalSettingsSearchFocus.current?.card ?: 0)
-    LaunchedEffect(focusItemIndex) {
-        focusItemIndex?.let { listState.scrollToItem(it) }
-    }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = focusItemIndex ?: initialItemIndex,
+    )
 
+    var lastFocusIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+    LaunchedEffect(focusItemIndex) {
+        // A target may appear after loading or expanding. Returning from a child keeps the saved scroll.
+        if (focusItemIndex != null && lastFocusIndex != focusItemIndex) {
+            listState.scrollToItem(focusItemIndex)
+            lastFocusIndex = focusItemIndex
+        }
+    }
     io.zer0.muse.ui.common.surface.MusePageScaffold(
         modifier = modifier,
         topBar = {
@@ -142,24 +156,39 @@ fun SettingsSubPageScaffold(
                     windowHeight = LocalConfiguration.current.screenHeightDp.dp,
                 )
                 if (body != null) {
-                    Box(Modifier.fillMaxWidth().heightIn(max = boundedHeight)) { body() }
+                    val viewport = constraints
+                    Box(Modifier.fillMaxWidth().heightIn(max = boundedHeight)) {
+                        if (bodyInteractions == null) {
+                            body()
+                        } else {
+                            SettingsSearchViewport(bodyInteractions, viewport.maxWidth, viewport.maxHeight, content = body)
+                        }
+                    }
                     return@BoxWithConstraints
                 }
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = boundedHeight)
-                        .testTag(SETTINGS_SCROLL_CONTAINER_TAG)
-                        .padding(horizontal = MuseSettingsSizes.horizontalPadding),
-                    contentPadding = PaddingValues(
-                        // 保持 top 恒定，避免惯性滑动中途扩张顶部 padding 把末项顶回屏外。
-                        top = 0.dp,
-                        bottom = innerPadding.calculateBottomPadding() + MusePaddings.screen,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(itemSpacing),
+                SettingsSearchViewport(
+                    listState.interactionSource,
+                    constraints.maxWidth,
+                    constraints.maxHeight,
+                    focusItemIndex ?: lastFocusIndex,
                 ) {
-                    content()
+                    val searchContent = rememberSearchListContent(listState, content)
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = boundedHeight)
+                            .testTag(SETTINGS_SCROLL_CONTAINER_TAG)
+                            .padding(horizontal = MuseSettingsSizes.horizontalPadding),
+                        contentPadding = PaddingValues(
+                            // 保持 top 恒定，避免惯性滑动中途扩张顶部 padding 把末项顶回屏外。
+                            top = 0.dp,
+                            bottom = innerPadding.calculateBottomPadding() + MusePaddings.screen,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(itemSpacing),
+                    ) {
+                        searchContent()
+                    }
                 }
             }
         }
@@ -198,6 +227,7 @@ fun SettingsModelPage(
     onOpenAsr: () -> Unit = {},
     onOpenLocalModels: (() -> Unit)? = null,
 ) {
+    val findingKey = LocalSettingsSearchFocus.current == SettingsSearchFocus.ApiKey
     val settings: SettingsRepository = koinInject()
     val toolPkgProviders: io.zer0.muse.data.plugin.ToolPkgProviderService = koinInject()
     // v1.48: h13 initialValue 用 null,首次进入显示加载态而非闪空状态
@@ -253,6 +283,19 @@ fun SettingsModelPage(
                     }
                 }
         }
+    }
+    val deletions = remember { mutableStateMapOf<String, Int>() }
+    val deletionNotices = remember { mutableStateMapOf<String, Pair<String, Int>>() }
+    deletionNotices.entries.firstOrNull()?.let { (id, notice) ->
+        val closeNotice: () -> Unit = { deletionNotices.remove(id) }
+        MuseDialog(
+            title = notice.first,
+            content = { Text(stringResource(notice.second), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) },
+            onDismissRequest = closeNotice,
+            confirmText = stringResource(R.string.common_close),
+            onConfirm = closeNotice,
+            dismissText = null,
+        )
     }
     val providerTestStatuses = remember(visibleProviders) { mutableStateMapOf<String, ProviderTestStatus>() }
     var isTestingAllProviders by remember { mutableStateOf(false) }
@@ -368,7 +411,7 @@ fun SettingsModelPage(
         },
     ) {
         SettingsSubPageScaffold(
-            title = stringResource(R.string.common_provider),
+            title = stringResource(R.string.settings_paper_providers),
             onBack = onBack,
             headerActions = {
                 io.zer0.muse.ui.common.navigation.MuseTopBarIconButton(
@@ -385,19 +428,6 @@ fun SettingsModelPage(
                 )
             },
         ) {
-            onOpenLocalModels?.let { open ->
-                item(key = "local_models") {
-                    CardGroup {
-                        navigationItem(
-                            key = "local_models",
-                            title = stringResource(R.string.settings_asr_local_model_entry_title),
-                            icon = MuseIcons.download,
-                            titleMaxLines = Int.MAX_VALUE,
-                            onClick = open,
-                        )
-                    }
-                }
-            }
             val providersList = visibleProviders
             if (unreadable) {
                 item(key = "providers_unreadable") {
@@ -408,6 +438,15 @@ fun SettingsModelPage(
             } else if (providersList == null) {
                 item(key = "providers_loading") { MuseLoadingState() }
             } else {
+                if (findingKey) {
+                    item(key = "provider_search_guide") {
+                        Text(
+                            stringResource(R.string.settings141_search_provider_hint),
+                            modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.ApiKey).padding(MusePaddings.cardInner),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
                 providerListSection(
                     providers = providersList,
                     hasUsableProvider = usableProviderPresent(providers.orEmpty()),
@@ -438,13 +477,33 @@ fun SettingsModelPage(
                         isFromPreset = false
                         beginDefaultSelection = false
                     },
-                    onDelete = { id ->
+                    deletions = deletions,
+                    onDelete = delete@{ id ->
+                        if (deletions[id] == R.string.account_loading) return@delete
+                        val target = providersList.firstOrNull { it.id == id } ?: return@delete
+                        deletionNotices.remove(id)
+                        deletions[id] = R.string.account_loading
                         scope.launch {
-                            resultOf {
-                                providersList.firstOrNull { it.id == id && it.toolPkg != null }?.let { toolPkgProviders.revoke(it) }
-                                settings.deleteProvider(id)
-                            }.onError { _, cause ->
-                                MuseToast.show(context.getString(providerWriteError(cause, R.string.provider_delete_failed)))
+                            val error = removeProviderOnce(
+                                presence = {
+                                    val (current, failed) = settings.providerManagementFlow.first()
+                                    when {
+                                        failed -> ProviderPresence.UNKNOWN
+                                        target in current -> ProviderPresence.SAME
+                                        current.none { it.id == id } -> ProviderPresence.ABSENT
+                                        else -> ProviderPresence.UNKNOWN
+                                    }
+                                },
+                                revoke = if (target.toolPkg != null) ({ toolPkgProviders.revoke(target) }) else null,
+                                remove = { settings.deleteProvider(id) },
+                            )
+                            deletions.remove(id)
+                            if (error != null) {
+                                if (error == R.string.motion_provider_cleanup || error == R.string.motion_provider_unknown) {
+                                    deletionNotices[id] = target.displayName.ifBlank { target.id } to error
+                                } else {
+                                    deletions[id] = error
+                                }
                             }
                         }
                     },
@@ -462,6 +521,19 @@ fun SettingsModelPage(
                             icon = MuseIcons.puzzle,
                             titleMaxLines = Int.MAX_VALUE,
                             onClick = { showToolPkgPicker = true },
+                        )
+                    }
+                }
+            }
+            onOpenLocalModels?.let { open ->
+                item(key = "local_models") {
+                    CardGroup {
+                        navigationItem(
+                            key = "local_models",
+                            title = stringResource(R.string.settings_asr_local_model_entry_title),
+                            icon = MuseIcons.download,
+                            titleMaxLines = Int.MAX_VALUE,
+                            onClick = open,
                         )
                     }
                 }
@@ -490,7 +562,7 @@ fun SettingsMediaGenPage(onBack: () -> Unit, onOpenProviders: (() -> Unit)? = nu
                 CardGroup {
                     navigationItem(
                         key = "media_gen_providers",
-                        title = stringResource(R.string.common_provider),
+                        title = stringResource(R.string.settings_paper_providers),
                         icon = MuseIcons.server,
                         titleMaxLines = Int.MAX_VALUE,
                         onClick = open,
@@ -512,13 +584,19 @@ fun SettingsWebSearchPage(onBack: () -> Unit, onOpenProviderList: () -> Unit = {
     val webSearchConfig by settings.webSearchConfigFlow.collectAsStateWithLifecycle(
         initialValue = null,
     )
-    SettingsSubPageScaffold(title = stringResource(R.string.settings_web_search_section), onBack = onBack) {
+    SettingsSubPageScaffold(title = stringResource(R.string.settings_screen_web_search), onBack = onBack) {
         item(key = "web_search") {
             val loaded = webSearchConfig
             if (loaded == null) {
                 MuseLoadingState()
                 return@item
             }
+            Text(
+                text = stringResource(R.string.settings_nav_web_scope),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(MusePaddings.cardInner),
+            )
             WebSearchSection(
                 webSearchConfig = loaded,
                 settings = settings,
@@ -569,7 +647,7 @@ fun SettingsAssistantResourcesPage(
 fun SettingsAsrPage(onBack: () -> Unit, onOpenProviderSettings: () -> Unit = {}, onOpenLocalModel: () -> Unit = {}) {
     val settings: SettingsRepository = koinInject()
     val asrConfig by settings.asrConfigFlow.collectAsStateWithLifecycle(initialValue = null)
-    SettingsSubPageScaffold(title = stringResource(R.string.section_asr), onBack = onBack) {
+    SettingsSubPageScaffold(title = stringResource(R.string.settings_screen_asr), onBack = onBack) {
         item(key = "asr_settings") {
             val config = asrConfig
             if (config == null) {
@@ -640,7 +718,7 @@ fun SettingsDataPage(onBack: () -> Unit, onOpenCloudBackup: (Boolean) -> Unit = 
     val sessionCount by sessionRepository.observeSessionCount().collectAsStateWithLifecycle(initialValue = null)
     val messageCount by sessionRepository.observeMessageCount().collectAsStateWithLifecycle(initialValue = null)
 
-    SettingsSubPageScaffold(title = stringResource(R.string.settings_sub_data_backup), onBack = onBack) {
+    SettingsSubPageScaffold(title = stringResource(R.string.settings_nav_backup), onBack = onBack) {
         item(key = "backup_scope") {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
@@ -687,6 +765,7 @@ fun SettingsAboutPage(
     onOpenAuthorSupport: () -> Unit = {},
     onOpenCrashReport: () -> Unit = {},
     onOpenTutorial: (() -> Unit)? = null,
+    onOpenExperience: () -> Unit,
     onOpenFeedbackIssue: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -722,16 +801,9 @@ fun SettingsAboutPage(
         }
     }
     var upToDate by rememberSaveable { mutableStateOf(false) }
-    val focusItem = when (LocalSettingsSearchFocus.current) {
-        SettingsSearchFocus.Feedback, SettingsSearchFocus.Support -> 1
-        SettingsSearchFocus.AutoUpdate -> 2
-        else -> 0
-    }
-
     SettingsSubPageScaffold(
-        title = stringResource(R.string.section_about),
+        title = stringResource(R.string.settings_paper_about),
         onBack = onBack,
-        focusItemIndex = focusItem.takeIf { it != 0 },
     ) {
         item(key = "about_app_info") {
             Ui106AboutIdentity(versionName, versionCode)
@@ -748,12 +820,27 @@ fun SettingsAboutPage(
                     )
                 }
                 navigationItem(
+                    key = "feedback_experience",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Experience),
+                    title = stringResource(R.string.feedback_type_experience),
+                    icon = MuseIcons.chat,
+                    titleMaxLines = Int.MAX_VALUE,
+                    onClick = onOpenExperience,
+                )
+                navigationItem(
                     key = "feedback_issue",
                     modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Feedback),
                     title = stringResource(R.string.settings_about_feedback),
                     icon = MuseIcons.edit,
                     titleMaxLines = Int.MAX_VALUE,
                     onClick = onOpenFeedbackIssue,
+                )
+                navigationItem(
+                    key = "crash_report",
+                    title = stringResource(R.string.settings_crash_page_title),
+                    icon = MuseIcons.bug,
+                    titleMaxLines = Int.MAX_VALUE,
+                    onClick = onOpenCrashReport,
                 )
                 navigationItem(
                     key = "author_support",
@@ -780,6 +867,27 @@ fun SettingsAboutPage(
             }
         }
         item(key = "about_update") {
+            val appUpdateManager: io.zer0.muse.update.AppUpdateManager = koinInject()
+            val updateDownloadState by appUpdateManager.state.collectAsStateWithLifecycle()
+            val permissionGuide = io.zer0.muse.ui.update.rememberInstallPermissionGuide(appUpdateManager)
+            if (updateDownloadState !is io.zer0.muse.update.AppUpdateDownloadState.Idle) {
+                io.zer0.muse.ui.update.HomeAppUpdateCard(
+                    release = available,
+                    downloadState = updateDownloadState,
+                    onOpenDialog = { newVersion = it },
+                    onIgnoreRelease = {},
+                    onCancelDownload = { appUpdateManager.cancelDownload(context) },
+                    onRetryDownload = { target -> appUpdateManager.startDownload(context, target) },
+                    onInstallReady = { permissionGuide.launchInstall() },
+                    onDismissFailed = { appUpdateManager.dismissFailed() },
+                    onOpenOfficialPage = {
+                        val browserIntent = UpdateNotifier.buildOfficialDownloadIntent()
+                        if (!openDownloadPage(context, browserIntent)) {
+                            MuseToast.show(context.getString(R.string.settings_fix_browser_failed))
+                        }
+                    },
+                )
+            }
             CardGroup(title = { Text(stringResource(R.string.settings_about_update_section)) }) {
                 available?.let { release ->
                     navigationItem(
@@ -821,18 +929,11 @@ fun SettingsAboutPage(
                 )
                 switchItem(
                     key = "auto_update",
-                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.AutoUpdate),
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.AutoUpdate, ready = updateCheckEnabled != null),
                     title = stringResource(R.string.settings_about_auto_update),
                     checked = updateCheckEnabled == true,
                     enabled = updateCheckEnabled != null,
                     onCheckedChange = { persist { settings.saveUpdateCheckEnabled(it) } },
-                )
-                navigationItem(
-                    key = "crash_report",
-                    title = stringResource(R.string.settings_crash_page_title),
-                    icon = MuseIcons.bug,
-                    titleMaxLines = Int.MAX_VALUE,
-                    onClick = onOpenCrashReport,
                 )
             }
         }
@@ -932,6 +1033,18 @@ internal fun openDownloadPage(context: Context, intent: Intent): Boolean = runCa
 
 @Composable
 internal fun UpdateDownloadDialog(version: UpdateChecker.ReleaseInfo, dismiss: () -> Unit) {
+    val matched = remember(version) {
+        io.zer0.muse.update.AppUpdateSelector.selectApkAssetForDevice(version.apkAssets)
+    }
+    if (matched != null) {
+        io.zer0.muse.ui.update.InAppUpdateSheetDialog(
+            release = version,
+            matchedAsset = matched.first,
+            matchedArch = matched.second,
+            onDismiss = dismiss,
+        )
+        return
+    }
     val context = LocalContext.current
     val downloadPage = UpdateNotifier.OFFICIAL_DOWNLOAD_PAGE
     val downloadHost = remember(downloadPage) { Uri.parse(downloadPage).host ?: downloadPage }

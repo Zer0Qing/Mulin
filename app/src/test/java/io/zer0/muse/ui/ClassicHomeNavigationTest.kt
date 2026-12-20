@@ -351,6 +351,14 @@ class ClassicHomeNavigationTest {
             modules(
                 module {
                     single { settings }
+                    single {
+                        mockk<io.zer0.muse.update.AppUpdateManager>(relaxed = true) {
+                            every { state } returns kotlinx.coroutines.flow.MutableStateFlow<io.zer0.muse.update.AppUpdateDownloadState>(
+                                io.zer0.muse.update.AppUpdateDownloadState.Idle,
+                            )
+                            every { openDialogRequest } returns kotlinx.coroutines.flow.MutableStateFlow<io.zer0.muse.update.UpdateChecker.ReleaseInfo?>(null)
+                        }
+                    }
                     single { mockk<io.zer0.muse.ui.speech.TtsManager>(relaxed = true) }
                     single { mockk<io.zer0.muse.ui.speech.VoicePlaybackController>(relaxed = true) }
                     single { chatVm }
@@ -459,6 +467,41 @@ class ClassicHomeNavigationTest {
         compose.onNodeWithText(favorites).assertIsDisplayed()
         compose.onNodeWithContentDescription(label(R.string.home_drawer_close_cd)).performClick()
         editor.assertIsDisplayed().assert(hasText(draft))
+    }
+
+    @Test
+    fun drawerExitFirstTouchFocusesAgentComposer() = mockkObject(GlobalContext) {
+        val fixture = buildFixture(HomeLayoutMode.DRAWER, phaseFour = true)
+        every { GlobalContext.getOrNull() } returns fixture.app.koin
+        showHomeWithFavorites(fixture)
+        val editor = compose.onNode(hasSetTextAction())
+        val composerCenter = editor.fetchSemanticsNode().boundsInRoot.center
+        val opener = compose.onNode(
+            hasContentDescription(label(R.string.home_drawer_open_cd)) or
+                hasContentDescription(label(R.string.daily_briefing_open_drawer_unread)),
+        ).fetchSemanticsNode().boundsInRoot.center
+        val close = compose.onNodeWithContentDescription(label(R.string.home_drawer_close_cd))
+        compose.onRoot().performTouchInput { click(opener) }
+        close.assertIsDisplayed()
+        compose.mainClock.autoAdvance = false
+        try {
+            close.performTouchInput { click() }
+            compose.mainClock.advanceTimeBy(80)
+            compose.onRoot().performTouchInput { click(opener) }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.onNodeWithContentDescription(label(R.string.classic_home_search_sessions)).assertIsDisplayed().assertIsFocused()
+        compose.mainClock.autoAdvance = false
+        try {
+            close.performTouchInput { click() }
+            compose.mainClock.advanceTimeBy(80)
+            compose.onRoot().performTouchInput { click(composerCenter) }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        editor.assertIsFocused()
+        close.assertDoesNotExist()
     }
 
     private fun showHomeWithFavorites(
@@ -1106,8 +1149,8 @@ class ClassicHomeNavigationTest {
             phone.assertDoesNotExist()
         }
         val shortcuts = listOf(
-            R.string.agent_profile_channels to AgentProfileDestination.CHANNELS,
-            R.string.agent_profile_mcp to AgentProfileDestination.MCP,
+            R.string.channel_page_title to AgentProfileDestination.CHANNELS,
+            R.string.section_mcp to AgentProfileDestination.MCP,
         )
         for ((resource, destination) in shortcuts) {
             compose.onNodeWithText(label(resource)).performScrollTo().performClick()
@@ -1120,7 +1163,7 @@ class ClassicHomeNavigationTest {
         compose.onNodeWithText(label(R.string.agent_profile_assistant_extensions)).performClick()
         assertEquals(AgentProfileDestination.EXTENSIONS to BUILT_IN_ASSISTANT_ID, destinations.last())
         compose.onNodeWithText(label(R.string.agent_profile_permissions)).performScrollTo().performClick()
-        compose.onNodeWithText(label(R.string.tools_settings_title)).performClick()
+        compose.onNodeWithText(label(R.string.settings_nav_approval)).performClick()
         assertEquals(AgentProfileDestination.APPROVALS to BUILT_IN_ASSISTANT_ID, destinations.last())
         compose.onNodeWithText(label(R.string.agent_profile_persona)).performScrollTo().performClick()
         compose.onNodeWithText(label(R.string.user_persona_use_global)).assertExists()

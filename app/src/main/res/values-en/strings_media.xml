@@ -7,7 +7,7 @@
     <string name="cover_empty_title">No covers yet</string>
     <string name="cover_generate">Generate cover</string>
     <string name="cover_generate_failed">Cover generation failed: %1$s</string>
-    <string name="cover_generate_no_provider">No image model configured. Configure one in Settings → Models &amp; Services and try again.</string>
+    <string name="cover_generate_no_provider">No image model configured. Configure one in Settings → Providers and models and try again.</string>
     <string name="cover_generating">Generating cover…</string>
     <string name="cover_import">Import cover</string>
     <string name="cover_import_failed">Cover import failed: %1$s</string>
@@ -198,4 +198,6 @@
     <string name="media_studio_task_http_status">HTTP status code %1$d</string>
     <string name="media_studio_task_image_download_incomplete">Some images still need to be downloaded</string>
     <string name="media_studio_task_result_unconfirmed">Generation result unconfirmed</string>
+    <string name="image_preview_enlarge">Zoom in on image</string>
+    <string name="image_preview_reset_zoom">Reset image zoom</string>
 </resources>

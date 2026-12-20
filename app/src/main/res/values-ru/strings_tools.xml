@@ -1275,7 +1275,7 @@
     <string name="skill_image_failed">Не удалось создать изображение: %1$s</string>
     <string name="skill_image_generated">Сгенерированное изображение для \"%1$s\":\n%2$s</string>
     <string name="skill_image_no_result">Генерация изображения не дала результата: %1$s</string>
-    <string name="skill_image_not_configured">генерировать_изображение не настроено: ImageService не внедрен (настройка поставщика изображений, совместимого с OpenAI)</string>
+    <string name="skill_image_not_configured">Создание изображений недоступно. Настройте модель в разделе «Настройки → Поставщики и модели».</string>
     <string name="skill_impl_not_configured">Файловые инструменты не настроены</string>
     <string name="skill_install_conflict">В установке отказано: id \'%1$s\' конфликтует со встроенным навыком;</string>
     <string name="skill_install_db_failed">Не удалось сохранить: %1$s</string>
@@ -1950,7 +1950,7 @@
     <string name="tts_preview_action">Прослушать</string>
     <string name="tts_preview_failed">Ошибка прослушивания: %1$s</string>
     <string name="tts_preview_sample_text">Привет, так звучит этот голос.</string>
-    <string name="video_no_video_model_hint">У текущего провайдера нет модели с выводом видео. Включите возможность «вывод видео» для модели в «Настройки › Модели и провайдеры».</string>
+    <string name="video_no_video_model_hint">У поставщика нет моделей с выводом видео. Включите вывод видео в разделе «Настройки → Поставщики и модели».</string>
     <string name="voice_release_to_cancel">Отпустите, чтобы отменить</string>
     <string name="wake_diagnostics_attempts">Попыток: %1$d</string>
     <string name="wake_diagnostics_battery">Исключение из оптимизации батареи: %1$s</string>

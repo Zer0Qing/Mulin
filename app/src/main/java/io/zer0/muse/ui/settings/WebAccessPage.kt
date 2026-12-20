@@ -230,7 +230,7 @@ fun WebAccessPage(onBack: () -> Unit) {
         )
     }
 
-    SettingsSubPageScaffold(title = stringResource(R.string.connection_service_title), onBack = onBack) {
+    SettingsSubPageScaffold(title = stringResource(R.string.settings_nav_device_service), onBack = onBack) {
         item(key = "web_access_hero") {
             WebAccessHeroCard(
                 snapshot = snapshot,

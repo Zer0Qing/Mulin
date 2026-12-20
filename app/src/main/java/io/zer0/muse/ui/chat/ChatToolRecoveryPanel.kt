@@ -153,7 +153,19 @@ private fun ChatToolRecoveryResults(viewModel: ChatViewModel, sessionId: String,
     MuseDialog(
         onDismissRequest = onDismiss,
         title = stringResource(recoveryReviewLabel(batch)),
-        dismissText = stringResource(R.string.common_close),
+        dismissText = if (batch.unknownResults > 0) stringResource(R.string.common_close) else null,
+        confirmText = stringResource(
+            if (batch.unknownResults > 0) R.string.chat_pending_tools_discard else R.string.common_close,
+        ),
+        destructive = batch.unknownResults > 0,
+        onConfirm = if (batch.unknownResults > 0) {
+            {
+                viewModel.discardPendingToolCalls(sessionId, key)
+                onDismiss()
+            }
+        } else {
+            onDismiss
+        },
         content = {
             val records = results
             if (records == null) {

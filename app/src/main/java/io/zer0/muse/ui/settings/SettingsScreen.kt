@@ -3,6 +3,7 @@ package io.zer0.muse.ui.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -72,6 +73,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAccount: () -> Unit = {}, onNavigat
             }
         },
         appearance = if (showAppearanceSummaries) stringResource(baseMode.settingsLabel) else null,
+        showShortcuts = showAppearanceSummaries,
         provider = provider?.displayName?.takeIf { it.isNotBlank() },
     )
 
@@ -106,22 +108,30 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAccount: () -> Unit = {}, onNavigat
 @Composable
 internal fun SettingsProfileHeader(account: AccountState?, onClick: () -> Unit) {
     val name = account?.profileName.orEmpty().trim()
+    val edit = stringResource(R.string.settings_directory_edit_profile)
+    val profile = Modifier
+        .fillMaxWidth()
+        .testTag("settings-profile-row")
+        .clickable(role = Role.Button, onClickLabel = edit, onClick = onClick)
+    if (name.isBlank() && account?.avatarUri.isNullOrBlank()) {
+        Row(
+            modifier = profile.padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
+        ) {
+            UserProfilePortrait(name, null, Modifier.size(MuseAvatarSize.list))
+            Text(text = edit, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        }
+        return
+    }
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("settings-profile-row")
-            .clickable(role = Role.Button, onClickLabel = stringResource(R.string.settings_directory_edit_profile), onClick = onClick)
-            .padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.lg),
+        modifier = profile.padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.lg),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
     ) {
         UserProfilePortrait(name, account?.avatarUri, Modifier.size(MuseAvatarSize.botDetail))
         Text(
-            text = if (account == null) {
-                stringResource(R.string.settings_paper_profile)
-            } else {
-                name.ifBlank { stringResource(R.string.settings_directory_no_name) }
-            },
+            text = name.ifBlank { stringResource(R.string.settings_directory_no_name) },
             color = MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.titleLarge,
             textAlign = TextAlign.Center,
@@ -129,7 +139,7 @@ internal fun SettingsProfileHeader(account: AccountState?, onClick: () -> Unit) 
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = stringResource(R.string.settings_directory_edit_profile),
+            text = edit,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.labelLarge,
         )

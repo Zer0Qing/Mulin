@@ -168,8 +168,9 @@ class ProactiveScheduler(
         trigger: String,
         force: Boolean = false,
         scheduledThought: PendingThoughtEntity? = null,
+        expectedSender: ReminderSender? = null,
     ): ProactiveCycleRunner.Outcome {
-        val outcome = cycle.execute(trigger, force, scheduledThought)
+        val outcome = cycle.execute(trigger, force, scheduledThought, expectedSender)
         lastOutcome = outcome.detail
         return outcome
     }

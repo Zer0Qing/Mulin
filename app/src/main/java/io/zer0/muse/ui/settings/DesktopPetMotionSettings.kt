@@ -266,6 +266,8 @@ internal fun PetAppearanceCard(state: DesktopPetState, store: DesktopPetSettings
     CardGroup {
         navigationItem(
             title = title,
+            modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.PetAppearance, ready = !busy && !picking),
+            titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
             subtitle = stringResource(state.appearance.nameRes),
             enabled = !busy && !picking,
             onClick = { showAppearance = true },

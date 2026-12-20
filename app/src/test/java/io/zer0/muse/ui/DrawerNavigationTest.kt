@@ -21,6 +21,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsSelected
@@ -61,6 +63,7 @@ import io.zer0.muse.ui.navigation.openDrawerDestination
 import io.zer0.muse.ui.navigation.settingsNavGraph
 import io.zer0.muse.ui.screen.DrawerHomeCanvas
 import io.zer0.muse.ui.screen.DrawerHomeNavigationOverlay
+import io.zer0.muse.ui.screen.DrawerResumeMotion
 import io.zer0.muse.ui.screen.drawerHomeCanvasShift
 import io.zer0.muse.ui.screen.drawerTools
 import io.zer0.muse.ui.screen.rememberDrawerResumeMotion
@@ -102,7 +105,7 @@ class DrawerNavigationTest {
         showDrawer("destinations")
         val primaryEntries = listOf(
             R.string.home_drawer_mode_groups to "onSelectGroupChats",
-            R.string.memory_screen_title to "onOpenMemory",
+            R.string.settings_screen_memory_notification to "onOpenMemory",
             R.string.home_drawer_hub_knowledge to "onOpenKnowledgeBase",
             R.string.home_drawer_hub_notes to "onOpenQuickNotes",
             R.string.home_drawer_hub_translate to "onOpenQuickTranslate",
@@ -192,6 +195,7 @@ class DrawerNavigationTest {
                 single {
                     mockk<io.zer0.muse.data.SettingsRepository> {
                         every { homeSummariesFlow } returns flowOf(emptyList())
+                        every { dailyBriefingsFlow } returns flowOf(emptyList())
                     }
                 }
                 single {
@@ -331,6 +335,55 @@ class DrawerNavigationTest {
         }
         close.assertExists()
         compose.runOnIdle { assertEquals(listOf("canvas-open", "canvas-open"), visits) }
+        assertFullyOpen()
+    }
+
+    private lateinit var observedMotion: DrawerResumeMotion
+
+    private fun assertFullyOpen() {
+        val panel = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle))
+        val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val bounds = panel.fetchSemanticsNode().boundsInRoot
+        compose.runOnIdle { assertEquals(1f, observedMotion.openness.value, 0.001f) }
+        assertEquals(root.left, bounds.left, 1f)
+        assertEquals(root.width * MuseDrawerSizes.widthFraction, bounds.width, 1f)
+        compose.onNodeWithContentDescription(label(R.string.classic_home_search_sessions)).assertIsDisplayed().assertIsFocused()
+        compose.onNodeWithText(label(R.string.home_drawer_mode_groups)).assertIsDisplayed()
+    }
+
+    @Test fun arrowCloseAndRapidReopenKeepsPanelAndHitTargetsTogether() {
+        showDrawer("reopen-touch")
+        back()
+        val opener = compose.onNodeWithTag("drawer-opener").fetchSemanticsNode().boundsInRoot.center
+        val close = compose.onNodeWithContentDescription(label(R.string.home_drawer_close_cd))
+        val search = compose.onNodeWithContentDescription(label(R.string.classic_home_search_sessions))
+        compose.onRoot().performTouchInput { click(opener) }
+        assertFullyOpen()
+        for (delay in listOf(60L, 75L, 80L, 91L, 280L)) {
+            compose.mainClock.autoAdvance = false
+            try {
+                close.performTouchInput { click() }
+                compose.mainClock.advanceTimeBy(delay, ignoreFrameDuration = true)
+                compose.onRoot().performTouchInput { click(opener) }
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
+            close.assertExists()
+            assertFullyOpen()
+            compose.mainClock.advanceTimeBy(1000)
+            assertFullyOpen()
+            compose.mainClock.advanceTimeBy(4000)
+            assertFullyOpen()
+            val before = visits.toList()
+            compose.onRoot().performTouchInput { click(opener) }
+            search.performTouchInput { click() }
+            compose.onNode(hasSetTextAction()).assertIsFocused()
+            back()
+            compose.runOnIdle { assertEquals(before, visits) }
+        }
+        compose.onNodeWithText(label(R.string.home_drawer_mode_groups)).performTouchInput { click() }
+        compose.onNodeWithText("onSelectGroupChats").assertExists()
+        compose.runOnIdle { assertEquals(List(6) { "canvas-open" } + "onSelectGroupChats", visits) }
     }
 
     private fun showDrawer(variant: String) {
@@ -356,6 +409,7 @@ class DrawerNavigationTest {
                                     var query by rememberSaveable { mutableStateOf("") }
                                     var currentSession by rememberSaveable { mutableStateOf("travel") }
                                     val motion = rememberDrawerResumeMotion(visible, !visible) { visible = true }
+                                    observedMotion = motion
                                     if (variant == "exit-touch") {
                                         Box(Modifier.fillMaxSize().clickable(enabled = !visible) { visits += "canvas-touch" })
                                     } else if (variant == "reopen-touch") {

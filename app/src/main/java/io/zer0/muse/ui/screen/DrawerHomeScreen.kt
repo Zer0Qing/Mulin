@@ -112,8 +112,14 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.titleSmallStrong
+import io.zer0.muse.update.AppUpdateDownloadState
+import io.zer0.muse.update.AppUpdateManager
+import io.zer0.muse.update.AppUpdateSelector
 import io.zer0.muse.update.UpdateChecker
 import io.zer0.muse.update.UpdateNotifier
+import io.zer0.muse.ui.update.HomeAppUpdateCard
+import io.zer0.muse.ui.update.InAppUpdateSheetDialog
+import io.zer0.muse.ui.update.rememberInstallPermissionGuide
 import io.zer0.muse.util.ShareIntentHelper
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -157,6 +163,7 @@ private data class DrawerHomeAgentActions(
     val profileOpen: Boolean,
     val onProfileOpenChange: (Boolean) -> Unit,
     val onOpenProfileDestination: (AgentProfileDestination, String) -> Unit,
+    val onOpenAssistantChannels: ((String, Long) -> Unit)?,
     val onOpenDrawer: () -> Unit,
     val briefingUnread: Boolean,
     val briefingUnreadCount: Int = 0,
@@ -231,6 +238,7 @@ private fun DrawerHomeCanvas(
                     profileOpen = agentActions.profileOpen,
                     onProfileOpenChange = agentActions.onProfileOpenChange,
                     onOpenProfileDestination = agentActions.onOpenProfileDestination,
+                    onOpenAssistantChannels = agentActions.onOpenAssistantChannels,
                     onOpenWorkspace = agentActions.onOpenWorkspace,
                     externalWorkbenchTab = state.externalWorkbenchTab,
                     onExternalWorkbenchTabConsumed = agentActions.onExternalWorkbenchTabConsumed,
@@ -337,6 +345,7 @@ internal fun DrawerHomeScreen(
     onOpenAgentHandoff: ((String) -> Unit)? = null,
     onOpenRuntimeInstall: () -> Unit,
     onOpenAgentProfileDestination: (AgentProfileDestination, String) -> Unit = { _, _ -> },
+    onOpenAssistantChannels: ((String, Long) -> Unit)? = null,
     viewModel: ChatViewModel,
     settings: SettingsRepository,
     openRecentSessions: Boolean = false,
@@ -352,6 +361,16 @@ internal fun DrawerHomeScreen(
     val desktopShortcutsEnabled = rememberDesktopShortcutsEnabled()
     val releaseJson by settings.latestReleaseInfoFlow.collectAsStateWithLifecycle(initialValue = null)
     val ignoredUpdateVersion by settings.ignoredUpdateVersionFlow.collectAsStateWithLifecycle(initialValue = null)
+    val appUpdateManager: AppUpdateManager = koinInject()
+    val appUpdateState by appUpdateManager.state.collectAsStateWithLifecycle()
+    val openUpdateRequest by appUpdateManager.openDialogRequest.collectAsStateWithLifecycle()
+    val installPermissionGuide = rememberInstallPermissionGuide(appUpdateManager)
+    var activeUpdateDialogRelease by remember { mutableStateOf<UpdateChecker.ReleaseInfo?>(null) }
+    LaunchedEffect(openUpdateRequest) {
+        val req = openUpdateRequest ?: return@LaunchedEffect
+        activeUpdateDialogRelease = req
+        appUpdateManager.consumeOpenDialogRequest()
+    }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val localizedResources = LocalResources.current
@@ -525,7 +544,8 @@ internal fun DrawerHomeScreen(
         drawerOpen = true
     }
 
-    val drawerForeground = drawerOpen || drawerMotion.transition.currentState || drawerMotion.transition.targetState
+    // 退出帧只参与绘制。点击已经交还画布时，编辑器也必须能在首触获得焦点。
+    val drawerForeground = drawerOpen || drawerMotion.isTracking
     LaunchedEffect(drawerForeground, restoreDrawerOpener, activeCanvas, showResources) {
         if (!drawerForeground) {
             if (restoreDrawerOpener && drawerOpenerCanvas == activeCanvas && !showResources) {
@@ -638,14 +658,29 @@ internal fun DrawerHomeScreen(
                         .fillMaxSize()
                         .padding(innerPadding),
                 ) {
-                    if (release != null) {
-                        DrawerHomeUpdateBanner(
+                    if (release != null || appUpdateState !is AppUpdateDownloadState.Idle) {
+                        LaunchedEffect(release?.tagName) {
+                            release?.let { appUpdateManager.restoreCachedReadyApk(it) }
+                        }
+                        val openOfficialDownloadPage: () -> Unit = {
+                            val intent = UpdateNotifier.buildOfficialDownloadIntent()
+                            runCatching {
+                                ShareIntentHelper.startChooserSafely(context, intent)
+                            }.onFailure { Logger.w("DrawerHomeScreen", "startActivity failed: ${it.message}") }
+                        }
+                        HomeAppUpdateCard(
                             release = release,
-                            context = context,
-                            onClose = {
+                            downloadState = appUpdateState,
+                            onOpenDialog = { activeUpdateDialogRelease = it },
+                            onIgnoreRelease = { tag ->
                                 bannerDismissed = true
-                                scope.launch { settings.saveIgnoredUpdateVersion(release.tagName) }
+                                scope.launch { settings.saveIgnoredUpdateVersion(tag) }
                             },
+                            onCancelDownload = { appUpdateManager.cancelDownload(context) },
+                            onRetryDownload = { target -> appUpdateManager.startDownload(context, target) },
+                            onInstallReady = { installPermissionGuide.launchInstall() },
+                            onDismissFailed = { appUpdateManager.dismissFailed() },
+                            onOpenOfficialPage = openOfficialDownloadPage,
                         )
                     }
 
@@ -713,6 +748,7 @@ internal fun DrawerHomeScreen(
                                 profileOpen = agentProfileOpen,
                                 onProfileOpenChange = { agentProfileOpen = it },
                                 onOpenProfileDestination = onOpenAgentProfileDestination,
+                                onOpenAssistantChannels = onOpenAssistantChannels,
                                 onOpenDrawer = { drawerOpen = true },
                                 briefingUnread = briefingUnread && !drawerOpen,
                                 briefingUnreadCount = if (showBriefingMarkers && !drawerOpen) briefings.count { !it.read } else 0,
@@ -832,6 +868,28 @@ internal fun DrawerHomeScreen(
                     activeCanvas = if (viewModel.state.value.isAgentMode) DrawerHomeCanvas.AGENT else DrawerHomeCanvas.TASK
                 },
             )
+        }
+        activeUpdateDialogRelease?.let { dialogRelease ->
+            val matched = remember(dialogRelease) {
+                AppUpdateSelector.selectApkAssetForDevice(dialogRelease.apkAssets)
+            }
+            if (matched != null) {
+                InAppUpdateSheetDialog(
+                    release = dialogRelease,
+                    matchedAsset = matched.first,
+                    matchedArch = matched.second,
+                    onDismiss = { activeUpdateDialogRelease = null },
+                    onIgnoreRelease = {
+                        bannerDismissed = true
+                        scope.launch { settings.saveIgnoredUpdateVersion(dialogRelease.tagName) }
+                    },
+                    appUpdateManager = appUpdateManager,
+                )
+            } else {
+                io.zer0.muse.ui.settings.UpdateDownloadDialog(dialogRelease) {
+                    activeUpdateDialogRelease = null
+                }
+            }
         }
     }
 }

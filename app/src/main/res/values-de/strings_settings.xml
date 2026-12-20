@@ -475,7 +475,7 @@
     <string name="settings_home_glass_status">Glas: %1$s</string>
     <string name="settings_home_intelligence">Modelle und Gedächtnis</string>
     <string name="settings_home_layout_classic">Drei Tabs</string>
-    <string name="settings_home_layout_classic_desc">Wechsle in der unteren Leiste zwischen Chats, Agent und Gruppe.</string>
+    <string name="settings_home_layout_classic_desc">Wechsle in der unteren Leiste zwischen %1$s, %2$s und %3$s.</string>
     <string name="settings_home_layout_drawer">Seitenmenü</string>
     <string name="settings_home_layout_drawer_desc">Öffne direkt den Chat. Gespräche und Werkzeuge findest du im Seitenmenü.</string>
     <string name="settings_home_layout_preview_dark">Dunkle Vorschau</string>

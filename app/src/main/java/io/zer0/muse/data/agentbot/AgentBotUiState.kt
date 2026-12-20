@@ -136,6 +136,8 @@ class AgentBotUiState {
         val toolName: String,
         val purpose: String,
         val argumentsJson: String,
+        val deadlineUptimeMs: Long? = null,
+        val owner: ForegroundReplyOwner? = null,
     )
 
     /** 输入区。用户敲字只动这里。 */
@@ -221,6 +223,7 @@ class AgentBotUiState {
         val mood: String = "",
         val citationUrls: List<String> = emptyList(),
         val replyPublished: Boolean = false,
+        val owner: ForegroundReplyOwner? = null,
     )
 
     /** 任务看板上的一行。只放用户需要知道的部分，不放子 Agent 与工具流水。 */
@@ -468,6 +471,12 @@ class AgentBotUiState {
 
     fun setStreaming(bubble: StreamingBubble) {
         _streaming.value = bubble
+    }
+
+    internal fun updateForegroundDraft(owner: ForegroundReplyOwner, next: StreamingBubble) {
+        _streaming.update { current ->
+            if (current.active && !current.replyPublished && current.owner === owner && next.owner === owner) next else current
+        }
     }
 
     fun clearStreaming() {

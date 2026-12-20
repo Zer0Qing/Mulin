@@ -3,6 +3,7 @@ package io.zer0.muse.ui.knowledge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -289,6 +290,7 @@ internal fun Ui106ReaderBody(
     viewportTop: () -> Float,
     pendingJump: KnowledgeReaderJump?,
     onJumpHandled: () -> Unit,
+    isJumpCurrent: (KnowledgeReaderJump) -> Boolean = { true },
     onPosition: suspend (Int) -> Unit,
 ) {
     val style = when (typeSize) {
@@ -329,13 +331,20 @@ internal fun Ui106ReaderBody(
     }
     var landedOffset by remember(body, pageStart) { mutableStateOf<Int?>(null) }
     var landingCount by remember(body, pageStart) { mutableIntStateOf(0) }
-    LaunchedEffect(pendingJump, pageStart, layout, offsetInContent) {
-        val target = pendingJump ?: return@LaunchedEffect
+    val dragging by scroll.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(pendingJump, pageStart, layout, offsetInContent, dragging) {
+        if (dragging) landedOffset = null
+        val target = pendingJump?.takeIf(isJumpCurrent) ?: return@LaunchedEffect
+        if (dragging || scroll.isScrollInProgress || body.isEmpty()) {
+            onJumpHandled()
+            return@LaunchedEffect
+        }
         val measured = layout ?: return@LaunchedEffect
         val top = offsetInContent ?: return@LaunchedEffect
         val localOffset = (target.offset - pageStart).coerceIn(0, body.lastIndex)
         val line = measured.getLineForOffset(localOffset)
         scroll.scrollTo((top + measured.getLineTop(line)).roundToInt().coerceAtLeast(0))
+        if (!isJumpCurrent(target)) return@LaunchedEffect
         landedOffset = localOffset.takeIf { target.highlight }
         landingCount++
         onJumpHandled()

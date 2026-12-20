@@ -101,10 +101,12 @@ internal fun RichInputBar(
     imageInputSupported: Boolean? = null,
     visionHelperEnabled: Boolean = false,
     draftFiles: Map<String, DraftAttachmentAvailability> = emptyMap(),
+    sendEnabled: Boolean = true,
 ) {
     // 由输入胶囊统一消费键盘和导航栏内边距。
     InputBar(
         voiceAmplitudes = recordingAmplitudes,
+        host = ComposerHostOptions(sendEnabled = sendEnabled),
         state = MuseInputState(
             text = text,
             assistantName = assistantName,

@@ -140,8 +140,9 @@ class SettingsAppearanceCopyTest {
             picker.performScrollTo().assertIsDisplayed()
                 .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, text(R.string.home_drawer_navigation_title)))
                 .performClick()
-            choice(R.string.home_tab_agent).performClick()
-            picker.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, text(R.string.home_tab_agent)))
+            choice(R.string.home_classic_tab_bot).assertIsDisplayed().performClick()
+            picker.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, text(R.string.home_classic_tab_bot)))
+            compose.runOnIdle { assertEquals(1, defaultPage.value) }
 
             compose.runOnIdle {
                 launch.value = HomeLaunchPreferences(HomeLayoutMode.MUSE_CLASSIC, 1)

@@ -1273,7 +1273,7 @@
     <string name="skill_image_failed">Falha na geração da imagem: %1$s</string>
     <string name="skill_image_generated">Imagem gerada para \"%1$s\":\n%2$s</string>
     <string name="skill_image_no_result">A geração de imagem não retornou nenhum resultado: %1$s</string>
-    <string name="skill_image_not_configured">generate_image não configurado: ImageService não injetado (configure um provedor de imagem compatível com OpenAI)</string>
+    <string name="skill_image_not_configured">A geração de imagens está indisponível. Configure um modelo de imagem em “Configurações → Provedores e modelos”.</string>
     <string name="skill_impl_not_configured">Ferramentas de arquivo não configuradas</string>
     <string name="skill_install_conflict">Instalação recusada: id \'%1$s\' entra em conflito com uma habilidade integrada;</string>
     <string name="skill_install_db_failed">Falha ao salvar: %1$s</string>
@@ -1948,7 +1948,7 @@
     <string name="tts_preview_action">Ouvir</string>
     <string name="tts_preview_failed">Falha ao ouvir: %1$s</string>
     <string name="tts_preview_sample_text">Olá, é assim que esta voz soa.</string>
-    <string name="video_no_video_model_hint">O provedor atual não tem modelo com saída de vídeo. Ative a capacidade de \"saída de vídeo\" em Ajustes › Modelos e provedores.</string>
+    <string name="video_no_video_model_hint">O provedor atual não tem modelos com saída de vídeo. Ative a saída de vídeo em “Configurações → Provedores e modelos”.</string>
     <string name="voice_release_to_cancel">Solte para cancelar</string>
     <string name="wake_diagnostics_attempts">%1$d tentativas</string>
     <string name="wake_diagnostics_battery">Isenção da otimização de bateria: %1$s</string>

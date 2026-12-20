@@ -102,12 +102,21 @@ internal fun AgentFloatingHeader(
     compactIdentity: Boolean = false,
     duration: String? = null,
     presenceState: AgentPresenceState = AgentPresenceState.IDLE,
+    profileModifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val name = assistant.name
     val profileLabel = stringResource(R.string.agent_profile_open)
     val homeNavigation = LocalAgentHomeNavigation.current
-    val menu: @Composable () -> Unit = { ChatMoreMenuButton(quickActions, sessionRows, toolRows, hasActivity) }
+    val menu: @Composable () -> Unit = {
+        ChatMoreMenuButton(
+            quickActions,
+            sessionRows,
+            toolRows,
+            hasActivity,
+            onSearch = if (homeNavigation == null) onOpenSearch else null,
+        )
+    }
     homeNavigation?.invoke(menu)
     val leading: @Composable () -> Unit = {
         if (homeNavigation == null) {
@@ -121,14 +130,7 @@ internal fun AgentFloatingHeader(
     }
     val trailing: @Composable () -> Unit = {
         if (homeNavigation == null) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                DrawerFloatingCircleButton(
-                    icon = MuseIcons.search,
-                    contentDescription = stringResource(R.string.home_drawer_global_search),
-                    onClick = onOpenSearch,
-                )
-                menu()
-            }
+            menu()
         }
     }
     val profileAction = Modifier.clip(MuseShapes.pill)
@@ -151,7 +153,7 @@ internal fun AgentFloatingHeader(
         if (isCompact) {
             CompactAgentHeaderLayout(
                 leading = leading,
-                center = { CompactAgentIdentity(assistant, profileLabel, onOpenProfile, presenceState) },
+                center = { CompactAgentIdentity(assistant, profileLabel, onOpenProfile, presenceState, profileModifier) },
                 trailing = trailing,
                 modifier = Modifier,
             )
@@ -167,7 +169,7 @@ internal fun AgentFloatingHeader(
                         BoxWithConstraints {
                             AssistantAvatar(
                                 assistant,
-                                modifier = profileAction.testTag(AGENT_HEADER_AVATAR_TAG),
+                                modifier = profileModifier.then(profileAction).testTag(AGENT_HEADER_AVATAR_TAG),
                                 avatarSize = minOf(MuseAvatarSize.list, maxWidth),
                             )
                         }
@@ -194,7 +196,7 @@ internal fun AgentFloatingHeader(
                     BoxWithConstraints {
                         AssistantAvatar(
                             assistant,
-                            modifier = profileAction.testTag(AGENT_HEADER_AVATAR_TAG),
+                            modifier = profileModifier.then(profileAction).testTag(AGENT_HEADER_AVATAR_TAG),
                             avatarSize = minOf(MuseBotHeaderSizes.centerAvatar, maxWidth),
                         )
                     }
@@ -297,6 +299,7 @@ private fun CompactAgentIdentity(
     profileLabel: String,
     onOpenProfile: () -> Unit,
     presenceState: AgentPresenceState = AgentPresenceState.IDLE,
+    profileModifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val nameStyle = MaterialTheme.typography.botNamePill
@@ -314,7 +317,7 @@ private fun CompactAgentIdentity(
             border = BorderStroke(MuseBorderWidth.hairline, colors.outlineVariant),
         ) {
             Row(
-                modifier = Modifier
+                modifier = profileModifier
                     .sizeIn(minWidth = MuseIconSizes.touchTarget, minHeight = MuseIconSizes.touchTarget)
                     .clickable(role = Role.Button, onClickLabel = profileLabel, onClick = onOpenProfile)
                     .padding(horizontal = if (narrow) MusePaddings.tightGap else MusePaddings.contentGap),

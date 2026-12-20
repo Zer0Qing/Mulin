@@ -143,6 +143,7 @@ fun ProxySettingsPage(onBack: () -> Unit) {
             CardGroup {
                 switchItem(
                     key = "proxy_enable",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Proxy),
                     title = stringResource(R.string.proxy_enable),
                     checked = enabled,
                     enabled = !saving,

@@ -3,6 +3,7 @@ package io.zer0.muse.ui.common.feedback
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 优雅提示组件 — 替代原生 Toast。
@@ -22,6 +23,7 @@ object MuseToast {
     // 连续调用 show() 会直接覆盖上一条(不排队),旧 toast 的剩余显示时长被丢弃。
     // 这是有意为之:toast 用于轻量即时反馈,避免队列积压导致提示滞后用户操作。
     // 若未来需要依次展示多条,应改用 Channel + 列表 StateFlow 实现排队。
+    private val sequence = AtomicLong()
     private val _message = MutableStateFlow<ToastData?>(null)
     val message: StateFlow<ToastData?> = _message.asStateFlow()
 
@@ -31,12 +33,12 @@ object MuseToast {
      * @param durationMillis 显示时长(毫秒),默认 2000
      */
     fun show(text: String, durationMillis: Long = 2000) {
-        _message.value = ToastData(text = text, durationMillis = durationMillis)
+        _message.value = ToastData(text = text, durationMillis = durationMillis, sequence = sequence.incrementAndGet())
     }
 
     /** 清除当前提示(动画消失后调用)。 */
-    internal fun clear() {
-        _message.value = null
+    internal fun clear(expected: ToastData? = _message.value) {
+        _message.compareAndSet(expected, null)
     }
 }
 
@@ -44,4 +46,5 @@ object MuseToast {
 data class ToastData(
     val text: String,
     val durationMillis: Long,
+    internal val sequence: Long = 0L,
 )

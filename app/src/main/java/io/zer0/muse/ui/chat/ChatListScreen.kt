@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -54,9 +56,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
+import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseMotion
+import io.zer0.muse.ui.theme.largeCard
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
@@ -200,6 +212,7 @@ internal fun ChatListScreen(
     onOpenBriefing: (() -> Unit)? = null,
     latestBriefingDate: String? = null,
     briefingUnread: Boolean = false,
+    updateHeader: (@Composable () -> Unit)? = null,
     museClassicGreeting: Boolean = false,
     hasVisibleCreateAction: Boolean = false,
     /** The conversation list shows the total of user-visible knowledge documents. */
@@ -235,6 +248,28 @@ internal fun ChatListScreen(
         }
 
         val reorder = rememberListAction()
+        val sourceIds = remember(pinned) { pinned.map { it.id } }
+        val pins = remember(listState) {
+            PinnedPlacement {
+                listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+            }
+        }
+        val order = pins.preview?.takeIf { sourceIds == pins.original } ?: sourceIds
+        val orderedPins = remember(order, pinned) {
+            if (order == sourceIds) pinned else {
+                val byId = pinned.associateBy { it.id }
+                order.map(byId::getValue)
+            }
+        }
+        LaunchedEffect(sourceIds) { pins.observe(sourceIds) }
+        val landing = pins.landing
+        val settleSpec = MuseMotion.tween<Float>(MuseAnimation.FAST_NORMAL_MS)
+        LaunchedEffect(landing, settleSpec) {
+            if (landing != null) {
+                landing.animateTo(0f, settleSpec)
+                if (pins.landing === landing) pins.landing = null
+            }
+        }
         // U-7: 已归档视图开关(U-7 归档入口切换到此视图展示已归档会话)
         // U-22: 多选编辑模式开关 + 已选会话 id 集合
         var editMode by remember { mutableStateOf(false) }
@@ -374,6 +409,11 @@ internal fun ChatListScreen(
                                 )
                             }
                         }
+                        if (updateHeader != null) {
+                            item(key = "home_app_update") {
+                                updateHeader()
+                            }
+                        }
                         val homeAssistants = homeAssistantEntries?.assistants ?: if (classic) emptyList() else assistants.filter { it.enabled }
                         if (homeAssistants.isNotEmpty() || !classic && assistants.any { it.enabled }) {
                             item(key = "partners_row") {
@@ -409,13 +449,20 @@ internal fun ChatListScreen(
                         // 已置顶(标题 + 每条会话独立 item,平铺懒加载)
                         if (pinned.isNotEmpty()) {
                             pinnedSectionItems(
-                                pinned = pinned,
+                                pinned = orderedPins,
+                                pins = pins,
+                                listState = listState,
+                                sourceIds = sourceIds,
                                 folders = folders,
                                 onSelect = onSelect,
                                 actions = actions,
                                 reorder = reorder,
                                 classic = classic,
-                                onReorderPinned = { ids -> reorder.submit({}) { actions.reorder(ids) } },
+                                onReorderPinned = { ids ->
+                                    reorder.submit({}) {
+                                        actions.reorder(ids).also { if (!it) pins.reject(ids) }
+                                    }
+                                },
                             )
                         }
 
@@ -556,10 +603,9 @@ private fun PartnerRow(
  */
 internal fun sessionPreviewText(stored: String, interruptedText: String, truncatedText: String, missingReplyText: String = ""): String =
     io.zer0.muse.data.session.MessageMarkers.localize(
-        InternalMarkupSanitizer.stripForDisplay(stored)
-            .replace(TaskPreviewArtifactTag, "")
-            .replace(TaskPreviewWhitespace, " ")
-            .trim(),
+        InternalMarkupSanitizer.plainTextPreview(
+            stored.replace(TaskPreviewArtifactTag, ""),
+        ),
         interruptedText,
         truncatedText,
         missingReplyText,
@@ -609,7 +655,7 @@ private fun ConversationSectionTitle(label: Int, classic: Boolean) {
 @Composable
 /** 组内单项的圆角：首项圆上角、末项圆下角、中间直角、单项全圆。分组容器与行内按压高亮共用。 */
 private fun sectionItemShape(index: Int, total: Int): androidx.compose.ui.graphics.Shape = when {
-    total == 1 -> MuseShapes.extraLarge
+    total == 1 -> MuseShapes.largeCard
     index == 0 -> RoundedCornerShape(
         topStart = MuseCornerRadius.LARGE_CARD.dp,
         topEnd = MuseCornerRadius.LARGE_CARD.dp,
@@ -622,10 +668,10 @@ private fun sectionItemShape(index: Int, total: Int): androidx.compose.ui.graphi
 }
 
 @Composable
-private fun SectionGroupRow(index: Int, total: Int, content: @Composable ColumnScope.() -> Unit) {
+private fun SectionGroupRow(index: Int, total: Int, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val shape = sectionItemShape(index, total)
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(MaterialTheme.colorScheme.surface)
@@ -635,12 +681,20 @@ private fun SectionGroupRow(index: Int, total: Int, content: @Composable ColumnS
     }
 }
 
-/**
- * 前端修复 (性能-1): 置顶会话区 — LazyColumn 顶层平铺。
- * 标题单独 item;每条会话独立 items(key=id) item,懒加载渲染。
- * 拖拽排序行为保持:行内局部偏移 + 松手后回调 onReorderPinned。
- */
+private fun LazyListState.pinHeights(id: String, ids: List<String>): Map<Int, Int> {
+    val source = ids.indexOf(id)
+    val visible = layoutInfo.visibleItemsInfo
+    val row = visible.firstOrNull { it.key == "pinned_$id" } ?: return emptyMap()
+    return visible.mapNotNull { item ->
+        val index = source + item.index - row.index
+        if (index in ids.indices && item.key == "pinned_${ids[index]}") index to item.size else null
+    }.toMap()
+}
+
 private fun LazyListScope.pinnedSectionItems(
+    listState: LazyListState,
+    pins: PinnedPlacement,
+    sourceIds: List<String>,
     pinned: List<SessionEntity>,
     folders: List<FolderEntity>,
     onSelect: (String) -> Unit,
@@ -651,8 +705,11 @@ private fun LazyListScope.pinnedSectionItems(
 ) {
     item(key = "section_pinned_title", contentType = "section_title") {
         Column {
-            ConversationSectionTitle(R.string.chat_list_section_pinned, classic)
-            ListActionFeedback(reorder, R.string.chat_list_session_action_failed)
+            Box(Modifier.fillMaxWidth()) {
+                ConversationSectionTitle(R.string.chat_list_section_pinned, classic)
+                if (reorder.pending) MuseSpinner(modifier = Modifier.align(Alignment.CenterEnd))
+            }
+            if (reorder.failed) ListActionFeedback(reorder, R.string.chat_list_session_action_failed)
         }
     }
     val pinnedIds = pinned.map { it.id }
@@ -661,7 +718,21 @@ private fun LazyListScope.pinnedSectionItems(
         key = { _, session -> "pinned_${session.id}" },
         contentType = { _, _ -> "pinned_session" },
     ) { index, session ->
-        SectionGroupRow(index = index, total = pinned.size) {
+        val raised = pins.raised(session.id)
+        val placement = MuseMotion.tween<IntOffset>(MuseAnimation.FAST_NORMAL_MS)
+        SectionGroupRow(
+            index = index,
+            total = pinned.size,
+            modifier = Modifier
+                .animateItem(
+                    fadeInSpec = null,
+                    placementSpec = if (pins.dragged == session.id) null else placement,
+                    fadeOutSpec = null,
+                )
+                .onSizeChanged { pins.resize(session.id, it.height) }
+                .zIndex(if (raised) 1f else 0f)
+                .offset { IntOffset(0, pins.offset(session.id).roundToInt()) },
+        ) {
             PinnedTaskRow(
                 session = session,
                 index = index,
@@ -669,7 +740,10 @@ private fun LazyListScope.pinnedSectionItems(
                 folders = folders,
                 onSelect = onSelect,
                 actions = actions,
-                canReorder = !reorder.pending && pinned.size > 1,
+                pins = pins,
+                listState = listState,
+                sourceIds = sourceIds,
+                canReorder = !reorder.pending && pinned.size > 1 && (pins.preview == null || pins.dragged != null),
                 onReorderPinned = onReorderPinned,
                 classic = classic,
             )
@@ -679,6 +753,9 @@ private fun LazyListScope.pinnedSectionItems(
 
 @Composable
 private fun PinnedTaskRow(
+    listState: LazyListState,
+    pins: PinnedPlacement,
+    sourceIds: List<String>,
     session: SessionEntity,
     index: Int,
     pinnedIds: List<String>,
@@ -689,19 +766,15 @@ private fun PinnedTaskRow(
     onReorderPinned: (List<String>) -> Unit,
     classic: Boolean,
 ) {
-    var dragOffset by remember(session.id) { mutableStateOf(0f) }
-    var dragging by remember(session.id) { mutableStateOf(false) }
-    var rowHeightPx by remember { mutableStateOf(0) }
+    val dragging = pins.dragged == session.id
+    var focused by remember(session.id) { mutableStateOf(false) }
     val reorderLabel = stringResource(R.string.chat_list_reorder)
     val moveUp = stringResource(R.string.assistant_move_up)
     val moveDown = stringResource(R.string.assistant_move_down)
     val saveOrder by rememberUpdatedState(onReorderPinned)
     fun moveTo(target: Int): Boolean {
-        if (!canReorder || index == target || target !in pinnedIds.indices) return false
-        val ids = pinnedIds.toMutableList()
-        ids.add(target, ids.removeAt(index))
-        saveOrder(ids)
-        return true
+        if (!canReorder || pins.dragged != null || index == target || target !in pinnedIds.indices) return false
+        return pins.move(pinnedIds, index, target, saveOrder)
     }
     TaskItem(
         shape = sectionItemShape(index, pinnedIds.size),
@@ -711,48 +784,45 @@ private fun PinnedTaskRow(
         actions = actions,
         pinnedIds = pinnedIds,
         classic = classic,
-        modifier = Modifier
-            .fillMaxWidth()
-            .zIndex(if (dragging) 1f else 0f)
-            .onSizeChanged { rowHeightPx = it.height }
-            .offset { IntOffset(0, if (dragging) dragOffset.roundToInt() else 0) },
+        modifier = Modifier.fillMaxWidth(),
         reorderControl = if (pinnedIds.size > 1) {
             {
                 Box(
                     modifier = Modifier
                         .size(MuseIconSizes.touchTarget)
                         .clip(CircleShape)
-                        .background(if (dragging) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
-                        .semantics {
-                            contentDescription = reorderLabel
-                            customActions = buildList {
-                                if (canReorder && index > 0) add(CustomAccessibilityAction(moveUp) { moveTo(index - 1) })
-                                if (canReorder && index < pinnedIds.lastIndex) add(CustomAccessibilityAction(moveDown) { moveTo(index + 1) })
+                        .background(if (dragging || focused) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+                        .onFocusChanged { focused = it.isFocused }
+                        .onKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) false
+                            else if (!canReorder) event.key == Key.DirectionUp || event.key == Key.DirectionDown
+                            else when (event.key) {
+                                Key.DirectionUp -> moveTo(index - 1)
+                                Key.DirectionDown -> moveTo(index + 1)
+                                else -> false
                             }
                         }
-                        .pointerInput(session.id, index, pinnedIds, canReorder) {
+                        .focusable()
+                        .semantics {
+                            stateDescription = "${index + 1} / ${pinnedIds.size}"
+                            contentDescription = reorderLabel
+                            customActions = buildList {
+                                if (canReorder && pins.dragged == null && index > 0) add(CustomAccessibilityAction(moveUp) { moveTo(index - 1) })
+                                if (canReorder && pins.dragged == null && index < pinnedIds.lastIndex) add(CustomAccessibilityAction(moveDown) { moveTo(index + 1) })
+                            }
+                        }
+                        .pointerInput(session.id, sourceIds, canReorder) {
                             if (!canReorder) return@pointerInput
                             detectDragGesturesAfterLongPress(
                                 onDragStart = {
-                                    dragging = true
-                                    dragOffset = 0f
+                                    pins.begin(session.id, sourceIds, listState.pinHeights(session.id, sourceIds))
                                 },
-                                onDrag = { change, dragAmount ->
+                                onDrag = { change, delta ->
                                     change.consume()
-                                    dragOffset += dragAmount.y
+                                    pins.drag(session.id, delta.y)
                                 },
-                                onDragEnd = {
-                                    dragging = false
-                                    val offset = dragOffset
-                                    dragOffset = 0f
-                                    if (rowHeightPx > 0) {
-                                        moveTo((index + (offset / rowHeightPx).roundToInt()).coerceIn(0, pinnedIds.lastIndex))
-                                    }
-                                },
-                                onDragCancel = {
-                                    dragging = false
-                                    dragOffset = 0f
-                                },
+                                onDragEnd = { pins.finish(session.id, false, saveOrder) },
+                                onDragCancel = { pins.finish(session.id, true, saveOrder) },
                             )
                         },
                     contentAlignment = Alignment.Center,
@@ -1042,7 +1112,15 @@ private fun LazyListScope.foldersSectionItems(
                 key = { _, session -> "folder_${folder.id}_session_${session.id}" },
                 contentType = { _, _ -> "session" },
             ) { index, session ->
-                SectionGroupRow(index = index, total = folderSessions.size) {
+                SectionGroupRow(
+                    index = index,
+                    total = folderSessions.size,
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
+                        placementSpec = MuseMotion.tween(MuseAnimation.FAST_NORMAL_MS),
+                        fadeOutSpec = null,
+                    ),
+                ) {
                     TaskItem(
                         shape = sectionItemShape(index, folderSessions.size),
                         session = session,

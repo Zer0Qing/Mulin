@@ -2,8 +2,12 @@ package io.zer0.muse.ui.agentbot
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -15,6 +19,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -131,6 +136,12 @@ internal fun BotLiveApprovalPanel(
             }
         }
     }
+    LaunchedEffect(outcome) {
+        if (outcome != null) {
+            kotlinx.coroutines.delay(3_500L)
+            outcome = null
+        }
+    }
     if (visiblePending == null && visibleReceipts.isEmpty() && outcome == null && updatedAt == 0L) return
 
     CardGroup {
@@ -141,7 +152,7 @@ internal fun BotLiveApprovalPanel(
         }
         outcome?.let { finished ->
             content(key = "live-approval-outcome:${binding.taskId}:${binding.runId}:${binding.generation}") {
-                BotLiveApprovalOutcomeCard(finished, row, assistantName, onOpenTask)
+                BotLiveApprovalOutcomeCard(finished, row, assistantName, onOpenTask, onDismiss = { outcome = null })
             }
         }
         if (updatedAt > 0L) {
@@ -347,14 +358,29 @@ private fun BotLiveApprovalOutcomeCard(
     row: BotLiveRow,
     assistantName: String?,
     onOpenTask: (() -> Unit)?,
+    onDismiss: () -> Unit,
 ) {
     Column(Modifier.padding(MuseSpacing.md), verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-        Text(
-            text = stringResource(outcome.messageRes()),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+        ) {
+            Text(
+                text = stringResource(outcome.messageRes()),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            androidx.compose.material3.IconButton(onClick = onDismiss) {
+                Icon(
+                    imageVector = MuseIcons.x,
+                    contentDescription = stringResource(R.string.common_close),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(MuseIconSizes.iconSmall),
+                )
+            }
+        }
         BotLiveApprovalMeta(row, assistantName)
         if (onOpenTask != null) {
             MuseCapsuleButton(

@@ -115,6 +115,32 @@ class SettingsSearchCrossLanguageTest {
         assertTrue(match(zh, "   ").isEmpty())
     }
 
+    @Test
+    fun allPublishedLanguagesKeepModeServicePitchAndFontTargetsIndependent() {
+        val destinations = listOf(
+            R.string.settings_web_search_mode_auto to SettingsSearchFocus.WebMode,
+            R.string.settings_search_auto_provider to SettingsSearchFocus.AutoService,
+            R.string.settings_media_pitch to SettingsSearchFocus.Pitch,
+            R.string.settings_media_speech_rate to SettingsSearchFocus.SpeechRate,
+            R.string.settings_chat_message_font_size to SettingsSearchFocus.MessageFontSize,
+            R.string.settings141_chat_interface_size to SettingsSearchFocus.InterfaceFontSize,
+            R.string.assistant_default_title to SettingsSearchFocus.DefaultAssistant,
+            R.string.ux89_settings_allow_proactive_reminders to SettingsSearchFocus.ProactiveEnabled,
+            R.string.feedback_type_experience to SettingsSearchFocus.Experience,
+            R.string.settings_about_feedback to SettingsSearchFocus.Feedback,
+        )
+        for (tag in listOf("zh-CN", "en", "ja", "ko", "ru", "es", "pt-BR")) {
+            val resources = localized(Locale.forLanguageTag(tag))
+            val cache = labels(resources)
+            for ((title, target) in destinations) {
+                val word = resources.getString(title)
+                assertEquals("$tag $word", target, match(cache, word).firstOrNull()?.focus)
+            }
+            val children = match(cache, resources.getString(R.string.settings_paper_media)).mapNotNull { it.entryId }
+            assertTrue(tag, children.containsAll(SettingsCatalog.group(SettingsGroupKind.MEDIA).entries.map { it.id }))
+        }
+    }
+
     private fun match(labels: SettingsSearchLabels, query: String): List<SettingsSearchRecord> =
         matchSettingsSearch(records, query, labels) {
             listOfNotNull(settingsSearchHomeSection(it), ui106SettingsSearchArea(it))

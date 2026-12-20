@@ -25,15 +25,31 @@ class AgentDirectivesUiStateTest {
     )
 
     @Test
-    fun `选过的助手优先，被删掉时回落第一个而不是留空`() {
-        assertEquals("a1", AgentDirectivesUiState.resolveAgentId(null, listOf("a1", "a2")))
+    fun explicitSelectionIsRequiredEvenAfterAnAssistantDisappears() {
+        assertEquals("", AgentDirectivesUiState.resolveAgentId(null, listOf("a1", "a2")))
         assertEquals("a2", AgentDirectivesUiState.resolveAgentId("a2", listOf("a1", "a2")))
         assertEquals(
-            "选中的助手已不存在时要回落，否则页面变成一片空白、没有可编辑的规则",
-            "a1",
+            "失效时不能把规则写给列表第一位",
+            "",
             AgentDirectivesUiState.resolveAgentId("gone", listOf("a1", "a2")),
         )
         assertEquals("", AgentDirectivesUiState.resolveAgentId("a1", emptyList()))
+        assertEquals("", AgentDirectivesUiState.resolveAgentId("gone", listOf("only")))
+        assertEquals("", AgentDirectivesUiState.resolveAgentId(null, listOf("only")))
+    }
+
+    @Test
+    fun senderDoesNotFollowSortOrderOrTheDefaultForNewTasks() {
+        val ids = listOf("first", "new-task-default", "sender")
+        val sender = AgentDirectivesUiState.reminderOwner("sender")
+        assertEquals("sender", AgentDirectivesUiState.resolveAgentId(sender, ids))
+        assertEquals("sender", AgentDirectivesUiState.resolveAgentId(sender, ids.reversed()))
+        assertEquals("", AgentDirectivesUiState.resolveAgentId(sender, ids.dropLast(1)))
+        assertEquals("default", AgentDirectivesUiState.reminderOwner("  "))
+        assertEquals("", AgentDirectivesUiState.resolveAgentId(AgentDirectivesUiState.reminderOwner(""), ids))
+        assertEquals("default", AgentDirectivesUiState.resolveAgentId("default", ids + "default"))
+        val malformed = d("", DirectivePolarity.SHOULD, 0)
+        assertTrue(AgentDirectivesUiState.sectionsFor(listOf(malformed), "").desired.isEmpty())
     }
 
     @Test

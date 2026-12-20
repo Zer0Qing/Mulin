@@ -1,10 +1,11 @@
 package io.zer0.muse.ui.common.form
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -24,8 +25,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
+import io.zer0.muse.ui.theme.MuseSpringTier
 
 /**
  * 图标按钮统一件 — 全应用所有「只有图标、没有文字」的按钮都用它。
@@ -76,23 +79,25 @@ fun MuseTactileButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
     val reducedMotion = MuseMotion.isReducedMotion()
 
     val (rawContainer, rawContent) = when (container) {
         MuseIconContainer.None -> Color.Transparent to tint
-        MuseIconContainer.Tonal -> MuseActionColors.tonalContainer to MuseActionColors.tonalContent
+        MuseIconContainer.Tonal -> MuseActionColors.tonalContainer to
+            (if (tint != Color.Unspecified && tint != MaterialTheme.colorScheme.onSurface) tint else MuseActionColors.tonalContent)
         MuseIconContainer.Solid -> MuseActionColors.container to MuseActionColors.content
         MuseIconContainer.Neutral -> MuseActionColors.neutralContainer to MuseActionColors.neutralContent
     }
 
     val pressScale by animateFloatAsState(
         targetValue = if (!reducedMotion && isPressed && enabled) 0.92f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 900f),
+        animationSpec = MuseMotion.spring(MuseSpringTier.RESPONSIVE),
         label = "tactile_press_scale",
     )
     val pressAlpha by animateFloatAsState(
         targetValue = if (isPressed && enabled) 0.78f else 1f,
-        animationSpec = MuseMotion.tween(MuseAnimation.TACTILE_MS),
+        animationSpec = MuseMotion.tween(if (isPressed) 0 else MuseAnimation.FAST_MS),
         label = "tactile_press_alpha",
     )
     val targetTint = if (!enabled) rawContent.copy(alpha = MuseActionColors.disabledAlpha) else rawContent
@@ -124,6 +129,7 @@ fun MuseTactileButton(
         modifier = modifier
             .size(resolvedSize)
             .clip(CircleShape)
+            .then(if (enabled && focused) Modifier.border(MuseBorderWidth.medium, MaterialTheme.colorScheme.primary, CircleShape) else Modifier)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

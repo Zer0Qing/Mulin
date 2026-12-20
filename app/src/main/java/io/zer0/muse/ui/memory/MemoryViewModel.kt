@@ -1177,7 +1177,7 @@ class MemoryViewModel(
      */
     fun search(query: String) {
         searchJob?.cancel()
-        _state.update { it.copy(query = query, searchResults = emptyList(), isSearching = query.isNotBlank()) }
+        _state.update { it.copy(query = query, searchResults = emptyList(), isSearching = query.isNotBlank(), searchFailed = false) }
         if (query.isBlank()) return
         val scope = _selectedScope.value
         val spaceId = _selectedSpaceId.value
@@ -1212,12 +1212,14 @@ class MemoryViewModel(
                     }
                 }.onError { _, t ->
                     Logger.w("MemoryViewModel", "Memory search failed", t)
-                    MuseToast.show(auditMemoryString(R.string.memory_graph_load_failed))
-                }
-                    .getOrNull() ?: emptyList()
+                }.getOrNull()
             }
             // F-7: 搜索结果同样应用重要程度/时间范围筛选,与列表口径一致
             if (scope != _selectedScope.value || spaceId != _selectedSpaceId.value || query != _state.value.query) return@launch
+            if (results == null) {
+                _state.update { it.copy(isSearching = false, searchFailed = true) }
+                return@launch
+            }
             val filteredResults = filterFacts(results).filter { inSelection(it.scope, it.spaceId) }
             val items = filteredResults.map { fact ->
                 MemoryItem(
@@ -1263,30 +1265,34 @@ class MemoryViewModel(
      * 想连删几条就得反复滑回原位。批量路径统一用 silent 刷新收尾，
      * 既不会闪一下加载中，也不会把滚动位置拉回去。
      */
-    fun deleteFacts(items: List<MemoryItem>) {
+    fun deleteFacts(items: List<MemoryItem>, onFinished: (List<MemoryItem>) -> Unit = {}) {
         val targets = items.filter { it.source == "Fact" && it.id.toLongOrNull() != null }
-        if (targets.isEmpty() || targets.any { !inSelection(mergeScopeOf(it), mergeSpaceOf(it)) }) return
+        if (targets.isEmpty() || targets.any { !inSelection(mergeScopeOf(it), mergeSpaceOf(it)) }) {
+            onFinished(items)
+            return
+        }
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                var failed = false
+            val failed = withContext(Dispatchers.IO) {
+                val failures = mutableListOf<MemoryItem>()
                 val purgeTargets = mutableSetOf<io.zer0.memory.compile.MemoryCompileTarget>()
                 targets.forEach { item ->
                     val id = item.id.toLongOrNull() ?: return@forEach
                     // 批删也不能绕开统一入口:直接调 store.delete 会跳过置顶残留清理。
                     resultOf { deleteFactScoped(id, item.scope) }
-                        .onSuccess { target -> if (target != null) purgeTargets += target else failed = true }
+                        .onSuccess { target -> if (target != null) purgeTargets += target else failures += item }
                         .onError { msg, _ ->
-                            failed = true
+                            failures += item
                             Logger.w("MemoryVM", "批量删除事实失败: $msg")
                         }
                 }
-                if (failed) MuseToast.show(auditMemoryString(R.string.memory_remove_retry))
                 purgeTargets.forEach { target ->
                     resultOf { memoryCompiler.purgeTombstonedFacts(target) }
                         .onError { msg, t -> Logger.w("MemoryVM", "purgeTombstonedFacts 失败: $msg", t) }
                 }
+                failures.toList()
             }
             loadAll(silent = true)
+            onFinished(failed)
         }
     }
 
@@ -2089,7 +2095,7 @@ internal fun duplicateFactPins(facts: List<FactStore.Fact>): List<FactStore.Fact
 
 internal fun MemoryUiState.withoutPreviousSelection(): MemoryUiState = copy(
     factItems = emptyList(), summaryItems = emptyList(), compileItems = emptyList(),
-    searchResults = emptyList(), contradictions = emptyList(), compiledMarkdown = "",
+    searchResults = emptyList(), searchFailed = false, contradictions = emptyList(), compiledMarkdown = "",
     factCount = 0, summaryCount = 0, isLoading = true, lastUpdatedAt = null,
     totalFactCount = 0, weekNewCount = 0, monthNewCount = 0,
     importanceDistribution = emptyMap(), topSessions = emptyList(), dailyTrend = emptyList(),

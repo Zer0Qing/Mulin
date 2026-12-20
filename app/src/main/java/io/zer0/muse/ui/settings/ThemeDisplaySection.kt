@@ -18,6 +18,7 @@ import io.zer0.muse.ui.common.form.MuseSelectionGroup
 import io.zer0.muse.ui.common.form.MuseSelectionSheet
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.theme.BaseThemeMode
 import io.zer0.muse.ui.theme.LocalIsDarkTheme
 
@@ -32,6 +33,7 @@ internal fun ThemeDisplaySection(
     val saveFailure = stringResource(R.string.settings_appearance_save_failed)
     val title = stringResource(R.string.settings_paper_display_mode)
     var choosingMode by rememberSaveable { mutableStateOf(false) }
+    var showReadingPreview by rememberSaveable { mutableStateOf(false) }
 
     val subtitle = if (autoSwitching) {
         stringResource(R.string.settings_theme_base_mode_explanation)
@@ -56,6 +58,14 @@ internal fun ThemeDisplaySection(
             leadingContent = { Icon(MuseIcons.palette, contentDescription = null) },
             trailingContent = { Icon(MuseIcons.chevronDown, contentDescription = null) },
         )
+        navigationItem(
+            key = "reading_preview",
+            title = stringResource(R.string.settings141_chat_reading_preview),
+            icon = MuseIcons.eye,
+            titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
+            expanded = showReadingPreview,
+            onClick = { showReadingPreview = !showReadingPreview },
+        )
     }
     if (choosingMode) {
         val close = { choosingMode = false }
@@ -73,5 +83,5 @@ internal fun ThemeDisplaySection(
             }
         }
     }
-    ReadingPreviewCard(prefs = readingPreferences)
+    if (showReadingPreview) ReadingPreviewCard(prefs = readingPreferences)
 }

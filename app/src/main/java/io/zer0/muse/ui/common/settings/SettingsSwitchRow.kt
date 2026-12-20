@@ -1,9 +1,6 @@
 package io.zer0.muse.ui.common.settings
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,7 +14,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,10 +24,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.ui.common.form.MuseSwitchIndicator
 import io.zer0.muse.ui.theme.MuseAlpha
-import io.zer0.muse.ui.theme.MuseAnimation
-import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSettingsSizes
+import io.zer0.muse.ui.theme.edgeGlowIndication
 
 /**
  * 带开关的设置项行 — 左侧图标 + 标题 + 副标题,右侧 Switch。
@@ -66,23 +61,15 @@ fun SettingsSwitchRow(
     leadingContent: (@Composable () -> Unit)? = null,
 ) {
     val rowInteractionSource = remember { MutableInteractionSource() }
-    val isRowPressed by rowInteractionSource.collectIsPressedAsState()
     val colorScheme = MaterialTheme.colorScheme
-    val pressColor = colorScheme.onSurface.copy(alpha = MuseAlpha.rowPressed)
-    val rowBgColor by animateColorAsState(
-        targetValue = if (isRowPressed) pressColor else Color.Transparent,
-        animationSpec = MuseMotion.tween(MuseAnimation.NORMAL_MS, easing = MuseAnimation.EaseOutCubic),
-        label = "settingsSwitchRowBg",
-    )
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = MuseSettingsSizes.rowMinHeight)
-            .background(rowBgColor)
             .toggleable(
                 value = checked,
                 interactionSource = rowInteractionSource,
-                indication = null,
+                indication = if (enabled) edgeGlowIndication() else null,
                 enabled = enabled,
                 role = Role.Switch,
                 onValueChange = onCheckedChange,

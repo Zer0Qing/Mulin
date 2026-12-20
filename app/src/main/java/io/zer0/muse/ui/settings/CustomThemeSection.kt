@@ -783,7 +783,7 @@ private fun PresetColorChip(name: String, primary: Color, secondary: Color, tert
     Surface(
         shape = MuseShapes.semiLarge,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier.clip(MuseShapes.semiLarge).clickable(onClick = onClick),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = MuseSpacing.mdTight, vertical = MuseSpacing.sm),

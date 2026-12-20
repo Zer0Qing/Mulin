@@ -186,7 +186,7 @@
     <string name="chat_list_delete_session_confirm">Esta ação não pode ser desfeita. Excluir "%1$s" e todas as mensagens?</string>
     <string name="chat_list_delete_session_title">Excluir bate-papo</string>
     <string name="chat_list_deleted_toast">Excluído</string>
-    <string name="chat_list_empty_archived">Ainda não há tarefas arquivadas</string>
+    <string name="chat_list_empty_archived">Ainda não há conversas arquivadas</string>
     <string name="chat_list_filter_archived">Arquivado</string>
     <string name="chat_list_folder_name_placeholder">Nome da pasta</string>
     <string name="chat_list_knowledge_count">%1$d documentos</string>
@@ -1009,4 +1009,13 @@
     <string name="favorite_retained">Originais salvos</string>
     <string name="favorite_retained_empty">Nenhum original removido dos favoritos</string>
     <string name="favorite_legacy_copy">Original salvo no Mini Phone. A conversa não está mais disponível.</string>
+    <string name="chat_motion_interject_wait">Finalizando a resposta anterior…</string>
+    <string name="chat_motion_interject_changed">O rascunho mudou. A mensagem não foi enviada.</string>
+    <string name="chat_motion_interject_failed">Não foi possível salvar a resposta anterior. A nova mensagem não foi enviada.</string>
+    <string name="chat_motion_stop_check">Verificando a tarefa…</string>
+    <string name="chat_motion_stop_failed">Não foi possível verificar a tarefa. A resposta continua. Tente de novo.</string>
+    <string name="chat_motion_stop_task">A tarefa está em segundo plano. Confira em Tarefas.</string>
+    <string name="chat_motion_handoff_check">Verificando os detalhes da delegação…</string>
+    <string name="chat_motion_handoff_return">Voltando à conversa…</string>
+    <string name="chat_motion_group_errors">Avisos (%1$d) · %2$s</string>
 </resources>

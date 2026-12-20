@@ -1,13 +1,9 @@
 package io.zer0.muse.ui.agentbot
 
+import io.zer0.muse.ui.chat.withoutPendingReplyMarker
 import android.content.Intent
 import android.net.Uri
 import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -89,10 +85,8 @@ import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseBubbleStyles
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.MuseSpringTier
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.rememberBubbleColors
 import kotlinx.coroutines.launch
@@ -242,6 +236,8 @@ internal fun AgentMessageBubble(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var menuExpanded by remember(message.messageId) { mutableStateOf(false) }
+    io.zer0.muse.ui.common.chat.KeepMessagePosition(menuExpanded)
+    val pageSelection = io.zer0.muse.ui.chat.LocalConversationSelection.current
     var textSelection by remember(message.messageId) { mutableStateOf<String?>(null) }
     val copyBody = remember(message.text, isUser) { chatShareBody(message.text, isUser).takeIf(String::isNotBlank) }
     val visibleReasoning = remember(message.reasoningReceiptJson, isUser, chatPreferences.agentShowThinking) {
@@ -356,7 +352,12 @@ internal fun AgentMessageBubble(
             ),
             actions = AgentMessageBubbleActions(
                 onCopy = copyBody?.let { text -> { copyText(text) } },
-                onSelectText = copyBody?.let { text -> { textSelection = text } },
+                onSelectText = copyBody?.let { text ->
+                    {
+                        if (pageSelection == null) textSelection = text
+                        else pageSelection.open(message.messageId, message.publicationId, text)
+                    }
+                },
                 onShare = shareMessage.takeUnless { readOnly || copyBody == null },
                 onRetry = onRetry.takeUnless { readOnly },
                 onDelete = onDelete.takeUnless { readOnly },
@@ -479,28 +480,20 @@ private fun AgentMessageBubbleContent(
                 } else {
                     SegmentedAgentMessageBody(layout)
                 }
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = layout.reactions.isNotEmpty(),
-                    enter = fadeIn() + scaleIn(
-                        animationSpec = MuseMotion.springSpec(MuseSpringTier.BOUNCY),
-                        initialScale = 0.6f,
-                    ),
-                    exit = fadeOut() + scaleOut(targetScale = 0.7f),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = MusePaddings.tightGap),
-                ) {
-                    ReactionCornerBadge(
-                        reactions = layout.reactions,
-                        isUserMessage = layout.isUser,
-                        onTapReaction = { reaction ->
-                            if (reaction.actorType == BotAnnotationEntity.ACTOR_USER) {
-                                actions.onRemoveReaction(reaction.id)
-                            } else {
-                                layout.onOpenMenu?.invoke()
-                            }
-                        },
-                    )
+                if (layout.reactions.isNotEmpty()) {
+                    Box(Modifier.align(Alignment.BottomEnd).padding(end = MusePaddings.tightGap)) {
+                        ReactionCornerBadge(
+                            reactions = layout.reactions,
+                            isUserMessage = layout.isUser,
+                            onTapReaction = { reaction ->
+                                if (reaction.actorType == BotAnnotationEntity.ACTOR_USER) {
+                                    actions.onRemoveReaction(reaction.id)
+                                } else {
+                                    layout.onOpenMenu?.invoke()
+                                }
+                            },
+                        )
+                    }
                 }
             }
             AgentMessageActionMenu(
@@ -1004,7 +997,7 @@ private fun InlineSourceChip(label: String, onClick: () -> Unit) {
 
 internal fun AgentBotUiState.StreamingBubble.hasVisibleAgentContent(preferences: ChatPreferences): Boolean =
     active && (
-        (text.isNotBlank() && !preferences.showAssistantReplyBubbles) ||
+        InternalMarkupSanitizer.displayContent(text).withoutPendingReplyMarker().isNotBlank() ||
             (preferences.agentShowThinking && InternalMarkupSanitizer.displayContent(reasoning).isNotBlank()) ||
             (preferences.agentShowMood && mood.isNotBlank())
         )
@@ -1027,7 +1020,12 @@ fun AgentStreamingBubble(
     val bubbleRadius = chatPreferences.bubbleRadius.coerceIn(0, 28).toFloat()
     val bubbleShape = MuseBubbleStyles.assistantBubbleShape(bubbleRadius)
     val colors = rememberBubbleColors(chatPreferences, BubbleRole.ASSISTANT)
-    val hasReply = streaming.text.isNotBlank() && !chatPreferences.showAssistantReplyBubbles
+    val body = remember(streaming.text) {
+        InternalMarkupSanitizer.displayContent(streaming.text).withoutPendingReplyMarker()
+    }
+    val parts = rememberAssistantReplyParts(
+        chatPreferences.showAssistantReplyBubbles, body, streaming = true, messageKey = replyKey,
+    )
     val visibleReasoning = remember(streaming.reasoning, chatPreferences.agentShowThinking) {
         if (chatPreferences.agentShowThinking) InternalMarkupSanitizer.displayContent(streaming.reasoning) else ""
     }
@@ -1069,7 +1067,25 @@ fun AgentStreamingBubble(
                 modifier = streamWidthModifier,
             )
         }
-        if (hasReply) {
+        if (parts.isNotEmpty()) {
+            AssistantReplyBubbles(
+                parts = parts,
+                reveal = null,
+                streaming = true,
+                bubbleless = bubbleless,
+                fullWidth = chatPreferences.bubbleFullWidth,
+                shape = bubbleShape,
+                surface = colors.surface,
+                color = if (bubbleless) MaterialTheme.colorScheme.onSurface else colors.content,
+                chatPreferences = chatPreferences,
+                role = BubbleRole.ASSISTANT,
+                customSurface = colors.customSurface.takeUnless { bubbleless },
+                border = BorderStroke(MuseBorderWidth.hairline, colors.customOutline ?: MuseBubbleStyles.assistantBorderColor()),
+                padding = MusePaddings.bubbleInner,
+                style = bodyStyle,
+                citationUrls = streaming.citationUrls,
+            )
+        } else if (body.isNotBlank()) {
             AssistantMessageSurface(
                 bubbleless = bubbleless,
                 color = colors.surface,
@@ -1083,6 +1099,7 @@ fun AgentStreamingBubble(
             ) {
                 AgentStreamingBubbleContent(
                     streaming = streaming,
+                    body = body,
                     bubbleless = bubbleless,
                     bodyStyle = bodyStyle,
                     customSurface = colors.customSurface.takeUnless { bubbleless },
@@ -1099,6 +1116,7 @@ fun AgentStreamingBubble(
 
 @Composable
 private fun AgentStreamingBubbleContent(
+    body: String,
     streaming: AgentBotUiState.StreamingBubble,
     bubbleless: Boolean,
     bodyStyle: androidx.compose.ui.text.TextStyle,
@@ -1111,7 +1129,7 @@ private fun AgentStreamingBubbleContent(
     ) {
         CompositionLocalProvider(LocalBubbleSurfaceColor provides customSurface) {
             MarkdownText(
-                text = streaming.text,
+                text = body,
                 style = bodyStyle,
                 color = androidx.compose.material3.LocalContentColor.current,
                 isStreaming = true,

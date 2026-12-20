@@ -177,6 +177,15 @@ class ChatToolController(
         }
     }
 
+    fun dismissResolvedToolApproval(sessionId: String?, requestId: String) {
+        accessor.update { state ->
+            val filtered = state.resolvedToolApprovals.filterNot {
+                if (sessionId != null) it.sessionId == sessionId else it.requestId == requestId
+            }
+            if (filtered.size == state.resolvedToolApprovals.size) state else state.copy(resolvedToolApprovals = filtered)
+        }
+    }
+
     companion object {
         /** 支持在审批卡片中选取本地参考图的工具名集合。 */
         private val REFERENCE_IMAGE_TOOL_NAMES: Set<String> = setOf("generate_image", "generate_video")

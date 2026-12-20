@@ -7,6 +7,11 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
@@ -47,6 +52,7 @@ import io.zer0.muse.desktoppet.PetMotionOptions
 import io.zer0.muse.desktoppet.PetPlacement
 import io.zer0.muse.ui.navigation.SettingsDesktopPetRoute
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -223,6 +229,65 @@ class DesktopPetPageTest {
                 check(actions.single { it.label == context.getString(label) }.action())
                 assertEquals(PetPlacement(right, 0.25f), settings.state.value.placement)
             }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "en-w320dp-h568dp-mdpi")
+    fun narrowSearchFocusDoesNotRequestAnOverlayOrChangeThePet() {
+        exercisePetTargets(false)
+    }
+
+    @Test
+    @Config(qualifiers = "en-w680dp-h320dp-land-mdpi")
+    fun wideSearchFocusWithStartFailureDoesNotRetryOrChangeThePet() {
+        exercisePetTargets(true)
+    }
+
+    private fun exercisePetTargets(startFailure: Boolean) {
+        val settings = DesktopPetSettings.get(context)
+        settings.update { DesktopPetState(enabled = startFailure, sizeDp = 91) }
+        ShadowSettings.setCanDrawOverlays(startFailure)
+        if (startFailure) {
+            DesktopPetService.restoreIfEnabled(object : ContextWrapper(context) {
+                override fun startForegroundService(service: Intent): ComponentName? {
+                    throw ForegroundServiceStartNotAllowedException("fixture")
+                }
+            })
+        }
+        val before = settings.state.value
+        val next = mutableStateOf(DesktopPetSection.SIZE)
+        try {
+            compose.setContent {
+                val section = next.value
+                val density = LocalDensity.current
+                CompositionLocalProvider(
+                    LocalSettingsSearchFocus provides section.searchTarget,
+                    LocalDensity provides Density(density.density, fontScale = 1.6f),
+                ) {
+                    MaterialTheme { key(section) { DesktopPetPage(section = section, onBack = {}) } }
+                }
+            }
+            for (section in listOf(DesktopPetSection.SIZE, DesktopPetSection.APPEARANCE, DesktopPetSection.SHORTCUTS)) {
+                compose.runOnIdle { next.value = section }
+                val target = requireNotNull(section.searchTarget)
+                val node = compose.onNodeWithTag("settings-search-target-${target.name}").assertIsDisplayed().fetchSemanticsNode()
+                val viewport = compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG).fetchSemanticsNode().boundsInRoot
+                val y = node.positionInRoot.y
+                assertTrue(section.name, y >= viewport.top - 1 && y + node.size.height <= viewport.bottom + 1)
+                val title = context.getString(target.title)
+                if (section == DesktopPetSection.SIZE) {
+                    compose.onNodeWithContentDescription(title).assertIsDisplayed()
+                } else {
+                    compose.onNodeWithText(title).assertIsDisplayed().assertHasClickAction()
+                }
+                compose.onNode(isDialog()).assertDoesNotExist()
+                assertEquals(before, settings.state.value)
+                assertEquals(startFailure, android.provider.Settings.canDrawOverlays(context))
+            }
+        } finally {
+            settings.update { DesktopPetState() }
+            ShadowSettings.setCanDrawOverlays(false)
         }
     }
 

@@ -36,11 +36,7 @@ internal fun WebSearchSection(webSearchConfig: WebSearchConfig, settings: Settin
     val coordinator: WebSearchCoordinator = koinInject()
     val lastSearch by coordinator.lastResponse.collectAsStateWithLifecycle()
     val currentProviderKey = WebSearchProviderCatalog.canonicalKey(webSearchConfig.providerName)
-    val currentService = if (currentProviderKey == "Auto") {
-        stringResource(R.string.ui107_provider_automatic)
-    } else {
-        ui106SearchProviderLabel(currentProviderKey)
-    }
+    val currentService = ui106SearchProviderLabel(currentProviderKey)
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var showDiagnosis by rememberSaveable { mutableStateOf(false) }
 
@@ -64,14 +60,20 @@ internal fun WebSearchSection(webSearchConfig: WebSearchConfig, settings: Settin
             },
         )
         content(key = "web_search_mode") {
-            Column(Modifier.padding(MuseSpacing.xs)) {
+            Column(Modifier.settingsSearchTarget(SettingsSearchFocus.WebMode).padding(MuseSpacing.xs)) {
                 val mode = webSearchConfig.mode
+                if (!webSearchConfig.enabled || mode == WebSearchMode.OFF) {
+                    Ui106SearchModelNote(
+                        stringResource(R.string.settings_search_mode_off),
+                        Modifier.padding(horizontal = MuseSpacing.md, vertical = MuseSpacing.xs),
+                    )
+                }
                 MuseDropdown(
                     label = stringResource(R.string.settings_web_search_mode),
                     value = mode.name.takeIf { webSearchConfig.enabled && mode != WebSearchMode.OFF }.orEmpty(),
                     options = listOf(
                         WebSearchMode.AUTO.name to stringResource(R.string.settings_web_search_mode_auto),
-                        WebSearchMode.LOCAL.name to stringResource(R.string.settings_web_search_provider_list_title),
+                        WebSearchMode.LOCAL.name to stringResource(R.string.settings141_scope_service_mode),
                         WebSearchMode.NATIVE.name to stringResource(R.string.settings_web_search_mode_native),
                     ),
                     onValueChange = { value ->
@@ -93,7 +95,7 @@ internal fun WebSearchSection(webSearchConfig: WebSearchConfig, settings: Settin
         navigationItem(
             key = "web_search_engine",
             modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Engine),
-            title = stringResource(R.string.settings_web_search_engine),
+            title = stringResource(R.string.settings_web_search_provider_list_title),
             subtitle = currentService,
             icon = MuseIcons.plug,
             onClick = onOpenProviderList,

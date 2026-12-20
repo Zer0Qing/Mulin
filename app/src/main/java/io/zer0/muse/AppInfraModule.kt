@@ -122,6 +122,8 @@ val appInfraModule = module {
     }
     // v1.133: 更新通知器(协调 UpdateChecker + SettingsRepository + MuseNotificationManager)
     single { io.zer0.muse.update.UpdateNotifier(get(), get()) }
+    single { io.zer0.muse.update.AppUpdateAnalytics(androidContext(), get(named("chat"))) }
+    single { io.zer0.muse.update.AppUpdateManager(androidContext(), get(), get(named("chat")), get()) }
 
     // Phase 8.11: mDNS 服务发现(NSD 局域网服务注册)
     single { io.zer0.muse.web.MdnsService(androidContext()) }

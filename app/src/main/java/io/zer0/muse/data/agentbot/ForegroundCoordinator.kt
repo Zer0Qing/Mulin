@@ -125,6 +125,8 @@ class ForegroundCoordinator(
         inputImageBase64List: List<String> = emptyList(),
         replyPreference: String? = null,
         selectedSkillInstructions: String? = null,
+        restoreGeneration: Long? = identity.retry?.generation,
+        foregroundOwner: ForegroundReplyOwner? = null,
         foregroundCurrent: () -> Boolean = { true },
     ): Turn? {
         if (userText.isBlank()) return null
@@ -242,8 +244,9 @@ class ForegroundCoordinator(
                     currentRequestRevision = currentRequestRevision(),
                     moodByItem = listOf(turn.mood.ifBlank { null }),
                     retry = identity.retry,
-                    agentRestoreGeneration = identity.retry?.generation,
+                    agentRestoreGeneration = restoreGeneration,
                     foregroundCurrent = foregroundCurrent,
+                    foregroundOwner = foregroundOwner,
                 )
             }.onFailure {
                 Logger.w("ForegroundCoordinator", "发布失败: ${it.message}")

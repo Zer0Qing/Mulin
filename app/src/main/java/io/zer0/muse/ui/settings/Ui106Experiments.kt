@@ -78,6 +78,7 @@ internal fun Ui106ExperimentsContent(onBack: () -> Unit) {
                     )
                     switchItem(
                         key = "experiments_parallel_tools",
+                        modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Parallel),
                         title = stringResource(R.string.settings_experiments_parallel_tools_choice),
                         checked = current.parallelReadOnlyTools,
                         enabled = "experiments_parallel_tools" !in pending,
@@ -89,6 +90,7 @@ internal fun Ui106ExperimentsContent(onBack: () -> Unit) {
                     )
                     switchItem(
                         key = "experiments_self_reflection",
+                        modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Reflection),
                         title = stringResource(R.string.settings_experiments_self_reflection_choice),
                         checked = current.selfReflection,
                         enabled = "experiments_self_reflection" !in pending,
@@ -100,6 +102,7 @@ internal fun Ui106ExperimentsContent(onBack: () -> Unit) {
                     )
                     switchItem(
                         key = "experiments_force_mood",
+                        modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.MoodRequest),
                         title = stringResource(R.string.settings_experiments_force_mood_choice),
                         checked = current.forceMoodBlock,
                         enabled = "experiments_force_mood" !in pending,
@@ -115,6 +118,7 @@ internal fun Ui106ExperimentsContent(onBack: () -> Unit) {
                 CardGroup(title = { Text(stringResource(R.string.settings_directory_troubleshoot)) }) {
                     switchItem(
                         key = "experiments_debug_mode",
+                        modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Logging),
                         title = stringResource(R.string.settings_experiments_debug_mode_choice),
                         checked = current.debugMode,
                         enabled = "experiments_debug_mode" !in pending,

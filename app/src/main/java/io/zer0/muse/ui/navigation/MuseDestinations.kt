@@ -36,6 +36,10 @@ data object ChannelSettingsRoute
 @Serializable
 internal data class AssistantChannelsRoute(val assistantId: String)
 
+// Retain the old destination for saved back stacks without a creation identity.
+@Serializable
+internal data class AssistantChannelOwnerRoute(val assistantId: String, val createdAt: Long)
+
 /** v2.0.1: 渠道对话页(按渠道查看联系人对话与上下文)。 */
 @Serializable
 data class ChannelConversationsRoute(val channelId: String, val assistantId: String? = null)
@@ -284,6 +288,9 @@ data object SettingsProactiveRoute
 
 @Serializable
 data object SettingsAgentDirectivesRoute
+
+@Serializable
+data class SettingsReminderDirectivesRoute(val assistantId: String)
 
 @Serializable
 data object LicensesRoute

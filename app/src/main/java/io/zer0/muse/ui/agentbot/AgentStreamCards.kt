@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.agentbot
 
+import androidx.lifecycle.repeatOnLifecycle
 import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -589,15 +590,14 @@ fun AgentInlineApprovalCard(
     taskLabel: String = "",
     deviceLabel: String = "",
 ) {
-    val nowMillis by produceState(
-        initialValue = System.currentTimeMillis(),
-        key1 = row.approvalId,
-        key2 = row.expiresAt,
-    ) {
-        value = System.currentTimeMillis()
-        while (row.expiresAt > value) {
-            delay(minOf(row.expiresAt - value, 15_000L))
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val nowMillis by produceState(System.currentTimeMillis(), row.approvalId, row.expiresAt, lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             value = System.currentTimeMillis()
+            while (row.expiresAt > value) {
+                delay(minOf(row.expiresAt - value, 15_000L))
+                value = System.currentTimeMillis()
+            }
         }
     }
     val expired = row.expiresAt > 0 && nowMillis >= row.expiresAt
@@ -611,6 +611,7 @@ fun AgentInlineApprovalCard(
     val canDecide = effectiveSubmission != AgentApprovalFeedback.Submission.SAVING
 
     fun decide(allow: Boolean) {
+        if (row.expiresAt > 0L && System.currentTimeMillis() >= row.expiresAt) return
         if (clicked || expired || submission == AgentApprovalFeedback.Submission.SAVING ||
             submission == AgentApprovalFeedback.Submission.RECORDED
         ) return
@@ -859,7 +860,25 @@ fun AgentForegroundMcpApprovalCard(
 ) {
     val localClipboardRead = request.serverId == null && request.toolName == "clipboard_read"
     val localDisplayChange = request.serverId == null && request.toolName == io.zer0.muse.tools.AppUiVisibilityTool.NAME
-    var decided by remember(request.requestId) { mutableStateOf(false) }
+    val deadline = request.deadlineUptimeMs
+    var decided by remember(request.owner, request.requestId, deadline) { mutableStateOf(false) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val seconds = deadline?.let { end ->
+        androidx.compose.runtime.key(request.owner, request.requestId, end) {
+            produceState(foregroundSecondsLeft(end), lifecycle) {
+                lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                    while (true) {
+                        val now = System.nanoTime() / 1_000_000L
+                        value = foregroundSecondsLeft(end, now)
+                        if (value == 0L) break
+                        delay((end - now - 1L) % 1_000L + 1L)
+                    }
+                }
+            }.value
+        }
+    }
+    fun maySubmit() = !decided && (deadline == null || foregroundSecondsLeft(deadline) > 0L)
+
     val title = if (request.serverId != null) {
         R.string.agent_mcp_approval_title
     } else {
@@ -936,6 +955,17 @@ fun AgentForegroundMcpApprovalCard(
                     showMeta = false,
                 )
             }
+            if (!decided && seconds != null) {
+                Text(
+                    text = if (seconds == 0L) {
+                        stringResource(R.string.agent_history_approval_expired)
+                    } else {
+                        stringResource(R.string.tool_approval_countdown, seconds.toInt())
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    color = if (seconds <= 10L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (decided) {
                 Text(
                     text = stringResource(R.string.agent_approval_saving_decision),
@@ -951,9 +981,9 @@ fun AgentForegroundMcpApprovalCard(
                 MuseCapsuleButton(
                     text = stringResource(R.string.agent_mcp_approval_allow_once),
                     labelMaxLines = 3,
-                    enabled = !decided,
+                    enabled = !decided && seconds != 0L,
                     onClick = {
-                        if (!decided) {
+                        if (maySubmit()) {
                             decided = true
                             onApprove()
                         }
@@ -965,9 +995,9 @@ fun AgentForegroundMcpApprovalCard(
                 MuseCapsuleButton(
                     text = stringResource(R.string.agent_mcp_approval_reject),
                     labelMaxLines = 3,
-                    enabled = !decided,
+                    enabled = !decided && seconds != 0L,
                     onClick = {
-                        if (!decided) {
+                        if (maySubmit()) {
                             decided = true
                             onDeny()
                         }

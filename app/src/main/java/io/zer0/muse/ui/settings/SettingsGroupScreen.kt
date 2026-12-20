@@ -32,6 +32,7 @@ import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.theme.MusePaddings
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import org.koin.compose.koinInject
 
 /** 分类页里每一行条目的测试标签与语义锚点。 */
@@ -45,7 +46,12 @@ private data class ResolvedEntryRow(
 )
 
 /** 开关条目的当前值与写回回调。 */
-data class SettingsToggleUiState(val checked: Boolean, val onCheckedChange: (Boolean) -> Unit)
+data class SettingsToggleUiState(
+    val checked: Boolean,
+    val enabled: Boolean = true,
+    val feedback: Int? = null,
+    val onCheckedChange: (Boolean) -> Unit,
+)
 
 /**
  * 分类页路由入口：把仓库里的实时状态接到纯渲染的 [SettingsGroupScreen] 上。
@@ -58,15 +64,16 @@ fun SettingsGroupPage(
     kind: SettingsGroupKind,
     onBack: () -> Unit,
     onNavigate: (Any) -> Unit,
+    onOpenExecutionDetails: () -> Unit,
     /** 搜索命中开关类条目时带来的行 id:进组后定位到它并短暂高亮。 */
     focusEntry: String? = null,
     fromDirectory: Boolean = false,
+    directoryKey: String = kind.name,
 ) {
     val settings: SettingsRepository = koinInject()
-    val persist = rememberSettingWrite()
+    val piiWrite = rememberVerifiedSettingWrite()
     val actionHost = rememberSettingsActionHost()
-    val piiGuardEnabled by settings.piiGuardEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
-    val showBotExecutionDetails by settings.showBotExecutionDetailsFlow.collectAsStateWithLifecycle(initialValue = false)
+    val piiGuardEnabled by settings.piiGuardEnabledFlow.collectAsStateWithLifecycle(initialValue = null)
     val proxyConfig by settings.proxyConfigFlow.collectAsStateWithLifecycle(initialValue = ProxyConfig())
 
     val proxyDisabled = stringResource(R.string.proxy_disabled)
@@ -76,7 +83,12 @@ fun SettingsGroupPage(
         else -> "${proxyConfig.type} ${proxyConfig.host}:${proxyConfig.port}"
     }
 
-    val summaries = mutableMapOf(SettingsEntryId.PROXY to proxySummary)
+    val summaries = mutableMapOf(
+        SettingsEntryId.PROXY to proxySummary,
+        SettingsEntryId.CONNECTOR to stringResource(R.string.connector_page_title),
+        SettingsEntryId.BOT_EXECUTION_DETAILS to stringResource(R.string.settings_nav_execution_scope),
+    )
+    piiWrite.message?.let { summaries[SettingsEntryId.PII_GUARD] = stringResource(it) }
     if (fromDirectory && kind == SettingsGroupKind.DEVELOPER) {
         val experiments by settings.experimentsFlow.collectAsStateWithLifecycle(initialValue = null)
         experiments?.let { config ->
@@ -90,19 +102,29 @@ fun SettingsGroupPage(
     SettingsGroupScreen(
         kind = kind,
         fromDirectory = fromDirectory,
+        directoryKey = directoryKey,
         focusEntryId = focusEntry,
         onBack = onBack,
-        onNavigate = onNavigate,
+        onNavigate = { target ->
+            if (kind == SettingsGroupKind.DEVELOPER && target == io.zer0.muse.ui.navigation.SettingsAgentRoute) {
+                onOpenExecutionDetails()
+            } else {
+                onNavigate(target)
+            }
+        },
         onAction = actionHost.run,
         busyAction = actionHost.busyAction,
         subtitles = summaries,
         toggleState = { key ->
             when (key) {
-                SettingsToggleKey.PII_GUARD -> SettingsToggleUiState(piiGuardEnabled) { value ->
-                    persist { settings.savePiiGuardEnabled(value) }
-                }
-                SettingsToggleKey.BOT_EXECUTION_DETAILS -> SettingsToggleUiState(showBotExecutionDetails) { value ->
-                    persist { settings.saveShowBotExecutionDetails(value) }
+                SettingsToggleKey.PII_GUARD -> SettingsToggleUiState(
+                    checked = piiGuardEnabled == true,
+                    enabled = piiGuardEnabled != null && !piiWrite.pending,
+                    feedback = piiWrite.message,
+                ) { value ->
+                    piiWrite.submit(value, write = { settings.savePiiGuardEnabled(value) }) {
+                        settings.piiGuardEnabledFlow.first()
+                    }
                 }
             }
         },
@@ -126,9 +148,10 @@ fun SettingsGroupScreen(
     subtitles: Map<SettingsEntryId, String> = emptyMap(),
     toggleState: (SettingsToggleKey) -> SettingsToggleUiState = { SettingsToggleUiState(false) {} },
     fromDirectory: Boolean = false,
+    directoryKey: String = kind.name,
 ) {
-    val group = SettingsCatalog.group(kind)
-    val source = if (fromDirectory) SettingsDirectory.sections(kind) else SettingsCatalog.browseSections(kind)
+    val row = if (fromDirectory) SettingsDirectory.resolve(directoryKey) else null
+    val source = if (row != null) SettingsDirectory.sections(row) else SettingsCatalog.browseSections(kind)
     val sections = source
         .map { section -> section.copy(entries = section.entries.filter { it.isAvailable() }) }
         .filter { it.entries.isNotEmpty() }
@@ -136,11 +159,7 @@ fun SettingsGroupScreen(
         section.entries.any { entry -> entry.id.name == focusEntryId }
     }
     var focusDelivered by rememberSaveable(focusEntryId, kind) { mutableStateOf(false) }
-    val title = when {
-        fromDirectory && kind == SettingsGroupKind.DEVELOPER -> R.string.ui106_settings_advanced
-        fromDirectory -> SettingsDirectory.title(kind)
-        else -> group.titleRes
-    }
+    val title = row?.titleRes ?: SettingsDirectory.title(kind)
     SettingsSubPageScaffold(
         title = stringResource(title),
         onBack = onBack,
@@ -159,7 +178,6 @@ fun SettingsGroupScreen(
                     focusEntryId = focusEntryId,
                     requestInitialFocus = { !focusDelivered },
                     onFocusDelivered = { focusDelivered = true },
-                    fromDirectory = fromDirectory,
                 )
             }
         }
@@ -181,20 +199,12 @@ private fun SettingsEntryCard(
     focusEntryId: String? = null,
     requestInitialFocus: () -> Boolean,
     onFocusDelivered: () -> Unit,
-    fromDirectory: Boolean,
 ) {
     // CardGroup 的内容块是普通 DSL，不是组合上下文：标题/说明先在这里解析成字符串。
     val rows = entries.map { entry ->
         ResolvedEntryRow(
             entry = entry,
-            title = stringResource(
-                when {
-                    fromDirectory && entry.id == SettingsEntryId.EXPERIMENTS -> R.string.settings_experiments_features
-                    fromDirectory -> SettingsDirectory.title(entry.id)
-                    else -> entry.titleRes
-                },
-            ),
-            // 说明只来自运行时（如代理当前状态）；静态说明已全部删除。
+            title = stringResource(SettingsDirectory.title(entry.id)),
             subtitle = subtitles[entry.id],
         )
     }
@@ -205,8 +215,12 @@ private fun SettingsEntryCard(
     val position = remember { BringIntoViewRequester() }
     val input = LocalInputModeManager.current
     var flashFocused by remember(focusEntryId) { mutableStateOf(false) }
-    LaunchedEffect(target?.entry?.id) {
-        if (target == null || !requestInitialFocus()) return@LaunchedEffect
+    val targetToggle = target?.entry?.action as? SettingsEntryAction.Toggle
+    val ready = targetToggle == null || toggleState(targetToggle.key).enabled
+    val moved = LocalSearchViewport.current.movedByUser
+    LaunchedEffect(target?.entry?.id, ready, moved) {
+        if (moved) flashFocused = false
+        if (moved || !ready || target == null || !requestInitialFocus()) return@LaunchedEffect
         withFrameNanos { }
         position.bringIntoView()
         if (input.inputMode == InputMode.Keyboard) focus.requestFocus()
@@ -223,7 +237,9 @@ private fun SettingsEntryCard(
             val entry = row.entry
             val rowModifier = Modifier.testTag(SETTINGS_ENTRY_ROW_TAG).then(
                 if (row == target) {
-                    Modifier.bringIntoViewRequester(position).focusRequester(focus).ui106SearchHighlight(flashFocused)
+                    Modifier.bringIntoViewRequester(position).focusRequester(focus)
+                        .then(if (flashFocused) Modifier.settingsSearchReadOnArrival() else Modifier)
+                        .ui106SearchHighlight(flashFocused)
                 } else {
                     Modifier
                 },
@@ -245,9 +261,10 @@ private fun SettingsEntryCard(
                         title = row.title,
                         subtitle = row.subtitle,
                         icon = entry.icon,
-                        modifier = rowModifier,
+                        modifier = rowModifier.settingFailure(state.feedback),
                         titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
                         checked = state.checked,
+                        enabled = state.enabled,
                         onCheckedChange = state.onCheckedChange,
                     )
                     if (entry.id == SettingsEntryId.PII_GUARD) {

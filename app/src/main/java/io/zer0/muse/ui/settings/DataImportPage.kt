@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
@@ -38,6 +37,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewModelScope
 import io.zer0.common.Logger
 import io.zer0.muse.R
+import io.zer0.muse.ui.common.form.MuseRadioIndicator
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.audit.AuditLogger
@@ -96,7 +96,7 @@ fun SettingsDataImportPage(onBack: () -> Unit) {
             ImportPageState.Reading -> ImportProgress(R.string.ui107_importdata_reading, feedback, back)
             ImportPageState.Writing -> ImportProgress(R.string.settings_importing, feedback, null)
             ImportPageState.Failed -> SettingsSubPageScaffold(
-                title = stringResource(R.string.settings_import_page_title),
+                title = stringResource(R.string.settings_nav_import),
                 onBack = back,
             ) {
                 item {
@@ -262,7 +262,7 @@ internal fun ImportSource.accepts(format: ConversationImportFormat): Boolean = w
 private fun ImportSources(onBack: () -> Unit, priorSource: ImportSource, onPick: (ImportSource) -> Unit) {
     var source by rememberSaveable { mutableStateOf(priorSource) }
     var showHelp by rememberSaveable { mutableStateOf(false) }
-    SettingsSubPageScaffold(title = stringResource(R.string.settings_import_page_title), onBack = onBack) {
+    SettingsSubPageScaffold(title = stringResource(R.string.settings_nav_import), onBack = onBack) {
         item {
             CardGroup(
                 title = { Text(stringResource(R.string.ui106_safety_import_source)) },
@@ -313,7 +313,7 @@ private fun ImportSources(onBack: () -> Unit, priorSource: ImportSource, onPick:
 
 @Composable
 private fun ImportProgress(@StringRes message: Int, feedback: State<Float>, onBack: (() -> Unit)?) {
-    SettingsSubPageScaffold(title = stringResource(R.string.settings_import_page_title), onBack = onBack) {
+    SettingsSubPageScaffold(title = stringResource(R.string.settings_nav_import), onBack = onBack) {
         item {
             CardGroup {
                 content {
@@ -344,7 +344,7 @@ internal fun ImportRadioRow(title: String, selected: Boolean, onSelect: () -> Un
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        RadioButton(selected = selected, onClick = null)
+        MuseRadioIndicator(selected = selected)
     }
 }
 

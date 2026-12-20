@@ -101,8 +101,13 @@ import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.recordGlassBackdrop
 import io.zer0.muse.ui.theme.rememberGlassBackdrop
 import io.zer0.muse.ui.theme.titleSmallStrong
+import io.zer0.muse.update.AppUpdateManager
+import io.zer0.muse.update.AppUpdateSelector
 import io.zer0.muse.update.UpdateChecker
 import io.zer0.muse.update.UpdateNotifier
+import io.zer0.muse.ui.update.HomeAppUpdateCard
+import io.zer0.muse.ui.update.InAppUpdateSheetDialog
+import io.zer0.muse.ui.update.rememberInstallPermissionGuide
 import io.zer0.muse.util.ShareIntentHelper
 import io.zer0.muse.ui.common.feedback.MuseToast
 import kotlinx.coroutines.Job
@@ -111,7 +116,7 @@ import org.koin.compose.koinInject
 
 // M-CS7: tabs 列表提为文件级 val,避免每次 recomposition 重新创建(原在 Composable 内 listOf)
 // 存资源 id(Int) 与页面序号,UI 层统一用 stringResource 解析。
-internal val HomeTabs = listOf(R.string.home_drawer_navigation_title, R.string.home_tab_agent, R.string.home_tab_group_chat)
+internal val HomeTabs = listOf(R.string.home_drawer_navigation_title, R.string.home_classic_tab_bot, R.string.home_tab_group_chat)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -179,6 +184,7 @@ fun HomeScreen(
     viewModel: ChatViewModel = koinInject(),
     onOpenDrawerDestination: ((DrawerDestination) -> Unit)? = null,
     openRecentSessions: Boolean = false,
+    onOpenAssistantChannels: ((String, Long) -> Unit)? = null,
 ) {
     val settings: SettingsRepository = koinInject()
     val launchPreferences by settings.appearance.homeLaunchPreferencesFlow.collectAsStateWithLifecycle(initialValue = null)
@@ -217,6 +223,7 @@ fun HomeScreen(
             onOpenAgentHandoff = onOpenAgentHandoff,
             onOpenRuntimeInstall = onOpenRuntimeInstall,
             onOpenAgentProfileDestination = onOpenAgentProfileDestination,
+            onOpenAssistantChannels = onOpenAssistantChannels,
             viewModel = viewModel,
             settings = settings,
         )
@@ -252,6 +259,7 @@ fun HomeScreen(
             onOpenAgentHandoff = onOpenAgentHandoff,
             onOpenRuntimeInstall = onOpenRuntimeInstall,
             onOpenAgentProfileDestination = onOpenAgentProfileDestination,
+            onOpenAssistantChannels = onOpenAssistantChannels,
             viewModel = viewModel,
             settings = settings,
             defaultPage = if (openRecentSessions) 0 else preferences.defaultPage,
@@ -293,6 +301,7 @@ private fun ClassicHomeScreen(
     onOpenAgentHandoff: ((String) -> Unit)? = null,
     onOpenRuntimeInstall: () -> Unit = {},
     onOpenAgentProfileDestination: (AgentProfileDestination, String) -> Unit = { _, _ -> },
+    onOpenAssistantChannels: ((String, Long) -> Unit)? = null,
     viewModel: ChatViewModel,
     settings: SettingsRepository,
     defaultPage: Int,
@@ -312,6 +321,16 @@ private fun ClassicHomeScreen(
     val desktopShortcutsEnabled = rememberDesktopShortcutsEnabled()
     // v1.133: 订阅缓存的 ReleaseInfo,有值则渲染 Banner
     val releaseJson by settings.latestReleaseInfoFlow.collectAsStateWithLifecycle(initialValue = null)
+    val appUpdateManager: AppUpdateManager = koinInject()
+    val appUpdateState by appUpdateManager.state.collectAsStateWithLifecycle()
+    val openUpdateRequest by appUpdateManager.openDialogRequest.collectAsStateWithLifecycle()
+    val installPermissionGuide = rememberInstallPermissionGuide(appUpdateManager)
+    var activeUpdateDialogRelease by remember { mutableStateOf<UpdateChecker.ReleaseInfo?>(null) }
+    LaunchedEffect(openUpdateRequest) {
+        val req = openUpdateRequest ?: return@LaunchedEffect
+        activeUpdateDialogRelease = req
+        appUpdateManager.consumeOpenDialogRequest()
+    }
     val pagerState = rememberPagerState(
         initialPage = viewModel.pendingHomeTab.value?.coerceIn(HomeTabs.indices) ?: defaultPage,
         pageCount = { HomeTabs.size },
@@ -392,6 +411,10 @@ private fun ClassicHomeScreen(
     val density = androidx.compose.ui.platform.LocalDensity.current
     var homeTopBarHeightPx by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val homeTopBarHeightDp = with(density) { homeTopBarHeightPx.toDp() }
+    var standardTopBarHeightPx by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val standardTopBarHeightDp = with(density) {
+        (standardTopBarHeightPx.takeIf { it > 0 } ?: homeTopBarHeightPx).toDp()
+    }
     val glassConfig = LocalLiquidGlass.current
     val botViewModel: AgentBotViewModel? = if (io.zer0.muse.feature.FeatureFlags.AGENT_BOT) {
         koinInject()
@@ -550,7 +573,7 @@ private fun ClassicHomeScreen(
             page = pagerState.currentPage,
             onSelect = onSelectHomePage,
             pageOffset = pagerState.currentPageOffsetFraction,
-            dragging = !reducedMotion,
+            dragging = pagerState.isScrollInProgress && homePageSelection?.isActive != true && !reducedMotion,
             glassConfig = glassConfig,
         )
     }
@@ -658,9 +681,7 @@ private fun ClassicHomeScreen(
             LocalLayerBackdrop provides (homeChromeBackdrop ?: LocalLayerBackdrop.current),
         ) {
             val imeVisible = WindowInsets.isImeVisible
-            val tabLabels = HomeTabs.mapIndexed { index, title ->
-                stringResource(if (index == 1) R.string.home_classic_tab_bot else title)
-            }
+            val tabLabels = HomeTabs.map { stringResource(it) }
             val showBottomTabs = !editingTaskList && !imeVisible && !agentProfileOpen
             val showConversationDockCreate = showBottomTabs && pagerState.currentPage == 0 && (!museClassic || !isWideTasks)
             MusePageScaffold(
@@ -682,17 +703,19 @@ private fun ClassicHomeScreen(
                             )
                         }
                     } else if (showBottomTabs) {
+                        val createPage = pagerState.currentPage
                         ClassicHomeBottomBar(
                             tabs = tabLabels,
-                            selectedIndex = pagerState.currentPage,
+                            selectedIndex = createPage,
                             onSelect = onSelectHomePage,
-                            createLabel = when (pagerState.currentPage) {
+                            createLabel = when (createPage) {
                                 1 -> if (botViewModel != null) stringResource(R.string.classic_home_compose_agent_message) else null
                                 2 -> stringResource(R.string.groupchat_create_cd)
                                 else -> stringResource(R.string.chat_new_session)
                             },
-                            onCreate = {
-                                when (pagerState.currentPage) {
+                            onCreate = create@{
+                                if (pagerState.currentPage != createPage) return@create
+                                when (createPage) {
                                     1 -> composeAgentRequested = true
                                     2 -> createGroupRequested = true
                                     else -> onCreateNewTask()
@@ -723,6 +746,35 @@ private fun ClassicHomeScreen(
                                 UpdateNotifier.compareVersions(currentVersionName, info.tagName) < 0
                         }
                     }
+                }
+                LaunchedEffect(release?.tagName) {
+                    release?.let { appUpdateManager.restoreCachedReadyApk(it) }
+                }
+                val openOfficialDownloadPage: () -> Unit = {
+                    val intent = UpdateNotifier.buildOfficialDownloadIntent()
+                    runCatching {
+                        ShareIntentHelper.startChooserSafely(context, intent)
+                    }.onFailure { Logger.w("HomeScreen", "startActivity failed: ${it.message}") }
+                }
+                val homeUpdateSlot: (@Composable () -> Unit)? = if (!editingTaskList && (release != null || appUpdateState !is io.zer0.muse.update.AppUpdateDownloadState.Idle)) {
+                    {
+                        HomeAppUpdateCard(
+                            release = release,
+                            downloadState = appUpdateState,
+                            onOpenDialog = { activeUpdateDialogRelease = it },
+                            onIgnoreRelease = { tag ->
+                                bannerDismissed = true
+                                scope.launch { settings.saveIgnoredUpdateVersion(tag) }
+                            },
+                            onCancelDownload = { appUpdateManager.cancelDownload(context) },
+                            onRetryDownload = { target -> appUpdateManager.startDownload(context, target) },
+                            onInstallReady = { installPermissionGuide.launchInstall() },
+                            onDismissFailed = { appUpdateManager.dismissFailed() },
+                            onOpenOfficialPage = openOfficialDownloadPage,
+                        )
+                    }
+                } else {
+                    null
                 }
                 Box(
                     modifier = Modifier
@@ -765,25 +817,9 @@ private fun ClassicHomeScreen(
                                     Column(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .padding(top = homeTopBarHeightDp)
+                                            .padding(top = standardTopBarHeightDp)
                                             .consumeWindowInsets(consumeBottomBar),
                                     ) {
-                                        if (release != null && !editingTaskList) {
-                                            val openDownloadPage: () -> Unit = {
-                                                val intent = UpdateNotifier.buildOfficialDownloadIntent()
-                                                runCatching {
-                                                    ShareIntentHelper.startChooserSafely(context, intent)
-                                                }.onFailure { Logger.w("HomeScreen", "startActivity failed: ${it.message}") }
-                                            }
-                                            UpdateAvailableBanner(
-                                                release = release,
-                                                onClose = {
-                                                    bannerDismissed = true
-                                                    scope.launch { settings.saveIgnoredUpdateVersion(release.tagName) }
-                                                },
-                                                onOpenDownloadPage = openDownloadPage,
-                                            )
-                                        }
                                         if (isWideTasks) {
                                             Row(modifier = Modifier.fillMaxSize()) {
                                                 ChatListScreen(
@@ -809,6 +845,7 @@ private fun ClassicHomeScreen(
                                                     onOpenBriefing = onOpenBriefing,
                                                     latestBriefingDate = latestBriefingDate,
                                                     briefingUnread = briefingUnread,
+                                                    updateHeader = homeUpdateSlot,
                                                     listAction = pendingListAction,
                                                     onListActionConsumed = { pendingListAction = null },
                                                     onEditTaskSessions = viewModel::editTaskSessions,
@@ -873,6 +910,7 @@ private fun ClassicHomeScreen(
                                                 onOpenBriefing = onOpenBriefing,
                                                 latestBriefingDate = latestBriefingDate,
                                                 briefingUnread = briefingUnread,
+                                                updateHeader = homeUpdateSlot,
                                                 listAction = pendingListAction,
                                                 onListActionConsumed = { pendingListAction = null },
                                                 onEditTaskSessions = viewModel::editTaskSessions,
@@ -952,6 +990,7 @@ private fun ClassicHomeScreen(
                                             profileOpen = agentProfileOpen,
                                             onProfileOpenChange = { agentProfileOpen = it },
                                             onOpenProfileDestination = onOpenAgentProfileDestination,
+                                            onOpenAssistantChannels = onOpenAssistantChannels,
                                             onOpenWorkspace = { showWorkspacePick = true },
                                             sharedPageBackdrop = homeChromeBackdrop.takeIf { agentOwnsHomeBackdrop },
                                             externalWorkbenchTab = requestedWorkbenchTab,
@@ -983,7 +1022,7 @@ private fun ClassicHomeScreen(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .padding(top = homeTopBarHeightDp)
+                                            .padding(top = standardTopBarHeightDp)
                                             .consumeWindowInsets(consumeBottomBar),
                                     ) {
                                         GroupChatListScreen(
@@ -1012,13 +1051,18 @@ private fun ClassicHomeScreen(
                     }
 
                     // 顶栏独立于分页移动，滑动换页时仍能操作导航。
+                    val isAgentTab = pagerState.currentPage == 1
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .onSizeChanged { if (it.height > 0) homeTopBarHeightPx = it.height },
+                            .onSizeChanged {
+                                if (it.height > 0) {
+                                    homeTopBarHeightPx = it.height
+                                    if (!isAgentTab) standardTopBarHeightPx = it.height
+                                }
+                            },
                     ) {
-                        val isAgentTab = pagerState.currentPage == 1
                         if (!isAgentTab || botViewModel == null || !agentProfileOpen) {
                             Box(
                                 Modifier.fillMaxWidth()
@@ -1110,6 +1154,28 @@ private fun ClassicHomeScreen(
             onOpenSearch = { onOpenSearch("") },
             onOpenChat = onOpenChat,
         )
+    }
+    activeUpdateDialogRelease?.let { dialogRelease ->
+        val matched = remember(dialogRelease) {
+            AppUpdateSelector.selectApkAssetForDevice(dialogRelease.apkAssets)
+        }
+        if (matched != null) {
+            InAppUpdateSheetDialog(
+                release = dialogRelease,
+                matchedAsset = matched.first,
+                matchedArch = matched.second,
+                onDismiss = { activeUpdateDialogRelease = null },
+                onIgnoreRelease = {
+                    bannerDismissed = true
+                    scope.launch { settings.saveIgnoredUpdateVersion(dialogRelease.tagName) }
+                },
+                appUpdateManager = appUpdateManager,
+            )
+        } else {
+            io.zer0.muse.ui.settings.UpdateDownloadDialog(dialogRelease) {
+                activeUpdateDialogRelease = null
+            }
+        }
     }
 }
 

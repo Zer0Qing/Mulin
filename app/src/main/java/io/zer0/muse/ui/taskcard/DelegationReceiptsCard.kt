@@ -21,6 +21,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -43,7 +44,9 @@ import io.zer0.muse.ui.common.media.AssistantAvatar
 import io.zer0.muse.ui.markdown.MarkdownText
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -55,6 +58,8 @@ internal fun DelegationReceiptsCard(
     onApprove: (() -> Unit)? = null,
     onReject: (() -> Unit)? = null,
     onRetryMember: ((String) -> Unit)? = null,
+    secondsLeft: StateFlow<Int>? = null,
+    countdownPaused: Boolean = false,
     memberContent: @Composable (DelegationCallReceipt) -> Unit = {},
 ) {
     if (receipts.isEmpty()) return
@@ -71,12 +76,17 @@ internal fun DelegationReceiptsCard(
         else -> stringResource(R.string.delegation_reply_members, receipts.size)
     }
     val allDoneClean = pending == 0 && abnormal == 0 && completed == receipts.size
-    var expanded by remember(receipts.size) { mutableStateOf(!allDoneClean) }
+    var expanded by remember { mutableStateOf(!allDoneClean) }
     var userToggled by remember { mutableStateOf(false) }
     LaunchedEffect(allDoneClean) {
         if (!userToggled) expanded = !allDoneClean
     }
-    var selected by remember { mutableStateOf<DelegationCallReceipt?>(null) }
+    var selectedKey by remember { mutableStateOf<String?>(null) }
+    val selected = selectedKey?.let { key ->
+        receipts.withIndex().firstOrNull { (index, it) ->
+            "$index:${it.assistantId.orEmpty()}:${it.task.hashCode()}:${it.retryNodeId.orEmpty()}" == key
+        }?.value
+    }
     ExecutionCardSurface(modifier = modifier) {
         ExecutionCardHeader(
             icon = MuseIcons.hierarchy,
@@ -89,26 +99,46 @@ internal fun DelegationReceiptsCard(
                     modifier = Modifier.size(MuseIconSizes.iconSmallTiny),
                 )
             },
-            modifier = Modifier.clickable(role = Role.Button) {
-                userToggled = true
-                expanded = !expanded
-            },
+            modifier = Modifier
+                .heightIn(min = MuseIconSizes.touchTarget)
+                .clip(MuseShapes.small)
+                .clickable(role = Role.Button) {
+                    userToggled = true
+                    expanded = !expanded
+                },
         )
         if (expanded) {
-            receipts.forEach { receipt ->
-                val assistant = assistants.firstOrNull { it.id == receipt.assistantId }
-                val providerId = receipt.actualRequest?.providerId ?: receipt.expectedProviderId
-                val provider = providers.firstOrNull { it.id == providerId }?.displayName
-                DelegationReceiptRow(
-                    receipt,
-                    assistant,
-                    provider,
-                    onOpen = { selected = receipt },
-                    onRetry = receipt.retryNodeId?.let { node -> onRetryMember?.let { retry -> { retry(node) } } },
-                    memberContent = { memberContent(receipt) },
-                )
+            receipts.forEachIndexed { index, receipt ->
+                val memberKey = "$index:${receipt.assistantId.orEmpty()}:${receipt.task.hashCode()}:${receipt.retryNodeId.orEmpty()}"
+                androidx.compose.runtime.key(memberKey) {
+                    val assistant = assistants.firstOrNull { it.id == receipt.assistantId }
+                    val providerId = receipt.actualRequest?.providerId ?: receipt.expectedProviderId
+                    val provider = providers.firstOrNull { it.id == providerId }?.displayName
+                    DelegationReceiptRow(
+                        receipt,
+                        assistant,
+                        provider,
+                        onOpen = { selectedKey = memberKey },
+                        onRetry = receipt.retryNodeId?.let { node -> onRetryMember?.let { retry -> { retry(node) } } },
+                        memberContent = { memberContent(receipt) },
+                    )
+                }
             }
             if (receipts.any { it.state == DelegationCallState.AWAITING_APPROVAL } && onApprove != null && onReject != null) {
+                val remainingSeconds = secondsLeft?.collectAsStateWithLifecycle()?.value
+                if (countdownPaused) {
+                    Text(
+                        text = stringResource(R.string.tool_approval_countdown_paused),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                } else if (remainingSeconds != null) {
+                    Text(
+                        text = stringResource(R.string.tool_approval_countdown, remainingSeconds),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (remainingSeconds <= 10) colors.error else colors.onSurfaceVariant,
+                    )
+                }
                 ExecutionApprovalButtonRow(
                     rejectText = stringResource(R.string.delegation_reply_reject),
                     approveText = stringResource(R.string.delegation_reply_approve),
@@ -120,10 +150,10 @@ internal fun DelegationReceiptsCard(
     }
     selected?.let { receipt ->
         MuseDialog(
-            onDismissRequest = { selected = null },
+            onDismissRequest = { selectedKey = null },
             title = receipt.assistantName ?: stringResource(R.string.delegation_reply_member_unavailable),
             confirmText = stringResource(R.string.common_close),
-            onConfirm = { selected = null },
+            onConfirm = { selectedKey = null },
             content = {
                 SelectionContainer {
                     val body = receipt.result ?: receipt.error ?: delegationReceiptReason(receipt).orEmpty()

@@ -1,5 +1,6 @@
 package io.zer0.muse.data.agentbot
 
+import kotlinx.coroutines.async
 import android.content.Context
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
@@ -190,6 +191,47 @@ class AgentBotViewModelFlowTest {
 
         assertEquals("original reply", graph.sessions.getMessageById(replyId)?.content)
         assertTrue(graph.sessions.getRecentMessages(otherSession, 10).isEmpty())
+    }
+
+    @Test
+    fun selectionTracksTheStoredSourceAcrossRetryAndFastRebinding() = runTest(dispatcher) {
+        val (session, source) = seedRetryConversation()
+        val other = graph.sessions.createAgentSession("assistant-b")
+        val started = CompletableDeferred<Unit>()
+        val completion = CompletableDeferred<ChatCompletion>()
+        val model = graph.viewModel(
+            modelCaller = ForegroundCoordinator.ModelCaller {
+                started.complete(Unit)
+                completion.await()
+            },
+        ).also(viewModels::add)
+        model.bind("assistant-a", session)
+        model.transcript.first { rows -> rows.any { it.messageId == source } }
+        val epoch = model.transcriptEpoch
+        model.retryMessage(source)
+        started.await()
+        val validity = model.observeSelectionSource("assistant-a", session, source, null, epoch)
+        assertTrue(validity.first())
+        val retired = async { validity.first { !it } }
+        completion.complete(
+            ChatCompletion(
+                text = "",
+                toolCalls = listOf(ToolCall("reply", ForegroundCoordinator.TOOL_SAY, """{"text":"replacement reply"}""")),
+            ),
+        )
+        assertFalse(retired.await())
+        val replacement = graph.sessions.getRecentMessages(session, 10).single { it.content == "replacement reply" }
+        val id = replacement.id.toString()
+        val stillVisible = model.observeSelectionSource("assistant-a", session, id, null, epoch)
+        assertTrue(stillVisible.first())
+        model.bind("assistant-b", other)
+        model.bind("assistant-a", session)
+        model.boundSessionId.first { it == session }
+        assertFalse(stillVisible.first())
+        val current = model.observeSelectionSource("assistant-a", session, id, null, model.transcriptEpoch)
+        assertTrue(current.first())
+        graph.sessions.deleteMessageFromSession(id, session, io.zer0.common.ProcessWriteGate.generation)
+        assertFalse(current.first())
     }
 
     private suspend fun seedRetryConversation(): Pair<String, String> {

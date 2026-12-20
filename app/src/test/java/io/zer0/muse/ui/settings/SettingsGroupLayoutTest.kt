@@ -1,9 +1,9 @@
 package io.zer0.muse.ui.settings
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.R
 import io.zer0.muse.ui.navigation.SettingsAppearanceSectionRoute
-import io.zer0.muse.ui.navigation.SettingsDesktopPetRoute
-import io.zer0.muse.ui.navigation.StickerSettingsRoute
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -29,10 +29,20 @@ class SettingsGroupLayoutTest {
         val rows = SettingsDirectory.home.flatMap { it.rows }
         val direct = rows.filterIsInstance<SettingsDirectoryRow.Entry>().map { it.id }
         val nested = rows.filterIsInstance<SettingsDirectoryRow.Group>().flatMap { row ->
-            SettingsDirectory.sections(row.kind).flatMap { section -> section.entries.map { it.id } }
+            SettingsDirectory.sections(row).flatMap { section -> section.entries.map { row.kind to it.id } }
         }
+        val shortcuts = setOf(
+            SettingsGroupKind.PRIVACY_SECURITY to SettingsEntryId.TOOL_APPROVAL,
+            SettingsGroupKind.AUTOMATION to SettingsEntryId.PROACTIVE,
+            SettingsGroupKind.PRIVACY_SECURITY to SettingsEntryId.SHARE,
+            SettingsGroupKind.DEVELOPER to SettingsEntryId.BOT_EXECUTION_DETAILS,
+        )
+        assertEquals(shortcuts, nested.filter { it in shortcuts }.toSet())
+        assertEquals(nested.size, nested.distinct().size)
         // These entries open from Account, About, Agent settings, and the assistant entry in the drawer.
-        val covered = direct + nested + listOf(
+        val covered = direct + nested.filterNot { it in shortcuts }.map { it.second } + listOf(
+            SettingsEntryId.SHARE,
+            SettingsEntryId.BOT_EXECUTION_DETAILS,
             SettingsEntryId.USER_PROFILE,
             SettingsEntryId.CHECK_UPDATE,
             SettingsEntryId.AGENT_DIRECTIVES,
@@ -46,11 +56,16 @@ class SettingsGroupLayoutTest {
     }
 
     @Test
-    fun `web search opens from the directory immediately above channels`() {
+    fun `web search and channels open directly between separate network groups`() {
         val integration = SettingsDirectory.home.single { it.titleRes == io.zer0.muse.R.string.settings_directory_integrations }
         assertEquals(
-            listOf(SettingsDirectoryRow.Entry(SettingsEntryId.WEB_SEARCH), SettingsDirectoryRow.Entry(SettingsEntryId.CHANNEL)),
-            integration.rows.take(2),
+            listOf(
+                SettingsDirectoryRow.Entry(SettingsEntryId.WEB_SEARCH),
+                SettingsDirectoryRow.Group(SettingsGroupKind.CONNECTION, SettingsNetworkGroup.BROWSER_PROXY),
+                SettingsDirectoryRow.Entry(SettingsEntryId.CHANNEL),
+                SettingsDirectoryRow.Group(SettingsGroupKind.CONNECTION, SettingsNetworkGroup.APP_CONNECTIONS),
+            ),
+            integration.rows,
         )
         assertNull(SettingsDirectory.groupContaining(SettingsEntryId.WEB_SEARCH))
     }
@@ -78,18 +93,13 @@ class SettingsGroupLayoutTest {
                     AppearanceSection.LANGUAGE.titleRes to SettingsEntryAction.Navigate(
                         SettingsAppearanceSectionRoute(AppearanceSection.LANGUAGE.name),
                     ),
-                    R.string.desktop_pet_title to SettingsEntryAction.Navigate(
-                        SettingsDesktopPetRoute(),
-                    ),
                 ),
                 R.string.settings_directory_agent to listOf(
                     entry(SettingsEntryId.CHAT),
                     entry(SettingsEntryId.ASSISTANTS),
                     entry(SettingsEntryId.AGENT),
+                    entry(SettingsEntryId.PROACTIVE),
                     group(SettingsGroupKind.MEMORY),
-                    R.string.settings_chat_sticker_section to SettingsEntryAction.Navigate(
-                        StickerSettingsRoute,
-                    ),
                 ),
                 R.string.settings_directory_models to listOf(
                     entry(SettingsEntryId.PROVIDER),
@@ -98,8 +108,11 @@ class SettingsGroupLayoutTest {
                 ),
                 R.string.settings_directory_integrations to listOf(
                     entry(SettingsEntryId.WEB_SEARCH),
+                    SettingsDirectoryRow.Group(SettingsGroupKind.CONNECTION, SettingsNetworkGroup.BROWSER_PROXY),
                     entry(SettingsEntryId.CHANNEL),
-                    group(SettingsGroupKind.CONNECTION),
+                    SettingsDirectoryRow.Group(SettingsGroupKind.CONNECTION, SettingsNetworkGroup.APP_CONNECTIONS),
+                ),
+                R.string.settings_nav_tools_automation to listOf(
                     group(SettingsGroupKind.TOOLS),
                     group(SettingsGroupKind.AUTOMATION),
                     entry(SettingsEntryId.RUNTIME),
@@ -107,8 +120,6 @@ class SettingsGroupLayoutTest {
                 R.string.settings_directory_data to listOf(
                     entry(SettingsEntryId.BACKUP),
                     group(SettingsGroupKind.DATA_STORAGE),
-                ),
-                R.string.settings_directory_me to listOf(
                     group(SettingsGroupKind.PRIVACY_SECURITY),
                     entry(SettingsEntryId.STATS),
                 ),
@@ -152,8 +163,11 @@ class SettingsGroupLayoutTest {
         ),
         SettingsGroupKind.MEMORY to listOf(
             SettingsEntryId.MEMORY,
-            SettingsEntryId.RAG,
+            SettingsEntryId.MEMORY_CONFIG,
+            SettingsEntryId.PREFERENCES,
             SettingsEntryId.SESSION_TERMS,
+            SettingsEntryId.KNOWLEDGE_MANAGE,
+            SettingsEntryId.RAG,
         ),
         SettingsGroupKind.TOOLS to listOf(
             SettingsEntryId.TOOLS,
@@ -308,7 +322,7 @@ class SettingsGroupLayoutTest {
         val toggles = SettingsCatalog.entries.filter { it.action is SettingsEntryAction.Toggle }
         assertFalse("清单里应当保留开关条目（PII 守护）", toggles.isEmpty())
         assertEquals(
-            listOf(SettingsEntryId.PII_GUARD, SettingsEntryId.BOT_EXECUTION_DETAILS),
+            listOf(SettingsEntryId.PII_GUARD),
             toggles.map { it.id },
         )
         val owner = SettingsCatalog.groups.single { group ->
@@ -316,17 +330,100 @@ class SettingsGroupLayoutTest {
         }
         assertEquals("开关条目必须挂在它所属的一级分类下", SettingsGroupKind.PRIVACY_SECURITY, owner.kind)
         val botDetails = SettingsSearchCatalog.records.single { it.entryId == SettingsEntryId.BOT_EXECUTION_DETAILS }
-        assertEquals(SettingsGroupKind.DEVELOPER, botDetails.group)
-        assertTrue(botDetails.action is SettingsEntryAction.Toggle)
+        assertEquals(SettingsGroupKind.DEVELOPER, SettingsCatalog.groups.single { group ->
+            group.entries.any { it.id == SettingsEntryId.BOT_EXECUTION_DETAILS }
+        }.kind)
+        assertEquals(SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.SettingsAgentRoute), botDetails.action)
+        assertEquals(R.string.settings_nav_agent, SettingsDirectory.breadcrumb(SettingsEntryId.BOT_EXECUTION_DETAILS))
+    }
+
+    @Test
+    fun homeRowsAndLegacyLinksResolveToTheirRealDestinations() {
+        assertEquals(listOf(3, 5, 3, 4, 3, 4, 3), SettingsDirectory.home.map { it.rows.size })
+        val rows = SettingsDirectory.home.flatMap { it.rows }
+        rows.filterIsInstance<SettingsDirectoryRow.Entry>().forEach {
+            assertTrue(SettingsCatalog.entry(it.id).action is SettingsEntryAction.Navigate)
+        }
+        rows.filterIsInstance<SettingsDirectoryRow.Group>().forEach { group ->
+            val target = SettingsDirectory.route(group)
+            assertEquals(group, SettingsDirectory.resolve(target.kind))
+            assertTrue(SettingsDirectory.sections(group).all { section -> section.entries.any { it.isAvailable() } })
+        }
+        assertEquals(4, SettingsDirectory.sections(SettingsGroupKind.CONNECTION).single().entries.size)
+        assertEquals(SettingsGroupKind.CONNECTION, SettingsDirectory.groupKind("CONNECTION"))
+        assertNull(SettingsDirectory.resolve("missing"))
+        assertEquals(R.string.settings_paper_search, SettingsDirectory.breadcrumb(SettingsEntryId.ASSISTANT_RESOURCES))
+        assertEquals(13, SettingsGroupKind.entries.size)
+        assertEquals(13, SettingsGroupKind.entries.count { SettingsCatalog.browseSections(it).isNotEmpty() })
+        assertEquals(
+            listOf(R.string.settings_directory_integrations, R.string.settings_nav_browser_proxy, R.string.proxy_title),
+            SettingsDirectory.path(SettingsEntryId.PROXY),
+        )
+        assertEquals(
+            listOf(R.string.settings_directory_agent, R.string.ux89_settings_proactive_reminders),
+            SettingsDirectory.path(SettingsEntryId.PROACTIVE),
+        )
+        SettingsCatalog.entries.filter { it.isAvailable() }.forEach {
+            assertEquals(it.id.name, SettingsDirectory.title(it.id), SettingsDirectory.path(it.id).last())
+        }
+    }
+
+    @Test
+    fun restoreAndImportHaveDistinctActionsAndAliases() {
+        val backup = SettingsCatalog.entry(SettingsEntryId.BACKUP)
+        val otherApps = SettingsCatalog.entry(SettingsEntryId.DATA_IMPORT)
+        assertTrue("恢复数据" in backup.keywords)
+        assertFalse("恢复数据" in otherApps.keywords)
+        assertEquals(SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.SettingsDataRoute), backup.action)
+        assertEquals(SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.SettingsDataImportRoute), otherApps.action)
+        assertEquals(R.string.settings_screen_memory_notification, io.zer0.muse.ui.stats.backgroundUsageDestinationTitle("memory"))
+        assertEquals(R.string.settings_paper_providers, io.zer0.muse.ui.stats.backgroundUsageDestinationTitle("settings-model"))
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN")
+    fun chineseTitlesMatchTheApprovedDirectoryAndSafetyObjects() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        fun label(id: Int) = context.getString(id)
+        val titles = SettingsDirectory.home.map { section ->
+            val labels = section.rows.map { row ->
+                when (row) {
+                    is SettingsDirectoryRow.Group -> label(row.titleRes)
+                    is SettingsDirectoryRow.Entry -> label(SettingsDirectory.title(row.id))
+                    is SettingsDirectoryRow.Page -> label(row.titleRes)
+                }
+            }
+            listOf(label(section.titleRes)) + labels
+        }
+        assertEquals(
+            listOf(
+                listOf("界面", "首页与导航", "外观", "界面语言"),
+                listOf("对话与助手", "聊天与输入", "助手管理", "助手专聊与协作", "主动提醒", "记忆与知识"),
+                listOf("模型与媒体", "供应商与模型", "默认与辅助模型", "语音、图片与视频"),
+                listOf("网络与连接", "联网搜索", "浏览器与代理", "渠道中心", "应用与设备连接"),
+                listOf("工具与自动化", "工具与插件", "设备操作与后台", "运行环境与本地模型"),
+                listOf("数据与隐私", "备份与恢复", "本机数据与文件", "隐私与权限", "使用统计"),
+                listOf("关于与帮助", "关于 Mulin", "使用教程", "诊断与实验"),
+            ),
+            titles,
+        )
+        val group = context.getString(R.string.groupchat_delete_scope, "测试群")
+        listOf("测试群", "群聊记忆", "无法从「最近删除」找回").forEach { assertTrue(it in group) }
+        val deleted = label(R.string.recently_deleted_auto_clear)
+        listOf("7 天", "群聊", "收藏回收站").forEach { assertTrue(it in deleted) }
+        val reset = label(R.string.data_management_reset_memory_confirm)
+        listOf("所有助手", "置顶", "对话摘要", "群聊记忆", "对话记录会保留").forEach { assertTrue(it in reset) }
+        val scope = label(R.string.ux89_settings_pii_scope)
+        listOf("普通聊天", "图片", "附件", "系统提示词", "工具输出").forEach { assertTrue(it in scope) }
     }
 
     private companion object {
         // 2026-11-22: 17 → 12。CHAT / APPEARANCE / KEEP_ALIVE / MINI_PHONE / OFFLINE
         // 五个单条目分类并入相邻组 —— 一个分组只有一条时，分组没有提供任何信息。
         const val SETTINGS_GROUP_COUNT = 13
-        const val EXPECTED_ENTRY_COUNT = 55
+        const val EXPECTED_ENTRY_COUNT = 58
 
         /** 13 个一级分类各自的条目数（消息渠道为 1 项直达，其余每类 3–7 项）。 */
-        val EXPECTED_GROUP_SIZES: List<Int> = listOf(5, 5, 3, 5, 3, 4, 1, 4, 7, 5, 5, 3, 5)
+        val EXPECTED_GROUP_SIZES: List<Int> = listOf(5, 5, 3, 5, 6, 4, 1, 4, 7, 5, 5, 3, 5)
     }
 }

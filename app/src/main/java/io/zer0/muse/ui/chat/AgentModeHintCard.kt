@@ -95,7 +95,7 @@ fun AgentModeHintCard(
         ) {
             HintRow(
                 icon = MuseIcons.chat,
-                title = stringResource(R.string.chat_agent_weak_tool_title),
+                title = stringResource(R.string.chat_agent_tab_title),
                 subtitle = agentModeHint,
                 titleColor = MaterialTheme.colorScheme.onTertiaryContainer,
                 containerColor = MaterialTheme.colorScheme.tertiaryContainer,

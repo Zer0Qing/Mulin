@@ -1993,7 +1993,7 @@
     <string name="skill_image_failed">Image generation failed: %1$s</string>
     <string name="skill_image_generated">Generated image for \"%1$s\":\n%2$s</string>
     <string name="skill_image_no_result">Image generation returned no result: %1$s</string>
-    <string name="skill_image_not_configured">Image generation is currently unavailable. Configure an image-capable model in Settings → Model Providers</string>
+    <string name="skill_image_not_configured">Image generation is unavailable. Configure an image model in Settings → Providers and models.</string>
     <string name="skill_impl_not_configured">File tools not configured</string>
     <string name="skill_install_conflict">Installation refused: id \'%1$s\' conflicts with a built-in skill; overwriting built-in skills is not allowed</string>
     <string name="skill_install_db_failed">Failed to save: %1$s</string>
@@ -2680,7 +2680,7 @@
     <string name="tts_preview_action">Preview</string>
     <string name="tts_preview_failed">Preview failed: %1$s</string>
     <string name="tts_preview_sample_text">Hi, this is how this voice sounds.</string>
-    <string name="video_no_video_model_hint">The current provider has no model with video output. Enable the \"video output\" capability for a model in Settings › Models and Providers.</string>
+    <string name="video_no_video_model_hint">The current provider has no model with video output. Enable video output for a model in Settings → Providers and models.</string>
     <string name="voice_release_to_cancel">Release to cancel</string>
     <string name="wake_diagnostics_attempts">%1$d attempts</string>
     <string name="wake_diagnostics_battery">Battery optimization exemption: %1$s</string>

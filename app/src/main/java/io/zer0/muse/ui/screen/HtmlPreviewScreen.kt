@@ -25,6 +25,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -32,6 +34,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.FileProvider
@@ -127,12 +133,14 @@ fun HtmlPreviewScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val publicWrite = io.zer0.muse.ui.media.rememberPublicMediaWrite()
-    val webViewRef = remember { arrayOfNulls<WebView>(1) }
+    val webViewRef = remember(html, language) { arrayOfNulls<WebView>(1) }
+    var webX by rememberSaveable(html, language) { mutableIntStateOf(0) }
+    var webY by rememberSaveable(html, language) { mutableIntStateOf(0) }
     val keepsVersionView = LocalArtifactPreviewArrival.current is ArtifactPreviewArrival.Version
     val viewHtml = html.takeUnless { keepsVersionView }
     var showSource by rememberSaveable(viewHtml, language) { mutableStateOf(false) }
     var showActions by remember { mutableStateOf(false) }
-    val sourceScroll = rememberScrollState()
+    val sourceScroll = key(html, language) { rememberScrollState() }
     val navigateBack = { if (showSource) showSource = false else onBack() }
     BackHandler(enabled = showSource, onBack = navigateBack)
 
@@ -260,13 +268,26 @@ fun HtmlPreviewScreen(
                     }
                 } else if (renderedContent != null) {
                     renderedContent()
-                } else {
+                } else key(html, language) {
+                    var restorePending by remember { mutableStateOf(true) }
+                    val owner = remember { arrayOfNulls<WebView>(1) }
+                    val client = remember {
+                        RichContentWebViewClient {
+                            val target = owner[0]
+                            target?.post {
+                                if (restorePending && webViewRef[0] === target && target.isAttachedToWindow) {
+                                    restorePending = false
+                                    target.scrollTo(webX, webY)
+                                }
+                            }
+                        }
+                    }
                     LifecycleAwareWebViewContainer(
                         htmlContent = assembledHtml,
                         baseUrl = baseUrl,
                         javaScriptEnabled = true,
                         domStorageEnabled = true,
-                        webViewClient = remember { RichContentWebViewClient() },
+                        webViewClient = client,
                         scrollable = true,
                         onWebViewCreated = { webView ->
                             webView.settings.setSupportZoom(true)
@@ -274,10 +295,41 @@ fun HtmlPreviewScreen(
                             webView.settings.displayZoomControls = false
                             webView.settings.useWideViewPort = true
                             webView.settings.loadWithOverviewMode = true
+                            owner[0] = webView
                             webViewRef[0] = webView
+                            webView.setOnScrollChangeListener { _, x, y, _, _ ->
+                                if (!restorePending && webViewRef[0] === webView) {
+                                    webX = x
+                                    webY = y
+                                }
+                            }
                         },
-                        onWebViewReleased = { webViewRef[0] = null },
-                        modifier = Modifier.fillMaxSize(),
+                        onWebViewReleased = { released ->
+                            owner[0] = null
+                            released.setOnScrollChangeListener(null)
+                            if (webViewRef[0] === released) {
+                                if (!restorePending && released.contentHeight > 0) {
+                                    webX = released.scrollX
+                                    webY = released.scrollY
+                                }
+                                webViewRef[0] = null
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                            .onPreviewKeyEvent {
+                                restorePending = false
+                                false
+                            }
+                            .pointerInput(owner) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val type = awaitPointerEvent(PointerEventPass.Initial).type
+                                        if (type == PointerEventType.Press || type == PointerEventType.Scroll) {
+                                            restorePending = false
+                                        }
+                                    }
+                                }
+                            },
                     )
                 }
             }

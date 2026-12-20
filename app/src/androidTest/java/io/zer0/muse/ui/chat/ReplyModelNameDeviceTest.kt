@@ -163,14 +163,22 @@ class ReplyModelNameDeviceTest {
                 val label = context.getString(R.string.settings_chat_show_model)
                 compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG).performScrollToNode(hasText(label))
                 compose.onNodeWithText(label).assertIsOn().performClick()
-                compose.runOnIdle { showSettings.value = false }
+                compose.runOnIdle {
+                    assertTrue(pendingWrite.isActive && !releaseWrite.isCompleted)
+                    assertTrue(viewModel.snapshot.chatPreferences.showModelName)
+                    showSettings.value = false
+                }
                 compose.waitForIdle()
+                compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG).assertDoesNotExist()
+                assertTrue(pendingWrite.isActive && !releaseWrite.isCompleted)
+                assertTrue(viewModel.snapshot.chatPreferences.showModelName)
             } finally {
                 releaseWrite.complete(Unit)
                 runBlocking { pendingWrite.join() }
             }
             compose.waitUntil(15_000) { !viewModel.snapshot.chatPreferences.showModelName }
             assertTrue(runBlocking { settings.getChatPreferences() }.agentShowModelName)
+            assertTrue(!runBlocking { settings.getChatPreferences() }.showModelName)
             text(receiptId).assertDoesNotExist()
             text("fixture-stored-model-id").assertDoesNotExist()
             text(effort).assertIsDisplayed()
@@ -185,6 +193,7 @@ class ReplyModelNameDeviceTest {
             open(sessionId)
             awaitReply(first)
             text(legacyId).assertDoesNotExist()
+            assertTrue(!runBlocking { settings.getChatPreferences() }.showModelName)
             assertEquals(wallpaper, runBlocking { settings.sessionChatBackgroundFlow.first()[sessionId] })
 
             runBlocking { settings.updateChatPreferences { it.copy(showModelName = true) } }

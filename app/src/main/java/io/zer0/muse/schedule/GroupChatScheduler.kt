@@ -4085,6 +4085,7 @@ class GroupChatScheduler(
                 draft.process = GroupReplyProcessData()
             }
             val issue = if (isMentioned && exactSource != null && draft.body.isBlank()) {
+                if (!rejected) draft.process = processTracker.snapshot(completed = true)
                 saveMissingDiscussionReply(checkpoint, exactSource, assistant, model.takeUnless { rejected }, draft.takeUnless { rejected })
             } else {
                 failure
@@ -4114,6 +4115,7 @@ class GroupChatScheduler(
             hasVisiblePayload = hasMedia,
         )
         if (completion == GroupReplyCompletion.MISSING && exactSource != null) {
+            draft.process = processTracker.snapshot(completed = true)
             val issue = saveMissingDiscussionReply(checkpoint, exactSource, assistant, model, draft)
             delegationChainTracker?.onDelegationFinished(
                 requestId = delegationRequestId,

@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.background
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
@@ -29,6 +30,8 @@ import androidx.compose.ui.unit.Dp
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.terms.SessionTermEntity
 import io.zer0.muse.data.terms.SessionTermStore
 import io.zer0.muse.data.terms.SessionTerms
@@ -60,6 +63,8 @@ fun SettingsSessionTermsPage(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val store: SessionTermStore = koinInject()
     val settings: SettingsRepository = koinInject()
+    val assistants: AssistantRepository = koinInject()
+    var owner by remember { mutableStateOf<AssistantEntity?>(null) }
     var terms by remember { mutableStateOf<List<SessionTermEntity>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var selected by remember { mutableStateOf<SessionTermEntity?>(null) }
@@ -71,9 +76,16 @@ fun SettingsSessionTermsPage(onBack: () -> Unit) {
     suspend fun refresh(): Boolean {
         return try {
             val assistantId = settings.defaultAssistantIdFlow.first()
-            terms = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                store.listByAssistantScope(assistantId).sortedWith(termOrder())
+            val assistant = assistants.getById(assistantId)?.takeIf { it.enabled }
+            val loaded = if (assistant == null) {
+                emptyList()
+            } else {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    store.listByAssistantScope(assistantId).sortedWith(termOrder())
+                }
             }
+            owner = assistant
+            terms = loaded
             failed = false
             true
         } catch (e: CancellationException) {
@@ -97,6 +109,11 @@ fun SettingsSessionTermsPage(onBack: () -> Unit) {
         saving = true
         scope.launch {
             try {
+                val currentId = settings.defaultAssistantIdFlow.first()
+                if (term.assistantId != currentId || owner?.id != currentId || assistants.getById(currentId)?.enabled != true) {
+                    MuseToast.show(localizedResources.getString(R.string.settings141_scope_owner_changed))
+                    return@launch
+                }
                 val result = if (promote) {
                     store.promoteResult(term.id)
                 } else if (store.confirm(term.id, meaning)) TermPromotion.Saved else TermPromotion.Missing
@@ -141,10 +158,29 @@ fun SettingsSessionTermsPage(onBack: () -> Unit) {
         })
     }
     SettingsSubPageScaffold(
-        title = stringResource(R.string.settings_screen_session_terms),
+        title = stringResource(SettingsDirectory.title(SettingsEntryId.SESSION_TERMS)),
         onBack = onBack,
         itemSpacing = MuseSpacing.xxs,
     ) {
+        if (!loading && !failed) {
+            stickyHeader(key = "terms_owner") {
+                val assistant = owner
+                Text(
+                    text = if (assistant == null) {
+                        stringResource(R.string.settings141_scope_default_missing)
+                    } else {
+                        val name = assistant.name.ifBlank { stringResource(R.string.settings_agent_unnamed_assistant) }
+                        stringResource(R.string.settings141_scope_default_owner, name)
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(vertical = MuseSpacing.md),
+                )
+            }
+        }
         when {
             loading -> item(key = "terms_loading") {
                 MuseLoadingState()
@@ -155,6 +191,7 @@ fun SettingsSessionTermsPage(onBack: () -> Unit) {
                     onRetry = { retry++ },
                 )
             }
+            owner == null -> Unit
             terms.isEmpty() -> item(key = "terms_empty") {
                 Box(
                     modifier = Modifier.fillMaxWidth().padding(vertical = MuseSpacing.xxxl),
@@ -162,7 +199,7 @@ fun SettingsSessionTermsPage(onBack: () -> Unit) {
                 ) {
                     MuseEmptyState(
                         icon = MuseIcons.book,
-                        title = stringResource(R.string.settings_session_terms_empty),
+                        title = stringResource(R.string.settings141_scope_terms_empty),
                     )
                 }
             }
@@ -203,6 +240,7 @@ fun SettingsSessionTermsPage(onBack: () -> Unit) {
             title = term.term,
             content = {
                 Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.md)) {
+                    Text(stringResource(termScopeTitle(term)))
                     Text(
                         text = stringResource(R.string.settings_session_terms_occurrences, term.occurrences),
                         style = MaterialTheme.typography.labelMedium,
@@ -254,7 +292,11 @@ private fun Ui106TermRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = stringResource(R.string.settings_session_terms_occurrences, term.occurrences),
+                    text = stringResource(
+                        R.string.settings141_scope_term_summary,
+                        stringResource(termScopeTitle(term)),
+                        stringResource(R.string.settings_session_terms_occurrences, term.occurrences),
+                    ),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -308,6 +350,10 @@ private fun Ui106TermRow(
         },
     )
 }
+
+internal fun termScopeTitle(term: SessionTermEntity): Int =
+    if (term.scope == SessionTermEntity.SCOPE_ASSISTANT) R.string.settings_session_terms_scope_assistant
+    else R.string.settings141_scope_term_session
 
 private fun termOrder(): Comparator<SessionTermEntity> = compareByDescending<SessionTermEntity> { entity ->
     SessionTerms.awaitingConfirmation(entity.occurrences, entity.confirmed)

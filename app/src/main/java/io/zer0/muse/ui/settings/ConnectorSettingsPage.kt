@@ -124,7 +124,7 @@ fun ConnectorSettingsPage(onBack: () -> Unit, onOpenChannels: (() -> Unit)? = nu
     }
 
     SettingsSubPageScaffold(
-        title = stringResource(R.string.connector_page_title),
+        title = stringResource(SettingsDirectory.title(SettingsEntryId.CONNECTOR)),
         onBack = onBack,
         headerActions = {
             MuseTactileButton(
@@ -272,7 +272,7 @@ fun ConnectorSettingsPage(onBack: () -> Unit, onOpenChannels: (() -> Unit)? = nu
                 item(key = "related_channels") {
                     CardGroup {
                         navigationItem(
-                            title = stringResource(R.string.ui107_connectors_channels),
+                            title = stringResource(SettingsDirectory.title(SettingsEntryId.CHANNEL)),
                             onClick = onOpenChannels,
                         )
                     }
@@ -309,9 +309,10 @@ fun ConnectorSettingsPage(onBack: () -> Unit, onOpenChannels: (() -> Unit)? = nu
     deleteTarget?.let { cfg ->
         MuseDialog(
             onDismissRequest = { if (!saving) deleteTarget = null },
-            title = stringResource(R.string.channel_delete_confirm),
-            content = { Text(cfg.name.ifBlank { cfg.id }) },
-            confirmText = stringResource(R.string.common_delete),
+            title = stringResource(R.string.settings141_scope_delete_connector),
+            content = { Text(stringResource(R.string.settings141_scope_delete_connector_effect, cfg.name.ifBlank { cfg.id })) },
+            confirmText = stringResource(R.string.settings141_scope_delete_connector),
+            destructive = true,
             confirmEnabled = !saving,
             onConfirm = { commit(connectors.filterNot { it.id == cfg.id }) },
             dismissText = if (saving) null else stringResource(R.string.common_cancel),
@@ -322,7 +323,7 @@ fun ConnectorSettingsPage(onBack: () -> Unit, onOpenChannels: (() -> Unit)? = nu
     disconnectTarget?.let { cfg ->
         MuseDialog(
             onDismissRequest = { if (!saving) disconnectTarget = null },
-            title = stringResource(R.string.connector_disconnect),
+            title = stringResource(R.string.settings141_scope_disconnect, cfg.name.ifBlank { cfg.id }),
             content = { Text(stringResource(R.string.connector_disconnect_local_effect)) },
             confirmText = stringResource(R.string.connector_disconnect),
             destructive = true,
@@ -457,7 +458,11 @@ internal fun ConnectorEditDialog(
 
     MuseDialog(
         onDismissRequest = { if (!saving) onDismiss() },
-        title = stringResource(if (initial == null) R.string.connector_add else R.string.channel_edit_title),
+        title = if (initial == null) {
+            stringResource(R.string.connector_add)
+        } else {
+            stringResource(R.string.settings141_scope_edit_connector, initial.name.ifBlank { initial.id })
+        },
         properties = DialogProperties(
             securePolicy = SecureFlagPolicy.SecureOn,
             decorFitsSystemWindows = false,

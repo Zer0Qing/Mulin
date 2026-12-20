@@ -61,6 +61,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.map
 import org.koin.compose.koinInject
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
@@ -84,7 +85,10 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
     val localizedResources = LocalResources.current
     val settings: SettingsRepository = koinInject()
     val embeddingService: io.zer0.muse.rag.EmbeddingService = koinInject()
-    val savedConfig by settings.ragSettingsFlow.collectAsStateWithLifecycle(initialValue = RagConfig())
+    val snapshot by remember(settings) {
+        settings.ragSettingsFlow.map { RagSettingsRead(it) }
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val savedConfig = snapshot?.config
     val config = savedConfig ?: RagConfig(enabled = false, sessionAttachmentEnabled = false)
     val activeProviderId by settings.activeProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
     val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList<ProviderConfig>())
@@ -160,16 +164,37 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
     var hybridBm25WeightTemp by remember(config.hybridBm25Weight) { mutableStateOf(config.hybridBm25Weight) }
     var hybridVectorWeightTemp by remember(config.hybridVectorWeight) { mutableStateOf(config.hybridVectorWeight) }
 
-    var modelOpen by rememberSaveable { mutableStateOf(false) }
-    val focusChunking = LocalSettingsSearchFocus.current == SettingsSearchFocus.Chunking
-    var advancedOpen by rememberSaveable { mutableStateOf(focusChunking) }
-    val chunkingIndex = SettingsSearchFocus.Chunking.card + if (savedConfig == null) 1 else 0
+    val target = LocalSettingsSearchFocus.current
+    var modelOpen by rememberSaveable { mutableStateOf(target == SettingsSearchFocus.RetrievalModel) }
+    var advancedOpen by rememberSaveable {
+        mutableStateOf(target == SettingsSearchFocus.Chunking || target == SettingsSearchFocus.Similarity)
+    }
     SettingsSubPageScaffold(
         title = stringResource(R.string.settings_rag_page_title),
         onBack = onBack,
-        focusItemIndex = chunkingIndex.takeIf { focusChunking && advancedOpen },
     ) {
+        if (snapshot == null) {
+            item(key = "rag_config_loading") { io.zer0.muse.ui.common.state.MuseLoadingState() }
+            return@SettingsSubPageScaffold
+        }
         if (savedConfig == null) {
+            if (target != null) {
+                item(key = target.cardKey ?: "rag_unavailable") {
+                    val label = when (target) {
+                        SettingsSearchFocus.Chunking -> R.string.settings_rag_chunk_size
+                        SettingsSearchFocus.Similarity -> R.string.settings_rag_similarity_threshold
+                        else -> R.string.settings_screen_entry_rag_model
+                    }
+                    Column(
+                        modifier = Modifier.settingsSearchTarget(target, requestKeyboardFocus = false)
+                            .padding(MusePaddings.cardInner),
+                    ) {
+                        Text(stringResource(label), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.knowledge_config_damaged), color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                return@SettingsSubPageScaffold
+            }
             item(key = "rag_config_error") {
                 Text(
                     stringResource(R.string.knowledge_config_damaged),
@@ -311,6 +336,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     key = "rag_models_disclosure",
                     title = stringResource(R.string.ui106_study_model_configuration),
                     expanded = modelOpen,
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.RetrievalModel),
                     onChange = { modelOpen = it },
                 )
                 if (modelOpen) {
@@ -652,6 +678,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                         SettingsSliderRow(
                             icon = MuseIcons.gauge,
                             title = stringResource(R.string.settings_rag_similarity_threshold),
+                            modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Similarity),
                             value = thresholdTemp,
                             valueRange = 0f..1f,
                             steps = 19,
@@ -865,17 +892,20 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
     }
 }
 
+private data class RagSettingsRead(val config: RagConfig?)
+
 private fun CardGroupScope.ui106StudyDisclosure(
     key: String,
     title: String,
     expanded: Boolean,
+    modifier: Modifier = Modifier,
     onChange: (Boolean) -> Unit,
 ) {
     item(
         key = key,
         headlineContent = { Text(title) },
         onClick = { onChange(!expanded) },
-        modifier = Modifier.semantics {
+        modifier = modifier.semantics {
             if (expanded) {
                 collapse {
                     onChange(false)

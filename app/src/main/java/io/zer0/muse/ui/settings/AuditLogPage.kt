@@ -30,6 +30,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
@@ -463,7 +464,7 @@ private fun AuditLogRow(log: AuditLogEntity, dateFormat: SimpleDateFormat, onOpe
         shape = MuseShapes.extraLarge,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth().combinedClickable(onClick = onOpen, onLongClick = onOpen),
+        modifier = Modifier.fillMaxWidth().clip(MuseShapes.extraLarge).combinedClickable(onClick = onOpen, onLongClick = onOpen),
     ) {
         Row(
             modifier = Modifier

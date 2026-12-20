@@ -140,7 +140,7 @@ private fun AgentRoutePicker(
             )
         } else {
             LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                items(visible) { choice ->
+                items(visible, key = { "${it.provider.id}:${it.model.id}" }) { choice ->
                     MuseListItem(
                         onClick = { onSelect(choice.provider.id, choice.model.id) },
                         headlineContent = { Text(choice.model.name) },

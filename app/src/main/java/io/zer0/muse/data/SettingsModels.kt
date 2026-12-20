@@ -176,6 +176,8 @@ data class ChatPreferences(
     val showTokenEstimate: Boolean = false,
     /** 是否在 AI 消息底部显示模型名。 */
     val showModelName: Boolean = false,
+    /** 是否显示输入框上方的发送前模型提示。 */
+    val showComposerSendDisclosure: Boolean = true,
     val showReasoningReceipt: Boolean = false,
     val hiddenConversationStatusKinds: Set<String> = emptySet(),
     val showProcess: Boolean = true,
@@ -326,7 +328,7 @@ data class ChatPreferences(
     /** Distinguishes an intentionally empty arrangement from older preferences. */
     val quickActionOrderCustomized: Boolean = false,
     val showMessageQuickActions: Boolean = true,
-    val translucentMoodBackground: Boolean = true,
+    val translucentMoodBackground: Boolean = false,
     val showAssistantReplyBubbles: Boolean = false,
     @Serializable(with = ChatTextColorModeSerializer::class)
     val userTextColorMode: ChatTextColorMode = ChatTextColorMode.THEME,
@@ -337,6 +339,8 @@ data class ChatPreferences(
     @Serializable(with = ChatTextColorArgbSerializer::class)
     val assistantTextColorArgb: Int? = null,
     val combineThinkingAndOperations: Boolean = true,
+    /** 思考过程中的工具步骤是否展开显示结果预览；默认关闭，只展示步骤与参数。 */
+    val showProcessResults: Boolean = false,
     val agentThinkingVisibilityChosen: Boolean = false,
     val botPlanVisible: Boolean = true,
 ) {

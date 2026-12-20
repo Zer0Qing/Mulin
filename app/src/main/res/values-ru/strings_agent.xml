@@ -1255,7 +1255,7 @@
     <string name="ui107_rolebook_ledger_expired">Срок истёк</string>
     <string name="ui107_rolebook_team_handoffs">Посмотреть передачи между ассистентами</string>
     <string name="ui107_toolpolicy_title">Одобрение инструментов ассистента</string>
-    <string name="ui107_toolpolicy_scope">Применяется к %1$s в обычных чатах и чатах с ботом. Фоновые задачи используют собственное подтверждение.</string>
+    <string name="ui107_toolpolicy_scope">Правила для %1$s действуют в обычных чатах и в отдельном чате с помощником. Для фоновых задач действуют правила подтверждения задач.</string>
     <string name="ui107_toolpolicy_inherit">Разрешать по общим правилам</string>
     <string name="ui107_toolpolicy_ask">Спрашивать перед использованием</string>
     <string name="ui107_toolpolicy_deny">Запретить</string>

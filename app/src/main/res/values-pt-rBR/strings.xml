@@ -74,15 +74,15 @@
     <string name="data_management_clear_cache">Limpar cache</string>
     <string name="data_management_clear_cache_confirm">Limpar todo o cache?</string>
     <string name="data_management_clear_cache_done">Cache limpo</string>
-    <string name="data_management_clear_chats">Limpar todas as conversas</string>
+    <string name="data_management_clear_chats">Limpar histórico de conversas</string>
     <string name="data_management_clear_chats_confirm">Limpar todas as conversas?</string>
     <string name="data_management_clear_chats_done">Todas as conversas foram apagadas</string>
     <string name="data_management_db_size">Tamanho do banco de dados</string>
     <string name="data_management_entry">Gerenciamento de dados</string>
     <string name="data_management_memories">Memórias</string>
     <string name="data_management_messages">Mensagens</string>
-    <string name="data_management_reset_memory">Redefinir memória</string>
-    <string name="data_management_reset_memory_confirm">Redefinir toda a memória?</string>
+    <string name="data_management_reset_memory">Redefinir a memória de todos os assistentes e grupos</string>
+    <string name="data_management_reset_memory_confirm">Serão apagados permanentemente os fatos, as memórias fixadas, os resumos, os pontos de controle do contexto e o histórico de organização da memória de todos os assistentes, além da memória dos grupos. O histórico de conversas será mantido.</string>
     <string name="data_management_reset_memory_done">Redefinição de memória</string>
     <string name="data_management_sessions">Conversas</string>
     <string name="data_management_title">Gerenciamento de dados</string>
@@ -187,7 +187,7 @@
     <string name="quote_clear">Cancelar cotação</string>
     <string name="quote_label_assistant">Assistente de cotação</string>
     <string name="quote_label_user">Cotar usuário</string>
-    <string name="recently_deleted_auto_clear">As conversas excluídas são mantidas por 7 dias</string>
+    <string name="recently_deleted_auto_clear">As conversas excluídas ficam aqui por 7 dias. Não é possível restaurar grupos aqui. Procure os favoritos excluídos na lixeira de favoritos.</string>
     <string name="recently_deleted_empty">Nenhuma conversa excluída</string>
     <string name="recently_deleted_permanent_delete">Excluir permanentemente</string>
     <string name="recently_deleted_permanent_delete_confirm">Excluir permanentemente?</string>

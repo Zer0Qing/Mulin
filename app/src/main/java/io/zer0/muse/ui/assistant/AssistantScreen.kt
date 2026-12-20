@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -51,6 +52,9 @@ import io.zer0.common.Logger
 import io.zer0.common.Result
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.ui.settings.SettingsSearchFocus
+import io.zer0.muse.ui.settings.rememberSearchListContent
+import io.zer0.muse.ui.settings.settingsSearchTarget
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantCardExporter
 import io.zer0.muse.data.assistant.AssistantCardImportBridge
@@ -108,7 +112,7 @@ fun AssistantScreen(
     val repo: AssistantRepository = koinInject()
     val configBundles = rememberAssistantConfigBundleActions()
     val settings: SettingsRepository = koinInject()
-    val defaultAssistantId by settings.defaultAssistantIdFlow.collectAsStateWithLifecycle(initialValue = "default")
+    val defaultAssistantId by settings.defaultAssistantIdFlow.collectAsStateWithLifecycle(initialValue = null)
     // 前端修复 (持久化-2): Boolean 弹窗态改 rememberSaveable
     var showDefaultAssistantPicker by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -365,103 +369,116 @@ fun AssistantScreen(
         containerColor = MaterialTheme.colorScheme.background,
         enableAutoBackdrop = false,
     ) { innerPadding ->
+        val listState = if (showDisabled) disabledScroll else enabledScroll
         LazyColumn(
-            state = if (showDisabled) disabledScroll else enabledScroll,
-            modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = MusePaddings.screen),
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .navigationBarsPadding()
+                .padding(horizontal = MusePaddings.screen),
             contentPadding = PaddingValues(vertical = MusePaddings.sectionGap),
             verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap),
-        ) {
-            if (state.isAssistantsLoading) {
-                items(4) { io.zer0.muse.ui.common.surface.AvatarRowSkeleton() }
-            } else {
-                if (featured != null) {
-                    item(key = "featured:" + featured.id) {
-                        Ui106AssistantProfile(
-                            assistant = featured,
-                            title = featured.name.ifBlank { unnamedText },
-                            status = if (featured.id == defaultAssistantId) stringResource(R.string.assistant_default_tag) else currentText,
-                            onOpen = { onOpenDetail(featured.id) },
-                            onMore = { actionSheetAssistantId = featured.id },
-                            moreLabel = moreCd,
-                            model = ui106AssistantModelLabel(featured, providers, globalModel),
-                        )
-                    }
-                }
-                if (beforeCreated.isNotEmpty()) {
-                    item(key = "assistant_list") {
-                        AssistantListCard(beforeCreated, currentAssistantId, onOpenDetail) {
-                            actionSheetAssistantId = it
+            content = rememberSearchListContent(listState) {
+                if (state.isAssistantsLoading) {
+                    items(4) { io.zer0.muse.ui.common.surface.AvatarRowSkeleton() }
+                } else {
+                    if (featured != null) {
+                        item(key = "featured:" + featured.id) {
+                            Ui106AssistantProfile(
+                                assistant = featured,
+                                title = featured.name.ifBlank { unnamedText },
+                                status = if (featured.id == defaultAssistantId) stringResource(R.string.assistant_default_tag) else currentText,
+                                onOpen = { onOpenDetail(featured.id) },
+                                onMore = { actionSheetAssistantId = featured.id },
+                                moreLabel = moreCd,
+                                model = ui106AssistantModelLabel(featured, providers, globalModel),
+                            )
                         }
                     }
-                }
-                if (createdAssistant != null) {
-                    item(key = "created:" + createdAssistant.id) {
-                        AssistantListCard(
-                            assistants = listOf(createdAssistant),
-                            currentAssistantId = currentAssistantId,
-                            onOpenDetail = onOpenDetail,
-                            modifier = museAnimateItem(),
-                        ) { actionSheetAssistantId = it }
-                    }
-                }
-                if (afterCreated.isNotEmpty()) {
-                    item(key = "assistant_list_after_created") {
-                        AssistantListCard(afterCreated, currentAssistantId, onOpenDetail) {
-                            actionSheetAssistantId = it
+                    if (beforeCreated.isNotEmpty()) {
+                        item(key = "assistant_list") {
+                            AssistantListCard(beforeCreated, currentAssistantId, onOpenDetail) {
+                                actionSheetAssistantId = it
+                            }
                         }
                     }
-                }
-                if (others.isEmpty() && featured == null) {
-                    item(key = "assistant_empty") {
+                    if (createdAssistant != null) {
+                        item(key = "created:" + createdAssistant.id) {
+                            AssistantListCard(
+                                assistants = listOf(createdAssistant),
+                                currentAssistantId = currentAssistantId,
+                                onOpenDetail = onOpenDetail,
+                                modifier = museAnimateItem(),
+                            ) { actionSheetAssistantId = it }
+                        }
+                    }
+                    if (afterCreated.isNotEmpty()) {
+                        item(key = "assistant_list_after_created") {
+                            AssistantListCard(afterCreated, currentAssistantId, onOpenDetail) {
+                                actionSheetAssistantId = it
+                            }
+                        }
+                    }
+                    if (others.isEmpty() && featured == null) {
+                        item(key = "assistant_empty") {
+                            CardGroup {
+                                item(headlineContent = {
+                                    Text(stringResource(if (showDisabled) R.string.ui106_assistant_no_disabled else R.string.ui106_assistant_no_enabled))
+                                })
+                            }
+                        }
+                    }
+                    item(key = "assistant_management") {
                         CardGroup {
-                            item(headlineContent = {
-                                Text(stringResource(if (showDisabled) R.string.ui106_assistant_no_disabled else R.string.ui106_assistant_no_enabled))
-                            })
+                            item(
+                                modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.DefaultAssistant, ready = defaultAssistantId != null),
+                                onClick = if (defaultAssistantId == null) null else { { showDefaultAssistantPicker = true } },
+                                leadingContent = { Icon(MuseIcons.brain, null, Modifier.size(MuseIconSizes.iconMedium)) },
+                                headlineContent = { Text(defaultAssistantTitle) },
+                                supportingContent = {
+                                    val name = state.assistants.firstOrNull { it.id == defaultAssistantId && it.enabled }
+                                        ?.name?.takeIf { it.isNotBlank() }
+                                    Text(
+                                        if (name == null) stringResource(R.string.settings141_scope_new_tasks)
+                                        else stringResource(R.string.settings141_scope_new_tasks_owner, name),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                trailingContent = { ChevronRight() },
+                            )
+                            item(
+                                onClick = configBundles.openImport,
+                                leadingContent = { Icon(MuseIcons.download, null, Modifier.size(MuseIconSizes.iconMedium)) },
+                                headlineContent = { Text(stringResource(R.string.assistant_bundle_import)) },
+                                trailingContent = { ChevronRight() },
+                            )
+                            item(
+                                onClick = { importLauncher.launchSafely(arrayOf("*/*"), context) },
+                                leadingContent = { Icon(MuseIcons.download, null, Modifier.size(MuseIconSizes.iconMedium)) },
+                                headlineContent = { Text(importCardCd) },
+                                trailingContent = { ChevronRight() },
+                            )
+                            item(
+                                onClick = {
+                                    resultOf {
+                                        importSillyTavernLauncher.launch(arrayOf("image/png", "application/json", "*/*"))
+                                    }.onError { _, error ->
+                                        Logger.w("AssistantScreen", "无法打开角色卡选择器", error)
+                                        MuseToast.show(localizedResources.getString(R.string.assistant_character_card_open_failed), 3500)
+                                    }
+                                },
+                                leadingContent = { Icon(MuseIcons.image, null, Modifier.size(MuseIconSizes.iconMedium)) },
+                                headlineContent = { Text(importSillyTavernText) },
+                                trailingContent = { ChevronRight() },
+                            )
                         }
                     }
                 }
-                item(key = "assistant_management") {
-                    CardGroup {
-                        item(
-                            onClick = { showDefaultAssistantPicker = true },
-                            leadingContent = { Icon(MuseIcons.brain, null, Modifier.size(MuseIconSizes.iconMedium)) },
-                            headlineContent = { Text(defaultAssistantTitle) },
-                            supportingContent = {
-                                state.assistants.firstOrNull { it.id == defaultAssistantId && it.enabled }
-                                    ?.name?.takeIf { it.isNotBlank() }?.let { Text(it) }
-                            },
-                            trailingContent = { ChevronRight() },
-                        )
-                        item(
-                            onClick = configBundles.openImport,
-                            leadingContent = { Icon(MuseIcons.download, null, Modifier.size(MuseIconSizes.iconMedium)) },
-                            headlineContent = { Text(stringResource(R.string.assistant_bundle_import)) },
-                            trailingContent = { ChevronRight() },
-                        )
-                        item(
-                            onClick = { importLauncher.launchSafely(arrayOf("*/*"), context) },
-                            leadingContent = { Icon(MuseIcons.download, null, Modifier.size(MuseIconSizes.iconMedium)) },
-                            headlineContent = { Text(importCardCd) },
-                            trailingContent = { ChevronRight() },
-                        )
-                        item(
-                            onClick = {
-                                resultOf {
-                                    importSillyTavernLauncher.launch(arrayOf("image/png", "application/json", "*/*"))
-                                }.onError { _, error ->
-                                    Logger.w("AssistantScreen", "无法打开角色卡选择器", error)
-                                    MuseToast.show(localizedResources.getString(R.string.assistant_character_card_open_failed), 3500)
-                                }
-                            },
-                            leadingContent = { Icon(MuseIcons.image, null, Modifier.size(MuseIconSizes.iconMedium)) },
-                            headlineContent = { Text(importSillyTavernText) },
-                            trailingContent = { ChevronRight() },
-                        )
-                    }
-                }
-            }
-            if (resourcesSection != null) item(key = "assistant_resources") { resourcesSection() }
-        }
+                if (resourcesSection != null) item(key = "assistant_resources") { resourcesSection() }
+            },
+        )
     }
 
     if (showDefaultAssistantPicker) {

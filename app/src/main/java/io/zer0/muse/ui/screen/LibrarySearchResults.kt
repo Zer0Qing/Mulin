@@ -87,6 +87,18 @@ internal data class LibraryHit(
     val source: String = "",
 )
 
+// “全部”中的设置结果已列出的实例只展示一次，保留仅由插件说明命中的资料结果。
+internal fun List<LibraryHit>.withoutShownPlugins(shown: Set<InstalledPluginRoute>): List<LibraryHit> {
+    if (shown.isEmpty()) return this
+    return filterNot {
+        when (it.kind) {
+            LibraryHitKind.EXTERNAL_PLUGIN -> InstalledPluginRoute(it.id, provider = false) in shown
+            LibraryHitKind.PROVIDER_PLUGIN -> InstalledPluginRoute(it.id, provider = true) in shown
+            else -> false
+        }
+    }
+}
+
 private data class LibraryResults(val hits: List<LibraryHit>, val unavailable: Boolean)
 
 @Composable
@@ -101,6 +113,7 @@ internal fun LibrarySearchResults(
     onOpenMcp: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
     beforeResults: (androidx.compose.foundation.lazy.LazyListScope.() -> Unit)? = null,
+    shownPlugins: Set<InstalledPluginRoute> = emptySet(),
     waitingForOtherResults: Boolean = false,
     scopedContext: ScopedSearchContext? = null,
     favoriteSource: FavoriteSearchSource? = null,
@@ -228,7 +241,8 @@ internal fun LibrarySearchResults(
     }
     val results = key(query, retry, refresh) { search.collectAsStateWithLifecycle(initialValue = null).value }
     val extraHits = remember(query, scopedSources) { scopedSources.hits(query) }
-    val hits = results?.hits.orEmpty() + extraHits + favoriteHits.orEmpty() + featureHits + toolHits
+    val hits = results?.hits.orEmpty().withoutShownPlugins(shownPlugins) +
+        extraHits + favoriteHits.orEmpty() + featureHits + toolHits
     val pendingFavorites = favoriteSource != null && !favoriteSource.failed && favoriteHits == null
     val pending = results == null || scopedSources.pending || waitingForOtherResults || pendingFavorites
     val unavailable = results?.unavailable == true || scopedSources.unavailable || favoriteSource?.failed == true

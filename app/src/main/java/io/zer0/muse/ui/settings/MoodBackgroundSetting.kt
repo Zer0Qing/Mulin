@@ -44,18 +44,20 @@ internal inline fun CardGroupScope.moodBackgroundItem(
     scope: CoroutineScope,
     wallpaper: String?,
     gradient: ChatGradient?,
+    loadedValue: Boolean? = null,
 ) {
-    val persisted by remember(settings) {
+    val persisted = loadedValue ?: remember(settings) {
         settings.chatPreferencesFlow.map { it.translucentMoodBackground }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = null)
+    }.collectAsStateWithLifecycle(initialValue = null).value
     var pending by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(persisted, pending) {
         if (pending == persisted) pending = null
     }
-    val checked = pending ?: persisted ?: true
+    val checked = pending ?: persisted ?: false
     val saveFailure = stringResource(R.string.settings_appearance_save_failed)
     switchItem(
         key = "mood_background",
+        modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.MoodBackground, ready = persisted != null),
         title = stringResource(R.string.settings_chat_mood_background),
         checked = checked,
         enabled = persisted != null && pending == null,
@@ -72,7 +74,10 @@ internal inline fun CardGroupScope.moodBackgroundItem(
         },
     )
     continuation(key = "mood_background_preview") {
-        MoodBackgroundPreview(wallpaper, gradient, checked)
+        Column {
+            Ui106SearchModelFootnote(stringResource(R.string.settings141_chat_mood_style))
+            MoodBackgroundPreview(wallpaper, gradient, checked)
+        }
     }
 }
 

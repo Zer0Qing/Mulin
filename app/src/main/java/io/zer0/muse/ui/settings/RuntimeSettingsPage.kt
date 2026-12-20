@@ -301,7 +301,7 @@ fun RuntimeSettingsPage(
     }
 
     SettingsSubPageScaffold(
-        title = stringResource(R.string.offline_resources_title),
+        title = stringResource(R.string.settings_directory_runtime),
         onBack = onBack,
         headerActions = {
             if (state is RuntimeState.Ready) {

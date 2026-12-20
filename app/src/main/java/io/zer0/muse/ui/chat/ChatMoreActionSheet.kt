@@ -182,7 +182,7 @@ internal fun ChatMoreMenuButton(
                 if (hasActivity) {
                     Box(
                         Modifier.align(Alignment.TopEnd)
-                            .padding(MusePaddings.tinyGap)
+                            .padding(top = MuseSpacing.xs + MuseSpacing.xxs, end = MuseSpacing.xs + MuseSpacing.xxs)
                             .size(MuseBotHeaderSizes.statusDot)
                             .background(MaterialTheme.accentColors.accent, CircleShape),
                     )

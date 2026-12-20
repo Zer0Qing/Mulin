@@ -2,13 +2,6 @@ package io.zer0.muse.automation.ui
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,7 +64,13 @@ import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
+import io.zer0.muse.ui.settings.SettingsLoadAttempt
 import io.zer0.muse.ui.settings.SettingsSubPageScaffold
+import io.zer0.muse.ui.settings.SettingsSubPageTransition
+import io.zer0.muse.ui.settings.VerifiedSettingWrite
+import io.zer0.muse.ui.settings.rememberSettingsLoad
+import io.zer0.muse.ui.settings.rememberVerifiedSettingWrite
+import io.zer0.muse.ui.settings.settingFailure
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
@@ -114,10 +114,12 @@ fun AutomationSettingsPage(
         runCatching { KoinJavaComponent.getOrNull<ChatViewModel>(ChatViewModel::class.java) }.getOrNull()
     }
 
-    val taskerEnabled by settings?.taskerTriggerEnabledFlow?.collectAsStateWithLifecycle(initialValue = false)
-        ?: remember { mutableStateOf(false) }
-    val automationEnabled by settings?.automationEnabledFlow?.collectAsStateWithLifecycle(initialValue = true)
-        ?: remember { mutableStateOf(true) }
+    val taskerLoad = rememberSettingsLoad()
+    val masterLoad = rememberSettingsLoad()
+    val taskerEnabled = settings?.let { taskerLoad.observe(it.taskerTriggerEnabledFlow) }
+    val automationEnabled = settings?.let { masterLoad.observe(it.automationEnabledFlow) }
+    val masterWrite = rememberVerifiedSettingWrite()
+    val taskerWrite = rememberVerifiedSettingWrite()
     val activeProviderId = settings?.activeProviderIdFlow?.collectAsStateWithLifecycle(initialValue = null)?.value
     val selectedModelId = settings?.selectedModelIdFlow?.collectAsStateWithLifecycle(initialValue = null)?.value
     val providers = settings?.providersFlow?.collectAsStateWithLifecycle(initialValue = emptyList())?.value.orEmpty()
@@ -146,7 +148,7 @@ fun AutomationSettingsPage(
     var refreshId by remember { mutableStateOf(0) }
     var installedApps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
 
-    var subPage by remember { mutableStateOf(AutomationSubPage.LANDING) }
+    var subPage by rememberSaveable { mutableStateOf(AutomationSubPage.LANDING) }
     BackHandler(enabled = subPage != AutomationSubPage.LANDING) { subPage = AutomationSubPage.LANDING }
 
     DisposableEffect(lifecycleOwner, manager, resolvedCoordinator) {
@@ -198,14 +200,7 @@ fun AutomationSettingsPage(
         }
     }
 
-    AnimatedContent(
-        targetState = subPage,
-        transitionSpec = {
-            (slideInHorizontally(animationSpec = tween(220)) { full -> full } + fadeIn(tween(220))) togetherWith
-                (slideOutHorizontally(animationSpec = tween(220)) { full -> -full / 4 } + fadeOut(tween(160)))
-        },
-        label = "automationSubPage",
-    ) { page ->
+    SettingsSubPageTransition(subPage, AutomationSubPage.LANDING) { page ->
         SettingsSubPageScaffold(
             title = stringResource(automationSubPageTitleRes(page)),
             onBack = {
@@ -222,7 +217,10 @@ fun AutomationSettingsPage(
                         permissionState = permissionState,
                         a11yDead = a11yDead,
                         visionModelId = visionModelId,
-                        scope = scope,
+                        masterLoad = masterLoad,
+                        taskerLoad = taskerLoad,
+                        masterWrite = masterWrite,
+                        taskerWrite = taskerWrite,
                         openAccessibility = {
                             if (!manager.openSystemSettings(AutomationManager.SystemSettingsTarget.ACCESSIBILITY)) {
                                 MuseToast.show(context.getString(R.string.automation_guard_settings_failed))
@@ -231,6 +229,7 @@ fun AutomationSettingsPage(
                         onOpenPermissionWizard = onOpenPermissionWizard,
                         onNavigate = { subPage = it },
                     )
+                    item(key = "home-assistant-scenes") { HomeAssistantScenesSection() }
                 }
 
                 AutomationSubPage.ACCESS -> {
@@ -290,7 +289,6 @@ fun AutomationSettingsPage(
 
                 AutomationSubPage.ORCHESTRATION -> {
                     item(key = "workflow-recovery") { DeviceWorkflowRecoverySection() }
-                    item(key = "home-assistant-scenes") { HomeAssistantScenesSection() }
                     orchestrationSubPage(
                         testing = testing,
                         testResult = testResult,
@@ -316,64 +314,75 @@ fun AutomationSettingsPage(
 private fun LazyListScope.landingSubPage(
     manager: AutomationManager,
     settings: SettingsRepository?,
-    automationEnabled: Boolean,
-    taskerEnabled: Boolean,
+    automationEnabled: Boolean?,
+    taskerEnabled: Boolean?,
     permissionState: AutomationManager.PermissionState,
     a11yDead: Boolean,
     visionModelId: String?,
-    scope: kotlinx.coroutines.CoroutineScope,
+    masterLoad: SettingsLoadAttempt,
+    taskerLoad: SettingsLoadAttempt,
+    masterWrite: VerifiedSettingWrite,
+    taskerWrite: VerifiedSettingWrite,
     onOpenPermissionWizard: () -> Unit,
     openAccessibility: () -> Unit,
     onNavigate: (AutomationSubPage) -> Unit,
 ) {
-    val bannerKind = automationBannerKind(
-        automationEnabled = automationEnabled,
-        accessibilityEnabled = permissionState.accessibilityEnabled,
-    )
-    if (bannerKind == AutomationBannerKind.MASTER_OFF) {
-        item(key = "master-off-banner") {
-            AutomationNoticeCard(
-                icon = MuseIcons.shield,
-                text = stringResource(R.string.automation_master_off_banner),
-                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = MuseAlpha.mutedSurface),
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                iconTint = MaterialTheme.colorScheme.error,
-            )
-        }
-    } else if (bannerKind == AutomationBannerKind.A11Y_OFF || a11yDead) {
-        item(key = "a11y-off-banner") {
-            AutomationNoticeCard(
-                icon = MuseIcons.shield,
-                text = stringResource(
-                    if (a11yDead) R.string.automation_a11y_dead_banner else R.string.automation_a11y_off_banner,
-                ),
-                containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = MuseAlpha.mutedSurface),
-                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                action = {
-                    TextButton(onClick = {
-                        openAccessibility()
-                    }) { Text(stringResource(R.string.automation_a11y_off_action)) }
-                },
-            )
-        }
-    }
-
-    val switchEnabled = settings != null
+    // 横幅与总闸共享列表锚点，首次读数到达时不会把新提示插到视口上方。
     item(key = "automation-master") {
-        CardGroup {
-            switchItem(
-                key = "automation_master",
-                title = stringResource(R.string.automation_master_title),
-                titleMaxLines = Int.MAX_VALUE,
-                subtitle = stringResource(R.string.automation_master_desc),
-                checked = automationEnabled,
-                onCheckedChange = { enabled ->
-                    settings?.let { repository -> scope.launch { repository.saveAutomationEnabled(enabled) } }
-                },
-                enabled = switchEnabled,
-                leadingContent = { SettingsRowIcon(MuseIcons.switch) },
-            )
+        if (settings != null && (automationEnabled == null || masterLoad.failed)) {
+            masterLoad.Pending()
+            return@item
+        }
+        val bannerKind = automationLandingBanner(
+            hasRepository = settings != null,
+            enabled = automationEnabled,
+            unresolved = masterLoad.failed || masterWrite.pending || masterWrite.message == R.string.motion_setting_unknown,
+            accessibilityReady = permissionState.accessibilityEnabled && !a11yDead,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.md)) {
+            if (bannerKind == AutomationBannerKind.MASTER_OFF) {
+                AutomationNoticeCard(
+                    icon = MuseIcons.shield,
+                    text = stringResource(R.string.automation_master_off_banner),
+                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = MuseAlpha.mutedSurface),
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    iconTint = MaterialTheme.colorScheme.error,
+                )
+            } else if (bannerKind == AutomationBannerKind.A11Y_OFF) {
+                AutomationNoticeCard(
+                    icon = MuseIcons.shield,
+                    text = stringResource(
+                        if (a11yDead) R.string.automation_a11y_dead_banner else R.string.automation_a11y_off_banner,
+                    ),
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = MuseAlpha.mutedSurface),
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    action = {
+                        TextButton(onClick = {
+                            openAccessibility()
+                        }) { Text(stringResource(R.string.automation_a11y_off_action)) }
+                    },
+                )
+            }
+            CardGroup {
+                switchItem(
+                    key = "automation_master",
+                    title = stringResource(R.string.automation_master_title),
+                    titleMaxLines = Int.MAX_VALUE,
+                    modifier = Modifier.settingFailure(masterWrite.message),
+                    subtitle = stringResource(masterWrite.message ?: R.string.automation_master_desc),
+                    checked = automationEnabled == true,
+                    onCheckedChange = { enabled ->
+                        settings?.let { repository ->
+                            masterWrite.submit(enabled, write = { repository.saveAutomationEnabled(enabled) }) {
+                                repository.automationEnabledFlow.first()
+                            }
+                        }
+                    },
+                    enabled = settings != null && !masterWrite.pending,
+                    leadingContent = { SettingsRowIcon(MuseIcons.switch) },
+                )
+            }
         }
     }
 
@@ -390,21 +399,30 @@ private fun LazyListScope.landingSubPage(
     }
 
     item(key = "automation-tasker") {
+        if (settings != null && (taskerEnabled == null || taskerLoad.failed)) {
+            taskerLoad.Pending()
+            return@item
+        }
         CardGroup {
             switchItem(
                 key = "automation_tasker",
                 title = stringResource(R.string.automation_tasker_title),
-                subtitle = stringResource(R.string.automation_tasker_desc),
-                checked = taskerEnabled,
+                modifier = Modifier.settingFailure(taskerWrite.message),
+                subtitle = stringResource(taskerWrite.message ?: R.string.automation_tasker_desc),
+                checked = taskerEnabled == true,
                 onCheckedChange = { enabled ->
                     settings?.let { repository ->
-                        scope.launch { repository.saveTaskerTriggerEnabled(enabled) }
+                        taskerWrite.submit(enabled, write = { repository.saveTaskerTriggerEnabled(enabled) }) {
+                            repository.taskerTriggerEnabledFlow.first()
+                        }
                     }
                 },
-                enabled = switchEnabled,
+                enabled = settings != null && !taskerWrite.pending,
                 leadingContent = { SettingsRowIcon(MuseIcons.link) },
             )
-            if (settings != null && taskerEnabled) TaskerTestItem(settings)
+            if (settings != null && taskerEnabled == true && !taskerWrite.pending && taskerWrite.message == null) {
+                TaskerTestItem(settings)
+            }
         }
     }
 
@@ -757,7 +775,7 @@ private data class FourPointSelfTestResult(
 
 @androidx.annotation.StringRes
 private fun automationSubPageTitleRes(subPage: AutomationSubPage): Int = when (subPage) {
-    AutomationSubPage.LANDING -> R.string.automation_settings_title
+    AutomationSubPage.LANDING -> R.string.settings_nav_screen
     AutomationSubPage.ACCESS -> R.string.automation_sub_access
     AutomationSubPage.AUTONOMOUS -> R.string.automation_sub_autonomous
     AutomationSubPage.LOCAL_DEBUG -> R.string.local_adb_title
@@ -1008,4 +1026,17 @@ internal fun automationBannerKind(automationEnabled: Boolean, accessibilityEnabl
     !automationEnabled -> AutomationBannerKind.MASTER_OFF
     !accessibilityEnabled -> AutomationBannerKind.A11Y_OFF
     else -> AutomationBannerKind.NONE
+}
+
+/** 无仓库的只读宿主只报告系统服务状态；有仓库时必须等总闸的有效读数。 */
+internal fun automationLandingBanner(
+    hasRepository: Boolean,
+    enabled: Boolean?,
+    unresolved: Boolean,
+    accessibilityReady: Boolean,
+): AutomationBannerKind = when {
+    unresolved -> AutomationBannerKind.NONE
+    !hasRepository -> if (accessibilityReady) AutomationBannerKind.NONE else AutomationBannerKind.A11Y_OFF
+    enabled == null -> AutomationBannerKind.NONE
+    else -> automationBannerKind(enabled, accessibilityReady)
 }

@@ -26,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -115,6 +116,13 @@ internal fun BubbleStyleSection(settings: SettingsRepository, savedPrefs: ChatPr
                 verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
             ) {
                 Text(stringResource(R.string.settings_bubble_radius_title), style = MaterialTheme.typography.titleSmall)
+                if (prefs.assistantBubbleless) {
+                    Text(
+                        text = stringResource(R.string.settings141_chat_radius_restore),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val minWidth = MuseSettingsSizes.paletteOptionMinWidth * fontScale
                     val columns = when {
@@ -133,6 +141,7 @@ internal fun BubbleStyleSection(settings: SettingsRepository, savedPrefs: ChatPr
                             var focused by remember { mutableStateOf(false) }
                             Surface(
                                 modifier = Modifier.weight(1f).heightIn(min = MusePaddings.touchTarget)
+                                    .clip(MuseShapes.small)
                                     .onFocusChanged { focused = it.isFocused }
                                     .selectable(selected, role = Role.RadioButton) {
                                         update { current ->
@@ -190,8 +199,14 @@ internal fun BubbleStyleSection(settings: SettingsRepository, savedPrefs: ChatPr
                 }
             }
         }
+        if (prefs.assistantBubbleless) {
+            continuation(key = "full_width_state") {
+                Ui106SearchModelNote(stringResource(R.string.settings141_chat_width_hint), Modifier.padding(MusePaddings.cardInner))
+            }
+        }
         switchItem(
             key = "bubble_full_width",
+            titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
             title = stringResource(R.string.settings_chat_bubble_full_width),
             checked = prefs.bubbleFullWidth,
             onCheckedChange = { v -> update { it.copy(bubbleFullWidth = v) } },
@@ -237,7 +252,10 @@ internal fun BubbleStyleSection(settings: SettingsRepository, savedPrefs: ChatPr
                 titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
                 enabled = savedPrefs != null && !textColorSave.busy,
                 modifier = Modifier
-                    .settingsSearchTarget(if (own) SettingsSearchFocus.UserTextColor else SettingsSearchFocus.AssistantTextColor)
+                    .settingsSearchTarget(
+                        if (own) SettingsSearchFocus.UserTextColor else SettingsSearchFocus.AssistantTextColor,
+                        ready = savedPrefs != null && !textColorSave.busy,
+                    )
                     .testTag(if (own) "chat_text_color_user" else "chat_text_color_assistant"),
                 onClick = { if (!textColorSave.busy) editingTextColor = role },
             )

@@ -14,17 +14,18 @@ import io.zer0.muse.proactive.AgentDirectivesPrompt
  */
 internal object AgentDirectivesUiState {
 
-    /** 当前编辑哪个助手：用户选过的优先，否则落到列表第一个；空列表为空串（界面无规则可编辑）。 */
-    fun resolveAgentId(selected: String?, assistantIds: List<String>): String {
-        if (selected != null && selected in assistantIds) return selected
-        return assistantIds.firstOrNull() ?: ""
-    }
+    /** 约定只写给显式选择的助手。加载中、失效或尚未选择时不提供写入目标。 */
+    fun resolveAgentId(selected: String?, assistantIds: List<String>): String =
+        selected?.takeIf { it.isNotBlank() && it in assistantIds }.orEmpty()
+
+    /** 与主动提醒的内置发送者、账本和通知使用相同的空值约定。失效时须重新选择。 */
+    fun reminderOwner(configured: String): String = io.zer0.muse.proactive.reminderAssistantId(configured)
 
     /** 某个助手的两组规则；各自按 position 排，装配层保证「不要做」在上。 */
     data class Sections(val forbidden: List<AgentDirective>, val desired: List<AgentDirective>)
 
     fun sectionsFor(all: List<AgentDirective>, agentId: String): Sections {
-        val mine = all.filter { it.agentId == agentId }
+        val mine = all.filter { agentId.isNotBlank() && it.agentId == agentId }
         return Sections(
             forbidden = mine.filter { it.polarity == DirectivePolarity.MUST_NOT }.sortedBy { it.position },
             desired = mine.filter { it.polarity == DirectivePolarity.SHOULD }.sortedBy { it.position },

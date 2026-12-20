@@ -44,6 +44,7 @@ import io.zer0.muse.ui.common.form.MusePropertyOptions
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.screen.HomeTabs
 import io.zer0.muse.ui.theme.LocalIsDarkTheme
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseBorderWidth
@@ -65,7 +66,10 @@ internal fun HomeLayoutSection(settings: SettingsRepository, layoutMode: HomeLay
     val previewDark = previewOverride ?: LocalIsDarkTheme.current
     val previewScheme = rememberMusePreviewColorScheme(previewDark)
 
-    CardGroup(title = { Text(stringResource(R.string.settings_home_layout_title)) }) {
+    CardGroup(
+        modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Layout),
+        title = { Text(stringResource(R.string.settings_home_layout_title)) },
+    ) {
         content(key = "home_layout_choices") {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
@@ -104,7 +108,12 @@ private fun HomeLayoutPreviewChoices(selectedMode: HomeLayoutMode, defaultPage: 
         ) {
             HomeLayoutMiniPreviewCard(
                 label = stringResource(R.string.settings_home_layout_classic),
-                description = stringResource(R.string.settings_home_layout_classic_desc),
+                description = stringResource(
+                    R.string.settings_home_layout_classic_desc,
+                    stringResource(HomeTabs[0]),
+                    stringResource(HomeTabs[1]),
+                    stringResource(HomeTabs[2]),
+                ),
                 selected = selectedMode.normalized() == HomeLayoutMode.CLASSIC,
                 onClick = { onSelectMode(HomeLayoutMode.CLASSIC) },
                 modifier = Modifier.weight(1f),

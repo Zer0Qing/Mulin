@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,8 +32,12 @@ internal fun PluginInstallApprovalCard(
     onApprove: () -> Unit,
     onDeny: () -> Unit,
     modifier: Modifier = Modifier,
+    secondsLeft: kotlinx.coroutines.flow.StateFlow<Int>? = null,
+    countdownPaused: Boolean = false,
+    actionsEnabled: Boolean = true,
 ) {
     val context = LocalContext.current
+    val remainingSeconds = secondsLeft?.collectAsStateWithLifecycle()?.value
     val noneLabel = stringResource(R.string.muse_plugins_none)
     val capabilities = (preview.capabilities + preview.permissions).distinct()
     val capabilityText = capabilities.joinToString(" · ") { PluginCapabilityCopy.text(context, it) }
@@ -54,6 +59,19 @@ internal fun PluginInstallApprovalCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (countdownPaused) {
+                Text(
+                    text = stringResource(R.string.tool_approval_countdown_paused),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (remainingSeconds != null) {
+                Text(
+                    text = stringResource(R.string.tool_approval_countdown, remainingSeconds),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (remainingSeconds <= 10) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Text(
                 stringResource(R.string.plugin_chat_install_identity, preview.version, preview.publisherId, preview.runtime),
                 style = MaterialTheme.typography.bodySmall,
@@ -114,12 +132,13 @@ internal fun PluginInstallApprovalCard(
                         R.string.muse_plugins_install_confirm_action
                     },
                 ),
-                enabled = canReview,
+                enabled = canReview && actionsEnabled,
                 onClick = onApprove,
             )
             MuseCapsuleButton(
                 text = stringResource(R.string.tool_approval_deny),
                 variant = IosCapsuleButtonVariant.Text,
+                enabled = actionsEnabled,
                 onClick = onDeny,
             )
         }

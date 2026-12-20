@@ -32,6 +32,7 @@ class MemoryRepairTest {
         assertTrue(next.searchResults.isEmpty() && next.factItems.isEmpty())
         assertTrue(next.summaryItems.isEmpty() && next.compiledMarkdown.isBlank())
         assertTrue(next.isLoading)
+        assertFalse(previous.copy(searchFailed = true).withoutPreviousSelection().searchFailed)
     }
 
     @Test

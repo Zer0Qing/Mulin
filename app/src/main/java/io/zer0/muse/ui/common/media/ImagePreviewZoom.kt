@@ -18,6 +18,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -38,11 +39,15 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.zer0.muse.R
 import io.zer0.muse.ui.chat.SmartImage
 import io.zer0.muse.ui.common.form.MuseTextAction
@@ -72,7 +77,13 @@ private fun Offset.clampPan(limits: Offset) = Offset(
 private fun Offset.zoomAround(anchor: Offset, scaleChange: Float) = anchor + (this - anchor) * scaleChange
 
 @Composable
-internal fun ZoomableImage(model: String, contentDescription: String, onSingleTap: () -> Unit, onPreviewError: () -> Unit) {
+internal fun ZoomableImage(
+    model: String,
+    contentDescription: String,
+    active: Boolean,
+    onSingleTap: () -> Unit,
+    onPreviewError: () -> Unit,
+) {
     var attempt by remember(model) { mutableIntStateOf(0) }
     var intrinsic by remember(model, attempt) { mutableStateOf<IntSize?>(null) }
     var failed by remember(model, attempt) { mutableStateOf(false) }
@@ -86,6 +97,31 @@ internal fun ZoomableImage(model: String, contentDescription: String, onSingleTa
     val doubleTapSpec = MuseMotion.tween<Float>(durationMillis = MuseAnimation.SLOW_MS, easing = FastOutSlowInEasing)
     val zoomSpec by rememberUpdatedState(doubleTapSpec)
     val ready = intrinsic != null
+    val zoomed by remember(model) { derivedStateOf { scale > 1.05f } }
+    val zoomAction = stringResource(if (zoomed) R.string.image_preview_reset_zoom else R.string.image_preview_enlarge)
+    LifecycleResumeEffect(model) {
+        onPauseOrDispose { animation?.cancel() }
+    }
+    LaunchedEffect(active) { if (!active) animation?.cancel() }
+
+    fun toggleZoom(position: Offset) {
+        animation?.cancel()
+        animation = scope.launch {
+            val initialScale = scale
+            val targetScale = if (scale > 1.05f) 1f else 2.5f
+            val initialPan = Offset(offsetX, offsetY)
+            val anchor = position - Offset(viewport.width / 2f, viewport.height / 2f)
+            val targetPan = initialPan.zoomAround(anchor, targetScale / initialScale)
+                .clampPan(imagePreviewPanLimits(viewport, intrinsic ?: viewport, targetScale))
+            Animatable(0f).animateTo(1f, animationSpec = zoomSpec) {
+                scale = initialScale + (targetScale - initialScale) * value
+                val pan = (initialPan + (targetPan - initialPan) * value)
+                    .clampPan(imagePreviewPanLimits(viewport, intrinsic ?: viewport, scale))
+                offsetX = pan.x
+                offsetY = pan.y
+            }
+        }
+    }
 
     LaunchedEffect(viewport, intrinsic) {
         val dimensions = intrinsic ?: return@LaunchedEffect
@@ -100,21 +136,39 @@ internal fun ZoomableImage(model: String, contentDescription: String, onSingleTa
             .fillMaxSize()
             .clipToBounds()
             .onSizeChanged { viewport = it }
+            .semantics(mergeDescendants = true) {
+                if (ready && active) {
+                    onClick {
+                        click()
+                        true
+                    }
+                    customActions = listOf(
+                        CustomAccessibilityAction(zoomAction) {
+                            toggleZoom(Offset(viewport.width / 2f, viewport.height / 2f))
+                            true
+                        },
+                    )
+                }
+            }
             .pointerInput(model, ready) {
                 if (!ready) return@pointerInput
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
+                    var claimed = false
                     do {
                         val event = awaitPointerEvent()
                         val zoom = event.calculateZoom()
                         val pan = event.calculatePan()
-                        val isPinching = event.changes.count { it.pressed } >= 2 && zoom != 1f
+                        val isPinching = event.changes.count { it.pressed } >= 2
+                        if (!claimed && !isPinching && event.changes.any { it.isConsumed && it.previousPosition != it.position }) break
                         if (isPinching || scale > 1.01f && pan != Offset.Zero) {
                             animation?.cancel()
                             val targetScale = (scale * zoom).coerceIn(1f, 5f)
                             val anchor = event.calculateCentroid(useCurrent = false) - Offset(viewport.width / 2f, viewport.height / 2f)
                             val moved = Offset(offsetX, offsetY).zoomAround(anchor, targetScale / scale) + pan
                             val bounded = moved.clampPan(imagePreviewPanLimits(viewport, intrinsic ?: viewport, targetScale))
+                            if (!claimed && !isPinching && passPanToPager(pan.x, pan.y, offsetX, bounded.x)) continue
+                            claimed = true
                             scale = targetScale
                             offsetX = bounded.x
                             offsetY = bounded.y
@@ -127,24 +181,7 @@ internal fun ZoomableImage(model: String, contentDescription: String, onSingleTa
                 if (!ready) return@pointerInput
                 detectTapGestures(
                     onTap = { click() },
-                    onDoubleTap = { position ->
-                        animation?.cancel()
-                        animation = scope.launch {
-                            val initialScale = scale
-                            val targetScale = if (scale > 1.05f) 1f else 2.5f
-                            val initialPan = Offset(offsetX, offsetY)
-                            val anchor = position - Offset(viewport.width / 2f, viewport.height / 2f)
-                            val targetPan = initialPan.zoomAround(anchor, targetScale / initialScale)
-                                .clampPan(imagePreviewPanLimits(viewport, intrinsic ?: viewport, targetScale))
-                            Animatable(0f).animateTo(1f, animationSpec = zoomSpec) {
-                                scale = initialScale + (targetScale - initialScale) * value
-                                val pan = (initialPan + (targetPan - initialPan) * value)
-                                    .clampPan(imagePreviewPanLimits(viewport, intrinsic ?: viewport, scale))
-                                offsetX = pan.x
-                                offsetY = pan.y
-                            }
-                        }
-                    },
+                    onDoubleTap = ::toggleZoom,
                 )
             },
         contentAlignment = Alignment.Center,

@@ -40,6 +40,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
@@ -48,7 +51,6 @@ import io.zer0.muse.crash.CrashShareSummary
 import io.zer0.muse.crash.MuseCrashHandler
 import io.zer0.muse.crash.requestApplicationDataWipe
 import io.zer0.muse.ui.common.feedback.MuseDialog
-import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.MuseCardPress
 import io.zer0.muse.ui.theme.MuseMonoFontFamily
@@ -84,6 +86,9 @@ fun SafeModeScreen() {
 
     // v1.141 F2: 崩溃恢复引导 — 展示数据完好说明与云端备份恢复路径
     var showRecoveryGuide by remember { mutableStateOf(false) }
+    var pluginRejected by remember { mutableStateOf(false) }
+    var wipeRejected by remember { mutableStateOf(false) }
+    var copyResult by remember { mutableStateOf<Boolean?>(null) }
     var showClearDataConfirm by remember { mutableStateOf(false) }
     // 插件总闸的当前状态：安全模式里要能一眼看出"现在插件是关的还是开的"。
     var pluginsDisabled by remember {
@@ -151,20 +156,21 @@ fun SafeModeScreen() {
                     }
                 },
                 onClearData = { showClearDataConfirm = true },
-                onCopyInfo = { crashTrace?.let { copyCrashInfo(context, it) } },
+                wipeRejected = wipeRejected,
+                copyResult = copyResult,
+                onCopyInfo = { crashTrace?.let { copyResult = copyCrashInfo(context, it) } },
                 onShowRecoveryGuide = { showRecoveryGuide = true },
                 pluginsDisabled = pluginsDisabled,
+                pluginRejected = pluginRejected,
                 onTogglePlugins = {
                     // 不依赖 Koin：直接写标志文件，再冷启动让插件加载路径按新状态走。
-                    val nowDisabled = io.zer0.muse.data.plugin.PluginKillSwitch
-                        .setDisabled(context, !pluginsDisabled)
-                    MuseToast.show(
-                        localizedResources.getString(
-                            if (nowDisabled) R.string.plugin_kill_switch_title else R.string.plugin_kill_switch_restore,
-                        ),
-                    )
-                    (context as? Activity)?.finishAffinity()
-                    android.os.Process.killProcess(android.os.Process.myPid())
+                    val requested = !pluginsDisabled
+                    pluginsDisabled = io.zer0.muse.data.plugin.PluginKillSwitch.setDisabled(context, requested)
+                    pluginRejected = pluginsDisabled != requested
+                    if (!pluginRejected) {
+                        (context as? Activity)?.finishAffinity()
+                        android.os.Process.killProcess(android.os.Process.myPid())
+                    }
                 },
             )
 
@@ -192,7 +198,6 @@ fun SafeModeScreen() {
     }
 
     if (showClearDataConfirm) {
-        val wipeFailed = stringResource(R.string.error_generic_unknown)
         MuseDialog(
             onDismissRequest = { showClearDataConfirm = false },
             title = stringResource(R.string.safe_mode_clear_data_confirm_title),
@@ -206,9 +211,7 @@ fun SafeModeScreen() {
             confirmText = stringResource(R.string.safe_mode_clear_data_confirm_action),
             onConfirm = {
                 showClearDataConfirm = false
-                if (!requestApplicationDataWipe(context)) {
-                    MuseToast.show(wipeFailed)
-                }
+                wipeRejected = !requestApplicationDataWipe(context)
             },
             dismissText = stringResource(R.string.common_cancel),
             onDismiss = { showClearDataConfirm = false },
@@ -322,8 +325,11 @@ private fun ActionButtons(
     onShareSummary: () -> Unit,
     onClearData: () -> Unit,
     onCopyInfo: () -> Unit,
+    wipeRejected: Boolean,
+    copyResult: Boolean?,
     onShowRecoveryGuide: () -> Unit,
     pluginsDisabled: Boolean,
+    pluginRejected: Boolean,
     onTogglePlugins: () -> Unit,
 ) {
     Column(
@@ -350,6 +356,7 @@ private fun ActionButtons(
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
             onClick = onTogglePlugins,
         )
+        if (pluginRejected) SafeModeFeedback(R.string.settings_fix_save_failed, failed = true)
         // a2) v1.141 F2: 数据恢复引导 — tertiary 强调色,崩溃后引导恢复路径
         SafeModeActionButton(
             icon = MuseIcons.cloudDownload,
@@ -378,6 +385,7 @@ private fun ActionButtons(
             contentColor = MaterialTheme.colorScheme.onErrorContainer,
             onClick = onClearData,
         )
+        if (wipeRejected) SafeModeFeedback(R.string.motion_wipe_rejected, failed = true)
         // d) 复制崩溃信息
         SafeModeActionButton(
             icon = MuseIcons.copy,
@@ -388,6 +396,12 @@ private fun ActionButtons(
             onClick = onCopyInfo,
             enabled = !crashTrace.isNullOrBlank(),
         )
+        if (copyResult != null) {
+            SafeModeFeedback(
+                if (copyResult) R.string.main_activity_crash_log_copied else R.string.chat_copy_failed,
+                failed = !copyResult,
+            )
+        }
     }
 }
 
@@ -452,10 +466,17 @@ private fun SafeModeActionButton(
     }
 }
 
-private fun copyCrashInfo(context: Context, summary: String) {
-    val copied = runCatching {
+@Composable
+private fun SafeModeFeedback(message: Int, failed: Boolean) {
+    Text(
+        stringResource(message),
+        color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    )
+}
+
+private fun copyCrashInfo(context: Context, summary: String): Boolean =
+    runCatching {
         val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
         clipboard.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.safe_mode_copy_crash_info), summary))
-    }.isSuccess
-    MuseToast.show(context.getString(if (copied) R.string.main_activity_crash_log_copied else R.string.chat_copy_failed))
-}
+    }.onFailure { Logger.w("SafeModeScreen", "Could not copy crash summary") }.isSuccess

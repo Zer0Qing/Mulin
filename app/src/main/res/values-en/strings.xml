@@ -80,15 +80,15 @@
     <string name="data_management_clear_cache">Clear cache</string>
     <string name="data_management_clear_cache_confirm">Clear all cache? Reloading data may take time.</string>
     <string name="data_management_clear_cache_done">Cache cleared</string>
-    <string name="data_management_clear_chats">Clear all conversations</string>
+    <string name="data_management_clear_chats">Clear conversation history</string>
     <string name="data_management_clear_chats_confirm">Clear all conversations? This cannot be undone.</string>
     <string name="data_management_clear_chats_done">All conversations cleared</string>
     <string name="data_management_db_size">Database size</string>
     <string name="data_management_entry">Data Management</string>
     <string name="data_management_memories">Memories</string>
     <string name="data_management_messages">Messages</string>
-    <string name="data_management_reset_memory">Reset memory</string>
-    <string name="data_management_reset_memory_confirm">Reset all memory? AI will forget what it knows about you.</string>
+    <string name="data_management_reset_memory">Reset memory for all assistants and groups</string>
+    <string name="data_management_reset_memory_confirm">Permanently clears facts, pinned memories, conversation summaries, context checkpoints and memory processing history for all assistants, plus group memories. Conversation history stays on this device.</string>
     <string name="data_management_reset_memory_done">Memory reset</string>
     <string name="data_management_sessions">Conversations</string>
     <string name="data_management_title">Data Management</string>
@@ -193,7 +193,7 @@
     <string name="quote_clear">Cancel Quote</string>
     <string name="quote_label_assistant">Quote Assistant</string>
     <string name="quote_label_user">Quote User</string>
-    <string name="recently_deleted_auto_clear">Deleted conversations are kept for 7 days</string>
+    <string name="recently_deleted_auto_clear">Deleted conversations stay here for 7 days. Groups cannot be restored here. Look for deleted favorites in the Favorites trash.</string>
     <string name="recently_deleted_empty">No deleted conversations</string>
     <string name="recently_deleted_permanent_delete">Delete permanently</string>
     <string name="recently_deleted_permanent_delete_confirm">Delete permanently? This cannot be undone.</string>

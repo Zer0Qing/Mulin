@@ -351,4 +351,5 @@
     <string name="reminder_notified">通知済み</string>
     <string name="reminder_already_recorded">このリマインダーは登録済みです（%1$s、%2$s）</string>
     <string name="reminder_notification_settings">通知設定</string>
+    <string name="briefing_feed_checked">新しい記事を確認しました</string>
 </resources>

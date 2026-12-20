@@ -1228,7 +1228,7 @@
     <string name="ui107_rolebook_ledger_expired">期限切れ</string>
     <string name="ui107_rolebook_team_handoffs">アシスタント間の引き継ぎを見る</string>
     <string name="ui107_toolpolicy_title">アシスタントのツール承認</string>
-    <string name="ui107_toolpolicy_scope">通常の会話とBOT会話で%1$sに適用されます。バックグラウンドタスクではタスクの承認を使用します。</string>
+    <string name="ui107_toolpolicy_scope">%1$s との通常の会話とアシスタント専用チャットに適用されます。バックグラウンドタスクではタスクの承認を使用します。</string>
     <string name="ui107_toolpolicy_inherit">全体のルールに従って許可</string>
     <string name="ui107_toolpolicy_ask">使用前に確認</string>
     <string name="ui107_toolpolicy_deny">禁止</string>

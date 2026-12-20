@@ -91,7 +91,7 @@ class UserInboxDeviceTest {
                                     selected.value = null
                                     true
                                 },
-                                onOpenScheduledExecution = { _, _ -> },
+                                onOpenScheduledExecution = { _, _ -> error("Unexpected execution navigation") },
                                 repository = users,
                                 assistantRepository = assistants,
                                 sessions = sessions,

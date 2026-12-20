@@ -380,6 +380,7 @@ internal fun GroupChatMessageBubble(
                     val moodExpanded = isMoodExpanded ?: chatPrefs.moodExpandedByDefault
                     MoodCapsule(
                         mood = mood,
+                        allowSelection = !selectionMode,
                         expanded = moodExpanded,
                         onToggle = onToggleMoodExpanded,
                         translucentBackground = chatPrefs.translucentMoodBackground,
@@ -627,13 +628,19 @@ internal fun GroupAssistantMessageLayout(
 }
 
 @Composable
-private fun MoodCapsule(mood: String, expanded: Boolean, onToggle: () -> Unit, translucentBackground: Boolean) {
+private fun MoodCapsule(
+    mood: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    translucentBackground: Boolean,
+    allowSelection: Boolean,
+) {
     io.zer0.muse.ui.common.chat.MuseMoodCard(
         mood = mood,
         expanded = expanded,
         onToggle = onToggle,
         translucentBackground = translucentBackground,
-        allowSelection = false,
+        allowSelection = allowSelection,
         modifier = Modifier.padding(bottom = MusePaddings.tightGap),
     )
 }

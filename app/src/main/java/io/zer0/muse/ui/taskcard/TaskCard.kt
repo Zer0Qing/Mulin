@@ -330,7 +330,7 @@ fun TaskCard(
             AnimatedVisibility(
                 visible = data.isExpanded,
                 enter = MuseMotion.expandFadeEnter(),
-                exit = MuseMotion.expandFadeExit(),
+                exit = androidx.compose.animation.ExitTransition.None,
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = MuseSpacing.md).padding(bottom = MuseSpacing.mdTight),

@@ -96,16 +96,17 @@ class WebSearchSettingsDisclosureTest {
         config.value = WebSearchConfig(mode = WebSearchMode.LOCAL, enabled = true, providerName = " tavily ")
         var openings = 0
         showSection { openings++ }
-        val serviceMode = text(R.string.settings_web_search_provider_list_title)
+        val serviceMode = text(R.string.settings141_scope_service_mode)
         val nativeMode = text(R.string.settings_web_search_mode_native)
         val automaticMode = text(R.string.settings_web_search_mode_auto)
-        val serviceRow = hasText(text(R.string.settings_web_search_engine)) and hasClickAction()
+        val serviceRow = hasText(text(R.string.settings_web_search_provider_list_title)) and hasClickAction()
         compose.onNode(serviceRow and hasText("Tavily")).performClick()
         compose.runOnIdle {
             assertEquals(1, openings)
             config.value = config.value.copy(providerName = "Auto")
         }
-        compose.onNode(serviceRow and hasText(text(R.string.ui107_provider_automatic))).assertIsDisplayed()
+        compose.onNode(serviceRow and hasText(text(R.string.settings_search_auto_provider))).assertIsDisplayed()
+        assertEquals(WebSearchMode.LOCAL, config.value.mode)
 
         compose.onNodeWithText(serviceMode).performClick()
         val selected = SemanticsMatcher.expectValue(SemanticsProperties.Selected, true)

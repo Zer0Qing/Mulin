@@ -69,12 +69,12 @@ internal fun <Destination> OnboardingTransition(
         label = label,
     ) { displayed ->
         val active = displayed == destination
-        OnboardingTransitionLayer(active, restoreFocus = order != null) { content(displayed, active) }
+        TransitionInputLayer(active, restoreFocus = order != null) { content(displayed, active) }
     }
 }
 
 @Composable
-private fun OnboardingTransitionLayer(active: Boolean, restoreFocus: Boolean, content: @Composable () -> Unit) {
+internal fun TransitionInputLayer(active: Boolean, restoreFocus: Boolean, content: @Composable () -> Unit) {
     val owner = LocalOnBackPressedDispatcherOwner.current
     // Keep the old composition for an interrupted transition without exposing its back handlers.
     val inactiveOwner = remember(owner) {

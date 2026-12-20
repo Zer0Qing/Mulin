@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.groupchat
 
+import io.zer0.muse.ui.chat.withoutPendingReplyMarker
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -115,7 +116,7 @@ internal fun GroupChatUiState.liveReplyFor(chatId: String): GroupLiveReply? {
         whisper = isWhispering,
         meetingAction = meetingAction,
         reasoning = visibleReasoning.takeIf { chatPreferences.showReasoning },
-        content = InternalMarkupSanitizer.stripForDisplay(rawContent).takeIf(String::isNotBlank),
+        content = InternalMarkupSanitizer.stripForDisplay(rawContent).withoutPendingReplyMarker().takeIf(String::isNotBlank),
         process = process,
         mood = InternalMarkupSanitizer.extractMood(rawContent)
             ?: speakerReasoning?.text?.let(InternalMarkupSanitizer::extractMood),
@@ -197,7 +198,6 @@ internal fun GroupChatLiveReply(
                 allowSelection = false,
             )
         }
-        val holdText = chatPrefs.showAssistantReplyBubbles && reply.meetingAction == null
         if (reply.phase == GroupLiveReplyPhase.WAITING) {
             MuseReplyWaiting(
                 R.string.reply_waiting_response,
@@ -233,15 +233,30 @@ internal fun GroupChatLiveReply(
                     modifier = Modifier.fillMaxWidth().padding(bottom = MusePaddings.tightGap),
                 )
             }
-        } else if (holdText && reply.phase == GroupLiveReplyPhase.REPLYING) {
-            MuseReplyWaiting(
-                R.string.reply_waiting_response,
-                modifier = Modifier.padding(MusePaddings.cardInner),
-                turnKey = reply.turnStartedAt,
-                announce = false,
-            )
         }
-        reply.content?.takeUnless { holdText }?.let { body ->
+        reply.content?.let { body ->
+            val parts = io.zer0.muse.ui.chat.rememberAssistantReplyParts(
+                chatPrefs.showAssistantReplyBubbles && reply.meetingAction == null, body, streaming = true,
+            )
+            if (parts.isNotEmpty()) {
+                io.zer0.muse.ui.chat.AssistantReplyBubbles(
+                    parts = parts,
+                    reveal = null,
+                    streaming = true,
+                    bubbleless = bubbleless,
+                    fullWidth = fullWidth,
+                    shape = MuseBubbleStyles.assistantBubbleShape(chatPrefs.bubbleRadius.coerceIn(0, 28).toFloat()),
+                    surface = colors.surface,
+                    color = bodyColor,
+                    chatPreferences = chatPrefs,
+                    role = BubbleRole.GROUP_ASSISTANT,
+                    customSurface = colors.customSurface.takeUnless { bubbleless },
+                    border = colors.customOutline?.let { BorderStroke(MuseBorderWidth.hairline, it) },
+                    padding = MusePaddings.cardInner,
+                    style = bodyStyle,
+                )
+                return@let
+            }
             AssistantMessageSurface(
                 bubbleless = bubbleless,
                 shape = MuseBubbleStyles.assistantBubbleShape(chatPrefs.bubbleRadius.coerceIn(0, 28).toFloat()),

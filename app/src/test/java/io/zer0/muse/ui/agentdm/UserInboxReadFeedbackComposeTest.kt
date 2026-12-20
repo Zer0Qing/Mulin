@@ -143,6 +143,23 @@ class UserInboxReadFeedbackComposeTest {
         assertEquals(UserInboxSource(true, true, false, true), resolveUserInboxSource(receiptSource, sessions, tasks, executions))
     }
 
+    @Test
+    fun missingOriginalRequiresAnExplicitConversationClick() {
+        rows.value = message.copy(isRead = true)
+        var exists = true
+        coEvery { sessionDao.getById(origin.id) } returns origin
+        coEvery { messageDao.existsInSession(origin.id, message.sourceMessageId) } coAnswers { exists }
+        val opened = mutableListOf<Pair<String, String?>>()
+        showMessage { session, source -> opened.add(session to source) }
+        node(R.string.user_inbox_open_original).assertExists()
+        compose.runOnIdle { exists = false }
+        node(R.string.user_inbox_open_original).performScrollTo().performClick()
+        node(R.string.user_inbox_original_missing).assertExists()
+        compose.runOnIdle { assertTrue(opened.isEmpty()) }
+        node(R.string.user_inbox_open_conversation).performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(listOf(origin.id to null), opened) }
+    }
+
     private fun showMessage(open: suspend (String, String?) -> Boolean) {
         val sessions = sessions()
         val assistants = mockk<AssistantRepository> {

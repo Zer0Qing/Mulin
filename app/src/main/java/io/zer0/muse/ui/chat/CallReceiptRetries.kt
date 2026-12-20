@@ -28,6 +28,11 @@ internal class CallReceiptRetries(private val store: PendingCallReceiptStore? = 
         return item in items && failed.compareAndSet(items, items - item)
     }
 
+    fun dismiss(item: PendingCallReceipt) {
+        failed.update { items -> items.filterNot { it.receipt.callId == item.receipt.callId } }
+        store?.remove(item.receipt.callId)
+    }
+
     suspend fun save(item: PendingCallReceipt, write: suspend () -> Boolean): Boolean {
         val saved = try {
             write()

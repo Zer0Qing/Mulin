@@ -69,7 +69,12 @@ internal fun ThemeScheduleSection(settings: SettingsRepository) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val scheduler = koinInject<ThemeScheduler>()
-    val schedule by settings.themeScheduleFlow.collectAsStateWithLifecycle(initialValue = ThemeScheduleConfig())
+    val load = rememberSettingsLoad()
+    val schedule = load.observe(settings.themeScheduleFlow)
+    if (schedule == null || load.failed) {
+        load.Pending()
+        return
+    }
     val diagnostic by settings.themeScheduleDiagnosticFlow.collectAsStateWithLifecycle(initialValue = null)
     val decision = LocalEffectiveThemeDecision.current ?: rememberEffectiveThemeDecision(settings, isSystemInDarkTheme())
     val saveFailure = stringResource(R.string.settings_appearance_save_failed)
@@ -154,7 +159,8 @@ internal fun ThemeScheduleSection(settings: SettingsRepository) {
     CardGroup(title = { Text(stringResource(R.string.settings_theme_schedule)) }) {
         content(key = "schedule_policy_choices") {
             Column(
-                modifier = Modifier.padding(MusePaddings.cardInner).selectableGroup(),
+                modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.ScheduledTheme)
+                    .padding(MusePaddings.cardInner).selectableGroup(),
                 verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
             ) {
                 ThemeAutoPolicy.entries.forEach { policy ->

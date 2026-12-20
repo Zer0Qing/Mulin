@@ -28,11 +28,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,8 +48,12 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
 import io.zer0.muse.channel.ChannelConfig
 import io.zer0.muse.channel.ChannelConnectionState
@@ -58,6 +64,7 @@ import io.zer0.muse.channel.ChannelManager
 import io.zer0.muse.channel.ChannelPlatform
 import io.zer0.muse.channel.ChannelRuntimeRegistry
 import io.zer0.muse.channel.ChannelRuntimeStatus
+import io.zer0.muse.channel.ChannelValidationResult
 import io.zer0.muse.channel.DingtalkReceiver
 import io.zer0.muse.channel.FeishuReceiver
 import io.zer0.muse.channel.QqReceiver
@@ -69,7 +76,10 @@ import io.zer0.muse.channel.conversationRouteOwner
 import io.zer0.muse.channel.hasActiveBinding
 import io.zer0.muse.channel.replyScope
 import io.zer0.muse.channel.requiresDeliveryReview
+import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.assistant.openingOwner
+import io.zer0.muse.data.channelChoice
 import io.zer0.muse.schedule.BackgroundWakeDiagnostics
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
@@ -99,6 +109,10 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.statusColors
 import io.zer0.muse.ui.theme.titleSmallStrong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -140,6 +154,43 @@ private data class UnifiedConversationItem(
     val blocked: ChannelInbox.Inbound?,
 )
 
+// A committed table still needs its receiver even when the originating page has gone away.
+internal suspend fun ChannelValidationResult.finishChannelCommit(
+    platform: ChannelPlatform,
+    restart: (ChannelPlatform) -> Unit,
+): ChannelValidationResult {
+    if (ok) restart(platform)
+    currentCoroutineContext().ensureActive()
+    return this
+}
+
+// Clicks and delivery both run on the page dispatcher. Choosing the same owner again supersedes queued errors.
+internal class ChannelChoiceFeedback(private val page: CoroutineScope, private val visibleChoice: () -> String?) {
+    private var latest = 0L
+
+    fun forSelection(choice: String, show: () -> Unit): () -> Unit {
+        val request = ++latest
+        return {
+            page.launch {
+                if (request == latest && visibleChoice() == choice) show()
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelHubSession(
+    initialAssistantId: String?,
+    initialAssistantCreatedAt: Long?,
+    content: @Composable (SettingsRepository, SettingsRepository.ChannelHubPreferences?) -> Unit,
+) {
+    val settings: SettingsRepository = koinInject()
+    val revision by ProcessWriteGate.restoreChanges.collectAsStateWithLifecycle()
+    val preferences by key(revision) { settings.channelHubView.collectAsStateWithLifecycle(initialValue = null) }
+    val current = preferences?.takeUnless { ProcessWriteGate.restoring }
+    key(initialAssistantId, initialAssistantCreatedAt, current?.scope, revision) { content(settings, current) }
+}
+
 @Composable
 fun ChannelHubScreen(
     onBack: () -> Unit,
@@ -151,10 +202,11 @@ fun ChannelHubScreen(
     onOpenConnectors: (() -> Unit)? = null,
     onOpenScopedChat: ((String, String, String) -> Unit)? = null,
     onOpenScopedConversations: ((String, String) -> Unit)? = null,
-) {
+    initialAssistantCreatedAt: Long? = null,
+) = ChannelHubSession(initialAssistantId, initialAssistantCreatedAt) { settings, preferences ->
     val context = LocalContext.current
     val localizedResources = LocalResources.current
-    val scope = rememberCoroutineScope()
+    val generation = remember { ProcessWriteGate.generation }
     val manager: ChannelManager = koinInject()
     val assistantRepository: AssistantRepository = koinInject()
     val weClawReceiver: WeClawReceiver = koinInject()
@@ -193,6 +245,7 @@ fun ChannelHubScreen(
     var refreshRequest by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(refreshRequest) {
+        if (preferences == null) return@LaunchedEffect
         channelsLoaded = false
         manager.refresh()
         channelReadFailed = manager.configReadFailed
@@ -202,30 +255,84 @@ fun ChannelHubScreen(
         channelsLoaded = true
     }
 
+    val pageScope = rememberCoroutineScope()
+    val pageLifecycle = LocalLifecycleOwner.current.lifecycle
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var explicitAssistantId by rememberSaveable(initialAssistantId) { mutableStateOf(initialAssistantId) }
+    var pageChoice by rememberSaveable { mutableStateOf<String?>(null) }
     var showAssistantPicker by rememberSaveable { mutableStateOf(false) }
-    val channelsListState = rememberLazyListState()
-    val messagesListState = rememberLazyListState()
-    var wizardBotId by remember { mutableStateOf<String?>(null) }
-    var editingTarget by remember { mutableStateOf<Pair<ChannelConfig, Int>?>(null) }
-    val checkingChannels = remember { mutableStateMapOf<String, Unit>() }
-    var savingBinding by remember { mutableStateOf(false) }
-    var deleteTarget by remember { mutableStateOf<ChannelConfig?>(null) }
-    var disconnectTarget by remember { mutableStateOf<ChannelConfig?>(null) }
-    var showKeepAliveDialog by remember { mutableStateOf(false) }
-    var inboxFilterKey by rememberSaveable { mutableStateOf(UnifiedInboxFilter.All.key) }
-    var inboxFilterAssistantId by rememberSaveable { mutableStateOf<String?>(null) }
     val assistants = loadedAssistants.orEmpty()
-    val ready = channelsLoaded && loadedAssistants != null
-    val assistantNames = remember(assistants) { assistants.associate { it.id to it.name } }
-    val activeAssistants = remember(assistants) { assistants.filter { it.enabled } }
-    val activeBotIds = remember(activeAssistants) { activeAssistants.mapTo(LinkedHashSet()) { it.id } }
+    val activeAssistants = remember(assistants) {
+        assistants.filter { it.enabled && it.id.isNotBlank() && it.id != CHANNEL_RECOVERY_SCOPE }
+    }
+    val activeOwners = remember(activeAssistants) { activeAssistants.associate { it.id to it.openingOwner } }
+    val activeBotIds = activeOwners.keys
+    val unnamed = stringResource(R.string.settings_agent_unnamed_assistant)
+    val assistantNames = remember(assistants, unnamed, localizedResources.configuration.locales) {
+        val names = assistants.associate { it.id to it.name.trim().ifEmpty { unnamed } }
+        val duplicates = names.keys.groupBy { names.getValue(it) }.values.filter { it.size > 1 }
+        names.toMutableMap().apply {
+            duplicates.forEach { ids ->
+                ids.sorted().forEachIndexed { index, id ->
+                    this[id] = localizedResources.getString(R.string.ux89_world_same_name, names.getValue(id), index + 1)
+                }
+            }
+        }
+    }
     val pendingBots = channels.any { it.assistantId !in activeBotIds }
-    val selectedScope = explicitAssistantId?.takeIf {
-        ready && (it in activeBotIds || (it == CHANNEL_RECOVERY_SCOPE && pendingBots))
+    val ready = channelsLoaded && loadedAssistants != null && preferences != null
+    fun resolveChoice(choice: String?) = activeOwners.values.firstOrNull { it.channelChoice == choice }?.id
+    val selectedScope = if (ready && !channelReadFailed) {
+        channelHubSelection(
+            explicitId = if (pageChoice == CHANNEL_RECOVERY_SCOPE) CHANNEL_RECOVERY_SCOPE else resolveChoice(pageChoice),
+            defaultId = preferences.defaultId,
+            activeIds = activeBotIds,
+            hasUnassignedChannels = pendingBots,
+            initialAssistantId = initialAssistantId,
+            initialOwnerMatches = activeOwners[initialAssistantId]?.createdAt == initialAssistantCreatedAt,
+            lastAssistantId = resolveChoice(preferences.lastChoice),
+        )
+    } else {
+        null
     }
     val selectedOwner = selectedScope?.takeIf { it in activeBotIds }
+    val viewKey = activeOwners[selectedOwner]?.channelChoice ?: selectedScope
+    // A failure can arrive before recomposition after a click. Resolve the current click against the latest active owners.
+    val visibleChoice by rememberUpdatedState {
+        pageChoice?.takeIf { ready && !channelReadFailed && resolveChoice(it) != null }
+    }
+    val feedback = remember { ChannelChoiceFeedback(pageScope) { visibleChoice() } }
+    val scope = key(viewKey) { rememberCoroutineScope() }
+    val channelsListState = key(viewKey) { rememberLazyListState() }
+    val messagesListState = key(viewKey) { rememberLazyListState() }
+    var showWizard by remember(viewKey) { mutableStateOf(false) }
+    var editingTarget by remember(viewKey) { mutableStateOf<Pair<ChannelConfig, Int>?>(null) }
+    val checkingChannels = remember(viewKey) { mutableStateMapOf<String, Unit>() }
+    val changing = remember(viewKey) { mutableStateMapOf<String, Unit>() }
+    val changeErrors = remember(viewKey) { mutableStateMapOf<String, String>() }
+    val changeFailed = stringResource(R.string.settings_fix_save_failed)
+    fun changeBinding(config: ChannelConfig, update: suspend () -> ChannelValidationResult) {
+        if (config.id in checkingChannels || config !in manager.channels.value || changing.put(config.id, Unit) != null) return
+        changeErrors.remove(config.id)
+        scope.launch {
+            try {
+                val result = update().finishChannelCommit(config.platform, restartReceiverFor)
+                if (!result.ok) changeErrors[config.id] = result.errorDetail.ifBlank { changeFailed }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Logger.w("ChannelHub", "Channel update failed: " + failure.javaClass.simpleName)
+                changeErrors[config.id] = changeFailed
+            } finally {
+                changing.remove(config.id)
+            }
+        }
+    }
+    var savingBinding by remember(viewKey) { mutableStateOf(false) }
+    var deleteTarget by remember(viewKey) { mutableStateOf<ChannelConfig?>(null) }
+    var disconnectTarget by remember(viewKey) { mutableStateOf<ChannelConfig?>(null) }
+    var showKeepAliveDialog by remember(viewKey) { mutableStateOf(false) }
+    var inboxFilterKey by rememberSaveable { mutableStateOf(UnifiedInboxFilter.All.key) }
+    var inboxFilterOwner by rememberSaveable { mutableStateOf<String?>(null) }
     val scopedChannels = remember(channels, activeBotIds, selectedScope) {
         channelManagementScope(channels, activeBotIds, selectedScope)
     }
@@ -255,11 +362,7 @@ fun ChannelHubScreen(
         }
     }
     val startWizard: () -> Unit = {
-        if (selectedOwner != null && !channelReadFailed) wizardBotId = selectedOwner
-    }
-    LaunchedEffect(activeBotIds, wizardBotId) {
-        val owner = wizardBotId
-        if (owner != null && owner !in activeBotIds) wizardBotId = null
+        if (selectedOwner != null && !channelReadFailed) showWizard = true
     }
     val capacityStatus = remember(managedInbox, capacityRejection, managedIds) {
         ChannelInbox.CapacityStatus(
@@ -294,7 +397,7 @@ fun ChannelHubScreen(
                 .map { UnifiedInboxFilter.PlatformFilter(it) }
     }
     val inboxFilter = inboxFilters.firstOrNull {
-        inboxFilterAssistantId == selectedOwner && it.key == inboxFilterKey
+        inboxFilterOwner == viewKey && it.key == inboxFilterKey
     } ?: UnifiedInboxFilter.All
 
     val filteredItems = remember(unifiedItems, inboxFilter) {
@@ -398,13 +501,13 @@ fun ChannelHubScreen(
                                 if (activeAssistants.isEmpty()) {
                                     R.string.channel_hub_no_assistant
                                 } else {
-                                    R.string.ui106_channels_choose_receiving_assistant
+                                    R.string.settings141_scope_reselect
                                 },
                             ),
                             action = if (activeAssistants.isEmpty()) {
                                 stringResource(R.string.channel_hub_manage_assistants) to onOpenAssistants
                             } else {
-                                null
+                                stringResource(R.string.channel_choose_bot) to { showAssistantPicker = true }
                             },
                         )
                     }
@@ -462,22 +565,25 @@ fun ChannelHubScreen(
                                 config = cfg,
                                 runtime = currentRuntimes[cfg.id],
                                 checking = cfg.id in checkingChannels,
+                                changing = cfg.id in changing,
+                                changeError = changeErrors[cfg.id],
                                 latestInboundAt = inboundByChannel[cfg.id],
                                 assistantLabel = boundAssistant,
                                 chatCount = channelChatCount,
                                 blockedItems = blockedForChannel,
                                 capacityStatus = channelCapacity,
                                 ownerAvailable = cfg.assistantId in activeBotIds && !cfg.accountDisconnected,
-                                onToggle = { enabled ->
-                                    scope.launch {
-                                        val result = manager.setEnabled(cfg, enabled)
-                                        if (result.ok) restartReceiverFor(cfg.platform) else MuseToast.show(result.errorDetail)
+                                onToggle = { enabled -> changeBinding(cfg) { manager.setEnabled(cfg, enabled) } },
+                                onOpenChats = { openChannelConversations(cfg.id, cfg.assistantId) },
+                                onEdit = { tab ->
+                                    if (cfg.id !in changing && cfg.id !in checkingChannels && cfg in manager.channels.value) {
+                                        changeErrors.remove(cfg.id)
+                                        editingTarget = cfg to tab
                                     }
                                 },
-                                onOpenChats = { openChannelConversations(cfg.id, cfg.assistantId) },
-                                onEdit = { tab -> editingTarget = cfg to tab },
                                 onCheck = {
-                                    if (cfg in manager.channels.value) {
+                                    if (cfg.id !in changing && cfg.id !in checkingChannels && cfg in manager.channels.value) {
+                                        changeErrors.remove(cfg.id)
                                         if (cfg.platform == ChannelPlatform.WECLAW) {
                                             val message = if (!cfg.enabled) {
                                                 R.string.channel_status_stopped
@@ -487,13 +593,21 @@ fun ChannelHubScreen(
                                                 )
                                             }
                                             MuseToast.show(localizedResources.getString(message))
-                                        } else if (cfg.id !in checkingChannels) {
+                                        } else {
                                             checkingChannels[cfg.id] = Unit
                                             scope.launch {
                                                 try {
                                                     val result = manager.validateStructured(cfg).ux89AccountCheck()
+                                                    currentCoroutineContext().ensureActive()
                                                     if (cfg in manager.channels.value) {
                                                         MuseToast.show(localizedResources.getString(result.messageRes))
+                                                    }
+                                                } catch (cancelled: CancellationException) {
+                                                    throw cancelled
+                                                } catch (failure: Exception) {
+                                                    Logger.w("ChannelHub", "Check failed: " + failure.javaClass.simpleName)
+                                                    if (cfg in manager.channels.value) {
+                                                        changeErrors[cfg.id] = localizedResources.getString(R.string.settings_fix_load_failed)
                                                     }
                                                 } finally {
                                                     checkingChannels.remove(cfg.id)
@@ -503,7 +617,8 @@ fun ChannelHubScreen(
                                     }
                                 },
                                 onReconnect = {
-                                    if (cfg.enabled && cfg in manager.channels.value) {
+                                    if (cfg.enabled && cfg.id !in changing && cfg.id !in checkingChannels && cfg in manager.channels.value) {
+                                        changeErrors.remove(cfg.id)
                                         retryReceiverFor(cfg)
                                         MuseToast.show(
                                             localizedResources.getString(
@@ -545,7 +660,7 @@ fun ChannelHubScreen(
                             filters = inboxFilters,
                             current = inboxFilter,
                             onSelect = {
-                                inboxFilterAssistantId = selectedOwner
+                                inboxFilterOwner = viewKey
                                 inboxFilterKey = it.key
                             },
                         )
@@ -594,14 +709,14 @@ fun ChannelHubScreen(
         }
     }
 
-    if (showAssistantPicker && ready && !channelReadFailed) {
+    if (showAssistantPicker && ready && !channelReadFailed && (activeBotIds.isNotEmpty() || pendingBots)) {
         MuseSelectionSheet(
             title = stringResource(R.string.channel_choose_bot),
             onDismissRequest = { showAssistantPicker = false },
         ) {
             val dismiss = LocalMuseSheetDismiss.current ?: { showAssistantPicker = false }
             val choices = buildList {
-                addAll(activeAssistants.map { it.id to it.name })
+                addAll(activeBotIds.map { it to assistantNames.getValue(it) })
                 if (pendingBots) add(CHANNEL_RECOVERY_SCOPE to stringResource(R.string.channel_owner_pending))
             }
             Column(
@@ -610,8 +725,19 @@ fun ChannelHubScreen(
             ) {
                 choices.forEach { (id, label) ->
                     MuseChoiceRow(title = label, selected = id == selectedScope) {
-                        explicitAssistantId = id
-                        if (id == CHANNEL_RECOVERY_SCOPE) selectedTab = 0
+                        if (id == CHANNEL_RECOVERY_SCOPE) {
+                            pageChoice = CHANNEL_RECOVERY_SCOPE
+                            selectedTab = 0
+                        } else {
+                            val owner = activeOwners.getValue(id)
+                            pageChoice = owner.channelChoice
+                            val failure = feedback.forSelection(owner.channelChoice) {
+                                if (pageLifecycle.currentState == Lifecycle.State.RESUMED && ProcessWriteGate.generation == generation) {
+                                    MuseToast.show(localizedResources.getString(R.string.settings_preference_save_failed))
+                                }
+                            }
+                            settings.rememberChannelAssistant(preferences.scope, owner, assistantRepository, generation, failure)
+                        }
                         dismiss()
                     }
                 }
@@ -619,19 +745,19 @@ fun ChannelHubScreen(
         }
     }
 
-    wizardBotId?.takeIf { it in activeBotIds }?.let { botId ->
+    if (showWizard && selectedOwner != null) {
         ChannelSetupWizardSheet(
             initialPlatform = null,
-            assistantId = botId,
-            assistantName = assistantNames[botId].orEmpty(),
-            onDismiss = { wizardBotId = null },
-            onCompleted = { wizardBotId = null },
+            assistantId = selectedOwner,
+            assistantName = assistantNames.getValue(selectedOwner),
+            onDismiss = { showWizard = false },
+            onCompleted = { showWizard = false },
             onRestartReceiver = restartReceiverFor,
-            onOpenConversations = { openChannelConversations(it, botId) },
+            onOpenConversations = { openChannelConversations(it, selectedOwner) },
         )
     }
 
-    editingTarget?.let { (cfg, tab) ->
+    editingTarget?.takeIf { it.first in scopedChannels }?.let { (cfg, tab) ->
         ChannelConfigSheet(
             initial = cfg,
             initialTab = tab,
@@ -643,8 +769,8 @@ fun ChannelHubScreen(
                 scope.launch {
                     try {
                         val result = manager.saveEditedBinding(updated)
+                            .finishChannelCommit(updated.platform, restartReceiverFor)
                         if (result.ok) {
-                            restartReceiverFor(updated.platform)
                             editingTarget = null
                         } else {
                             MuseToast.show(result.errorDetail)
@@ -658,17 +784,22 @@ fun ChannelHubScreen(
         )
     }
 
-    deleteTarget?.let { cfg ->
+    deleteTarget?.takeIf { it in scopedChannels }?.let { cfg ->
         MuseDialog(
             onDismissRequest = { deleteTarget = null },
             title = stringResource(R.string.channel_owner_unlink),
-            content = { Text(stringResource(R.string.channel_owner_unlink_description)) },
+            content = {
+                Text(
+                    stringResource(
+                        R.string.settings141_scope_channel_effect,
+                        cfg.name.ifBlank { stringResource(channelPlatformNameRes(cfg.platform)) },
+                        stringResource(R.string.channel_owner_unlink_description),
+                    ),
+                )
+            },
             confirmText = stringResource(R.string.channel_owner_unlink),
             onConfirm = {
-                scope.launch {
-                    val result = manager.unlinkOwner(cfg)
-                    if (result.ok) restartReceiverFor(cfg.platform) else MuseToast.show(result.errorDetail)
-                }
+                changeBinding(cfg) { manager.unlinkOwner(cfg) }
                 deleteTarget = null
             },
             dismissText = stringResource(R.string.common_cancel),
@@ -677,18 +808,23 @@ fun ChannelHubScreen(
         )
     }
 
-    disconnectTarget?.let { cfg ->
+    disconnectTarget?.takeIf { it in scopedChannels }?.let { cfg ->
         MuseDialog(
             onDismissRequest = { disconnectTarget = null },
             title = stringResource(R.string.channel_disconnect_account),
-            content = { Text(stringResource(R.string.channel_disconnect_description)) },
+            content = {
+                Text(
+                    stringResource(
+                        R.string.settings141_scope_channel_effect,
+                        cfg.name.ifBlank { stringResource(channelPlatformNameRes(cfg.platform)) },
+                        stringResource(R.string.channel_disconnect_description),
+                    ),
+                )
+            },
             confirmText = stringResource(R.string.channel_disconnect_account),
             onConfirm = {
                 disconnectTarget = null
-                scope.launch {
-                    val result = manager.disconnectAccount(cfg)
-                    if (result.ok) restartReceiverFor(cfg.platform) else MuseToast.show(result.errorDetail)
-                }
+                changeBinding(cfg) { manager.disconnectAccount(cfg) }
             },
             dismissText = stringResource(R.string.common_cancel),
             onDismiss = { disconnectTarget = null },
@@ -709,14 +845,14 @@ private fun LazyListScope.channelRelatedSettings(onOpenWebAccess: (() -> Unit)?,
             CardGroup {
                 if (onOpenWebAccess != null) {
                     navigationItem(
-                        title = stringResource(R.string.connection_service_title),
+                        title = stringResource(R.string.settings_nav_device_service),
                         icon = MuseIcons.globe,
                         onClick = onOpenWebAccess,
                     )
                 }
                 if (onOpenConnectors != null) {
                     navigationItem(
-                        title = stringResource(R.string.connector_page_title),
+                        title = stringResource(R.string.settings_nav_connector),
                         icon = MuseIcons.link,
                         onClick = onOpenConnectors,
                     )
@@ -927,6 +1063,8 @@ private fun ChannelHubCard(
     config: ChannelConfig,
     runtime: ChannelRuntimeStatus?,
     checking: Boolean,
+    changing: Boolean,
+    changeError: String?,
     latestInboundAt: Long?,
     assistantLabel: String,
     chatCount: Int,
@@ -942,7 +1080,8 @@ private fun ChannelHubCard(
     ownerAvailable: Boolean,
     onRetryBlocked: (String) -> Unit,
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
+    val busy = checking || changing
+    var menuExpanded by remember(config.id, busy) { mutableStateOf(false) }
     val colors = MaterialTheme.statusColors
     val replyLabel = when (config.ux89ReplyScope()) {
         Ux89ChannelReplyScope.OFF -> stringResource(R.string.channel_auto_reply_off)
@@ -980,9 +1119,13 @@ private fun ChannelHubCard(
                         disconnected = config.accountDisconnected,
                         status = runtime,
                     )
-                    if (checking) {
+                    if (changing || changeError != null || checking) {
                         Text(
-                            text = stringResource(R.string.agent_reconnect_checking),
+                            text = when {
+                                changing -> stringResource(R.string.groupchat_saving)
+                                checking -> stringResource(R.string.agent_reconnect_checking)
+                                else -> changeError.orEmpty()
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -1001,7 +1144,7 @@ private fun ChannelHubCard(
                             stringResource(channelPlatformNameRes(config.platform))
                         },
                         checked = config.enabled,
-                        onCheckedChange = onToggle,
+                        onCheckedChange = if (busy) null else onToggle,
                     )
                 }
             }
@@ -1034,6 +1177,7 @@ private fun ChannelHubCard(
                         }
                         MuseCapsuleButton(
                             text = stringResource(R.string.channel_card_fix_config),
+                            enabled = !busy,
                             onClick = { onEdit(2) },
                             variant = IosCapsuleButtonVariant.Text,
                             fillWidth = false,
@@ -1086,6 +1230,7 @@ private fun ChannelHubCard(
                         if (latestBlocked.retryAvailable() && latestBlocked.replyRouteId == config.replyRouteId) {
                             MuseCapsuleButton(
                                 text = stringResource(R.string.channel_card_retry_now),
+                                enabled = !busy,
                                 onClick = { onRetryBlocked(latestBlocked.dispatchId) },
                                 variant = IosCapsuleButtonVariant.Text,
                                 fillWidth = false,
@@ -1125,6 +1270,7 @@ private fun ChannelHubCard(
                                 if (config.accountDisconnected) R.string.channel_card_fix_config
                                 else R.string.channel_owner_transfer,
                             ),
+                            enabled = !busy,
                             onClick = { onEdit(if (config.accountDisconnected) 2 else 0) },
                         )
                     }
@@ -1137,6 +1283,7 @@ private fun ChannelHubCard(
                     MuseTactileButton(
                         icon = MuseIcons.moreHorizontal,
                         contentDescription = stringResource(R.string.channel_card_more_cd),
+                        enabled = !busy,
                         onClick = { menuExpanded = true },
                     )
                     MuseAnchoredMenu(
@@ -1424,8 +1571,6 @@ private fun buildUnifiedItems(
     }.sortedByDescending { it.updatedAt }
 }
 
-internal const val CHANNEL_RECOVERY_SCOPE = "channel_owner_recovery"
-
 internal fun channelHubMessages(channels: List<ChannelConfig>, inbox: List<ChannelInbox.Inbound>): List<ChannelInbox.Inbound> {
     val channelsById = channels.associateBy { it.id }
     return inbox.filter { message ->
@@ -1433,15 +1578,6 @@ internal fun channelHubMessages(channels: List<ChannelConfig>, inbox: List<Chann
         channel != null && channel.platform.name == message.platform && channel.canViewConversationRoute(message.replyRouteId)
     }
 }
-
-internal fun channelHubSelection(explicitId: String?, defaultId: String, activeIds: Set<String>, hasUnassignedChannels: Boolean): String? =
-    when {
-        explicitId == CHANNEL_RECOVERY_SCOPE && hasUnassignedChannels -> explicitId
-        explicitId != null && explicitId in activeIds -> explicitId
-        defaultId in activeIds -> defaultId
-        "default" in activeIds -> "default"
-        else -> activeIds.firstOrNull()
-    }
 
 internal fun channelManagementScope(channels: List<ChannelConfig>, activeBotIds: Set<String>, selected: String?): List<ChannelConfig> =
     when {

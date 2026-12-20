@@ -1228,7 +1228,7 @@
     <string name="ui107_rolebook_ledger_expired">만료됨</string>
     <string name="ui107_rolebook_team_handoffs">어시스턴트 인계 보기</string>
     <string name="ui107_toolpolicy_title">어시스턴트 도구 승인</string>
-    <string name="ui107_toolpolicy_scope">일반 대화와 BOT 대화에서 %1$s에 적용됩니다. 백그라운드 작업은 작업 승인을 사용합니다.</string>
+    <string name="ui107_toolpolicy_scope">%1$s의 일반 대화와 어시스턴트 전용 채팅에 적용됩니다. 백그라운드 작업은 작업 승인을 사용합니다.</string>
     <string name="ui107_toolpolicy_inherit">전역 규칙에 따라 허용</string>
     <string name="ui107_toolpolicy_ask">사용 전 확인</string>
     <string name="ui107_toolpolicy_deny">차단</string>

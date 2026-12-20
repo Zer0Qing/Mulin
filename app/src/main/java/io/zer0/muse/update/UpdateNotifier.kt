@@ -189,7 +189,7 @@ class UpdateNotifier(
          * 按机型给出对应架构的按钮，用户点一下即从 GitHub 资产直链下载；应用内自己判断架构
          * 反而容易选错包（尤其 32/64 位混杂的机器）。官网下载页不自己存安装包。
          */
-        const val OFFICIAL_DOWNLOAD_PAGE = "https://museai.ltd/download/"
+        const val OFFICIAL_DOWNLOAD_PAGE = "https://getmulin.com/download/"
 
         /**
          * 构造用于打开官网下载页的 [Intent](ACTION_VIEW)。

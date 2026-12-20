@@ -103,7 +103,7 @@ fun AgentDmScreen(
 
     MusePageScaffold(
         topBar = {
-            MuseTopBar(title = stringResource(R.string.agent_dm_title), onBack = onBack, actions = {
+            MuseTopBar(title = stringResource(R.string.settings141_scope_dm), onBack = onBack, actions = {
                 if ((inbox?.unread ?: 0) > 0 || markAll.pending) {
                     MuseTactileButton(
                         icon = MuseIcons.check,
@@ -207,12 +207,13 @@ private fun AgentMessageCard(message: AgentMessageEntity, participants: String, 
     ) {
         Column(Modifier.padding(MuseSpacing.md), verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
-                if (!message.isRead) {
-                    Box(
-                        Modifier.size(MuseBotHeaderSizes.statusDot)
-                            .background(MaterialTheme.accentColors.accent, CircleShape),
-                    )
-                }
+                Box(
+                    Modifier.size(MuseBotHeaderSizes.statusDot)
+                        .background(
+                            if (message.isRead) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.accentColors.accent,
+                            CircleShape,
+                        ),
+                )
                 Text(
                     participants,
                     Modifier.weight(1f),
@@ -271,7 +272,22 @@ private fun MessageDetail(
                             MuseTextAction(text = stringResource(R.string.common_retry), onClick = { lookupRetry++ })
                         }
                         task == null -> Text(stringResource(R.string.agent_dm_task_unavailable), style = MaterialTheme.typography.bodySmall)
-                        else -> Unit
+                        else -> MuseTextAction(
+                            text = stringResource(R.string.agent_dm_open_task),
+                            enabled = !opening.pending,
+                            onClick = {
+                                if (onOpenTask != null) {
+                                    opening.submit(onSuccess = onClose) {
+                                        val current = resultOf { resolveInboxTask(message, repository, taskRepository) }
+                                            .onError { _, cause -> Logger.w("AgentDmScreen", "Could not recheck task", cause) }
+                                            .getOrNull()
+                                        current != null && current.taskId == task.taskId &&
+                                            current.originSessionId == task.originSessionId &&
+                                            onOpenTask(current.taskId, current.originSessionId)
+                                    }
+                                }
+                            },
+                        )
                     }
                 }
                 ListActionFeedback(markRead, R.string.common_save_failed)
@@ -281,18 +297,10 @@ private fun MessageDetail(
                 ListActionFeedback(opening, R.string.chat_open_session_failed)
             }
         },
-        confirmText = stringResource(if (task == null) R.string.common_close else R.string.agent_dm_open_task),
+        confirmText = stringResource(R.string.common_close),
         confirmEnabled = !opening.pending,
-        onConfirm = if (task != null && onOpenTask != null) {
-            (
-                {
-                    opening.submit(onSuccess = onClose) { onOpenTask(task.taskId, task.originSessionId) }
-                }
-                )
-        } else {
-            onClose
-        },
-        dismissText = if (task != null) stringResource(R.string.common_close) else null,
+        onConfirm = dismiss,
+        dismissText = null,
         onDismiss = dismiss,
     )
 }

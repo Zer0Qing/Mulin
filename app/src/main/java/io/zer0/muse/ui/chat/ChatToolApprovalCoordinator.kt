@@ -227,13 +227,10 @@ internal class ChatToolApprovalCoordinator(
         val localPolicy = assistantPolicy(sessionId, toolName)
         val resolved = resolveCurrentPolicy(sessionId, toolName, args, localPolicy)
         val isPluginInstall = toolName == TOOL_MARKET_INSTALL
-        // 浏览器点击/输入每次都需真人逐次审批：不能由「始终允许/信任模式/本会话允许」自动放行。
-        val browserPerCall = io.zer0.muse.tools.BrowserAutomationTool.requiresPerCallApproval(toolName)
         val needsUiConfirmation =
             io.zer0.muse.tools.AppUiVisibilityTool.isWrite(toolName, args["action"] as? String) ||
                 toolName == MemoryConfigTool.NAME_SET ||
-                toolName == AssistantManageTools.NAME_UPDATE_PERSONA ||
-                browserPerCall
+                toolName == AssistantManageTools.NAME_UPDATE_PERSONA
         val autonomous = if ((isPluginInstall || confirmRetry || needsUiConfirmation) && resolved !is ToolApprovalState.Denied) {
             ToolApprovalState.Pending
         } else if (allowAutonomous && localPolicy != AssistantToolPolicy.ASK && host.currentSessionIdForApproval() == sessionId &&
@@ -564,7 +561,7 @@ internal class ChatToolApprovalCoordinator(
             ) {
                 state
             } else {
-                state.copy(resolvedToolApprovals = (state.resolvedToolApprovals + receipt).takeLast(8))
+                state.copy(resolvedToolApprovals = (state.resolvedToolApprovals.filterNot { it.sessionId == sessionId } + receipt).takeLast(8))
             }
         }
     }

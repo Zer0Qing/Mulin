@@ -77,8 +77,8 @@ fun KeepAliveSettingsPage(onBack: () -> Unit) {
     )
     val wakeLock = saved?.wakeLock == true
     val scheduleWorkEnabled by settings.scheduleWorkEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
-    val keepAwake by settings.keepAwakeFlow.collectAsStateWithLifecycle(initialValue = false)
-    val autoLaunch by settings.autoLaunchFlow.collectAsStateWithLifecycle(initialValue = false)
+    val keepAwake by settings.keepAwakeFlow.collectAsStateWithLifecycle(initialValue = null)
+    val autoLaunch by settings.autoLaunchFlow.collectAsStateWithLifecycle(initialValue = null)
     val keepAliveTitle = saved?.title.orEmpty()
     val keepAliveText = saved?.text.orEmpty()
     var showGuide by rememberSaveable { mutableStateOf(false) }
@@ -213,8 +213,10 @@ fun KeepAliveSettingsPage(onBack: () -> Unit) {
                 )
                 switchItem(
                     key = "keep_awake",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.KeepAwake, ready = keepAwake != null),
                     title = stringResource(R.string.settings_memory_keep_awake),
-                    checked = keepAwake,
+                    checked = keepAwake == true,
+                    enabled = keepAwake != null,
                     titleMaxLines = Int.MAX_VALUE,
                     onCheckedChange = { v -> scope.launch { ui106SaveBackgroundPreference(resources) { settings.saveKeepAwake(v) } } },
                     leadingContent = {
@@ -228,8 +230,10 @@ fun KeepAliveSettingsPage(onBack: () -> Unit) {
                 )
                 switchItem(
                     key = "auto_launch",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.AutoLaunch, ready = autoLaunch != null),
                     title = stringResource(R.string.settings_memory_auto_launch),
-                    checked = autoLaunch,
+                    checked = autoLaunch == true,
+                    enabled = autoLaunch != null,
                     titleMaxLines = Int.MAX_VALUE,
                     onCheckedChange = { v -> scope.launch { ui106SaveBackgroundPreference(resources) { settings.saveAutoLaunch(v) } } },
                     leadingContent = {

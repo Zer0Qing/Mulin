@@ -35,3 +35,10 @@ internal class ChatHistoryPagingDemand {
 
     fun mayRestore(revision: Long): Boolean = revision == readingRevision
 }
+
+/** Only user movement towards the end may unlock a previous reading gesture. */
+internal fun readingAfterScroll(reading: Boolean, deltaY: Float, canScrollForward: Boolean): Boolean = when {
+    deltaY > 0f -> true
+    deltaY < 0f && !canScrollForward -> false
+    else -> reading
+}

@@ -7,11 +7,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
@@ -30,10 +33,18 @@ import io.zer0.muse.ui.chat.ChatSessionState
 import io.zer0.muse.ui.chat.ChatUiState
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.chat.homeShortcutCommands
+import io.zer0.muse.ui.navigation.InstalledPluginRoute
+import io.zer0.muse.ui.screen.LibraryHit
+import io.zer0.muse.ui.screen.LibraryHitKind
 import io.zer0.muse.ui.screen.SearchScreen
 import io.zer0.muse.ui.screen.isExplicitSearchCommand
+import io.zer0.muse.ui.screen.withoutShownPlugins
+import io.zer0.muse.ui.settings.SettingsActionId
 import io.zer0.muse.ui.settings.SettingsEntryAction
 import io.zer0.muse.ui.settings.SettingsSearchRecord
+import io.zer0.muse.ui.settings.ExpectedSetting
+import io.zer0.muse.ui.settings.boundaryQueries
+import io.zer0.muse.ui.settings.reviewedQueries
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,6 +76,69 @@ class SearchScreenNavigationTest {
         listOf("", "new", "notes /draft", "/folder/topic", "/标题").forEach {
             assertFalse(it, isExplicitSearchCommand(it))
         }
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN")
+    fun allBoundaryQueriesDispatchTheExpectedSettingOrStayEmpty() = exercise(boundaryQueries + reviewedQueries)
+
+    @Test
+    @Config(qualifiers = "en")
+    fun globalResultsKeepTheReviewedEnglishControlsDistinct() = exercise(reviewedQueries)
+
+    private fun exercise(queries: List<ExpectedSetting>) {
+        val state = MutableStateFlow(ChatUiState(searchQuery = "默认深度思考", searchTab = 0))
+        val viewModel = mockk<ChatViewModel>(relaxed = true)
+        every { viewModel.state } returns state
+        val opened = mutableListOf<SettingsSearchRecord>()
+        var busy by mutableStateOf<SettingsActionId?>(null)
+        compose.setContent {
+            MaterialTheme {
+                SearchScreen(
+                    onBack = {},
+                    onOpenSession = { false },
+                    onOpenMessage = { _, _, _ -> false },
+                    onConversationOpened = {},
+                    onOpenKnowledge = { _, _ -> },
+                    onOpenPlugin = {},
+                    onOpenTask = {},
+                    onOpenSetting = { opened += it },
+                    settingsBusyAction = busy,
+                    viewModel = viewModel,
+                )
+            }
+        }
+        for (expected in queries) {
+            compose.runOnIdle {
+                opened.clear()
+                state.value = state.value.copy(searchQuery = expected.query)
+            }
+            val results = compose.onAllNodesWithTag("settings-global-result")
+            if (expected.action == null) {
+                results.assertCountEquals(0)
+            } else {
+                results[0].assertIsDisplayed().performClick()
+                compose.runOnIdle { expected.checkHit(opened.single()) }
+            }
+        }
+        compose.runOnIdle {
+            state.value = state.value.copy(searchQuery = "检查更新")
+            busy = SettingsActionId.CHECK_UPDATE
+        }
+        compose.onAllNodesWithTag("settings-global-result")[0].assertIsNotEnabled()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        compose.onNodeWithText(context.getString(R.string.search_tab_sessions)).performClick()
+        compose.onNodeWithTag("settings-global-result").assertDoesNotExist()
+    }
+
+    @Test
+    fun combinedResultsDeduplicateOnlyTheSamePluginKindAndInstance() {
+        val external = LibraryHit(LibraryHitKind.EXTERNAL_PLUGIN, "fixture", "Reader", "")
+        val imported = external.copy(kind = LibraryHitKind.PROVIDER_PLUGIN)
+        val library = listOf(external, imported)
+        assertEquals(library, library.withoutShownPlugins(emptySet()))
+        assertEquals(listOf(imported), library.withoutShownPlugins(setOf(InstalledPluginRoute("fixture", false))))
+        assertEquals(listOf(external), library.withoutShownPlugins(setOf(InstalledPluginRoute("fixture", true))))
     }
 
     @Test

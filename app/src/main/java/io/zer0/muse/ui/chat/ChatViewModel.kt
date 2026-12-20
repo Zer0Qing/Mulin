@@ -113,6 +113,7 @@ import io.zer0.muse.transformer.TransformContext
 import io.zer0.muse.transformer.TransformerPipeline
 import io.zer0.muse.transformer.splitThinkTagsForStreaming
 import io.zer0.muse.ui.common.ManualCompressionPhase
+import io.zer0.muse.ui.common.chat.ReplyProcessExpansion
 import io.zer0.muse.ui.assist.AssistDraftInput
 import io.zer0.muse.ui.assist.AssistInbox
 import io.zer0.muse.ui.assist.AssistTaskDraft
@@ -1380,6 +1381,8 @@ data class MessageExpandedState(
     val isReflectionExpanded: Boolean? = null,
     /** v2.4.6: 译文块展开状态。 */
     val isTranslationExpanded: Boolean? = null,
+    /** 过程时间线内各思考块/工具组/单步操作的展开状态（流式切正式消息不丢失）。 */
+    val processExpansion: ReplyProcessExpansion = ReplyProcessExpansion(),
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -4437,6 +4440,7 @@ class ChatViewModel(
         if (!snapshot.isDrawMode && snapshot.imageGenParams == io.zer0.ai.image.ImageGenParams()) {
             _state.update { it.copy(imageGenParams = drawingParams()) }
         }
+        settlingInterjection.changePurpose()
         settingsController.toggleDrawMode()
     }
 
@@ -5390,6 +5394,22 @@ class ChatViewModel(
         return true
     }
 
+    internal suspend fun briefingOwner(sessionId: String): AssistantEntity? {
+        val session = sessionRepository.getSearchConversation(sessionId) ?: return null
+        if (session.isAgentSession || ProcessWriteGate.restoring) return null
+        return assistantRepository.getById(session.assistantId)?.takeIf { it.enabled }
+    }
+
+    internal suspend fun openBriefingSource(sessionId: String, authorized: suspend () -> Boolean): Boolean {
+        if (!_state.value.canAcceptBriefingDraft() || composerRecipient() == null) return false
+        if (displayedSessionId() == sessionId) return openSearchResult(sessionId)
+        val generation = ProcessWriteGate.generation
+        val token = sessionController.switchToBriefingSession(sessionId, authorized) ?: return false
+        if (_state.value.isSwitchingSession || !isReplyArtifactContextCurrent(sessionId, token, generation)) return false
+        cancelMessageLocation()
+        return true
+    }
+
     internal suspend fun prefillBriefingDraft(
         entry: io.zer0.muse.data.DailyBriefingRecord,
         sessionId: String,
@@ -5692,12 +5712,13 @@ class ChatViewModel(
         return !current.isSwitchingSession && !current.isAgentMode && isReplyArtifactContextCurrent(sessionId, token, generation)
     }
 
-    internal suspend fun openAgentTaskFromInbox(sessionId: String, taskId: String): Boolean {
-        if (sessionId.isBlank() || taskId.isBlank() || ProcessWriteGate.restoring) return false
+    internal suspend fun openAgentTaskFromInbox(sessionId: String, taskId: String, sourceActive: () -> Boolean): Boolean {
+        if (sessionId.isBlank() || taskId.isBlank() || ProcessWriteGate.restoring || !sourceActive()) return false
         val generation = ProcessWriteGate.generation
         val token = sessionController.switchToAgentTaskSource(sessionId) ?: return false
         val current = _state.value
         if (current.isSwitchingSession || !current.isAgentMode || !isReplyArtifactContextCurrent(sessionId, token, generation)) return false
+        if (!sourceActive()) return false
         _pendingAgentTask.value = AgentTaskTarget(sessionId, taskId, decisionOnly = false)
         _pendingHomeTab.value = 1
         return true
@@ -5735,6 +5756,7 @@ class ChatViewModel(
     private var pendingImageRouteCheck: kotlinx.coroutines.Job? = null
 
     private fun sendFromComposer(onPhotoAccepted: ((String, Deferred<Boolean>) -> Unit)?) {
+        if (isInterjectionSettling()) return
         if (isComposerQueueChanging || _state.value.isSwitchingSession || displayedSessionId() in deletingChatSessions) return
         if (visualAttachmentsStillImporting()) return
         val drawingState = snapshot
@@ -5746,6 +5768,7 @@ class ChatViewModel(
         val sessionToken = switchGuard.currentToken()
         val id = effectiveGenerationSessionId(drawingState)
         fun submit() {
+            if (isInterjectionSettling()) return
             composerDraftGeneration += 1
             generationController.send(onPhotoAccepted) { !switchGuard.isStale(sessionToken) }
         }
@@ -5895,6 +5918,10 @@ class ChatViewModel(
             _state.value.isSwitchingSession || !failedCallReceipts.take(item)
         ) return
         viewModelScope.launch { persistLiveCallReceipt(item.origin, item.receipt) }
+    }
+
+    internal fun dismissFailedCallReceipt(item: PendingCallReceipt) {
+        viewModelScope.launch(io.zer0.common.AppDispatchers.io) { failedCallReceipts.dismiss(item) }
     }
 
     internal suspend fun persistLiveCallReceipt(origin: VoiceConversationOrigin, receipt: CallReceipt): Boolean {
@@ -6863,6 +6890,9 @@ class ChatViewModel(
      */
     fun allowToolForSession(toolCallId: String) = toolController.allowToolForSession(toolCallId)
 
+    fun dismissResolvedToolApproval(sessionId: String?, requestId: String) =
+        toolController.dismissResolvedToolApproval(sessionId, requestId)
+
     /**
      * CHAT-08: 审批超时是否暂停(用户折叠阅读「N 项待审批」期间为 true)。
      * 暂停时 [requestToolApprovalForSession] 的 30s 倒计时冻结,避免审批在用户阅读时被自动拒绝。
@@ -7260,6 +7290,10 @@ class ChatViewModel(
         generationController.stop()
     }
 
+    private val settlingInterjection = InterjectionGate()
+    internal val interjectionRecipient = settlingInterjection.pending
+    internal fun isInterjectionSettling() = settlingInterjection.blocks(composerRecipient())
+
     /**
      * A8 流式插话:打断当前生成并立即用输入框内容重定向生成。
      *
@@ -7269,18 +7303,31 @@ class ChatViewModel(
         val sessionId = displayedSessionId() ?: return
         if (sessionId in deletingChatSessions || !generationController.canInterject()) return
         val recipient = composerRecipient() ?: return
+        if (!settlingInterjection.begin(recipient)) return
         val original = snapshot
+        val purpose = settlingInterjection.purpose
         val previousJob = sessionManager.runtime(sessionId)?.generationJob
         val settled = generationController.stop()
         viewModelScope.launch {
-            if (settled?.await() == false) return@launch
-            previousJob?.join()
-            val current = snapshot
-            if (composerRecipient() == recipient &&
-                current.input == original.input && current.pendingImages == original.pendingImages &&
-                current.pendingDocuments == original.pendingDocuments && current.replyingTo == original.replyingTo &&
-                current.replyQuoteOverride == original.replyQuoteOverride
-            ) send()
+            try {
+                val saved = settled?.await() != false
+                if (saved) previousJob?.join()
+                if (composerRecipient() != recipient) return@launch
+                val current = snapshot
+                val unchanged = settlingInterjection.purpose == purpose && !current.isDrawMode && !original.isDrawMode &&
+                    current.isAgentMode == original.isAgentMode && current.webSearchEnabled == original.webSearchEnabled &&
+                    current.activeProviderId == original.activeProviderId && current.selectedModelId == original.selectedModelId &&
+                    current.input == original.input && current.pendingImages == original.pendingImages &&
+                    current.pendingDocuments == original.pendingDocuments && current.replyingTo == original.replyingTo &&
+                    current.replyQuoteOverride == original.replyQuoteOverride
+                when {
+                    !saved -> MuseToast.show(appContext.getString(R.string.chat_motion_interject_failed))
+                    !unchanged -> MuseToast.show(appContext.getString(R.string.chat_motion_interject_changed))
+                    else -> if (settlingInterjection.release(recipient)) send()
+                }
+            } finally {
+                settlingInterjection.release(recipient)
+            }
         }
     }
 
@@ -8318,6 +8365,10 @@ class ChatViewModel(
 
     /** v2.4.6: 切换指定消息译文块的展开/折叠状态。 */
     fun toggleMessageTranslationExpanded(messageId: String) = messageController.toggleMessageTranslationExpanded(messageId)
+
+    /** 更新指定消息过程时间线的展开状态（思考块 / 工具组 / 单步操作）。 */
+    fun setMessageProcessExpansion(messageId: String, expansion: ReplyProcessExpansion) =
+        messageController.setMessageProcessExpansion(messageId, expansion)
 
     /**
      * 播放或暂停已有语音条，或为消息合成新语音条。

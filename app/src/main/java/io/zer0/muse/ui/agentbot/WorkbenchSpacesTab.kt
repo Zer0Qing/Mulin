@@ -2,8 +2,8 @@
 
 package io.zer0.muse.ui.agentbot
 
+import androidx.lifecycle.repeatOnLifecycle
 import android.content.res.Resources
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -20,10 +20,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -109,10 +107,12 @@ fun WorkbenchSpacesTab(
             )
         } else {
             SectionLabel(text = stringResource(R.string.agent_space_pinned_title))
+            val clock = rememberWorkbenchClock(cards.any { it.refreshIntervalMinutes > 0 && it.lastRefreshedAt > 0L })
             cards.forEach { card ->
                 key(card.id) {
                     SpaceCardItem(
                         card = card,
+                        clock = clock,
                         refreshing = card.id in refreshingIds,
                         refreshFailed = card.id in refreshFailures,
                         onRefresh = { onRefresh(card.id) },
@@ -162,6 +162,7 @@ private fun WorkbenchSpaceTemplates(
 
 @Composable
 private fun SpaceCardItem(
+    clock: androidx.compose.runtime.State<Long>,
     card: CardEntity,
     refreshing: Boolean,
     refreshFailed: Boolean,
@@ -173,13 +174,6 @@ private fun SpaceCardItem(
 ) {
     var cardExpanded by rememberSaveable(card.id) { mutableStateOf(false) }
     var refreshMenuOpen by rememberSaveable(card.id) { mutableStateOf(false) }
-    var nowMillis by remember(card.id) { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(card.id, card.lastRefreshedAt, card.refreshIntervalMinutes) {
-        while (true) {
-            nowMillis = System.currentTimeMillis()
-            delay(SPACE_REFRESH_RING_TICK_MS)
-        }
-    }
     val lastRefreshedText = if (card.lastRefreshedAt > 0L) {
         stringResource(R.string.agent_space_last_refreshed, formatSpaceTime(card.lastRefreshedAt))
     } else {
@@ -219,7 +213,7 @@ private fun SpaceCardItem(
                 }
                 SpaceRefreshRing(
                     refreshing = refreshing,
-                    progress = spaceRefreshProgress(card, nowMillis),
+                    progress = if (card.refreshIntervalMinutes > 0 && card.lastRefreshedAt > 0L) spaceRefreshProgress(card, clock.value) else 0f,
                     onClick = onRefresh,
                 )
                 Box {
@@ -275,7 +269,7 @@ private fun SpaceCardItem(
                 )
             }
 
-            AnimatedVisibility(visible = cardExpanded) {
+            if (cardExpanded) {
                 RichContentCard(
                     language = if (card.isSvg) "svg" else "html",
                     content = rememberSpaceCode(card),
@@ -389,6 +383,21 @@ private fun templateIcon(id: String): ImageVector = when (id) {
 private val SPACE_REFRESH_OPTIONS = listOf(0, 30, 120, 1_440, 10_080)
 
 private const val SPACE_REFRESH_RING_TICK_MS = 30_000L
+
+@Composable
+internal fun rememberWorkbenchClock(enabled: Boolean): androidx.compose.runtime.State<Long> {
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    return androidx.compose.runtime.produceState(System.currentTimeMillis(), enabled, lifecycle) {
+        if (enabled) {
+            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                while (true) {
+                    value = System.currentTimeMillis()
+                    delay(SPACE_REFRESH_RING_TICK_MS)
+                }
+            }
+        }
+    }
+}
 
 private fun spaceRefreshProgress(card: CardEntity, now: Long): Float {
     if (card.refreshIntervalMinutes <= 0 || card.lastRefreshedAt <= 0L) return 0f

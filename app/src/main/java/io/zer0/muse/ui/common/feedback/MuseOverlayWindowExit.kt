@@ -11,14 +11,20 @@ import io.zer0.muse.ui.theme.MuseMotion
 
 /** 让系统在移除窗口输入后淡出最后一帧，时长与局部关闭使用同一档。 */
 @Composable
-internal fun MuseOverlayWindowExit(animate: Boolean = true) {
+internal fun MuseOverlayWindowExit(animate: Boolean = true, sheet: Boolean = false) {
     val parent = LocalView.current.parent
-    val windowStyle = if (animate && !MuseMotion.isReducedMotion()) R.style.MuseOverlayWindowExit else 0
+    val windowStyle = when {
+        !animate || MuseMotion.isReducedMotion() -> 0
+        sheet -> R.style.MuseSheetWindowExit
+        else -> R.style.MuseOverlayWindowExit
+    }
     SideEffect {
         when (parent) {
             is DialogWindowProvider -> {
                 val window = parent.window
-                if (window.attributes.windowAnimations != windowStyle) window.setWindowAnimations(windowStyle)
+                val secure = window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+                val style = if (secure) 0 else windowStyle
+                if (window.attributes.windowAnimations != style) window.setWindowAnimations(style)
             }
             is View -> {
                 val params = parent.layoutParams as? WindowManager.LayoutParams

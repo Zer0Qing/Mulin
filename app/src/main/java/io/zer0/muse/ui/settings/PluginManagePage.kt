@@ -136,7 +136,7 @@ fun PluginManagePage(
     val visibleProviderPlugins = if (focus == null) {
         providerPlugins
     } else {
-        providerPlugins.filter { focus.provider && it.id == focus.pluginId }
+        registry.listImported().filter { focus.provider && it.id == focus.pluginId }
     }
     var importing by remember { mutableStateOf(false) }
     // 导入失败必须留在屏幕上。之前只弹 3.5s 的 toast，而失败原因往往是
@@ -144,7 +144,8 @@ fun PluginManagePage(
     var importError by remember { mutableStateOf<PluginImportError?>(null) }
 
     /** UI-FIX: 插件页三档层级 —— 0 已安装 / 1 市场 / 2 信任管理。 */
-    var pluginTab by rememberSaveable { mutableIntStateOf(0) }
+    val openMarket = initialFocus == null && LocalSettingsSearchFocus.current == SettingsSearchFocus.Market
+    var pluginTab by rememberSaveable { mutableIntStateOf(if (openMarket) 1 else 0) }
     // v2.6.13: 插件总开关。关闭后所有插件工具/Hook/激活都不执行，但安装与配置保留。
     val pluginsEnabled by settings.pluginsGloballyEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
     var pendingExternalInstall by remember { mutableStateOf<PendingExternalInstall?>(null) }
@@ -637,6 +638,7 @@ fun PluginManagePage(
                     stringResource(R.string.muse_plugins_trust_title),
                 ),
                 selectedIndex = pluginTab,
+                modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Market),
                 onSelect = {
                     pluginTab = it
                     showFocusedPlugin = false
@@ -815,7 +817,7 @@ fun PluginManagePage(
                         title = stringResource(R.string.plugin_market_submit),
                         onClick = {
                             try {
-                                uriHandler.openUri("https://github.com/Zer0Qing/Muse/issues/new?template=plugin-submission.yml")
+                                uriHandler.openUri("https://github.com/Zer0Qing/Mulin/issues/new?template=plugin-submission.yml")
                             } catch (error: IllegalArgumentException) {
                                 Logger.w("PluginMarket", "无法打开插件投稿表单", error)
                                 MuseToast.show(context.getString(R.string.plugin_market_submit_failed))
@@ -934,6 +936,14 @@ fun PluginManagePage(
         }
         if (pluginTab == 0 && focus != null) {
             item(key = "view_all_installed") {
+                val selectedName = visibleExternalPlugins.singleOrNull()?.name
+                    ?: visibleProviderPlugins.singleOrNull()?.displayName
+                Text(
+                    text = selectedName ?: stringResource(R.string.settings141_search_removed),
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.InstalledPlugin, requestKeyboardFocus = false)
+                        .padding(MusePaddings.cardInner),
+                    style = MaterialTheme.typography.titleMedium,
+                )
                 MuseCapsuleButton(
                     text = stringResource(R.string.search_library_view_all_plugins),
                     onClick = { showFocusedPlugin = false },
@@ -1473,7 +1483,7 @@ fun PluginManagePage(
             content = {
                 Text(
                     // ST-02: 点名 + 后果 + 可撤销(重新导入)
-                    text = stringResource(R.string.provider_plugins_delete_confirm_named, target.name),
+                    text = stringResource(R.string.provider_plugins_delete_confirm_named, target.name.ifBlank { target.id }),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1503,7 +1513,7 @@ fun PluginManagePage(
             content = {
                 Text(
                     // ST-02: 点名 + 后果 + 可撤销(重新导入)
-                    text = stringResource(R.string.provider_plugins_delete_confirm_named, target.displayName),
+                    text = stringResource(R.string.provider_plugins_delete_confirm_named, target.displayName.ifBlank { target.id }),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1599,7 +1609,7 @@ fun PluginManagePage(
                         submissionReceipts.recordDraft(preview)
                         val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
                         clipboard.setPrimaryClip(ClipData.newPlainText("plugin-submission", preview.toIssueBody()))
-                        uriHandler.openUri("https://github.com/Zer0Qing/Muse/issues/new?template=plugin-submission.yml")
+                        uriHandler.openUri("https://github.com/Zer0Qing/Mulin/issues/new?template=plugin-submission.yml")
                     }.onError { _, error ->
                         Logger.w("PluginMarket", "无法准备插件投稿", error)
                         submissionError = submissionStorageFailed

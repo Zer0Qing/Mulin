@@ -1,5 +1,10 @@
 package io.zer0.muse.data.agentbot
 
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CompletableDeferred
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.ai.core.MessageRole
@@ -83,6 +88,144 @@ class AgentRetryFavoritesTest {
             agentRestoreGeneration = restore,
             retry = AgentReplyRetry(id, restore),
         )
+
+    private fun owner(replacing: String? = previous): ForegroundReplyOwner {
+        val retry = replacing?.let { AgentReplyRetry(it, generation, savedAtStart = it == previous) }
+        return ForegroundReplyOwner(AgentTurnIdentity(bot, session, parent, revision, retry = retry), 1L, generation)
+    }
+
+    private suspend fun publishAttempt(attempt: ForegroundReplyOwner, current: () -> Boolean = { true }) =
+        publication.publish(
+            botId = bot,
+            originSessionId = session,
+            causeEventIds = parent,
+            requestRevision = revision,
+            taskRevision = 1,
+            items = listOf(PublicationService.Item(PublicationKind.TEXT, "Final")),
+            agentRestoreGeneration = generation,
+            foregroundCurrent = current,
+            foregroundOwner = attempt,
+            retry = attempt.turn.retry,
+        )
+
+    private suspend fun stop(attempt: ForegroundReplyOwner) = publication.saveStoppedReply(
+        attempt,
+        UIMessage(role = MessageRole.ASSISTANT, content = "Partial", parentMessageId = parent),
+    ) { true }
+
+    private suspend fun assertOutcome(other: String, finalCount: Int, partialCount: Int, originalRetired: Boolean) {
+        val rows = graph.sessions.getRecentMessages(session, 20)
+        assertEquals(finalCount, rows.count { it.content == "Final" })
+        assertEquals(partialCount, rows.count { it.content == "Partial" })
+        assertEquals(rows.size, graph.sessions.getMessageCount(session))
+        assertEquals(rows.size, graph.db.sessionDao().getById(session)?.messageCount)
+        assertTrue(graph.sessions.getRecentMessages(other, 20).isEmpty())
+        val original = requireNotNull(dao.getById(session, previous))
+        assertEquals(originalRetired, original.superseded)
+        assertEquals("Saved original", original.content)
+        assertTrue(original.favorite)
+        assertEquals("Group A", original.favoriteTag)
+        assertEquals(previous, graph.sessions.observeAllFavorites().first().messages.single().id.toString())
+        assertTrue(publication.pendingItems().isEmpty())
+    }
+
+    @Test
+    fun stopWhileRetryIsCommittingRollsBackAndKeepsTheSavedOriginal() = runBlocking {
+        val other = graph.sessions.createAgentSession("other")
+        val attempt = owner()
+        val retry = requireNotNull(attempt.turn.retry)
+        val allocated = CompletableDeferred<String>()
+        val release = CountDownLatch(1)
+        val publishing = async {
+            runCatching {
+                publishAttempt(attempt) {
+                    val replacement = retry.replacementId
+                    if (replacement == null) {
+                        true
+                    } else {
+                        allocated.complete(replacement)
+                        check(release.await(10, TimeUnit.SECONDS))
+                        false
+                    }
+                }
+            }
+        }
+        val replacement = withTimeout(10_000L) { allocated.await() }
+        val stopping = try {
+            async(start = CoroutineStart.UNDISPATCHED) { stop(attempt) }
+        } finally {
+            release.countDown()
+        }
+        assertTrue(publishing.await().isFailure)
+        assertTrue(stopping.await())
+        assertNull(dao.getById(session, replacement))
+        assertNull(publication.committedForegroundMessageId(attempt))
+        assertFalse(stop(attempt))
+        assertOutcome(other, finalCount = 0, partialCount = 1, originalRetired = false)
+    }
+
+    @Test
+    fun stopAfterCommitBeforeAcknowledgementCannotDuplicateAMessage() = runBlocking {
+        val other = graph.sessions.createAgentSession("other")
+        val attempt = owner()
+        val committed = CompletableDeferred<String>()
+        val acknowledge = CompletableDeferred<Unit>()
+        val publishing = async {
+            val id = publishAttempt(attempt).messageIds.single()
+            committed.complete(id)
+            acknowledge.await()
+        }
+        val id = withTimeout(10_000L) { committed.await() }
+        try {
+            assertEquals(id, attempt.turn.retry?.replacementId)
+            assertEquals(id, publication.committedForegroundMessageId(attempt))
+            assertFalse(stop(attempt))
+            assertTrue(publishAttempt(attempt).messageIds.isEmpty())
+            assertOutcome(other, finalCount = 1, partialCount = 0, originalRetired = true)
+        } finally {
+            acknowledge.complete(Unit)
+        }
+        publishing.await()
+        val next = owner(id)
+        assertEquals(1, publishAttempt(next).committed)
+        assertFalse(stop(next))
+        assertOutcome(other, finalCount = 1, partialCount = 0, originalRetired = true)
+        assertNull(dao.getById(session, id))
+    }
+
+    @Test
+    fun stopWinningFirstBlocksOnlyTheSameAttempt() = runBlocking {
+        val other = graph.sessions.createAgentSession("other")
+        val attempt = owner()
+        assertTrue(stop(attempt))
+        assertFalse(stop(attempt))
+        assertTrue(publishAttempt(attempt).messageIds.isEmpty())
+        assertOutcome(other, finalCount = 0, partialCount = 1, originalRetired = false)
+        assertEquals(1, publishAttempt(owner()).committed)
+        assertOutcome(other, finalCount = 1, partialCount = 1, originalRetired = true)
+    }
+
+    @Test
+    fun ordinaryPublicationWinsWithoutARetryIdentifier() = runBlocking {
+        val other = graph.sessions.createAgentSession("other")
+        val attempt = owner(null)
+        val result = publishAttempt(attempt)
+        assertEquals(1, result.committed)
+        assertEquals(result.messageIds.single(), publication.committedForegroundMessageId(attempt))
+        assertFalse(stop(attempt))
+        assertTrue(publishAttempt(attempt).messageIds.isEmpty())
+        assertOutcome(other, finalCount = 1, partialCount = 0, originalRetired = false)
+    }
+
+    @Test
+    fun deletedSourceCannotPublishAnOrphanWithoutARestart() = runBlocking {
+        val attempt = owner(null)
+        graph.sessions.deleteMessageFromSession(parent, session, generation)
+        assertTrue(publishAttempt(attempt).messageIds.isEmpty())
+        assertFalse(stop(attempt))
+        assertTrue(publication.pendingItems().isEmpty())
+        assertTrue(graph.sessions.getRecentMessages(session, 20).none { it.content in setOf("Final", "Partial") })
+    }
 
     @Test
     fun twoSavedVersionsKeepTheExactSourceAndOnlyTheLastAnswerIsLive() = runBlocking {

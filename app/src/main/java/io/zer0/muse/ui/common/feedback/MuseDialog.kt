@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -216,8 +218,15 @@ private fun MuseDialogButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
+    val reduced = MuseMotion.isReducedMotion()
+    val fill = when {
+        !enabled -> backgroundColor.copy(alpha = MuseAlpha.disabled)
+        focused || (reduced && isPressed) -> contentColor.copy(alpha = MuseAlpha.pressedOverlay).compositeOver(backgroundColor)
+        else -> backgroundColor
+    }
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) MuseCapsuleButtonSizes.pressScale else 1f,
+        targetValue = if (isPressed && enabled && !reduced) MuseCapsuleButtonSizes.pressScale else 1f,
         animationSpec = MuseMotion.spring(MuseSpringTier.RESPONSIVE),
         label = "dialogBtnScale",
     )
@@ -236,7 +245,7 @@ private fun MuseDialogButton(
     ) {
         Box(
             modifier = Modifier.fillMaxWidth().heightIn(min = MuseDialogSizes.buttonVisualHeight)
-                .background(if (enabled) backgroundColor else backgroundColor.copy(alpha = MuseAlpha.disabled), MuseShapes.pill)
+                .background(fill, MuseShapes.pill)
                 .padding(horizontal = MusePaddings.contentGap, vertical = MusePaddings.contentGap),
             contentAlignment = Alignment.Center,
         ) {

@@ -7,14 +7,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.disabled
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
@@ -23,17 +26,17 @@ import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.navigation.SettingsAboutRoute
 import io.zer0.muse.ui.navigation.SettingsChatRoute
 import io.zer0.muse.ui.navigation.SettingsExperimentsRoute
+import io.zer0.muse.ui.theme.MuseSpacing
 import org.koin.compose.koinInject
 
 internal val ui106SettingsSearchSuggestions = listOf(
     R.string.settings_chat_show_timestamp,
     R.string.settings_screen_entry_font_size,
     R.string.settings_paper_providers,
-    R.string.settings_screen_data_backup,
+    SettingsDirectory.title(SettingsEntryId.BACKUP),
     R.string.settings_asr_local_model_entry_title,
 )
 
@@ -43,6 +46,7 @@ internal val ui106MemoryExperimentRecord = SettingsSearchRecord(
     group = SettingsGroupKind.DEVELOPER,
     action = SettingsEntryAction.Navigate(SettingsExperimentsRoute),
     icon = MuseIcons.flask,
+    focus = SettingsSearchFocus.MemoryCompression,
     breadcrumbRes = R.string.settings_experiments_features,
 )
 
@@ -59,23 +63,23 @@ internal fun Ui106SettingsSearchResults(
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
     }) {
-        results.forEachIndexed { index, record ->
+        results.forEach { record ->
             val action = record.action
-            val group = stringResource(record.breadcrumbRes ?: SettingsDirectory.title(record.group))
-            val homeSection = settingsSearchHomeSection(record)
-            val path = homeSection?.let { stringResource(it) }?.takeUnless { it == group }
-                ?.let { settingsBreadcrumb(it, group) } ?: group
+            val path = record.resultPath()
+            var returning by rememberSaveable(record.resultKey) { mutableStateOf(false) }
             val busy = action is SettingsEntryAction.Action && action.id == busyAction
             val enabled = action !is SettingsEntryAction.Action || busyAction == null
             val value = if (busy) stringResource(R.string.ui106_settings_working) else values[record.titleRes]
             item(
-                key = index,
+                key = record.resultKey,
                 modifier = Modifier.testTag("ui106-settings-result")
+                    .settingsResultReturnFocus(returning) { returning = false }
                     .semantics { if (!enabled) disabled() },
-                headlineContent = { Text(record.installedPluginName ?: stringResource(record.displayTitleRes)) },
+                headlineContent = { Text(record.resultTitle()) },
                 supportingContent = {
                     Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs)) {
                         Text(path)
+                        settingsSearchHint(record)?.let { Text(stringResource(it)) }
                         if (value != null) {
                             Text(value, color = MaterialTheme.colorScheme.onSurface)
                         }
@@ -83,23 +87,16 @@ internal fun Ui106SettingsSearchResults(
                 },
                 leadingContent = { MuseSettingsIcon(record.icon) },
                 trailingContent = { if (busy) MuseSpinner() else ChevronRight() },
-                onClick = if (enabled) ({ onSelect(record) }) else null,
+                onClick = if (enabled) ({
+                    returning = action !is SettingsEntryAction.Action
+                    onSelect(record)
+                }) else null,
             )
         }
     }
 }
 
-internal fun settingsSearchHomeSection(record: SettingsSearchRecord): Int? {
-    val entryId = record.entryId
-    if (entryId != null) {
-        SettingsDirectory.homeSection(SettingsDirectoryRow.Entry(entryId))?.let { return it }
-    }
-
-    val group = entryId?.let(SettingsDirectory::groupContaining) ?: record.group
-    SettingsDirectory.homeSection(SettingsDirectoryRow.Group(group))?.let { return it }
-    val action = record.action as? SettingsEntryAction.Navigate
-    return action?.let(SettingsDirectory::homeSectionForAction)
-}
+internal fun settingsSearchHomeSection(record: SettingsSearchRecord): Int? = settingsSearchPath(record).firstOrNull()
 
 internal fun ui106SettingsSearchArea(record: SettingsSearchRecord): Int? =
     when ((record.action as? SettingsEntryAction.Navigate)?.route) {

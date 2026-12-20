@@ -419,6 +419,7 @@ class AgentStreamCoordinator(
         val purpose: String,
         val argumentsJson: String,
         val requireFreshApproval: Boolean = false,
+        val deadlineUptimeMs: Long? = null,
     )
 
     suspend fun runStreamingTurn(
@@ -468,6 +469,7 @@ class AgentStreamCoordinator(
         deferDispatchReply: Boolean = false,
         allowTaskTools: Boolean = true,
         continuation: BotCasualContinuation? = null,
+        foregroundOwner: ForegroundReplyOwner? = null,
     ): TurnOutcome {
         val identityError = identity.validate()
         if (identityError != null) {
@@ -665,6 +667,7 @@ class AgentStreamCoordinator(
                     items = listOf(PublicationService.Item(PublicationKind.TEXT, replyText)),
                     currentRequestRevision = currentRequestRevision(),
                     agentRestoreGeneration = restoreGeneration,
+                    foregroundOwner = foregroundOwner,
                     foregroundCurrent = { foregroundCurrent() && userActionCurrent() },
                     requireSourceAnchor = true,
                 )
@@ -1352,6 +1355,7 @@ class AgentStreamCoordinator(
                         agentRestoreGeneration = restoreGeneration.takeIf { relayEvent == null },
                         foregroundCurrent = foregroundCurrent,
                         requireSourceAnchor = supplementedReply,
+                        foregroundOwner = foregroundOwner,
                         retry = identity.retry,
                     )
                 }.onFailure {
@@ -1446,6 +1450,7 @@ class AgentStreamCoordinator(
         restoreGeneration: Long,
         currentRequestRevision: suspend () -> Long,
         foregroundCurrent: () -> Boolean,
+        foregroundOwner: ForegroundReplyOwner? = null,
     ): TurnOutcome {
         if (!publication.hasAgentReplySource(identity) ||
             !replyIsCurrent(identity, restoreGeneration, currentRequestRevision, foregroundCurrent)
@@ -1473,6 +1478,7 @@ class AgentStreamCoordinator(
                 currentRequestRevision = currentRequestRevision(),
                 modelId = model.id,
                 replyRecoveryCardId = identity.replyFailureCardId(),
+                foregroundOwner = foregroundOwner,
                 agentRestoreGeneration = restoreGeneration,
                 foregroundCurrent = foregroundCurrent,
             )
@@ -1893,10 +1899,13 @@ class AgentStreamCoordinator(
         val callKey = "${identity.requestId}:${tc.id}:${tc.name}"
         val requestId = if (isSettingsChange) "$callKey:${java.util.UUID.randomUUID()}" else callKey
         val approved = try {
-            withTimeoutOrNull(foregroundMcpApprovalTimeoutMs.coerceAtLeast(1L)) {
+            val timeoutMs = foregroundMcpApprovalTimeoutMs.coerceAtLeast(1L)
+            val deadline = System.nanoTime() / 1_000_000L + timeoutMs
+            withTimeoutOrNull(timeoutMs) {
                 onMcpApproval(
                     ForegroundMcpApproval(
                         requestId = requestId,
+                        deadlineUptimeMs = deadline,
                         serverId = definition.mcpOrigin?.serverId
                             ?: tc.name.removePrefix("mcp_").substringBefore("__").takeIf { isMcp },
                         toolName = definition.mcpOrigin?.toolName ?: tc.name.substringAfter("__", tc.name),

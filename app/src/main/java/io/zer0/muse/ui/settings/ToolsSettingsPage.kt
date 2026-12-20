@@ -113,7 +113,7 @@ fun ToolsSettingsPage(
     }
 
     SettingsSubPageScaffold(
-        title = stringResource(R.string.tools_settings_title),
+        title = stringResource(R.string.settings_nav_approval),
         onBack = onBack,
         itemSpacing = MuseSpacing.sm,
     ) {
@@ -264,7 +264,7 @@ fun ToolsSettingsPage(
         Ui106ToolPanel.TOOL -> {
             val entry = tools.firstOrNull { it.tool.name == selectedName }
             MuseDialog(
-                title = entry?.title ?: stringResource(R.string.tools_settings_title),
+                title = entry?.title ?: stringResource(R.string.settings_nav_approval),
                 onDismissRequest = ::closePanel,
                 content = {
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
@@ -275,7 +275,7 @@ fun ToolsSettingsPage(
                             else -> {
                                 if (initialToolName != null) {
                                     Text(
-                                        stringResource(R.string.ui106_assistant_global_permissions),
+                                        stringResource(R.string.settings_nav_approval),
                                         style = MaterialTheme.typography.labelLarge,
                                     )
                                 }

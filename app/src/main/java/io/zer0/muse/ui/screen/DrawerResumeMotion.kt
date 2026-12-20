@@ -3,10 +3,9 @@ package io.zer0.muse.ui.screen
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.SeekableTransitionState
 import androidx.compose.animation.core.Transition
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.rememberTransition
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +32,7 @@ internal class DrawerResumeMotion(
     private var gestureOpenness by mutableStateOf<Float?>(null)
     private var gestureStart = 0f
     val isTracking by derivedStateOf { gestureOpenness != null }
+    val isShowing by derivedStateOf { openness.value > 0f || isTracking }
 
     fun beginGesture() {
         gestureStart = openness.value
@@ -68,21 +68,30 @@ internal fun rememberDrawerResumeMotion(open: Boolean, canReturnToDrawer: Boolea
     val state = remember { SeekableTransitionState(open) }
     val transition = rememberTransition(state, label = "resumeDrawer")
     val reducedMotion = MuseMotion.isReducedMotion()
-    val openness = transition.animateFloat(
-        transitionSpec = { MuseMotion.tweenSpec(MuseAnimation.NORMAL_MS, easing = LinearEasing) },
-        label = "drawerOpenness",
-    ) { shown -> if (shown) 1f else 0f }
-    val motion = remember(transition, openness) { DrawerResumeMotion(transition, openness) }
+    // 唯一开度同时驱动画布、侧板与遮罩。反向从当前帧继续，退出任务不写终点。
+    val progress = remember { Animatable(if (open) 1f else 0f) }
+    val motion = remember(transition, progress) { DrawerResumeMotion(transition, progress.asState()) }
     val settle = MuseMotion.tween<Float>(if (open) MuseAnimation.NORMAL_MS else MuseAnimation.FAST_NORMAL_MS)
     val tracking = motion.isTracking
     LaunchedEffect(open, reducedMotion, tracking, settle) {
+        val target = if (open) 1f else 0f
         when {
-            reducedMotion -> state.snapTo(open)
-            tracking -> motion.trackGesture { value ->
-                val fromOpen = state.currentState
-                state.seekTo(if (fromOpen) 1f - value else value, targetState = !fromOpen)
+            reducedMotion -> progress.snapTo(target)
+            tracking -> motion.trackGesture { progress.snapTo(it) }
+            progress.value != target -> progress.animateTo(target, settle)
+        }
+    }
+    // 共享标题仍需可寻址的可见性作用域，只跟随开度，不能反过来决定面板位置。
+    LaunchedEffect(state, progress) {
+        snapshotFlow { progress.value }.collect { value ->
+            when (value) {
+                0f -> state.snapTo(false)
+                1f -> state.snapTo(true)
+                else -> {
+                    val fromOpen = state.currentState
+                    state.seekTo(if (fromOpen) 1f - value else value, targetState = !fromOpen)
+                }
             }
-            else -> state.animateTo(open, settle)
         }
     }
     DrawerPredictiveBack(enabled = canReturnToDrawer && !open, opening = true, motion = motion, onCommit = onReturnToDrawer)

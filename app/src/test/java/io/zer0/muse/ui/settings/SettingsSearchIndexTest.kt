@@ -19,9 +19,7 @@ import org.robolectric.annotation.Config
 /**
  * 设置搜索索引的结构与命中锁定。
  *
- * 索引由分类清单里的 49 项加上「只做搜索直达」的页内设置组成，全部记录都必须挂在
- * 16 个一级分类之一上：搜索结果靠这个分类名拼面包屑，缺了它用户就不知道自己会被带到哪。
- * 这里用真实资源跑一遍过滤与面包屑，键名改了、分组搬了都会断出来。
+ * 菜单与页内入口均使用真实资源、当前目录和可用条件。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -92,7 +90,7 @@ class SettingsSearchIndexTest {
     }
 
     @Test
-    fun `every search result carries a breadcrumb that starts with one of the fourteen categories`() {
+    fun `category breadcrumb retains its localized title and entry`() {
         val allowed = SettingsCatalog.groups.map { text(it.titleRes) }.toSet()
 
         records.forEach { record ->
@@ -255,6 +253,10 @@ class SettingsSearchIndexTest {
         val action = SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.SettingsWebSearchRoute)
         val entry = search("联网搜索").first { it.entryId == SettingsEntryId.WEB_SEARCH }
         val engine = search("SearXNG").single { it.action == action }
+        assertEquals(
+            SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.SettingsWebSearchProviderRoute("SearXNG")),
+            search("SearXNG").first().action,
+        )
         assertEquals(action, entry.action)
         assertEquals(SettingsGroupKind.CONNECTION, entry.group)
         assertEquals(R.string.settings_directory_integrations, entry.breadcrumbRes)
@@ -354,14 +356,33 @@ class SettingsSearchIndexTest {
             "提交问题", "支持作者", "自动检查更新", "自定义快捷按钮", "快速回复模式", "触感反馈",
             "预测性返回", "工具轮次上限", "回车键发送消息", "自动滚动到底部", "分段策略", "搜索引擎", "流式响应", "消息时间戳",
             "我的消息文字颜色", "助手消息文字颜色", "长记忆压缩", "记忆开关", "主动提醒",
-            "字号", "显示模式", "高对比度", "动态取色",
+            "字号", "显示模式", "高对比度", "动态取色", "经典对话顶栏",
         )
         val hits = titles.map { title ->
             val first = search(title).first()
             assertTrue(title, title == text(first.displayTitleRes) || title == text(first.titleRes))
             first.titleRes
         }
-        assertEquals(SettingsSearchFocus.entries.map { it.title }.toSet(), hits.toSet())
+        val original = setOf(
+            R.string.settings_about_feedback, R.string.author_support_title, R.string.settings_about_auto_update,
+            R.string.settings_chat_quick_customize, R.string.settings_chat_fast_reply, R.string.settings_chat_haptic,
+            R.string.settings_chat_predictive_back, R.string.settings_chat_tool_rounds, R.string.settings_screen_entry_enter_send,
+            R.string.settings_screen_entry_auto_scroll, R.string.settings_screen_entry_chunking, R.string.settings_web_search_engine,
+            R.string.settings_chat_streaming, R.string.settings_screen_entry_timestamps, R.string.settings_chat_text_color_own,
+            R.string.settings_chat_text_color_assistant, R.string.settings_experiments_long_memory_compression,
+            R.string.settings_screen_entry_memory_toggle, R.string.ux89_settings_proactive_reminders, R.string.settings_screen_entry_font_size,
+            R.string.settings_paper_display_mode, R.string.settings_theme_high_contrast, R.string.settings_theme_dynamic_color,
+            R.string.settings_chat_classic_conversation_header,
+        )
+        assertEquals(24, hits.size)
+        assertEquals(original, hits.toSet())
+        verifySearchControlTitles(::text, groupTitles::getValue)
+        assertEquals(SettingsSearchFocus.ClassicConversationHeader, search("经典对话顶栏").first().focus)
+        for (record in records.filter { it.focus != null }) {
+            assertTrue(text(record.displayTitleRes), record in search(text(record.displayTitleRes)))
+        }
+        assertEquals(SettingsSearchFocus.Engine, search("搜索服务").first().focus)
+        assertEquals(SettingsSearchFocus.Engine, search("搜索引擎").first().focus)
     }
 
     @Test

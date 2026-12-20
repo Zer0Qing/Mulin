@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -181,10 +182,16 @@ private fun FolderSessionRow(
     onRemove: (() -> Unit)? = null,
 ) {
     val title = folderSessionTitle(session)
+    val preview = io.zer0.muse.ui.chat.sessionPreviewText(
+        session.lastMessagePreview,
+        stringResource(R.string.msg_interrupted_note),
+        stringResource(R.string.err_reply_truncated),
+        stringResource(R.string.chat_reply_missing),
+    )
     Ui106FindRow(
         title = AnnotatedString(title),
         icon = MuseIcons.chat,
-        preview = AnnotatedString(session.lastMessagePreview),
+        preview = AnnotatedString(preview),
         metadata = remember(session.updatedAt) { MuseDateFormats.dateTimeShort().format(Date(session.updatedAt)) },
         enabled = enabled,
         selected = selected,
@@ -213,6 +220,8 @@ private fun AddExistingChatsScreen(
     var selectedIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val focusManager = LocalFocusManager.current
     val add = rememberListAction()
+    val unfiltered = rememberLazyListState()
+    val filtered = key(query.trim()) { rememberLazyListState() }
     val back = {
         if (!add.pending) {
             if (selecting) {
@@ -296,6 +305,7 @@ private fun AddExistingChatsScreen(
                 MuseEmptyState(icon = MuseIcons.folder, title = stringResource(empty))
             } else {
                 LazyColumn(
+                    state = if (query.isBlank()) unfiltered else filtered,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(MusePaddings.screen),
                 ) {

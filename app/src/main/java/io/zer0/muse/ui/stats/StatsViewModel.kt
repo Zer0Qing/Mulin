@@ -142,6 +142,7 @@ class StatsViewModel(
         val hourlyDistribution: List<Int> = emptyList(),
         /** v0.47: Top 10 活跃会话(按消息数降序)。 */
         val topSessions: List<TopSessionInfo> = emptyList(),
+        val requestedRange: StatsTimeRange? = null,
     )
 
     /** v0.47: 模型使用占比单项(显示名 + 数量 + 百分比)。 */
@@ -200,16 +201,19 @@ class StatsViewModel(
     }
 
     fun setTimeRange(range: StatsTimeRange) {
-        if (_state.value.timeRange != range) refreshStats(range)
+        val current = _state.value
+        if ((current.requestedRange ?: current.timeRange) != range || current.loadFailed) refreshStats(range)
     }
 
     fun loadStats() {
         snapshot = null
-        refreshStats(_state.value.timeRange)
+        val current = _state.value
+        refreshStats(current.requestedRange ?: current.timeRange)
     }
 
     private fun refreshStats(range: StatsTimeRange) {
-        _state.update { it.copy(timeRange = range, isLoading = true, loadFailed = false) }
+        // 保留上次成功结果的时段，只有同一次查询的标签和数字可以共同发布。
+        _state.update { it.copy(requestedRange = range, isLoading = true, loadFailed = false) }
         val cached = snapshot
         refresh.launch(
             load = {

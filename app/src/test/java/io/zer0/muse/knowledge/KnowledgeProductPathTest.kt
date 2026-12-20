@@ -457,6 +457,41 @@ class KnowledgeProductPathTest {
     }
 
     @Test
+    fun confirmationCannotRemoveASameIdReplacementOrItsPublishedIndex() = runBlocking {
+        prepareLibraries()
+        val file = temp.newFile("same-id.txt").apply { writeText("synthetic reimbursement policy") }
+        assertAvailable(runImport("same-id", file, file.name, "policy"))
+        val docs = db.knowledgeDocDao()
+        val old = requireNotNull(docs.getLibraryDocument("same-id")).copy(contentHash = "")
+        db.openHelper.writableDatabase.execSQL("UPDATE knowledge_docs SET content_hash = ? WHERE id = ?", arrayOf("", old.id))
+        val current = old.copy(content = "replacement reimbursement policy")
+        val load = io.zer0.muse.ui.knowledge.KnowledgeDocumentLoad()
+        load.receive(load.request, failed = false)
+        every { settings.currentSpaceIdFlow } returns MutableStateFlow("fixture")
+        every { settings.currentSpaceChangedAtFlow } returns MutableStateFlow(7L)
+        val rag = offlineRag()
+        fun confirm(row: KnowledgeDocEntity) = io.zer0.muse.ui.knowledge.ConfirmedDocumentDeletion(
+            row, "fixture", 7L, io.zer0.common.ProcessWriteGate.generation, load, load.request, settings, rag,
+        )
+        val stale = confirm(old)
+        db.openHelper.writableDatabase.execSQL("UPDATE knowledge_docs SET content = ? WHERE id = ?", arrayOf(current.content, current.id))
+        val ids = db.knowledgeChunkDao().getIdsByDoc(current.id)
+        val published = requireNotNull(db.knowledgeJobDao().getActiveGeneration(current.id))
+        assertTrue(ids.isNotEmpty())
+        val rejection = runCatching { stale.deleteDocument(current.id) }.exceptionOrNull()
+        assertTrue(rejection is io.zer0.muse.rag.KnowledgeDocumentChanged)
+        assertEquals(current, docs.getLibraryDocument(current.id))
+        assertEquals(ids, db.knowledgeChunkDao().getIdsByDoc(current.id))
+        assertEquals(published, db.knowledgeJobDao().getActiveGeneration(current.id))
+        assertNotNull(db.knowledgeV2Dao().getDoc(current.id))
+        assertTrue(search("reimbursement", listOf(current.id)).any { it.chunkId in ids })
+        confirm(current).deleteDocument(current.id)
+        assertNull(docs.getById(current.id))
+        assertTrue(db.knowledgeChunkDao().getIdsByDoc(current.id).isEmpty())
+        assertNull(db.knowledgeJobDao().getActiveGeneration(current.id))
+    }
+
+    @Test
     fun deleteRollsBackChunksFtsAndPublishedRevisionWhenDocumentWriteFails() = runBlocking {
         prepareLibraries()
         val source = temp.newFile("atomic.txt").apply { writeText("atomic reimbursement policy") }

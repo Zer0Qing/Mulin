@@ -10,10 +10,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -24,12 +30,16 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
+import androidx.datastore.preferences.core.edit
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.muse.R
+import io.zer0.muse.data.AppearanceSettingsStore
 import io.zer0.muse.data.HomeLayoutMode
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.museSettingsDataStore
 import io.zer0.muse.ui.screen.HomeScreen
+import io.zer0.muse.ui.screen.HomeTabs
 import io.zer0.muse.ui.theme.CustomTheme
 import io.zer0.muse.ui.theme.MuseTheme
 import io.zer0.muse.ui.theme.rememberMusePreviewColorScheme
@@ -53,8 +63,15 @@ class HomeLayoutDeviceTest {
     fun largeTextStacksCardsAndOnlyTheLayoutCardSavesAChoice() {
         val before = runBlocking { settings.appearance.homeLaunchPreferencesFlow.first() }
         val mode = runBlocking { settings.themeModeFlow.first() }
+        val layoutKey = AppearanceSettingsStore.KEY_HOME_LAYOUT_MODE
+        val originalWire = runBlocking { context.museSettingsDataStore.data.first()[layoutKey] }
         try {
-            runBlocking { settings.saveHomeLayoutMode(HomeLayoutMode.CLASSIC) }
+            // Seed the historical spelling directly. The public setter already normalizes it.
+            runBlocking {
+                context.museSettingsDataStore.edit { it[layoutKey] = "muse_classic" }
+                assertEquals(HomeLayoutMode.CLASSIC, AppearanceSettingsStore(context).homeLayoutModeFlow.first())
+                assertEquals(before.defaultPage, settings.defaultHomePageFlow.first())
+            }
             var showingSettings by mutableStateOf(true)
             compose.setContent {
                 MuseTheme(darkTheme = false) {
@@ -77,7 +94,8 @@ class HomeLayoutDeviceTest {
             awaitSelected(classic)
             compose.onAllNodesWithText(classic).assertCountEquals(1)
             compose.onAllNodesWithText(drawer).assertCountEquals(1)
-            compose.onAllNodesWithText(label(R.string.settings_home_layout_muse_classic)).assertCountEquals(1)
+            assertTwoLayoutCards(classic, drawer)
+            compose.onNodeWithText(drawer).assertIsNotSelected()
             compose.onNodeWithText(classic).performScrollTo()
             val classicPosition = compose.onNodeWithText(classic).fetchSemanticsNode().positionInRoot
             val drawerPosition = compose.onNodeWithText(drawer).fetchSemanticsNode().positionInRoot
@@ -92,9 +110,12 @@ class HomeLayoutDeviceTest {
             compose.onNodeWithText(classic).assertIsSelected()
             assertEquals(HomeLayoutMode.CLASSIC, runBlocking { settings.homeLayoutModeFlow.first() })
             assertEquals(mode, runBlocking { settings.themeModeFlow.first() })
+            assertEquals("muse_classic", runBlocking { context.museSettingsDataStore.data.first()[layoutKey] })
 
             compose.onNodeWithText(drawer).performScrollTo().performClick()
             awaitSelected(drawer)
+            compose.onNodeWithText(classic).assertIsNotSelected()
+            assertEquals(HomeLayoutMode.DRAWER, runBlocking { AppearanceSettingsStore(context).homeLayoutModeFlow.first() })
             compose.runOnIdle { showingSettings = false }
             val openDrawer = (
                 hasContentDescription(label(R.string.home_drawer_open_cd)) or
@@ -106,10 +127,40 @@ class HomeLayoutDeviceTest {
             assertEquals(before.defaultPage, runBlocking { settings.defaultHomePageFlow.first() })
             compose.runOnIdle { showingSettings = true }
             awaitSelected(drawer)
-            compose.onNodeWithText(classic).assertIsNotSelected()
+            assertTwoLayoutCards(classic, drawer)
+            compose.onNodeWithText(classic).assertIsNotSelected().performScrollTo().assertIsDisplayed().performClick()
+            awaitSelected(classic)
+            compose.onNodeWithText(drawer).assertIsNotSelected()
+            runBlocking {
+                assertEquals("classic", context.museSettingsDataStore.data.first()[layoutKey])
+                assertEquals(before.copy(layout = HomeLayoutMode.CLASSIC), AppearanceSettingsStore(context).homeLaunchPreferencesFlow.first())
+            }
+            compose.runOnIdle { showingSettings = false }
+            compose.awaitClassicHomeTab(label(HomeTabs[before.defaultPage]))
+            compose.runOnIdle { showingSettings = true }
+            awaitSelected(classic)
+            assertTwoLayoutCards(classic, drawer)
+            assertEquals(mode, runBlocking { settings.themeModeFlow.first() })
         } finally {
-            runBlocking { settings.saveHomeLayoutMode(before.layout) }
+            runBlocking {
+                context.museSettingsDataStore.edit { prefs ->
+                    if (originalWire == null) prefs.remove(layoutKey) else prefs[layoutKey] = originalWire
+                }
+            }
         }
+    }
+
+    private fun assertTwoLayoutCards(classic: String, drawer: String) {
+        assertEquals(listOf(HomeLayoutMode.CLASSIC, HomeLayoutMode.DRAWER), HomeLayoutMode.selectableEntries)
+        val radio = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
+        val layoutGroup = SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup) and
+            hasAnyDescendant(hasText(classic) and radio)
+        val cards = radio and hasAnyAncestor(layoutGroup)
+        compose.onAllNodes(cards).assertCountEquals(2)
+        compose.onAllNodes(cards and isSelected()).assertCountEquals(1)
+        compose.onNode(cards and hasText(classic)).assertHasClickAction()
+        compose.onNode(cards and hasText(drawer)).assertHasClickAction()
+        compose.onAllNodesWithText(label(R.string.settings_home_layout_muse_classic)).assertCountEquals(0)
     }
 
     @Test

@@ -40,6 +40,17 @@ class TextSelectionEntryContractTest {
     }
 
     @Test
+    fun pageSelectionSurvivesLazyRowDisposalAndTracksTheSourceVersion() {
+        val root = "src/main/java/io/zer0/muse/ui"
+        assertTrue(messageBubble.contains("pageSelection.open(msg.id.toString(), msg.variantGroupId"))
+        assertTrue(source("$root/chat/ChatScreen.kt").contains("ConversationSelectionPanel(pageSelection)"))
+        assertTrue(source("$root/agentbot/AgentMessageBubble.kt").contains("pageSelection.open(message.messageId, message.publicationId"))
+        assertTrue(source("$root/agentbot/AgentTranscriptFollow.kt").contains("!selection.active"))
+        assertTrue(source("$root/groupchat/GroupChatDetailScreen.kt").contains("!textSelection.active"))
+        assertTrue(source("$root/chat/ConversationTextSelection.kt").contains("text = selected.text"))
+    }
+
+    @Test
     fun `legacy inline selection mode is gone`() {
         assertTrue(
             "旧选择模式状态已移除：残留会让长按被提前 return 吃掉",

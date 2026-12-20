@@ -66,7 +66,7 @@ class UpdateCheckerVersionTest {
             tagName = "v1.0.72",
             name = "v1.0.72",
             body = "修复更新检查",
-            htmlUrl = "https://github.com/Zer0Qing/Muse/releases/tag/v1.0.72",
+            htmlUrl = "https://github.com/Zer0Qing/Mulin/releases/tag/v1.0.72",
             publishedAt = 1_770_000_000_000L,
             apkAssets = listOf(
                 UpdateChecker.ApkAsset(
@@ -112,9 +112,9 @@ class UpdateCheckerVersionTest {
 
     @Test
     fun `official download page constant points to museai ltd https`() {
-        // 下载/更新出口统一指向官网下载页:必须是 museai.ltd 域名的 HTTPS 地址
+        // 下载/更新出口统一指向官网下载页:必须是 getmulin.com 域名的 HTTPS 地址
         val url = UpdateNotifier.OFFICIAL_DOWNLOAD_PAGE
-        assertTrue(url.startsWith("https://museai.ltd/"))
+        assertTrue(url.startsWith("https://getmulin.com/"))
         assertTrue(url.endsWith("/"))
     }
 
@@ -123,7 +123,7 @@ class UpdateCheckerVersionTest {
         // 资产解析层的信任校验仍然拒绝非 GitHub 官方 HTTPS 地址
         assertTrue(!UpdateChecker.isTrustedDownloadUrl("https://example.com/malicious.apk"))
         assertTrue(!UpdateChecker.isTrustedDownloadUrl("http://github.com/app.apk"))
-        assertTrue(UpdateChecker.isTrustedDownloadUrl("https://github.com/Zer0Qing/Muse/releases/download/v1/a.apk"))
+        assertTrue(UpdateChecker.isTrustedDownloadUrl("https://github.com/Zer0Qing/Mulin/releases/download/v1/a.apk"))
     }
 
     @Test
@@ -147,7 +147,7 @@ class UpdateCheckerVersionTest {
             tagName = "v2.4.0",
             name = "Muse v2.4.0",
             body = "",
-            htmlUrl = "https://github.com/Zer0Qing/Muse/releases/tag/v2.4.0",
+            htmlUrl = "https://github.com/Zer0Qing/Mulin/releases/tag/v2.4.0",
             publishedAt = 0L,
             apkAssets = emptyList(),
         )

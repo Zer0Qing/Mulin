@@ -9,6 +9,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import io.zer0.muse.ui.agentbot.AgentProfileDestination
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -76,6 +77,26 @@ class ChannelConnectorNavigationTest {
         }
     }
 
+    @Test fun profileOpensChannelsForTheRequestedAssistant() {
+        mountGraph()
+        compose.runOnIdle {
+            nav.openAgentProfileDestination(AgentProfileDestination.CHANNELS, "assistant-b")
+            assertEquals(AssistantChannelsRoute("assistant-b"), nav.currentBackStackEntry?.toRoute<AssistantChannelsRoute>())
+        }
+    }
+
+    @Test fun profileAndConnectorReturnKeepTheCreationIdentity() {
+        mountGraph()
+        compose.runOnIdle {
+            nav.openAgentProfileDestination(AgentProfileDestination.CHANNELS, "assistant-b", 42L)
+            val original = nav.currentBackStackEntry
+            nav.openConnectorsFromChannels()
+            nav.openChannelsFromConnectors()
+            assertSame(original, nav.currentBackStackEntry)
+            assertEquals(AssistantChannelOwnerRoute("assistant-b", 42L), original?.toRoute<AssistantChannelOwnerRoute>())
+        }
+    }
+
     private fun mountGraph() {
         compose.setContent {
             val controller = rememberNavController()
@@ -83,6 +104,7 @@ class ChannelConnectorNavigationTest {
                 composable<SearchRoute> {}
                 composable<ChannelSettingsRoute> {}
                 composable<AssistantChannelsRoute> {}
+                composable<AssistantChannelOwnerRoute> {}
                 composable<ConnectorSettingsRoute> {}
             }
             nav = controller

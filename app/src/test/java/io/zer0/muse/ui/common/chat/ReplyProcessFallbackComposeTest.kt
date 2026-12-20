@@ -7,11 +7,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import io.zer0.ai.core.MessageRole
@@ -84,6 +88,7 @@ class ReplyProcessFallbackComposeTest {
         )
         var prefs by mutableStateOf(ChatPreferences(showReasoning = true, showToolCallDetails = true))
         var reasoningExpanded by mutableStateOf(false)
+        var expansion by mutableStateOf(ReplyProcessExpansion())
         compose.setContent {
             val projection = projectChatReplyTrace(
                 owner = owner,
@@ -102,42 +107,68 @@ class ReplyProcessFallbackComposeTest {
                         translucentBackground = false,
                         combineThinkingAndOperations = prefs.combineThinkingAndOperations,
                         nativeDetails = { Text("Native operation controls") },
+                        expansion = expansion,
+                        onExpansionChange = { expansion = it },
                     )
                 }
             }
         }
-        val thinking = disclosure(label(R.string.ux91_traceui_thinking))
-        val operation = disclosure(operationLabel(ReplyOperationStatus.FAILED))
-        val details = disclosure(label(R.string.tool_label_read_file))
-        operation.assertExists()
-        thinking.assertDoesNotExist()
-        operation.performClick()
-        compose.onNodeWithText(reasoning).assertExists()
-        details.assertExists()
-        disclosure(label(R.string.ux91_traceui_details)).assertDoesNotExist()
-        details.performClick()
+        // 合并模式：L0 默认收起，只留一句摘要；失败计数直接可见，思考与工具明细不倾倒。
+        val combinedHeader = compose.onNodeWithTag(ReplyProcessTags.HEADER)
+        combinedHeader.assertExists()
+        compose.onNodeWithText(label(R.string.chat_process_failed_items, 1), substring = true).assertExists()
+        compose.onNodeWithText(reasoning).assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.tool_label_read_file)).assertDoesNotExist()
+
+        combinedHeader.performClick()
+        compose.waitForIdle()
+        // L1：思考块正文默认收起（折叠行仅显示首行预览），失败操作单独露出紧凑行。
+        compose.onNodeWithTag(ReplyProcessTags.REASONING_BODY).assertDoesNotExist()
+        val operationToggle = disclosure(label(R.string.tool_label_read_file))
+        operationToggle.assertExists()
+        operationToggle.performClick()
+        compose.waitForIdle()
         compose.onNodeWithText(label(R.string.chat_tool_result)).assertExists()
         compose.onNodeWithText(label(R.string.common_copy)).assertExists()
-        operation.performClick()
+        disclosure(label(R.string.ux91_traceui_details)).assertDoesNotExist()
+        operationToggle.performClick()
+        compose.waitForIdle()
+        // 单独展开该段思考才显示正文，不影响其余状态。
+        compose.onNodeWithTag(ReplyProcessTags.reasoning(owner.id.toString())).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(ReplyProcessTags.REASONING_BODY).assertExists().assert(hasText(reasoning))
 
-        compose.runOnIdle { prefs = prefs.copy(combineThinkingAndOperations = false) }
-        thinking.performClick()
-        compose.onNodeWithText(reasoning).assertExists()
-        details.assertDoesNotExist()
-        operation.performClick()
+        // 拆分模式：思考与操作各自独立摘要。
+        compose.runOnIdle {
+            prefs = prefs.copy(combineThinkingAndOperations = false)
+            reasoningExpanded = false
+            expansion = ReplyProcessExpansion()
+        }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag(ReplyProcessTags.HEADER).assertCountEquals(2)
+        compose.onAllNodesWithTag(ReplyProcessTags.HEADER)[0].performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(ReplyProcessTags.REASONING_BODY).assertDoesNotExist()
+        compose.onNodeWithTag(ReplyProcessTags.reasoning(owner.id.toString())).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(ReplyProcessTags.REASONING_BODY).assertExists().assert(hasText(reasoning))
+        compose.onAllNodesWithTag(ReplyProcessTags.HEADER)[1].performClick()
+        compose.waitForIdle()
+        val details = disclosure(label(R.string.tool_label_read_file))
         details.assertExists()
         compose.onNodeWithText("Native operation controls").assertExists()
-        thinking.performClick()
-        compose.onNodeWithText(reasoning).assertDoesNotExist()
-        details.assertExists()
+        details.performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(label(R.string.chat_tool_result)).assertExists()
 
         compose.runOnIdle { prefs = prefs.copy(showToolCallDetails = false) }
-        operation.assertDoesNotExist()
+        compose.waitForIdle()
         details.assertDoesNotExist()
         compose.onNodeWithText("Native operation controls").assertDoesNotExist()
-        thinking.assertExists()
+        compose.onAllNodesWithTag(ReplyProcessTags.HEADER).assertCountEquals(1)
         compose.runOnIdle { prefs = prefs.copy(showReasoning = false) }
-        thinking.assertDoesNotExist()
+        compose.waitForIdle()
+        compose.onAllNodesWithTag(ReplyProcessTags.HEADER).assertCountEquals(0)
     }
 
     @Test
@@ -254,32 +285,27 @@ class ReplyProcessFallbackComposeTest {
                 }
             }
         }
-        val thinking = disclosure(label(R.string.ux91_traceui_thinking))
-        val operation = disclosure(operationLabel(ReplyOperationStatus.FAILED))
-        thinking.assertExists()
-        operation.assertExists()
+        // 拆分模式下思考面板与操作面板各自持有独立摘要。
+        compose.onAllNodesWithTag(ReplyProcessTags.HEADER).assertCountEquals(2)
         compose.runOnIdle { prefs = prefs.copy(showReasoning = false) }
-        thinking.assertDoesNotExist()
-        operation.assertExists()
+        compose.waitForIdle()
+        compose.onAllNodesWithTag(ReplyProcessTags.HEADER).assertCountEquals(1)
 
         compose.runOnIdle { live = false }
-        thinking.assertDoesNotExist()
-        operation.assertExists()
+        compose.waitForIdle()
+        compose.onAllNodesWithTag(ReplyProcessTags.HEADER).assertCountEquals(1)
         compose.onNodeWithText(body).assertExists()
         compose.runOnIdle { prefs = prefs.copy(showReasoning = true, showToolCallDetails = false) }
-        thinking.assertExists()
-        operation.assertDoesNotExist()
+        compose.waitForIdle()
+        compose.onAllNodesWithTag(ReplyProcessTags.HEADER).assertCountEquals(1)
         compose.onNodeWithText(body).assertExists()
         compose.runOnIdle { prefs = prefs.copy(showReasoning = false) }
-        thinking.assertDoesNotExist()
-        operation.assertDoesNotExist()
+        compose.waitForIdle()
+        compose.onAllNodesWithTag(ReplyProcessTags.HEADER).assertCountEquals(0)
         compose.onNodeWithText(body).assertExists()
     }
 
-    private fun label(id: Int): String = compose.activity.getString(id)
-
-    private fun operationLabel(status: ReplyOperationStatus): String =
-        compose.activity.getString(R.string.ux91_traceui_action_status, label(ReplyOperationKind.READ.label), label(status.label))
+    private fun label(id: Int, vararg args: Any?): String = compose.activity.getString(id, *args)
 
     private fun disclosure(text: String) = compose.onNode(hasClickAction() and hasText(text))
 }

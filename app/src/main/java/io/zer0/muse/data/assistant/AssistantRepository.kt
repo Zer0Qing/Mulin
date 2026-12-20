@@ -390,7 +390,11 @@ class AssistantRepository(
         }
     }
 
-    private suspend fun saveWithRoleHistory(previous: AssistantEntity?, assistant: AssistantEntity) {
+    private suspend fun saveWithRoleHistory(
+        previous: AssistantEntity?,
+        assistant: AssistantEntity,
+        replacingCard: Boolean = false,
+    ) {
         if (previous != null && previous.enabled != assistant.enabled) io.zer0.muse.tools.DelegationPermission.invalidate(assistant.id)
         val revisions = database?.assistantRoleRevisionDao()
         val previousProfile = previous?.roleProfile()
@@ -404,12 +408,16 @@ class AssistantRepository(
             )
             revisions.trim(assistant.id, 20)
         }
-        if (previous != null && (previous.memoryEnabled != assistant.memoryEnabled || previous.useGlobalMemory != assistant.useGlobalMemory)) {
-            io.zer0.memory.runtime.ConversationMemoryAuthorization.changeAssistant(assistant.id) {
-                dao.upsert(assistant.copy(memoryPolicyChangedAt = System.currentTimeMillis()))
-            }
+        val memoryChanged = previous != null &&
+            (previous.memoryEnabled != assistant.memoryEnabled || previous.useGlobalMemory != assistant.useGlobalMemory)
+        val targetChanged = previous != null &&
+            (previous.enabled != assistant.enabled || previous.openingOwner != assistant.openingOwner || replacingCard)
+        val changedAt = if (memoryChanged) System.currentTimeMillis() else previous?.memoryPolicyChangedAt ?: assistant.memoryPolicyChangedAt
+        val next = assistant.copy(memoryPolicyChangedAt = changedAt)
+        if (memoryChanged || targetChanged) {
+            io.zer0.memory.runtime.ConversationMemoryAuthorization.changeAssistant(assistant.id) { dao.upsert(next) }
         } else {
-            dao.upsert(assistant.copy(memoryPolicyChangedAt = previous?.memoryPolicyChangedAt ?: assistant.memoryPolicyChangedAt))
+            dao.upsert(next)
         }
         if (assistant.id == "default" && previous != null && previous.name != assistant.name) {
             namePreferences.edit().putLong(KEY_DEFAULT_NAME_EDITED_AT_CREATION, assistant.createdAt).apply()
@@ -487,7 +495,7 @@ class AssistantRepository(
         requireNotNull(database).withTransaction {
             authorize()
             check(dao.getById(before.id) == before) { "Character card changed while awaiting approval" }
-            saveWithRoleHistory(before, after)
+            saveWithRoleHistory(before, after, replacingCard = true)
             checkToolPkgSettingsCommit()
         }
     }
@@ -500,7 +508,9 @@ class AssistantRepository(
                 check(dao.getById(card.id) == card) { "Character card changed while awaiting approval" }
                 check(requireNotNull(settings).getDefaultAssistantId() != card.id) { "Clear the active card before deleting it" }
                 check(!db.sessionDao().hasAnySessionForAssistant(card.id)) { "This character card already has chats" }
-                dao.deleteById(card.id)
+                io.zer0.memory.runtime.ConversationMemoryAuthorization.changeAssistant(card.id) {
+                    dao.deleteById(card.id)
+                }
                 checkToolPkgSettingsCommit()
             }
         }
@@ -595,7 +605,11 @@ class AssistantRepository(
 
     /** U-26: 启用/停用助手(停用后不出现在候选列表)。 */
     suspend fun setEnabled(id: String, enabled: Boolean): Unit = selectionLock.withLock {
-        dao.setEnabled(id, enabled)
+        if (dao.getById(id)?.enabled != enabled) {
+            io.zer0.memory.runtime.ConversationMemoryAuthorization.changeAssistant(id) {
+                dao.setEnabled(id, enabled)
+            }
+        }
         io.zer0.muse.tools.DelegationPermission.invalidate(id)
         val prefs = settings ?: return@withLock
         val current = prefs.getDefaultAssistantId()

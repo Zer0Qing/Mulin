@@ -111,6 +111,7 @@ internal fun Ui106AppearanceOverview(
                 )
             }
         }
+        item(key = "page_display") { PageDisplaySection(settings.appearance.pageDisplay) }
     }
     if (choosingLanguage) {
         val language by settings.languageFlow.collectAsStateWithLifecycle(initialValue = settings.getLanguageSync())

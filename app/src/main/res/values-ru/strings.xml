@@ -74,15 +74,15 @@
     <string name="data_management_clear_cache">Очистить кеш</string>
     <string name="data_management_clear_cache_confirm">Очистить весь кеш?</string>
     <string name="data_management_clear_cache_done">Кэш очищен</string>
-    <string name="data_management_clear_chats">Очистить все разговоры</string>
+    <string name="data_management_clear_chats">Очистить историю диалогов</string>
     <string name="data_management_clear_chats_confirm">Очистить все разговоры?</string>
     <string name="data_management_clear_chats_done">Все разговоры удалены</string>
     <string name="data_management_db_size">Размер базы данных</string>
     <string name="data_management_entry">Управление данными</string>
     <string name="data_management_memories">Воспоминания</string>
     <string name="data_management_messages">Сообщения</string>
-    <string name="data_management_reset_memory">Сбросить память</string>
-    <string name="data_management_reset_memory_confirm">Сбросить всю память?</string>
+    <string name="data_management_reset_memory">Сбросить память всех помощников и групп</string>
+    <string name="data_management_reset_memory_confirm">Навсегда удаляются факты, закреплённые воспоминания, сводки диалогов, контрольные точки контекста и история обработки памяти всех помощников, а также память групп. История диалогов сохранится.</string>
     <string name="data_management_reset_memory_done">Сброс памяти</string>
     <string name="data_management_sessions">Разговоры</string>
     <string name="data_management_title">Управление данными</string>
@@ -187,7 +187,7 @@
     <string name="quote_clear">Отменить цитату</string>
     <string name="quote_label_assistant">Помощник по цитатам</string>
     <string name="quote_label_user">Цитата пользователя</string>
-    <string name="recently_deleted_auto_clear">Удалённые чаты хранятся 7 дней</string>
+    <string name="recently_deleted_auto_clear">Удалённые диалоги хранятся 7 дней. Группы здесь восстановить нельзя. Удалённое избранное находится в отдельной корзине.</string>
     <string name="recently_deleted_empty">Нет удаленных разговоров</string>
     <string name="recently_deleted_permanent_delete">Удалить навсегда</string>
     <string name="recently_deleted_permanent_delete_confirm">Удалить навсегда?</string>

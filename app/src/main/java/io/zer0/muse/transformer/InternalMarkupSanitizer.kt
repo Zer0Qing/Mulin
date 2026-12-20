@@ -150,6 +150,47 @@ object InternalMarkupSanitizer {
      */
     fun searchableContent(text: String): String = stripCardState(text)
 
+    /**
+     * Plain-text preview helper for list subtitles, quote bars, pinned banners, and search snippets.
+     * Strips internal tags/card state first, then removes common Markdown syntax while collapsing
+     * whitespace to a single line. Neutral [[muse:...]] markers are preserved for downstream localization.
+     */
+    fun plainTextPreview(text: String, collapseWhitespace: Boolean = true): String {
+        val stripped = stripForDisplay(text)
+        if (stripped.isBlank()) return ""
+        val withoutBlocks = previewCodeFenceRegex.replace(stripped, " ")
+            .replace(previewImageRegex, "")
+            .replace(previewLinkRegex, "$1")
+            .replace(previewHeadingRegex, "")
+            .replace(previewQuoteRegex, "")
+            .replace(previewListRegex, "")
+            .replace(previewInlineCodeRegex, "$1")
+            .replace(previewBoldRegex, "$1")
+            .replace(previewBoldUnderscoreRegex, "$1")
+            .replace(previewItalicRegex, "$1")
+            .replace(previewUnclosedBoldRegex, "")
+            .replace(previewHrRegex, " ")
+        return if (collapseWhitespace) {
+            previewWhitespaceRegex.replace(withoutBlocks, " ").trim()
+        } else {
+            withoutBlocks.trim()
+        }
+    }
+
+    private val previewCodeFenceRegex = Regex("(?m)^```[^\\n]*$")
+    private val previewImageRegex = Regex("!\\[[^\\]]*]\\([^)]*\\)")
+    private val previewLinkRegex = Regex("\\[([^\\]]+)]\\([^)]*\\)")
+    private val previewHeadingRegex = Regex("(?m)^\\s{0,3}#{1,6}\\s+")
+    private val previewQuoteRegex = Regex("(?m)^\\s*>+\\s?")
+    private val previewListRegex = Regex("(?m)^\\s*(?:[-*+]|\\d+\\.)\\s+")
+    private val previewInlineCodeRegex = Regex("`([^`]+)`")
+    private val previewBoldRegex = Regex("\\*\\*([^*]+)\\*\\*")
+    private val previewBoldUnderscoreRegex = Regex("__([^_]+)__")
+    private val previewItalicRegex = Regex("(?<!\\*)\\*([^*\n]+)\\*(?!\\*)")
+    private val previewUnclosedBoldRegex = Regex("\\*\\*")
+    private val previewHrRegex = Regex("(?m)^\\s*([-*_])(?:\\s*\\1){2,}\\s*$")
+    private val previewWhitespaceRegex = Regex("\\s+")
+
     /** 返回可以直接展示给用户的正文（内部标记块 + 卡片状态尾巴）。 */
     fun stripForDisplay(text: String): String {
         // v2.6.7 性能: 快速路径。所有内部标记都以 '<' 或 '[' 开头，

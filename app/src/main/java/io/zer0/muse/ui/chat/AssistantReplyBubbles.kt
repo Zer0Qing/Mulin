@@ -53,6 +53,7 @@ internal fun rememberAssistantReplyReveal(
     canPublish: Boolean = true,
     cancelled: Boolean = false,
     turnKey: String? = null,
+    hasStreamingBody: Boolean = false,
 ): AssistantReplyReveal? {
     val reducedMotion = MuseMotion.isReducedMotion()
     val observe = enabled && conversation != null
@@ -69,6 +70,7 @@ internal fun rememberAssistantReplyReveal(
         cancelled = cancelled,
         turnKey = turnKey,
         reducedMotion = reducedMotion,
+        hasStreamingBody = hasStreamingBody,
     )
     SideEffect { history.state = next }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
@@ -78,8 +80,19 @@ internal fun rememberAssistantReplyReveal(
 }
 
 @Composable
-internal fun rememberAssistantReplyParts(enabled: Boolean, text: String): List<String> = remember(enabled, text) {
-    if (enabled) splitChatBubbleText(text).takeIf { it.size > 1 }.orEmpty() else emptyList()
+internal fun rememberAssistantReplyParts(
+    enabled: Boolean,
+    text: String,
+    streaming: Boolean = false,
+    messageKey: String? = null,
+): List<String> {
+    if (!enabled) return emptyList()
+    val prefix = remember(messageKey) { StreamingReplyParts() }
+    val parts = remember(prefix, text, streaming) {
+        if (streaming) prefix.project(text) else splitChatBubbleText(text)
+    }
+    if (streaming) SideEffect { prefix.commit(text, parts) }
+    return if (streaming || parts.size > 1) parts else emptyList()
 }
 
 @Composable
@@ -101,6 +114,10 @@ internal fun AssistantReplyBubbles(
     backgroundIsDark: Boolean = LocalIsDarkTheme.current,
     citationUrls: List<String> = emptyList(),
     selectionEnabled: Boolean = true,
+    streaming: Boolean = false,
+    cardId: String? = null,
+    onHtmlPreview: (String) -> Unit = {},
+    onCardAction: ((io.zer0.muse.ui.markdown.CardAction) -> Unit)? = null,
     onOpenMenu: (() -> Unit)? = null,
     onReveal: () -> Unit = {},
     leading: @Composable () -> Unit = {},
@@ -182,19 +199,38 @@ internal fun AssistantReplyBubbles(
                             canvas = canvas,
                             backgroundIsDark = backgroundIsDark,
                         )
-                        if (hasInlineMarkdownSyntax(part, citationUrls.isNotEmpty())) {
+                        if (streaming || hasInlineMarkdownSyntax(part, citationUrls.isNotEmpty()) ||
+                            part.contains('\n') || part.startsWith('#')
+                        ) {
                             CompositionLocalProvider(
                                 LocalBubbleSurfaceColor provides customSurface,
                                 io.zer0.muse.ui.markdown.LocalMarkdownTableExport provides onSaveMarkdownTable,
                             ) {
-                                MarkdownText(
-                                    text = part,
-                                    style = style,
-                                    color = color,
-                                    citationUrls = citationUrls,
-                                    disableLinks = !selectionEnabled,
-                                    messageColors = messageColors,
-                                )
+                                if (cardId != null) {
+                                    StickerAwareMarkdownBody(
+                                        text = part,
+                                        stickerSeed = cardId.hashCode().toLong(),
+                                        style = style,
+                                        color = color,
+                                        citationUrls = citationUrls,
+                                        isStreaming = streaming && index == parts.lastIndex,
+                                        disableLinks = !selectionEnabled,
+                                        onHtmlPreview = onHtmlPreview,
+                                        onCardAction = onCardAction,
+                                        cardId = cardId,
+                                        messageColors = messageColors,
+                                    )
+                                } else {
+                                    MarkdownText(
+                                        text = part,
+                                        isStreaming = streaming && index == parts.lastIndex,
+                                        style = style,
+                                        color = color,
+                                        citationUrls = citationUrls,
+                                        disableLinks = !selectionEnabled,
+                                        messageColors = messageColors,
+                                    )
+                                }
                             }
                         } else {
                             val paint = messageColors?.paint(color)

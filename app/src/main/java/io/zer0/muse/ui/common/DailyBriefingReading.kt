@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -141,6 +143,8 @@ internal fun DailyBriefingPaperReader(
     selection: MutableState<String?> = rememberSaveable(space) { mutableStateOf<String?>(null) },
     onRefreshBriefing: (() -> Unit)? = null,
     refreshLoading: Boolean = false,
+    refreshEnabled: Boolean = true,
+    refreshNotice: Int? = null,
     onSwitchToFeed: (() -> Unit)? = null,
 ) {
     val basePages = remember(entries, space) { entries.filter { it.isInSpace(space) }.distinctBy { it.id } }
@@ -203,6 +207,9 @@ internal fun DailyBriefingPaperReader(
                         BriefingPaperFinaleCard(
                             colors = colors,
                             refreshLoading = refreshLoading,
+                            settled = settled,
+                            refreshEnabled = refreshEnabled,
+                            refreshNotice = refreshNotice,
                             onRefresh = onRefreshBriefing,
                             onSwitchToFeed = onSwitchToFeed,
                         )
@@ -400,15 +407,20 @@ private fun BriefingPageStatus(
 
 @Composable
 private fun BriefingPaperFinaleCard(
+    settled: Boolean,
     colors: BriefingPaperColors,
     refreshLoading: Boolean,
+    refreshEnabled: Boolean,
+    refreshNotice: Int?,
     onRefresh: () -> Unit,
     onSwitchToFeed: (() -> Unit)?,
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .then(if (settled) Modifier else Modifier.clearAndSetSemantics { hideFromAccessibility() })
             .testTag(BRIEFING_FINALE_CARD_TAG)
+            .verticalScroll(rememberScrollState(), enabled = settled)
             .padding(horizontal = MuseSpacing.xl, vertical = MuseSpacing.xxl),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(MuseSpacing.lg, Alignment.CenterVertically),
@@ -455,7 +467,8 @@ private fun BriefingPaperFinaleCard(
                 textAlign = TextAlign.Center,
             )
             Text(
-                text = stringResource(R.string.briefing_paper_finale_subtitle),
+                text = stringResource(refreshNotice ?: R.string.briefing_paper_finale_subtitle),
+                modifier = if (settled) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.mutedInk,
                 textAlign = TextAlign.Center,
@@ -463,9 +476,9 @@ private fun BriefingPaperFinaleCard(
         }
         MuseCapsuleButton(
             text = stringResource(R.string.briefing_paper_refresh_cta),
-            onClick = onRefresh,
+            onClick = { if (settled && refreshEnabled && !refreshLoading) onRefresh() },
             loading = refreshLoading,
-            enabled = !refreshLoading,
+            enabled = settled && refreshEnabled && !refreshLoading,
             variant = IosCapsuleButtonVariant.Primary,
             size = MuseButtonSize.Medium,
             fillWidth = false,
@@ -474,7 +487,8 @@ private fun BriefingPaperFinaleCard(
         if (onSwitchToFeed != null) {
             MuseTextAction(
                 text = stringResource(R.string.briefing_paper_switch_to_feed),
-                onClick = onSwitchToFeed,
+                enabled = settled,
+                onClick = { if (settled) onSwitchToFeed() },
             )
         }
     }

@@ -31,7 +31,9 @@ class ChatScreenSessionScopeWiringTest {
             source.contains("SessionTodoBar(sessionId = state.currentSessionId ?: \"\")"),
         )
         assertTrue(
-            source.contains("SessionTodoBar(sessionId = effectiveChatSessionId(state).orEmpty())"),
+            Regex(
+                """SessionTodoBar\(\s*sessionId = effectiveChatSessionId\(state\)\.orEmpty\(\),\s*showSettled = preferences\.showProcess,\s*\)""",
+            ).containsMatchIn(source),
         )
         assertFalse(source.contains("LaunchedEffect(state.currentSessionId)"))
         assertFalse(source.contains("LaunchedEffect(state.hasDraft, state.currentSessionId)"))

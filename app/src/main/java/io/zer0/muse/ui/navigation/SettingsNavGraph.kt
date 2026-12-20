@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.navigation
 
+import io.zer0.muse.ui.settings.SettingsSearchFocus
 import androidx.compose.runtime.LaunchedEffect
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
@@ -53,6 +54,7 @@ import io.zer0.muse.ui.settings.SettingsDataImportPage
 import io.zer0.muse.ui.settings.SettingsDataPage
 import io.zer0.muse.ui.settings.SettingsDiagnosticsPage
 import io.zer0.muse.ui.settings.SettingsDirectory
+import io.zer0.muse.ui.settings.SettingsEntryAction
 import io.zer0.muse.ui.settings.SettingsGroupPage
 import io.zer0.muse.ui.settings.SettingsLiquidGlassPage
 import io.zer0.muse.ui.settings.SettingsMcpPage
@@ -78,6 +80,7 @@ import io.zer0.muse.ui.settings.UserProfileEditPage
 import io.zer0.muse.ui.settings.VisionSettingsPage
 import io.zer0.muse.ui.settings.WebAccessPage
 import io.zer0.muse.ui.settings.openSettingsResult
+import io.zer0.muse.ui.settings.searchTarget
 import io.zer0.muse.ui.terminal.TerminalScreen
 import org.koin.compose.koinInject
 
@@ -110,13 +113,16 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
     composable<SettingsSearchRoute> { entry ->
         SettingsSearchPage(
             onBack = { if (navController.currentBackStackEntry == entry) navController.popBackStackSafe() },
-            onNavigate = { target, title ->
-                if (navController.currentBackStackEntry == entry) navController.openSettingsResult(target, title)
+            onNavigate = { target: SettingsEntryAction.Navigate, focus: SettingsSearchFocus? ->
+                if (navController.currentBackStackEntry == entry) navController.openSettingsResult(target, focus)
             },
         )
     }
     composable<DeviceContextRoute> {
         DeviceContextPage(onBack = { navController.popBackStackSafe() })
+    }
+    val openExecutionDetails = {
+        navController.openSettingsResult(SettingsEntryAction.Navigate(SettingsAgentRoute), SettingsSearchFocus.Details)
     }
     composable<SettingsDirectoryGroupRoute> { entry ->
         val route = entry.toRoute<SettingsDirectoryGroupRoute>()
@@ -129,11 +135,13 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
                 focusEntry = route.focusEntry.ifBlank { null },
                 onBack = { navController.popBackStackSafe() },
                 onNavigate = { target -> navController.navigateSingleTop(target) },
+                onOpenExecutionDetails = openExecutionDetails,
                 fromDirectory = true,
+                directoryKey = route.kind,
             )
         }
     }
-    // 设置一级分类页：首页 14 个分类点进来后的条目列表
+    // Keep existing saved category links and their focused entries.
     composable<SettingsGroupRoute> { backStackEntry ->
         val route = backStackEntry.toRoute<SettingsGroupRoute>()
         // 路由里存的是字符串 id；映射不到就回首页，不要拿一个默认分类把用户带到错地方。
@@ -149,6 +157,7 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
                 focusEntry = route.focusEntry.ifBlank { null },
                 onBack = { navController.popBackStackSafe() },
                 onNavigate = { target -> navController.navigateSingleTop(target) },
+                onOpenExecutionDetails = openExecutionDetails,
             )
         }
     }
@@ -161,14 +170,16 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
         )
     }
     // v0.26: 设置二级页 — 模型与服务(v1.133: 仅供应商列表,其他拆为独立二级页)
-    composable<SettingsModelRoute> {
-        SettingsModelPage(
-            onBack = { navController.popBackStackSafe() },
-            onOpenProviderPicker = { navController.navigateSingleTop(SettingsProviderPickerRoute) },
-            // v1.0.74 fix: 字符串路由已废弃且未注册,必崩;改用类型安全路由
-            onOpenAsr = { navController.navigateSingleTop(SettingsAsrRoute) },
-            onOpenLocalModels = { navController.navigateSingleTop(SettingsOfflineSpeechModelsRoute) },
-        )
+    composable<SettingsModelRoute> { entry ->
+        SettingsSearchLanding(entry) {
+            SettingsModelPage(
+                onBack = { navController.popBackStackSafe() },
+                onOpenProviderPicker = { navController.navigateSingleTop(SettingsProviderPickerRoute) },
+                // v1.0.74 fix: 字符串路由已废弃且未注册,必崩;改用类型安全路由
+                onOpenAsr = { navController.navigateSingleTop(SettingsAsrRoute) },
+                onOpenLocalModels = { navController.navigateSingleTop(SettingsOfflineSpeechModelsRoute) },
+            )
+        }
     }
     composable<SettingsProviderPickerRoute> { entry ->
         SettingsProviderPickerPage(
@@ -192,12 +203,14 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
         )
     }
     // B0-04: 设置二级页 — 任务模型路由
-    composable<SettingsTaskRoutingRoute> {
-        TaskRoutingSettingsPage(
-            onBack = { navController.popBackStackSafe() },
-            // v2.x: 辅助模型区块的视觉入口 → 视觉辅助独立页
-            onOpenVision = { navController.navigateSingleTop(SettingsVisionRoute) },
-        )
+    composable<SettingsTaskRoutingRoute> { entry ->
+        SettingsSearchLanding(entry) {
+            TaskRoutingSettingsPage(
+                onBack = { navController.popBackStackSafe() },
+                // v2.x: 辅助模型区块的视觉入口 → 视觉辅助独立页
+                onOpenVision = { navController.navigateSingleTop(SettingsVisionRoute) },
+            )
+        }
     }
     composable<SettingsWebSearchRoute> { entry ->
         SettingsSearchLanding(entry) {
@@ -221,10 +234,12 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
     }
     composable<SettingsWebSearchProviderRoute> { backStackEntry ->
         val route = backStackEntry.toRoute<SettingsWebSearchProviderRoute>()
-        SettingsWebSearchProviderDetailPage(
-            providerKey = route.providerKey,
-            onBack = { navController.popBackStackSafe() },
-        )
+        SettingsSearchLanding(backStackEntry) {
+            SettingsWebSearchProviderDetailPage(
+                providerKey = route.providerKey,
+                onBack = { navController.popBackStackSafe() },
+            )
+        }
     }
     // v1.133: 设置二级页 — 语音识别 ASR(从 SettingsModelPage 拆出)
     composable<SettingsAsrRoute> {
@@ -276,25 +291,30 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
         )
     }
     // P3-3: 权限配置向导(无障碍 / Shizuku / Root 三通道)
-    composable<SettingsPermissionWizardRoute> {
-        PermissionWizardScreen(
-            onBack = { navController.popBackStackSafe() },
-        )
+    composable<SettingsPermissionWizardRoute> { entry ->
+        SettingsSearchLanding(entry) {
+            PermissionWizardScreen(
+                onBack = { navController.popBackStackSafe() },
+            )
+        }
     }
     // 用户画像编辑页(年龄/城市/MBTI 等)
     composable<UserProfileEditRoute> {
         UserProfileEditPage(
             onBack = { navController.popBackStackSafe() },
+            onOpenMemorySettings = { navController.navigateSingleTop(SettingsMemoryConfigRoute) },
         )
     }
-    // v0.26: 设置二级页 — 数据与备份
-    composable<SettingsDataRoute> {
-        SettingsDataPage(
-            onBack = { navController.popBackStackSafe() },
-            onOpenCloudBackup = { includeSecrets ->
-                navController.navigateSingleTop(SettingsCloudBackupRoute(includeSecrets))
-            },
-        )
+    // 备份与恢复
+    composable<SettingsDataRoute> { entry ->
+        SettingsSearchLanding(entry) {
+            SettingsDataPage(
+                onBack = { navController.popBackStackSafe() },
+                onOpenCloudBackup = { includeSecrets ->
+                    navController.navigateSingleTop(SettingsCloudBackupRoute(includeSecrets))
+                },
+            )
+        }
     }
     // 运行时安装与状态（数据与备份上方）
     composable<SettingsRuntimeRoute> {
@@ -339,10 +359,12 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
     }
     // v0.26: 设置二级页 — 外观
     composable<SettingsAppearanceRoute> { entry ->
-        SettingsAppearancePage(
-            onBack = { if (navController.currentBackStackEntry == entry) navController.popBackStackSafe() },
-            onOpenSection = { navController.navigateSingleTop(SettingsAppearanceSectionRoute(it.name)) },
-        )
+        SettingsSearchLanding(entry) {
+            SettingsAppearancePage(
+                onBack = { if (navController.currentBackStackEntry == entry) navController.popBackStackSafe() },
+                onOpenSection = { navController.navigateSingleTop(SettingsAppearanceSectionRoute(it.name)) },
+            )
+        }
     }
     composable<SettingsAppearanceSectionRoute> { entry ->
         val route = entry.toRoute<SettingsAppearanceSectionRoute>()
@@ -370,10 +392,10 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
         })
     }
     composable<SettingsDesktopPetRoute> { entry ->
-        DesktopPetPage(
-            section = DesktopPetSection.entries.getOrNull(entry.toRoute<SettingsDesktopPetRoute>().section),
-            onBack = { navController.popBackStackSafe() },
-        )
+        val section = DesktopPetSection.entries.getOrNull(entry.toRoute<SettingsDesktopPetRoute>().section)
+        SettingsSearchLanding(entry, legacyFocus = section?.searchTarget) {
+            DesktopPetPage(section = section, onBack = { navController.popBackStackSafe() })
+        }
     }
     // v0.26: 设置二级页 — 关于
     composable<SettingsAboutRoute> { entry ->
@@ -383,6 +405,9 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
                 onOpenLicenses = { navController.navigateSingleTop(LicensesRoute) },
                 onOpenTutorial = { navController.navigateSingleTop(SettingsTutorialRoute) },
                 onOpenAuthorSupport = { navController.navigateSingleTop(AuthorSupportRoute) },
+                onOpenExperience = {
+                    navController.navigateSingleTop(FeedbackRoute(FeedbackType.EXPERIENCE.wireName))
+                },
                 onOpenFeedbackIssue = {
                     navController.navigateSingleTop(FeedbackRoute(FeedbackType.ISSUE.wireName))
                 },
@@ -433,6 +458,10 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
                 onOpenQuickActions = { navController.navigateSingleTop(SettingsQuickActionsRoute) },
                 onOpenSessionTerms = { navController.navigateSingleTop(SettingsSessionTermsRoute) },
                 onOpenStickers = { navController.navigateSingleTop(StickerSettingsRoute) },
+                onOpenChatAppearance = {
+                    navController.navigateSingleTop(SettingsAppearanceSectionRoute(AppearanceSection.CHAT_STYLE.name))
+                },
+                onOpenShareTemplate = { navController.navigateSingleTop(SettingsSecurityRoute) },
                 onOpenToolsSettings = { navController.navigateSingleTop(ToolsSettingsRoute) },
             )
         }
@@ -479,14 +508,15 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
         )
     }
     // v0.32: 设置二级页 — 媒体
-    composable<SettingsMediaRoute> {
-        MediaSettingsPage(
-            onBack = { navController.popBackStackSafe() },
-            onOpenVoiceCloning = { navController.navigateSingleTop(VoiceCloningRoute) },
-            onOpenMediaGeneration = { navController.navigateSingleTop(SettingsMediaGenRoute) },
-            // 模型只在供应商里维护：候选为空时出口指回供应商列表
-            onOpenProviderSettings = { navController.navigateSingleTop(SettingsModelRoute) },
-        )
+    composable<SettingsMediaRoute> { entry ->
+        SettingsSearchLanding(entry) {
+            MediaSettingsPage(
+                onBack = { navController.popBackStackSafe() },
+                onOpenVoiceCloning = { navController.navigateSingleTop(VoiceCloningRoute) },
+                // 模型只在供应商里维护：候选为空时出口指回供应商列表
+                onOpenProviderSettings = { navController.navigateSingleTop(SettingsModelRoute) },
+            )
+        }
     }
     // 生图与生视频模型配置页
     composable<SettingsMediaGenRoute> {
@@ -593,10 +623,12 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
         )
     }
     // 设置二级页 — 网络代理
-    composable<SettingsProxyRoute> {
-        ProxySettingsPage(
-            onBack = { navController.popBackStackSafe() },
-        )
+    composable<SettingsProxyRoute> { entry ->
+        SettingsSearchLanding(entry) {
+            ProxySettingsPage(
+                onBack = { navController.popBackStackSafe() },
+            )
+        }
     }
     // v1.25: 设置二级页 — 多 Agent 协作
     composable<SettingsMultiAgentRoute> { entry ->
@@ -612,26 +644,32 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
         SettingsSearchLanding(entry) {
             ProactiveMessageSettingsPage(
                 onBack = { navController.popBackStackSafe() },
-                onOpenDirectives = { navController.navigateSingleTop(SettingsAgentDirectivesRoute) },
+                onOpenDirectives = { id ->
+                    if (id == null) navController.navigateSingleTop(SettingsAgentDirectivesRoute)
+                    else navController.navigateSingleTop(SettingsReminderDirectivesRoute(id))
+                },
                 onOpenKeepAlive = { navController.navigateSingleTop(KeepAliveSettingsRoute) },
                 onOpenUserInbox = { navController.navigateSingleTop(UserInboxRoute) },
             )
         }
     }
-    composable<SettingsAgentRoute> {
-        AgentSettingsPage(
-            onBack = { navController.popBackStackSafe() },
-            onOpenMultiAgentSettings = { navController.navigateSingleTop(SettingsMultiAgentRoute()) },
-            onOpenAgentDm = { navController.navigateSingleTop(AgentDmRoute) },
-            onOpenPreferences = { navController.navigateSingleTop(SettingsPreferenceRoute) },
-            onOpenDirectives = { navController.navigateSingleTop(SettingsAgentDirectivesRoute) },
-            onOpenKeepAlive = { navController.navigateSingleTop(KeepAliveSettingsRoute) },
-            onOpenMiniPhone = if (io.zer0.muse.feature.FeatureFlags.MINI_PHONE_ENTRY) {
-                { navController.navigateSingleTop(MiniPhoneRoute) }
-            } else {
-                null
-            },
-        )
+    composable<SettingsAgentRoute> { entry ->
+        SettingsSearchLanding(entry) {
+            AgentSettingsPage(
+                onBack = { navController.popBackStackSafe() },
+                onOpenMultiAgentSettings = { navController.navigateSingleTop(SettingsMultiAgentRoute()) },
+                onOpenAgentDm = { navController.navigateSingleTop(AgentDmRoute) },
+                onOpenPreferences = { navController.navigateSingleTop(SettingsPreferenceRoute) },
+                onOpenDirectives = { navController.navigateSingleTop(SettingsAgentDirectivesRoute) },
+                onOpenProactive = { navController.navigateSingleTop(SettingsProactiveRoute) },
+                onOpenKeepAlive = { navController.navigateSingleTop(KeepAliveSettingsRoute) },
+                onOpenMiniPhone = if (io.zer0.muse.feature.FeatureFlags.MINI_PHONE_ENTRY) {
+                    { navController.navigateSingleTop(MiniPhoneRoute) }
+                } else {
+                    null
+                },
+            )
+        }
     }
     // v2.6.7 fix (AUDIT F9): 用户偏好管理页。
     composable<SettingsPreferenceRoute> {
@@ -742,6 +780,13 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
         WebAccessPage(onBack = { navController.popBackStackSafe() })
     }
     // 它该做与不该做的事（用户约定）— 设置 → 自动化 分组
+    composable<SettingsReminderDirectivesRoute> { entry ->
+        AgentDirectivesPage(
+            onBack = { navController.popBackStackSafe() },
+            initialAssistantId = entry.toRoute<SettingsReminderDirectivesRoute>().assistantId,
+            onOpenVoiceSettings = { navController.navigateSingleTop(SettingsMediaRoute) },
+        )
+    }
     composable<SettingsAgentDirectivesRoute> {
         AgentDirectivesPage(
             onBack = { navController.popBackStackSafe() },
@@ -750,26 +795,32 @@ fun NavGraphBuilder.settingsNavGraph(navController: NavHostController, sharedVie
         )
     }
     // 内置浏览器设置 — 地址栏搜索引擎 / Cookies 行为
-    composable<SettingsBrowserRoute> {
-        BrowserSettingsPage(onBack = { navController.popBackStackSafe() })
+    composable<SettingsBrowserRoute> { entry ->
+        SettingsSearchLanding(entry) {
+            BrowserSettingsPage(onBack = { navController.popBackStackSafe() })
+        }
     }
     // 统一插件管理页（外部插件 + Provider 插件合并），旧入口已收敛到 PluginManageRoute
-    composable<PluginManageRoute> {
-        PluginManagePage(
-            onBack = { navController.popBackStackSafe() },
-            onOpenSkills = { navController.navigateSingleTop(SkillsRoute) },
-            onOpenMcp = { navController.navigateSingleTop(McpMarketRoute) },
-            onOpenRuntime = { navController.navigateSingleTop(SettingsRuntimeRoute) },
-        )
+    composable<PluginManageRoute> { entry ->
+        SettingsSearchLanding(entry) {
+            PluginManagePage(
+                onBack = { navController.popBackStackSafe() },
+                onOpenSkills = { navController.navigateSingleTop(SkillsRoute) },
+                onOpenMcp = { navController.navigateSingleTop(McpMarketRoute) },
+                onOpenRuntime = { navController.navigateSingleTop(SettingsRuntimeRoute) },
+            )
+        }
     }
     composable<InstalledPluginRoute> { entry ->
-        PluginManagePage(
-            onBack = { navController.popBackStackSafe() },
-            onOpenSkills = { navController.navigateSingleTop(SkillsRoute) },
-            onOpenMcp = { navController.navigateSingleTop(McpMarketRoute) },
-            onOpenRuntime = { navController.navigateSingleTop(SettingsRuntimeRoute) },
-            initialFocus = entry.toRoute<InstalledPluginRoute>(),
-        )
+        SettingsSearchLanding(entry) {
+            PluginManagePage(
+                onBack = { navController.popBackStackSafe() },
+                onOpenSkills = { navController.navigateSingleTop(SkillsRoute) },
+                onOpenMcp = { navController.navigateSingleTop(McpMarketRoute) },
+                onOpenRuntime = { navController.navigateSingleTop(SettingsRuntimeRoute) },
+                initialFocus = entry.toRoute<InstalledPluginRoute>(),
+            )
+        }
     }
     // v1.0.20: 工具批准管理页 — 从设置 → 聊天 → 工具调用批准 进入
     // 按风险等级分组展示所有工具,每个工具可设置三档策略(ALWAYS_ALLOW / ASK_EVERY_TIME / ALWAYS_DENY)

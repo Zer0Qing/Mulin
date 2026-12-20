@@ -115,6 +115,7 @@ fun FullScreenDocumentReader(
     var textScaleTier by rememberSaveable { mutableIntStateOf(0) }
     val renderedScroll = key(viewTitle, mode, false) { rememberScrollState() }
     val sourceScroll = key(viewTitle, mode, true) { rememberScrollState() }
+    val horizontalScrollState = key(viewTitle, mode) { rememberScrollState() }
     val scrollState = if (showSource) sourceScroll else renderedScroll
     val showText = mode != ArtifactRenderMode.Image && (mode != ArtifactRenderMode.RichWeb || showSource)
 
@@ -329,7 +330,6 @@ fun FullScreenDocumentReader(
                                     (1..lines.size).joinToString("\n")
                                 }
                                 val monoStyle = activeTextStyle.copy(fontFamily = MuseMonoFontFamily)
-                                val horizontalScrollState = rememberScrollState()
                                 SelectionContainer {
                                     Row(
                                         modifier = Modifier

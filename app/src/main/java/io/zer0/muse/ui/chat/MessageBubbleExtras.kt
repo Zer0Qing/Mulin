@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -60,6 +61,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -126,9 +128,26 @@ internal fun ToolCallCard(
     budgetBlocked: Boolean = false,
     traceOperation: ReplyOperation? = null,
     showSearchInitially: Boolean = false,
+    /** 嵌入过程时间线时为 true：渲染为单行紧凑步骤，展开后仍提供完整脱敏回执。 */
+    compactEmbedded: Boolean = false,
+    /** 思考过程内展开成功工具时是否显示结果预览；失败结果保持可见。 */
+    showResultInProcess: Boolean = true,
+    /** 受控展开态；为 null 时沿用组件内 rememberSaveable 状态。 */
+    expandedState: Boolean? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
     val isWebSearch = toolName == "web_search" || toolName == "search"
-    var expanded by rememberSaveable(cardId, toolName) { mutableStateOf(showSearchInitially && isWebSearch) }
+    var localExpanded by rememberSaveable(cardId, toolName) { mutableStateOf(showSearchInitially && isWebSearch) }
+    var attachmentAutoExpanded by rememberSaveable(cardId, toolName) { mutableStateOf(false) }
+    val expanded = (expandedState ?: localExpanded) || attachmentAutoExpanded
+    val setExpanded: (Boolean) -> Unit = { next ->
+        attachmentAutoExpanded = false
+        if (expandedState != null && onExpandedChange != null) {
+            onExpandedChange(next)
+        } else {
+            localExpanded = next
+        }
+    }
 
     // v2.6.0: show_card 专用渲染 —— 工具参数(title/code/data)直接渲染为内联卡片,
     // 不再展示原始参数键值对。解析失败(参数残缺)时回落普通工具卡展示。
@@ -217,7 +236,7 @@ internal fun ToolCallCard(
     }
     // 有附件时默认展开,让用户直接看到可下载的文件芯片
     LaunchedEffect(attachments.isNotEmpty()) {
-        if (attachments.isNotEmpty()) expanded = true
+        if (attachments.isNotEmpty()) attachmentAutoExpanded = true
     }
 
     // I18N-01: 工具摘要/标签经资源解析(zh+en 已入 strings_tools)
@@ -291,117 +310,29 @@ internal fun ToolCallCard(
             )
     }
 
-    Surface(
-        color = if (traceOperation != null && !hasFailed) MaterialTheme.colorScheme.surface else cardBg,
-        shape = MuseShapes.medium,
-        tonalElevation = MuseElevation.none,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(MusePaddings.bubbleInner)) {
-            // ── 头部：图标徽章 + 标签 + 摘要 + 展开箭头 ──
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(role = Role.Button, onClickLabel = toggleActionLabel) { expanded = !expanded }
-                    .semantics {
-                        heading()
-                        stateDescription = headerStateLabel
-                    }
-                    .testTag(ToolDetailTags.HEADER)
-                    .padding(vertical = MusePaddings.tightGap),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // 图标徽章：圆形浅色底 + 语义图标
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(chipBg),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (isRunning) {
-                        MuseSpinner(
-                            size = 16.dp,
-                            color = accentColor,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = accentColor,
-                            modifier = Modifier.size(MuseIconSizes.iconSmall),
-                        )
-                    }
+    val compactTarget = remember(toolName, safeArgs, safeResult) {
+        ToolCallVisuals.targetFor(toolName, safeArgs, safeResult).ifBlank { null }
+    }
+    val compactFailureExcerpt = remember(hasFailed, safeResult, summary) {
+        if (!hasFailed) {
+            null
+        } else {
+            safeResult.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() }
+                ?.let { line ->
+                    if (line.length > COMPACT_FAILURE_EXCERPT_CHARS) line.take(COMPACT_FAILURE_EXCERPT_CHARS) + "…" else line
                 }
-                Spacer(Modifier.width(MusePaddings.contentGap))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = query ?: label,
-                        style = MaterialTheme.typography.bodySmallMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                    Text(
-                        text = detailLine,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (hasFailed) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (searchItems.isNotEmpty()) {
-                    // 状态由头部按钮的 stateDescription 广播；图标保持装饰性，避免覆盖标题读屏。
-                    Icon(
-                        MuseIcons.check,
-                        null,
-                        tint = accentColor,
-                        modifier = Modifier.size(MuseIconSizes.iconSmall),
-                    )
-                    Spacer(Modifier.width(MusePaddings.tightGap))
-                }
-                // 执行耗时：让用户能区分“慢在模型”与“慢在工具”。
-                // 执行中不展示（durationMs 为 null），完成后显示。
-                if (durationMs != null && durationMs > 0) {
-                    Text(
-                        text = formatToolDuration(durationMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                }
-                // 展开箭头（带旋转动画）
-                val rotation by animateFloatAsState(
-                    targetValue = if (expanded) 180f else 0f,
-                    animationSpec = MuseMotion.tween(MuseAnimation.FAST_NORMAL_MS),
-                    label = "toolcard-chevron",
-                )
-                Icon(
-                    imageVector = MuseIcons.chevronDown,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .size(MuseIconSizes.iconSmall)
-                        .rotate(rotation),
-                )
-            }
+                ?: summary.takeIf { it.isNotBlank() }
+        }
+    }
 
-            // ── 展开内容 ──
-            AnimatedVisibility(
-                visible = expanded,
-                enter = MuseMotion.expandFadeEnter(),
-                exit = MuseMotion.expandFadeExit(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(top = MusePaddings.contentGap),
-                    verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                ) {
+    // 展开内容同时服务独立卡片与时间线紧凑条，保证两处回执、附件与详情入口一致。
+    val expandedContent: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier.padding(top = MusePaddings.contentGap),
+            verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+        ) {
                     // v2.6.0: show_card 卡片本体 —— 直接渲染 HTML/SVG 卡片,
                     // 不再展示原始参数键值对与文本结果。
                     if (showCardSpec != null && !budgetBlocked) {
@@ -416,19 +347,20 @@ internal fun ToolCallCard(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     } else {
+                        val resultPreviewVisible = !compactEmbedded || showResultInProcess || hasFailed
                         // 参数：键值对展示（不再裸 {"k":"v"}）
                         if (searchItems.isNotEmpty()) {
-                            SearchReceiptList(searchItems, cardId ?: toolName)
-                        } else if (safeResult.isNotBlank()) {
+                            if (resultPreviewVisible) SearchReceiptList(searchItems, cardId ?: toolName)
+                        } else if (safeResult.isNotBlank() && resultPreviewVisible) {
                             ResultSection(result = safeResult, hasFailed = hasFailed)
                         }
-                        if (paramRows.rows.isNotEmpty() || searchItems.isNotEmpty()) {
+                        if (paramRows.rows.isNotEmpty() || (searchItems.isNotEmpty() && resultPreviewVisible)) {
                             ToolReceiptDisclosure(
                                 title = stringResource(if (searchItems.isEmpty()) R.string.chat_tool_params else R.string.tool_receipt_raw),
                                 identity = cardId ?: toolName,
                             ) {
                                 if (paramRows.rows.isNotEmpty()) ParamSection(paramRows.rows)
-                                if (searchItems.isNotEmpty()) ResultSection(safeResult, hasFailed = false)
+                                if (searchItems.isNotEmpty() && resultPreviewVisible) ResultSection(safeResult, hasFailed = false)
                             }
                         }
                         if (showDetailEntry) {
@@ -496,6 +428,147 @@ internal fun ToolCallCard(
                             )
                         }
                     }
+        }
+    }
+
+    if (compactEmbedded) {
+        Column(modifier = modifier.fillMaxWidth()) {
+            CompactToolCallRow(
+                label = label,
+                target = compactTarget,
+                icon = icon,
+                accentColor = accentColor,
+                isRunning = isRunning,
+                hasFailed = hasFailed,
+                durationMs = durationMs,
+                failureExcerpt = compactFailureExcerpt,
+                expanded = expanded,
+                headerStateLabel = headerStateLabel,
+                toggleActionLabel = toggleActionLabel,
+                onClick = { setExpanded(!expanded) },
+            )
+            AnimatedVisibility(
+                visible = expanded,
+                enter = MuseMotion.expandFadeEnter(),
+                exit = MuseMotion.expandFadeExit(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = MuseSpacing.lg, end = MuseSpacing.xs),
+                ) {
+                    expandedContent()
+                }
+            }
+        }
+    } else {
+        Surface(
+            color = if (traceOperation != null && !hasFailed) MaterialTheme.colorScheme.surface else cardBg,
+            shape = MuseShapes.medium,
+            tonalElevation = MuseElevation.none,
+            modifier = modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(MusePaddings.bubbleInner)) {
+                // ── 头部：图标徽章 + 标签 + 摘要 + 展开箭头 ──
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button, onClickLabel = toggleActionLabel) { setExpanded(!expanded) }
+                        .semantics {
+                            heading()
+                            stateDescription = headerStateLabel
+                        }
+                        .testTag(ToolDetailTags.HEADER)
+                        .padding(vertical = MusePaddings.tightGap),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // 图标徽章：圆形浅色底 + 语义图标
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(chipBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isRunning) {
+                            MuseSpinner(
+                                size = 16.dp,
+                                color = accentColor,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(MuseIconSizes.iconSmall),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(MusePaddings.contentGap))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = query ?: label,
+                            style = MaterialTheme.typography.bodySmallMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                        Text(
+                            text = detailLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hasFailed) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (searchItems.isNotEmpty()) {
+                        // 状态由头部按钮的 stateDescription 广播；图标保持装饰性，避免覆盖标题读屏。
+                        Icon(
+                            MuseIcons.check,
+                            null,
+                            tint = accentColor,
+                            modifier = Modifier.size(MuseIconSizes.iconSmall),
+                        )
+                        Spacer(Modifier.width(MusePaddings.tightGap))
+                    }
+                    // 执行耗时：让用户能区分“慢在模型”与“慢在工具”。
+                    // 执行中不展示（durationMs 为 null），完成后显示。
+                    if (durationMs != null && durationMs > 0) {
+                        Text(
+                            text = formatToolDuration(durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    // 展开箭头（带旋转动画）
+                    val rotation by animateFloatAsState(
+                        targetValue = if (expanded) 180f else 0f,
+                        animationSpec = MuseMotion.tween(MuseAnimation.FAST_NORMAL_MS),
+                        label = "toolcard-chevron",
+                    )
+                    Icon(
+                        imageVector = MuseIcons.chevronDown,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(MuseIconSizes.iconSmall)
+                            .rotate(rotation),
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = expanded,
+                    enter = MuseMotion.expandFadeEnter(),
+                    exit = MuseMotion.expandFadeExit(),
+                ) {
+                    expandedContent()
                 }
             }
         }
@@ -528,6 +601,142 @@ internal fun ToolCallCard(
             confirmText = stringResource(R.string.common_close),
             onConfirm = { showPluginCard = false },
         )
+    }
+}
+
+private const val COMPACT_FAILURE_EXCERPT_CHARS = 80
+
+/**
+ * 时间线内嵌的紧凑工具步骤：视觉行高 32dp，点击热区保持 48dp。
+ *
+ * 失败步骤保留错误摘要与语义色，不因折叠而隐藏。
+ */
+@Composable
+private fun CompactToolCallRow(
+    label: String,
+    target: String?,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accentColor: Color,
+    isRunning: Boolean,
+    hasFailed: Boolean,
+    durationMs: Long?,
+    failureExcerpt: String?,
+    expanded: Boolean,
+    headerStateLabel: String,
+    toggleActionLabel: String,
+    onClick: () -> Unit,
+) {
+    val errorColor = MaterialTheme.colorScheme.error
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val verbColor = if (hasFailed) errorColor else MaterialTheme.colorScheme.onSurface
+    val monoStyle = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = MuseIconSizes.touchTarget)
+                .clip(MuseShapes.small)
+                .then(
+                    if (hasFailed) {
+                        Modifier.background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f), MuseShapes.small)
+                    } else {
+                        Modifier
+                    },
+                )
+                .clickable(role = Role.Button, onClickLabel = toggleActionLabel, onClick = onClick)
+                .semantics { stateDescription = headerStateLabel }
+                .testTag(ToolDetailTags.HEADER)
+                .padding(horizontal = MuseSpacing.xs),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = MuseIconSizes.controlTouch),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.smTight),
+            ) {
+                Box(
+                    modifier = Modifier.size(MuseIconSizes.iconSmall),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isRunning) {
+                        MuseSpinner(size = MuseIconSizes.iconTiny, color = accentColor)
+                    } else {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (hasFailed) errorColor else muted,
+                            modifier = Modifier.size(MuseIconSizes.iconTiny),
+                        )
+                    }
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = verbColor,
+                    fontWeight = if (hasFailed) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (target.isNullOrBlank()) Modifier.weight(1f) else Modifier,
+                )
+                if (!target.isNullOrBlank()) {
+                    Text(
+                        text = target,
+                        style = monoStyle,
+                        color = muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (durationMs != null && durationMs > 0) {
+                    Text(
+                        text = formatToolDuration(durationMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = muted,
+                        maxLines = 1,
+                    )
+                }
+                when {
+                    isRunning -> Unit
+                    hasFailed -> Text(
+                        text = stringResource(R.string.ux91_traceui_failed),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = errorColor,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+
+                    else -> Icon(
+                        imageVector = MuseIcons.check,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(MuseIconSizes.iconTiny),
+                    )
+                }
+                if (expanded) {
+                    Icon(
+                        imageVector = MuseIcons.chevronDown,
+                        contentDescription = null,
+                        tint = muted,
+                        modifier = Modifier
+                            .size(MuseIconSizes.iconTiny)
+                            .rotate(180f),
+                    )
+                }
+            }
+        }
+        if (hasFailed && !failureExcerpt.isNullOrBlank()) {
+            Text(
+                text = stringResource(R.string.chat_process_failure_excerpt, failureExcerpt),
+                style = MaterialTheme.typography.labelSmall,
+                color = errorColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = MuseSpacing.lg, end = MuseSpacing.xs, bottom = MuseSpacing.xxs),
+            )
+        }
     }
 }
 

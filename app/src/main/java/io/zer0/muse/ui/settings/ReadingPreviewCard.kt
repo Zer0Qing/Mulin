@@ -55,7 +55,11 @@ internal fun ReadingPreviewCard(prefs: ChatPreferences, modifier: Modifier = Mod
     var approved by rememberSaveable { mutableStateOf(false) }
     val expanded = toolExpanded && reading.showToolCallDetails
     val stateText = stringResource(
-        if (expanded) R.string.reading_preview_tool_expanded else R.string.reading_preview_tool_collapsed,
+        when {
+            !reading.showToolCallDetails -> R.string.settings141_chat_hidden_steps
+            expanded -> R.string.reading_preview_tool_expanded
+            else -> R.string.reading_preview_tool_collapsed
+        },
     )
     CardGroup(modifier = modifier, title = { Text(stringResource(R.string.reading_preview_title)) }) {
         content(key = "reading_preview_body") {
@@ -150,7 +154,7 @@ internal fun ReadingPreviewCard(prefs: ChatPreferences, modifier: Modifier = Mod
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = stringResource(R.string.reading_preview_approval_hint),
+                    text = stringResource(R.string.settings141_chat_simulation),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -160,7 +164,7 @@ internal fun ReadingPreviewCard(prefs: ChatPreferences, modifier: Modifier = Mod
                 ) {
                     MuseCapsuleButton(
                         text = stringResource(
-                            if (approved) R.string.reading_preview_approval_done else R.string.reading_preview_approval,
+                            if (approved) R.string.reading_preview_approval_done else R.string.settings141_chat_simulate,
                         ),
                         onClick = { approved = !approved },
                         variant = IosCapsuleButtonVariant.Secondary,

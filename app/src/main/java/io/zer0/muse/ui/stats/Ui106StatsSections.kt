@@ -282,14 +282,12 @@ internal fun Ui106StatsTokenUsage(state: StatsViewModel.StatsUiState, rangeLabel
                         val failure = detail.failureReason
                         val entry = detail.settingsEntry
                         if (failure != null && entry != null) {
-                            Ui106StatsDatum(
-                                label = stringResource(R.string.audit07_bg_usage_failed, failure),
-                                value = stringResource(R.string.audit07_bg_usage_open_settings),
-                                supporting = null,
+                            Text(
+                                text = stringResource(R.string.audit07_bg_usage_failed, failure),
+                                style = MaterialTheme.typography.bodyMedium,
                             )
-                            // 点击失败项回到对应设置（走宿主已有的深链通道）。
                             MuseCapsuleButton(
-                                text = stringResource(R.string.audit07_bg_usage_open_settings),
+                                text = stringResource(backgroundUsageDestinationTitle(entry)),
                                 onClick = {
                                     io.zer0.muse.data.plugin.AppNavigationBus.request("muse://$entry")
                                 },
@@ -317,7 +315,7 @@ internal fun Ui106StatsSessionRanking(sessions: List<StatsViewModel.TopSessionIn
             navigationItem(
                 key = session.sessionId,
                 title = session.title,
-                subtitle = stringResource(R.string.ui106_about_session_messages, session.count),
+                value = stringResource(R.string.ui106_about_session_messages, session.count),
                 titleMaxLines = Int.MAX_VALUE,
                 icon = MuseIcons.chat,
                 onClick = { onSelect(session.sessionId) },
@@ -488,4 +486,10 @@ private fun usageSourceLabel(source: String): String = when (source) {
 private fun ui106StatsIntegerFormat(): NumberFormat {
     val locale = LocalConfiguration.current.locales[0]
     return remember(locale) { NumberFormat.getIntegerInstance(locale) }
+}
+
+internal fun backgroundUsageDestinationTitle(entry: String): Int = when (entry) {
+    "memory" -> R.string.settings_screen_memory_notification
+    "settings-model" -> R.string.settings_paper_providers
+    else -> R.string.settings_screen_title
 }

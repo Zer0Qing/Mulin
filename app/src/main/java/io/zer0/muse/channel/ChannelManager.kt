@@ -5,6 +5,9 @@ import io.zer0.common.Logger
 import io.zer0.muse.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -209,9 +212,13 @@ class ChannelManager internal constructor(
     }
 
     private suspend fun storeBinding(updated: List<ChannelConfig>, result: ChannelValidationResult): ChannelValidationResult = try {
-        store.save(updated)
-        _channels.value = updated
-        result
+        currentCoroutineContext().ensureActive()
+        // Once IO starts, publish the same table before releasing the writer mutex.
+        withContext(NonCancellable) {
+            store.save(updated)
+            _channels.value = updated
+            result
+        }
     } catch (error: CancellationException) {
         throw error
     } catch (error: Exception) {

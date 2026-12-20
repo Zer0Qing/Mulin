@@ -5,11 +5,12 @@ import android.view.ViewTreeObserver
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,7 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -55,15 +57,16 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import io.zer0.muse.R
+import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseAnimation
-import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseButtonSizes
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.accentColors
+import io.zer0.muse.ui.theme.edgeGlowIndication
 import io.zer0.muse.ui.theme.labelLargeStrong
 import io.zer0.muse.ui.theme.museDisplayGreeting
 import io.zer0.muse.ui.theme.pill
@@ -89,7 +92,13 @@ internal fun welcomeLocaleSequence(configuration: Configuration): List<Locale> {
 }
 
 @Composable
-internal fun StepWelcome(onContinue: () -> Unit, modifier: Modifier = Modifier, saveFailed: Boolean = false, active: Boolean = true) {
+internal fun StepWelcome(
+    onContinue: () -> Unit,
+    modifier: Modifier = Modifier,
+    saveFailed: Boolean = false,
+    active: Boolean = true,
+    saving: Boolean = false,
+) {
     val configuration = LocalConfiguration.current
     val resourcesContext = LocalContext.current
     val locales = remember(configuration) { welcomeLocaleSequence(configuration) }
@@ -122,22 +131,11 @@ internal fun StepWelcome(onContinue: () -> Unit, modifier: Modifier = Modifier, 
     }
 
     val colors = MaterialTheme.colorScheme
-    var focused by remember { mutableStateOf(false) }
-    val focusOutline = if (focused) {
-        Modifier.border(MuseBorderWidth.thin, colors.outline, MuseShapes.medium)
-    } else {
-        Modifier
-    }
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.background)
-            .onFocusChanged { focused = it.isFocused }
-            .focusProperties { canFocus = true }
-            .semantics { contentDescription = continueLabel }
-            .clickable(indication = null, interactionSource = null, role = Role.Button, onClick = onContinue)
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .then(focusOutline)
             .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.sectionGap),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
@@ -203,15 +201,27 @@ internal fun StepWelcome(onContinue: () -> Unit, modifier: Modifier = Modifier, 
             color = MuseActionColors.container,
             contentColor = MuseActionColors.content,
             shape = MuseShapes.pill,
-            modifier = Modifier.clearAndSetSemantics {},
+            modifier = Modifier
+                .clip(MuseShapes.pill)
+                .focusProperties { canFocus = active && !saving }
+                .clickable(
+                    enabled = active && !saving,
+                    indication = edgeGlowIndication(darkTheme = MuseActionColors.container.luminance() < 0.5f),
+                    interactionSource = remember { MutableInteractionSource() },
+                    role = Role.Button,
+                    onClick = onContinue,
+                )
+                .semantics { contentDescription = continueLabel },
         ) {
-            Box(
+            Row(
                 modifier = Modifier.heightIn(min = MuseButtonSizes.largeHeight).padding(
                     horizontal = MuseButtonSizes.largePaddingH,
                     vertical = MuseButtonSizes.largePaddingV,
                 ),
-                contentAlignment = Alignment.Center,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
             ) {
+                if (saving) MuseSpinner()
                 Text(
                     text = continueLabel,
                     style = MaterialTheme.typography.labelLargeStrong,

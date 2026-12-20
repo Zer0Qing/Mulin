@@ -12,6 +12,7 @@ import io.zer0.muse.data.session.MessageHistoryCursor
 import io.zer0.muse.data.session.MessageHistoryPage
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.tools.SkillExecutor
+import io.zer0.muse.ui.common.chat.ReplyProcessExpansion
 import io.zer0.muse.ui.taskcard.AgentPlan
 import io.zer0.muse.ui.taskcard.restoreAgentPlansFromHistory
 import kotlinx.coroutines.CoroutineStart
@@ -331,6 +332,19 @@ class ChatMessageController(
                 messageExpandedStates =
                 current.messageExpandedStates +
                     (messageId to currentState.copy(isTranslationExpanded = newExpanded)),
+            )
+        }
+    }
+
+    /** 更新指定消息过程时间线的展开状态（思考块 / 工具组 / 单步操作）。 */
+    fun setMessageProcessExpansion(messageId: String, expansion: ReplyProcessExpansion) {
+        accessor.update { current ->
+            val currentState = current.messageExpandedStates[messageId] ?: MessageExpandedState()
+            if (currentState.processExpansion == expansion) return@update current
+            current.copy(
+                messageExpandedStates =
+                current.messageExpandedStates +
+                    (messageId to currentState.copy(processExpansion = expansion)),
             )
         }
     }

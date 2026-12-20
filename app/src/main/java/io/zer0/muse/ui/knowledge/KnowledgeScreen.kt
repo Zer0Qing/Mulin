@@ -168,6 +168,9 @@ internal fun parseCoverageNoteOf(metadataJson: String): String = resultOf {
     Logger.w("KnowledgeReader", "Could not read document parsing details", error)
 }.getOrNull().orEmpty()
 
+private suspend fun deleteConfirmedDocument(doc: KnowledgeDocEntity, ragService: ConfirmedDocumentDeletion) =
+    resultOf { ragService.deleteDocument(doc.id) }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun KnowledgeScreen(
@@ -229,31 +232,22 @@ internal fun KnowledgeScreen(
     var statusDocumentId by rememberSaveable { mutableStateOf<String?>(null) }
     var bindingLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
     var askTarget by remember { mutableStateOf<LibraryAskTarget?>(null) }
-    // v1.0.62: 下拉刷新键,自增会重建 DAO flow 触发重新查询
-    var refreshKey by remember { mutableStateOf(0) }
-    var isRefreshing by remember { mutableStateOf(false) }
+    val activeSpace by settings.currentSpaceIdFlow.collectAsStateWithLifecycle(initialValue = null)
+    val spaceChangedAt by settings.currentSpaceChangedAtFlow.collectAsStateWithLifecycle(initialValue = null)
+    val restoreRevision by ProcessWriteGate.restoreChanges.collectAsStateWithLifecycle()
+    val documentLoad = remember(dao, activeSpace, spaceChangedAt, restoreRevision) { KnowledgeDocumentLoad() }
     var showSortMenu by remember { mutableStateOf(false) }
-    var docsRetryKey by remember { mutableStateOf(0) }
-    var docsLoadError by remember { mutableStateOf<String?>(null) }
-    val docs by produceState<List<KnowledgeDocEntity>?>(null, dao, refreshKey, docsRetryKey) {
+    val request = documentLoad.request
+    val docs by produceState<List<KnowledgeDocEntity>?>(null, dao, documentLoad, request) {
         try {
             dao.observeLibraryDocuments().collect {
-                docsLoadError = null
-                value = it
+                if (documentLoad.receive(request, failed = false)) value = it
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             Logger.w("KnowledgeScreen", "Could not load knowledge documents", e)
-            docsLoadError = context.getString(R.string.common_load_failed)
-        }
-    }
-    // v1.0.62: 下拉刷新时短暂显示指示器,让重新查询有可感知反馈
-    LaunchedEffect(refreshKey) {
-        if (refreshKey > 0) {
-            isRefreshing = true
-            delay(500)
-            isRefreshing = false
+            documentLoad.receive(request, failed = true)
         }
     }
     var detailTarget by remember { mutableStateOf<KnowledgeDocEntity?>(null) }
@@ -319,7 +313,7 @@ internal fun KnowledgeScreen(
     val normalizedQuery = searchQuery.trim()
     val folderScopePath = searchFolderPath
     val queryLibrary = searchLibraryId
-    val searchResult = key(searching, normalizedQuery, queryLibrary, folderScopePath, docs, refreshKey, docsRetryKey) {
+    val searchResult = key(searching, normalizedQuery, queryLibrary, folderScopePath, docs, request) {
         produceState<Ui106LibrarySearchResult>(Ui106LibrarySearchResult.Loading) {
             val documents = docs
             if (!searching || normalizedQuery.isBlank() || documents == null) return@produceState
@@ -805,7 +799,11 @@ internal fun KnowledgeScreen(
                     val activeImports = tasks.count { !it.state.isTerminal }
                     libraryScroll.SaveableStateProvider(scrollKey) {
                         val listState = rememberLazyListState()
-                        PullToRefreshBox(isRefreshing = isRefreshing, onRefresh = { refreshKey++ }, modifier = Modifier.fillMaxSize()) {
+                        PullToRefreshBox(
+                            isRefreshing = documentLoad.refreshing,
+                            onRefresh = documentLoad::refresh,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
                             LazyColumn(
                                 state = listState,
                                 contentPadding = PaddingValues(vertical = MuseSpacing.sm),
@@ -888,16 +886,17 @@ internal fun KnowledgeScreen(
                                         }
                                     }
                                 }
-                                when {
-                                    docsLoadError != null || searchFailed -> item(key = "load-error") {
+                                val failed = documentLoad.failed || searchFailed
+                                if (failed) {
+                                    item(key = "load-error") {
                                         MuseErrorStateBox(
                                             message = stringResource(R.string.common_load_failed),
-                                            onRetry = {
-                                                docsLoadError = null
-                                                docsRetryKey++
-                                            },
+                                            onRetry = documentLoad::refresh,
                                         )
                                     }
+                                }
+                                when {
+                                    failed || !documentLoad.writable(request) && docs != null -> Unit
                                     searching && searchQuery.isBlank() -> Unit
                                     docs == null || observedLibraries == null || searchLoading -> item(key = "loading") {
                                         Box(Modifier.fillMaxWidth().padding(MuseSpacing.xl), contentAlignment = Alignment.Center) { MuseSpinner() }
@@ -1016,7 +1015,7 @@ internal fun KnowledgeScreen(
                                     }
                                 }
                                 val listingDocs = when {
-                                    docsLoadError != null || searchFailed || searchLoading || docs == null -> emptyList()
+                                    !documentLoad.writable(request) || searchFailed || searchLoading || docs == null -> emptyList()
                                     searching -> resultDocs
                                     !inOverview -> folderFiles
                                     else -> emptyList()
@@ -1050,19 +1049,40 @@ internal fun KnowledgeScreen(
                                         snippet = searchHitByDocument[doc.id]?.snippet?.takeIf { searching && it.isNotBlank() },
                                         onOpen = { cover -> openDocument(doc, cover) },
                                         onStatus = { statusDocumentId = doc.id },
-                                        onDelete = {
+                                        deletionScope = documentLoad,
+                                        captureDelete = capture@{
+                                            val space = activeSpace ?: return@capture null
+                                            val epoch = spaceChangedAt ?: return@capture null
+                                            if (!documentLoad.writable(request) || ProcessWriteGate.restoring) return@capture null
+                                            ConfirmedDocumentDeletion(
+                                                doc, space, epoch, ProcessWriteGate.generation, documentLoad, request, settings, ragService,
+                                            )
+                                        },
+                                        onDelete = { confirmed, onResult ->
                                             scope.launch {
-                                                resultOf { ragService.deleteDocument(doc.id) }
-                                                    .onSuccess { MuseToast.show(context.getString(R.string.knowledge_deleted)) }
-                                                    .onError { message, error ->
-                                                        Logger.w("KnowledgeScreen", "Could not delete knowledge document", error)
-                                                        MuseToast.show(
-                                                            context.getString(
-                                                                R.string.knowledge_delete_failed_reason,
-                                                                message.take(80).ifBlank { context.getString(R.string.common_load_failed) },
-                                                            ),
-                                                        )
-                                                    }
+                                                PendingDocumentDeletes.run(doc.id) {
+                                                    deleteConfirmedDocument(doc, confirmed)
+                                                        .onSuccess {
+                                                            onResult(null)
+                                                            documentLoad.refresh()
+                                                            MuseToast.show(context.getString(R.string.knowledge_deleted))
+                                                        }
+                                                        .onError { message, error ->
+                                                            Logger.w("KnowledgeScreen", "Could not delete knowledge document", error)
+                                                            if (error is KnowledgeDocumentChanged) {
+                                                                onResult(null)
+                                                                documentLoad.refresh()
+                                                                MuseToast.show(context.getString(R.string.knowledge_document_changed))
+                                                            } else {
+                                                                onResult(
+                                                                    context.getString(
+                                                                        R.string.knowledge_delete_failed_reason,
+                                                                        message.take(80).ifBlank { context.getString(R.string.common_load_failed) },
+                                                                    ),
+                                                                )
+                                                            }
+                                                        }
+                                                }
                                             }
                                         },
                                     )
@@ -1088,6 +1108,10 @@ internal fun KnowledgeScreen(
                 val entrySearchQuery = if (doc.id == initialDocumentId) initialSearchQuery else detailSearchQuery
                 var openingOriginal by remember(doc.id, doc.filePath) { mutableStateOf(false) }
                 var originalError by remember(doc.id, doc.filePath) { mutableStateOf<Int?>(null) }
+                val citationTarget = initialCitation?.takeIf { it.docId == doc.id }
+                var citationResolved by remember(doc.id, doc.updatedAt, doc.contentHash, citationTarget, initialStudyTopicId) {
+                    mutableStateOf(citationTarget == null)
+                }
                 val citedPassage by produceState<io.zer0.muse.knowledge.integration.EvidenceSourceResolution?>(
                     null,
                     initialCitation,
@@ -1097,7 +1121,7 @@ internal fun KnowledgeScreen(
                     initialStudyTopicId,
                 ) {
                     value = null
-                    val citation = initialCitation?.takeIf { it.docId == doc.id } ?: return@produceState
+                    val citation = citationTarget ?: return@produceState
                     value = resultOf {
                         if (initialStudyTopicId == null) {
                             ragService.resolveCitationSource(citation)
@@ -1113,9 +1137,13 @@ internal fun KnowledgeScreen(
                         Logger.w("KnowledgeScreen", "Could not verify citation in reader", error)
                         MuseToast.show(context.getString(R.string.common_load_failed))
                     }.getOrNull()
+                    citationResolved = true
                 }
                 val passageKey = initialSearchPassageKey.takeIf { doc.id == initialDocumentId }
-                val entrySearchPassage = key(doc.id, doc.updatedAt, entrySearchQuery, passageKey) {
+                var searchResolved by remember(doc.id, doc.updatedAt, doc.contentHash, entrySearchQuery, passageKey) {
+                    mutableStateOf(entrySearchQuery.isNullOrBlank())
+                }
+                val entrySearchPassage = key(doc.id, doc.updatedAt, doc.contentHash, entrySearchQuery, passageKey) {
                     produceState<KnowledgeSearchPassage?>(null) {
                         if (entrySearchQuery.isNullOrBlank()) return@produceState
                         value = resultOf {
@@ -1125,6 +1153,7 @@ internal fun KnowledgeScreen(
                         }.onError { _, error ->
                             Logger.w("KnowledgeScreen", "Could not resolve the matching passage", error)
                         }.getOrNull()
+                        searchResolved = true
                     }.value
                 }
                 val selectedSearchPassage = selectedSearchHit
@@ -1135,7 +1164,8 @@ internal fun KnowledgeScreen(
                     KnowledgeDocumentReader(
                         doc = doc,
                         dao = dao,
-                        citedPassage = citedPassage?.takeIf { it.docId == doc.id },
+                        entryResolved = citationResolved && searchResolved,
+                        citedPassage = citedPassage?.takeIf { citationResolved && citationTarget != null && it.docId == doc.id },
                         searchPassage = entrySearchPassage ?: selectedSearchPassage.takeIf { passageKey == null },
                         entrySearchQuery = entrySearchQuery.takeIf { passageKey == null || entrySearchPassage != null },
                         isExcerptSourceCurrent = { detailDocumentId == doc.id && detailTarget == doc },

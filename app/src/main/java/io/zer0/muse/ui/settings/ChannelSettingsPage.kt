@@ -19,6 +19,7 @@ fun ChannelSettingsScreen(
     onOpenConnectors: (() -> Unit)? = null,
     onOpenScopedChat: ((String, String, String) -> Unit)? = null,
     onOpenScopedConversations: ((String, String) -> Unit)? = null,
+    initialAssistantCreatedAt: Long? = null,
 ) {
     ChannelHubScreen(
         onBack = onBack,
@@ -26,6 +27,7 @@ fun ChannelSettingsScreen(
         onOpenChat = onOpenChat,
         onOpenAssistants = onOpenAssistants,
         initialAssistantId = initialAssistantId,
+        initialAssistantCreatedAt = initialAssistantCreatedAt,
         onOpenWebAccess = onOpenWebAccess,
         onOpenConnectors = onOpenConnectors,
         onOpenScopedChat = onOpenScopedChat,

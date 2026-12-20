@@ -1238,7 +1238,7 @@
     <string name="ui107_rolebook_ledger_expired">Expirado</string>
     <string name="ui107_rolebook_team_handoffs">Ver repasses entre assistentes</string>
     <string name="ui107_toolpolicy_title">Aprovação de ferramentas do assistente</string>
-    <string name="ui107_toolpolicy_scope">Aplica-se a %1$s em conversas comuns e com BOT. Tarefas em segundo plano usam as aprovações de tarefas.</string>
+    <string name="ui107_toolpolicy_scope">Aplica-se às conversas comuns e à conversa exclusiva com o assistente %1$s. As tarefas em segundo plano usam as aprovações de tarefas.</string>
     <string name="ui107_toolpolicy_inherit">Permitir segundo as regras globais</string>
     <string name="ui107_toolpolicy_ask">Perguntar antes de usar</string>
     <string name="ui107_toolpolicy_deny">Bloquear</string>

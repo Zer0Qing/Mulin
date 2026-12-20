@@ -47,7 +47,7 @@ class IncrementalMarkdownParser {
                 return reparseFrom(reparseStart, lines, clean)
             }
         }
-        return if (clean == lastFullText) stableBlocks.toList() else fullParse(clean)
+        return if (clean == lastFullText && stableBlocks.isNotEmpty()) stableBlocks.toList() else fullParse(clean)
     }
 
     /**

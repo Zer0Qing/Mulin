@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.common.chat
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -107,11 +108,16 @@ internal fun rememberConversationStatus(
     hiddenKinds: Set<String>,
     settings: SettingsRepository,
 ): ConversationStatusPresentation {
+    val latestEventsState = androidx.compose.runtime.rememberUpdatedState(events)
     var hiddenIds by rememberSaveable(conversationId) { mutableStateOf(arrayListOf<String>()) }
     var showDetails by rememberSaveable(conversationId) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val hideId: (String) -> Unit = { id ->
-        hiddenIds = ArrayList(hiddenIds.filter { hidden -> events.any { it.id == hidden } } + id)
+        val latestEvents = latestEventsState.value
+        val target = latestEvents.firstOrNull { it.id == id }
+        if (target?.kind != ConversationStatusKind.ACTION) {
+            hiddenIds = ArrayList(hiddenIds.filter { hidden -> latestEvents.any { it.id == hidden } } + id)
+        }
     }
     val toggleKind: (ConversationStatusKind, Boolean) -> Unit = { kind, enabled ->
         scope.launch {
@@ -126,7 +132,9 @@ internal fun rememberConversationStatus(
             }
         }
     }
-    val visible = events.filter { it.id !in hiddenIds && it.kind.name !in hiddenKinds }.sortedBy { it.kind.ordinal }
+    val visible = events.filter {
+        it.kind == ConversationStatusKind.ACTION || (it.id !in hiddenIds && it.kind.name !in hiddenKinds)
+    }.sortedBy { it.kind.ordinal }
     if (showDetails) {
         ConversationStatusPage(
             visible = visible,
@@ -174,10 +182,11 @@ internal fun ConversationStatusLine(presentation: ConversationStatusPresentation
     ) {
         val shown = event ?: lastEvent ?: return@AnimatedVisibility
         val ink = MaterialTheme.colorScheme.onSurfaceVariant
-        val dismissCurrent = presentation.hideCurrent
+        val dismissCurrent = presentation.hideCurrent.takeIf { event != null }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (event == null) Modifier.clearAndSetSemantics {} else Modifier)
                 .padding(top = MuseSpacing.xs, bottom = MuseSpacing.sm),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs, Alignment.CenterHorizontally),
@@ -190,6 +199,7 @@ internal fun ConversationStatusLine(presentation: ConversationStatusPresentation
                     .onFocusChanged { triggerFocused = it.isFocused }
                     .clickable(
                         role = Role.Button,
+                        enabled = event != null,
                         onClickLabel = stringResource(R.string.chat_status_title),
                         onClick = {
                             restoreKeyboardFocus = triggerFocused && inputMode.inputMode == InputMode.Keyboard
@@ -299,20 +309,33 @@ private fun ConversationStatusPage(
                 } else {
                     visible.forEach { event ->
                         key(event.id) {
-                            val state = rememberSwipeToDismissBoxState(
-                                confirmValueChange = { value ->
-                                    if (value != SwipeToDismissBoxValue.Settled) onHide(event.id)
-                                    false
-                                },
-                            )
-                            SwipeToDismissBox(
-                                state = state,
-                                enableDismissFromStartToEnd = false,
-                                backgroundContent = {},
-                            ) {
+                            val currentOnHide by androidx.compose.runtime.rememberUpdatedState(onHide)
+                            val canHide = event.kind != ConversationStatusKind.ACTION
+                            if (canHide) {
+                                val state = rememberSwipeToDismissBoxState(
+                                    confirmValueChange = { value ->
+                                        if (value != SwipeToDismissBoxValue.Settled) currentOnHide(event.id)
+                                        false
+                                    },
+                                )
+                                SwipeToDismissBox(
+                                    state = state,
+                                    enableDismissFromStartToEnd = false,
+                                    backgroundContent = {},
+                                ) {
+                                    ConversationStatusEventCard(
+                                        event = event,
+                                        onHide = { currentOnHide(event.id) },
+                                        onRunAction = {
+                                            onBack()
+                                            event.action?.invoke()
+                                        },
+                                    )
+                                }
+                            } else {
                                 ConversationStatusEventCard(
                                     event = event,
-                                    onHide = { onHide(event.id) },
+                                    onHide = {},
                                     onRunAction = {
                                         onBack()
                                         event.action?.invoke()
@@ -336,7 +359,7 @@ private fun ConversationStatusPage(
                     border = BorderStroke(MuseBorderWidth.hairline, colors.outlineVariant),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        ConversationStatusKind.entries.forEachIndexed { index, kind ->
+                        ConversationStatusKind.entries.filter { it != ConversationStatusKind.ACTION }.forEachIndexed { index, kind ->
                             if (index > 0) MuseDivider()
                             val label = stringResource(kind.label)
                             Row(

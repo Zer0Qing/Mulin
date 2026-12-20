@@ -24,6 +24,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.IntOffset
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.ui.common.form.MuseSearchField
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import androidx.compose.ui.Alignment
@@ -46,6 +48,9 @@ import io.zer0.muse.ui.common.navigation.MuseTopBar
 import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseLoadingState
+import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -108,11 +113,24 @@ fun ArchivedChatsScreen(
         }
     }
 
+    val archiveAttempts = remember { mutableMapOf<String, Long>() }
+    var failedDetail by remember(detailId) { mutableStateOf(false) }
+
     fun changeArchived(id: String, archived: Boolean) {
         if (id in pendingIds) return
+        val attempt = (archiveAttempts[id] ?: 0L) + 1
+        archiveAttempts[id] = attempt
+        if (detailId == id) failedDetail = false
         pendingIds += id
-        onChangeArchived(id, archived) { applied ->
+        val generation = ProcessWriteGate.generation
+        onChangeArchived(id, archived) complete@{ applied ->
+            if (archiveAttempts[id] != attempt) return@complete
             pendingIds -= id
+            if (ProcessWriteGate.restoring || generation != ProcessWriteGate.generation) return@complete
+            if (!applied && !archived && detailId == id) {
+                failedDetail = true
+                return@complete
+            }
             if (applied && !archived && detailId == id) detailId = null
             scope.launch {
                 val message = when {
@@ -121,11 +139,21 @@ fun ArchivedChatsScreen(
                     else -> R.string.chat_unarchived
                 }
                 val canUndo = applied && !archived
+                val canRetry = !applied
                 val result = snackbarHostState.showSnackbar(
                     message = localizedResources.getString(message),
-                    actionLabel = if (canUndo) localizedResources.getString(R.string.action_undo) else null,
+                    actionLabel = when {
+                        canUndo -> localizedResources.getString(R.string.action_undo)
+                        canRetry -> localizedResources.getString(R.string.common_retry)
+                        else -> null
+                    },
                 )
-                if (canUndo && result == SnackbarResult.ActionPerformed) changeArchived(id, archived = true)
+                if (result == SnackbarResult.ActionPerformed && !ProcessWriteGate.restoring &&
+                    ProcessWriteGate.generation == generation && archiveAttempts[id] == attempt
+                ) {
+                    if (canUndo) changeArchived(id, archived = true)
+                    if (canRetry) changeArchived(id, archived)
+                }
             }
         }
     }
@@ -133,7 +161,7 @@ fun ArchivedChatsScreen(
         modifier = Modifier.navigationBarsPadding().imePadding(),
         topBar = {
             MuseTopBar(
-                title = stringResource(R.string.chat_list_filter_archived),
+                title = stringResource(R.string.settings_nav_archived),
                 onBack = onBack,
             )
         },
@@ -191,27 +219,41 @@ fun ArchivedChatsScreen(
                     val title = displaySessionTitle(session.title, stringResource(R.string.chat_new_session))
                     val location = folderDisplayPath(session.folderId, foldersById)
                     val enabled = openingId == null && session.id !in pendingIds
-                    Ui106FindRow(
-                        title = AnnotatedString(title),
-                        icon = MuseIcons.chat,
-                        preview = AnnotatedString(session.lastMessagePreview),
-                        metadata = ui106FindMetadata(assistantNames[session.assistantId], location, sessionHistoryTime(session.updatedAt)),
-                        enabled = enabled,
-                        onClick = {
-                            openFailed = false
-                            detailId = session.id
-                        },
-                        actions = {
-                            Ui106FindMenu(
-                                title = title,
-                                enabled = enabled,
-                                actions = listOf(
-                                    Ui106FindAction(stringResource(R.string.command_palette_open_session), { openSession(session.id) }),
-                                    Ui106FindAction(stringResource(R.string.chat_list_unarchive), { changeArchived(session.id, archived = false) }),
-                                ),
-                            )
-                        },
+                    val preview = io.zer0.muse.ui.chat.sessionPreviewText(
+                        session.lastMessagePreview,
+                        stringResource(R.string.msg_interrupted_note),
+                        stringResource(R.string.err_reply_truncated),
+                        stringResource(R.string.chat_reply_missing),
                     )
+                    Box(
+                        Modifier.animateItem(
+                            fadeInSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
+                            placementSpec = MuseMotion.tween<IntOffset>(MuseAnimation.FAST_NORMAL_MS),
+                            fadeOutSpec = null,
+                        ),
+                    ) {
+                        Ui106FindRow(
+                            title = AnnotatedString(title),
+                            icon = MuseIcons.chat,
+                            preview = AnnotatedString(preview),
+                            metadata = ui106FindMetadata(assistantNames[session.assistantId], location, sessionHistoryTime(session.updatedAt)),
+                            enabled = enabled,
+                            onClick = {
+                                openFailed = false
+                                detailId = session.id
+                            },
+                            actions = {
+                                if (session.id in pendingIds || openingId == session.id) MuseSpinner() else Ui106FindMenu(
+                                    title = title,
+                                    enabled = enabled,
+                                    actions = listOf(
+                                        Ui106FindAction(stringResource(R.string.command_palette_open_session), { openSession(session.id) }),
+                                        Ui106FindAction(stringResource(R.string.chat_list_unarchive), { changeArchived(session.id, archived = false) }),
+                                    ),
+                                )
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -234,8 +276,14 @@ fun ArchivedChatsScreen(
                         location,
                         stringResource(R.string.ux91_identity_updated_at, sessionHistoryTime(session.updatedAt)),
                     ), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (session.lastMessagePreview.isNotBlank()) {
-                        Text(session.lastMessagePreview, style = MaterialTheme.typography.bodyLarge)
+                    val detailPreview = io.zer0.muse.ui.chat.sessionPreviewText(
+                        session.lastMessagePreview,
+                        stringResource(R.string.msg_interrupted_note),
+                        stringResource(R.string.err_reply_truncated),
+                        stringResource(R.string.chat_reply_missing),
+                    )
+                    if (detailPreview.isNotBlank()) {
+                        Text(detailPreview, style = MaterialTheme.typography.bodyLarge)
                     }
                     if (busy) {
                         MuseLoadingState(message = stringResource(
@@ -243,8 +291,15 @@ fun ArchivedChatsScreen(
                         ))
                     }
                     if (openFailed) ArchivedOpenError()
+                    if (failedDetail) {
+                        Text(
+                            stringResource(R.string.chat_list_session_action_failed),
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     MuseTextAction(
-                        text = stringResource(R.string.chat_list_unarchive),
+                        text = stringResource(if (failedDetail) R.string.common_retry else R.string.chat_list_unarchive),
                         enabled = !busy,
                         onClick = { changeArchived(session.id, archived = false) },
                     )

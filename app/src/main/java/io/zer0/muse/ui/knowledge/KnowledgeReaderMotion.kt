@@ -173,9 +173,11 @@ internal fun Modifier.knowledgeLandingHighlight(
     val spec = MuseMotion.tween<Float>(MuseAnimation.SLOW_MS, MuseAnimation.EaseOutCubic)
     val pulse = remember { Animatable(0f) }
     var lastLanding by remember { mutableIntStateOf(landingCount) }
+    var staticLanding by remember { mutableIntStateOf(0) }
     LaunchedEffect(landingCount, reducedMotion) {
         val arrived = lastLanding != landingCount
         lastLanding = landingCount
+        staticLanding = if (arrived && reducedMotion) landingCount else 0
         if (arrived && !reducedMotion && offset != null) {
             pulse.snapTo(1f)
             pulse.animateTo(0f, spec)
@@ -185,10 +187,15 @@ internal fun Modifier.knowledgeLandingHighlight(
     }
     return drawWithContent {
         val measured = layout()
-        if (!reducedMotion && measured != null && offset != null && pulse.value > 0f) {
+        val strength = when {
+            !reducedMotion -> pulse.value
+            staticLanding > 0 && staticLanding == landingCount -> 1f
+            else -> 0f
+        }
+        if (measured != null && offset != null && strength > 0f) {
             val line = measured.getLineForOffset(offset)
             val top = measured.getLineTop(line)
-            drawRect(color, Offset(0f, top), Size(size.width, measured.getLineBottom(line) - top), alpha = pulse.value)
+            drawRect(color, Offset(0f, top), Size(size.width, measured.getLineBottom(line) - top), alpha = strength)
         }
         drawContent()
     }

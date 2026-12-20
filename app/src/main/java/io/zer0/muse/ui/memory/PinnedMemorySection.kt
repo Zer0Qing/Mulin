@@ -26,6 +26,7 @@ import io.zer0.muse.R
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.MuseSurface
+import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
@@ -116,7 +117,11 @@ fun PinnedMemorySection(
                     )
                 }
 
-                AnimatedVisibility(visible = expanded) {
+                AnimatedVisibility(
+                    visible = expanded,
+                    enter = MuseMotion.expandFadeEnter(MuseAnimation.FAST_MS),
+                    exit = MuseMotion.expandFadeExit(MuseAnimation.FAST_MS),
+                ) {
                     Column(
                         modifier = Modifier.padding(top = MuseSpacing.xs),
                         verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),

@@ -19,6 +19,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
@@ -414,6 +415,7 @@ class QuickCaptureOverlayService : Service() {
     }
 
     private fun makeDraggable(view: View, onClick: (() -> Unit)?, onDragEnd: (() -> Unit)? = null) {
+        val slop = ViewConfiguration.get(view.context).scaledTouchSlop
         var downRawX = 0f
         var downRawY = 0f
         var startX = 0
@@ -434,7 +436,8 @@ class QuickCaptureOverlayService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - downRawX).toInt()
                     val dy = (event.rawY - downRawY).toInt()
-                    if (kotlin.math.abs(dx) > dp(4) || kotlin.math.abs(dy) > dp(4)) moved = true
+                    if (!moved && kotlin.math.abs(dx) <= slop && kotlin.math.abs(dy) <= slop) return@setOnTouchListener true
+                    moved = true
                     params.x = startX + dx
                     params.y = startY + dy
                     clampPosition(params)
@@ -452,7 +455,17 @@ class QuickCaptureOverlayService : Service() {
                     }
                     true
                 }
-                MotionEvent.ACTION_CANCEL -> true
+                MotionEvent.ACTION_CANCEL -> {
+                    if (moved) {
+                        params.x = startX
+                        params.y = startY
+                        clampPosition(params)
+                        positionX = params.x
+                        positionY = params.y
+                        overlayView?.let { windowManager.updateViewLayout(it, params) }
+                    }
+                    true
+                }
                 else -> false
             }
         }

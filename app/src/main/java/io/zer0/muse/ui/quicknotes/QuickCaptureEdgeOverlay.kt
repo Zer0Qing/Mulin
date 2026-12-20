@@ -2,6 +2,7 @@ package io.zer0.muse.ui.quicknotes
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -35,11 +36,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,11 +50,14 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.form.MuseTactileButton
@@ -64,7 +70,6 @@ import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.pill
-import kotlinx.coroutines.delay
 
 /**
  * Muse 内全局快速记录胶囊。
@@ -83,25 +88,27 @@ internal fun QuickCaptureEdgeOverlay(enabled: Boolean, viewModel: QuickNotesView
     var panelOffsetX by rememberSaveable { mutableIntStateOf(0) }
     var panelOffsetY by rememberSaveable { mutableIntStateOf(0) }
     // v2.6.1: FocusRequester 必须跨重组复用（每次重组新建会丢失焦点目标）。
+    val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
     LaunchedEffect(expanded) {
         if (expanded) {
-            delay(90)
-            focusRequester.requestFocus()
-            keyboard?.show()
+            withFrameNanos { }
+            if (expanded && focusRequester.requestFocus()) keyboard?.show()
         }
     }
 
     fun closePanel() {
+        if (!expanded) return
+        focusManager.clearFocus(force = true)
         keyboard?.hide()
         expanded = false
     }
 
     fun saveDraft() {
         val text = draft.trim()
-        if (text.isBlank() || saving) return
+        if (!expanded || text.isBlank() || saving) return
         val tags = extractHashTags(text)
         val id = draftId ?: java.util.UUID.randomUUID().toString().also { draftId = it }
         saving = true
@@ -141,8 +148,9 @@ internal fun QuickCaptureEdgeOverlay(enabled: Boolean, viewModel: QuickNotesView
             visible = expanded,
             modifier = Modifier.align(Alignment.CenterEnd),
             enter = MuseMotion.horizontalSlideFadeEnter(initialOffsetX = { (it * MuseAnimation.SLIDE_FRACTION_PAGE).toInt() }),
-            exit = MuseMotion.horizontalSlideFadeExit(targetOffsetX = { (it * MuseAnimation.SLIDE_FRACTION_PAGE).toInt() }),
+            exit = ExitTransition.None,
         ) {
+            if (!expanded) return@AnimatedVisibility
             Surface(
                 modifier = Modifier
                     .width(panelWidth)
@@ -265,19 +273,24 @@ internal fun QuickCaptureEdgeOverlay(enabled: Boolean, viewModel: QuickNotesView
 
 @Composable
 private fun QuickCaptureEdgeHandle(onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    var dragDistance = 0f
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
+    var dragDistance by remember { mutableFloatStateOf(0f) }
     Box(
         modifier = modifier
+            .offset { IntOffset(dragDistance.toInt(), 0) }
             .widthIn(min = 20.dp, max = 24.dp)
             .height(92.dp)
             .clip(RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp))
             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
             .clickable(onClick = onOpen)
-            .pointerInput(Unit) {
+            .pointerInput(direction) {
+                val threshold = viewConfiguration.touchSlop
                 detectHorizontalDragGestures(
-                    onHorizontalDrag = { _, amount -> dragDistance += amount },
+                    onHorizontalDrag = { _, amount ->
+                        dragDistance = (dragDistance + amount * direction).coerceIn(-size.width.toFloat(), 0f)
+                    },
                     onDragEnd = {
-                        if (dragDistance < -24f) onOpen()
+                        if (dragDistance <= -threshold) onOpen()
                         dragDistance = 0f
                     },
                     onDragCancel = { dragDistance = 0f },

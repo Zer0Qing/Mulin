@@ -67,17 +67,13 @@ class ProactiveContextLoader internal constructor(
         val recentProactiveTexts: List<String> = emptyList(),
     )
 
-    /**
-     * 取该发消息的助手。
-     *
-     * 优先用配置里指定的，否则 default，再否则第一个。
-     * 与旧实现的区别是不再依赖「当前前台助手」这种易变状态。
-     */
-    suspend fun loadAssistant(configuredId: String, allowFallback: Boolean = true): AssistantEntity? {
-        val all = runCatching { runtime.assistants.observeAll.first() }.getOrDefault(emptyList())
-        if (all.isEmpty()) return null
-        return all.firstOrNull { it.id == configuredId.takeIf { id -> id.isNotBlank() } }
-            ?: if (allowFallback) all.firstOrNull { it.id == "default" } ?: all.first() else null
+    /** An empty legacy preference means the built-in assistant. A scheduled reminder always has its own owner. */
+    suspend fun loadAssistant(configuredId: String, scheduled: Boolean = false): AssistantEntity? {
+        val id = if (scheduled) configuredId else reminderAssistantId(configuredId)
+        if (id.isBlank()) return null
+        return io.zer0.common.resultOf { runtime.assistants.getById(id) }
+            .onError { _, error -> Logger.w(TAG, "Could not verify reminder sender", error) }
+            .getOrNull()?.takeIf { it.enabled && it.id == id }
     }
 
     /**

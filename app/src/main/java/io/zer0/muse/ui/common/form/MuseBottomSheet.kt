@@ -31,14 +31,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -71,6 +74,7 @@ import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSheetSizes
 import io.zer0.muse.ui.theme.glassSurfaceModifier
+import kotlinx.coroutines.launch
 
 internal val LocalMuseSheetDismiss = staticCompositionLocalOf<(() -> Unit)?> { null }
 
@@ -114,6 +118,11 @@ internal fun sheetSettleDecision(
     else -> SheetSettleTarget.SETTLE
 }
 
+internal fun sheetScrimAlpha(openness: Float, dragPx: Float, heightPx: Float): Float {
+    val dragged = if (heightPx > 0f) (dragPx / heightPx).coerceIn(0f, 1f) else 0f
+    return openness.coerceIn(0f, 1f) * (1f - dragged)
+}
+
 /**
  * 全项目底部面板入口。
  *
@@ -151,15 +160,21 @@ fun MuseBottomSheet(
         return
     }
     val latestCanRequestDismiss by rememberUpdatedState(canRequestDismiss)
+    val scope = rememberCoroutineScope()
     val requestDismiss = remember {
-        {
-            if (latestCanRequestDismiss()) {
+        var dispatched = false
+        val request: () -> Boolean = {
+            if (!dispatched && latestCanRequestDismiss()) {
+                dispatched = true
+                // 宿主可能拒绝关闭或弹出确认。合并同帧的返回、遮罩及无障碍请求。
+                scope.launch { withFrameNanos { dispatched = false } }
                 latestOnDismiss()
                 true
             } else {
                 false
             }
         }
+        request
     }
     Dialog(
         onDismissRequest = { requestDismiss() },
@@ -170,7 +185,7 @@ fun MuseBottomSheet(
         ),
     ) {
         MuseDialogWindowEffect(forceFullScreen = true)
-        MuseOverlayWindowExit(animate = securePolicy != SecureFlagPolicy.SecureOn)
+        MuseOverlayWindowExit(animate = securePolicy != SecureFlagPolicy.SecureOn, sheet = true)
         val reduced = MuseMotion.isReducedMotion()
         val openness by rememberMuseModalOpenness(
             enterDuration = MuseAnimation.NAV_VERTICAL_ENTER_MS,
@@ -187,13 +202,16 @@ fun MuseBottomSheet(
                 dismiss(label = dismissLabel, action = requestDismiss)
             }
         }
+        val sheetHeight = remember { mutableFloatStateOf(0f) }
         val dragOffset = remember { mutableFloatStateOf(0f) }
         val density = LocalDensity.current
         val bottomInset = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
         Box(Modifier.fillMaxSize()) {
             Box(
                 Modifier.fillMaxSize()
-                    .graphicsLayer { alpha = if (reduced) 1f else openness }
+                    .graphicsLayer {
+                        alpha = if (reduced) 1f else sheetScrimAlpha(openness, dragOffset.floatValue, sheetHeight.floatValue)
+                    }
                     .museModalScrim()
                     .pointerInput(requestDismiss) { detectTapGestures { requestDismiss() } }
                     .testTag("muse-sheet-scrim")
@@ -219,6 +237,7 @@ fun MuseBottomSheet(
                         .fillMaxWidth()
                         .heightIn(max = sheetMaxHeight)
                         .align(Alignment.BottomCenter)
+                        .onSizeChanged { sheetHeight.floatValue = it.height.toFloat() }
                         .semantics {
                             if (!paneTitle.isNullOrBlank()) {
                                 this.paneTitle = paneTitle

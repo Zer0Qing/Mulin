@@ -80,15 +80,15 @@
     <string name="data_management_clear_cache">Borrar caché</string>
     <string name="data_management_clear_cache_confirm">¿Borrar todo el caché? Volver a cargar los datos puede llevar un tiempo.</string>
     <string name="data_management_clear_cache_done">Caché borrado</string>
-    <string name="data_management_clear_chats">Borrar todas las conversaciones</string>
+    <string name="data_management_clear_chats">Borrar historial de conversaciones</string>
     <string name="data_management_clear_chats_confirm">¿Borrar todas las conversaciones? Esta acción no se puede deshacer.</string>
     <string name="data_management_clear_chats_done">Todas las conversaciones borradas</string>
     <string name="data_management_db_size">Tamaño de la base de datos</string>
     <string name="data_management_entry">Gestión de datos</string>
     <string name="data_management_memories">Recuerdos</string>
     <string name="data_management_messages">Mensajes</string>
-    <string name="data_management_reset_memory">Restablecer memoria</string>
-    <string name="data_management_reset_memory_confirm">¿Restablecer toda la memoria? La IA olvidará lo que sabe de ti.</string>
+    <string name="data_management_reset_memory">Restablecer la memoria de todos los asistentes y grupos</string>
+    <string name="data_management_reset_memory_confirm">Se borrarán de forma permanente los hechos, recuerdos fijados, resúmenes, puntos de control del contexto e historial de organización de la memoria de todos los asistentes, además de la memoria de los grupos. Se conservarán las conversaciones.</string>
     <string name="data_management_reset_memory_done">Memoria restablecida</string>
     <string name="data_management_sessions">Conversaciones</string>
     <string name="data_management_title">Gestión de datos</string>
@@ -193,7 +193,7 @@
     <string name="quote_clear">Quitar cita</string>
     <string name="quote_label_assistant">Citando al asistente</string>
     <string name="quote_label_user">Citando al usuario</string>
-    <string name="recently_deleted_auto_clear">Las conversaciones eliminadas se conservan durante 7 días</string>
+    <string name="recently_deleted_auto_clear">Las conversaciones eliminadas se conservan 7 días. Aquí no puedes restaurar grupos. Busca los favoritos eliminados en la papelera de favoritos.</string>
     <string name="recently_deleted_empty">No hay conversaciones eliminadas</string>
     <string name="recently_deleted_permanent_delete">Eliminar permanentemente</string>
     <string name="recently_deleted_permanent_delete_confirm">¿Eliminar permanentemente? Esta acción no se puede deshacer.</string>

@@ -27,7 +27,7 @@ import kotlin.coroutines.resumeWithException
  * 应用更新检查器 — 拉取最新发布版本。
  *
  * 端点（按顺序尝试，前一个失败才用下一个）：
- *  1. `https://museai.ltd/api/latest.json` —— 自建镜像，结构由 GitHub Release 转换而来，
+ *  1. `https://getmulin.com/api/latest.json` —— 自建镜像，结构由 GitHub Release 转换而来，
  *     **不限流**；字段与 GitHub 一致（缺 `body`/`digest` 时按缺省处理）。
  *  2. `https://api.github.com/repos/{repo}/releases/latest` —— 兜底。
  *
@@ -100,7 +100,10 @@ class UpdateChecker(
      *         失败(网络/解析错误)返回 [Result.Error]
      */
     suspend fun checkLatestRelease(): Result<ReleaseInfo> = withContext(Dispatchers.IO) {
-        val attempts = listOf("official" to officialApiUrl, "github" to githubApiUrl)
+        val attempts = listOf(
+            "official" to officialApiUrl,
+            "github" to githubApiUrl,
+        )
         var lastError: Result.Error = Result.Error("network error")
         for ((label, url) in attempts) {
             when (val outcome = fetchRelease(label, url)) {
@@ -112,6 +115,13 @@ class UpdateChecker(
             }
         }
         lastError
+    }
+
+    /**
+     * 仅请求 GitHub Releases API 端点（用于自建镜像缺少 digest 时按需补拉官方 SHA-256）。
+     */
+    suspend fun fetchLatestReleaseFromGitHub(): Result<ReleaseInfo> = withContext(Dispatchers.IO) {
+        fetchRelease("github", githubApiUrl)
     }
 
     /**
@@ -237,7 +247,7 @@ class UpdateChecker(
          * `published_at` / `assets[].browser_download_url`）；上游没有 `body` 与 `digest` 时，
          * 应用按"缺省"处理（说明为空、跳过摘要校验），不影响版本判断与下载。
          */
-        const val OFFICIAL_LATEST_URL = "https://museai.ltd/api/latest.json"
+        const val OFFICIAL_LATEST_URL = "https://getmulin.com/api/latest.json"
         private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
         private val TRUSTED_DOWNLOAD_HOSTS = setOf(
             "github.com",
@@ -260,8 +270,8 @@ class UpdateChecker(
             isTrustedDownloadUrl(asset.downloadUrl) &&
             (asset.sha256 == null || SHA256_REGEX.matches(asset.sha256))
         /** 默认 GitHub 仓库(owner/name)。 */
-        /** v1.0.55: 修正为实际仓库 Zer0Qing/Muse(原误写 zer0/muse,404 后一直显示已是最新)。 */
-        const val DEFAULT_REPO = "Zer0Qing/Muse"
+        /** 实际 GitHub 仓库（原名 Zer0Qing/Muse，已更名为 Mulin）。 */
+        const val DEFAULT_REPO = "Zer0Qing/Mulin"
 
         /**
          * 语义版本比较(支持 "v1.132" / "1.132" / "1.13.2" 等格式)。

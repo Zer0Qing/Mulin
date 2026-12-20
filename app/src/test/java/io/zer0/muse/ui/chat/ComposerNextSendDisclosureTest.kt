@@ -37,6 +37,26 @@ class ComposerNextSendDisclosureTest {
         assertFalse(
             shouldShowComposerSendTarget(next, LastAssistantModelResolution.NoReply, false, false, firstUse = false),
         )
+        assertFalse(
+            shouldShowComposerSendTarget(
+                next,
+                resolved,
+                missingModel = false,
+                workspaceRevoked = false,
+                firstUse = true,
+                showDisclosure = false,
+            ),
+        )
+        assertTrue(
+            shouldShowComposerSendTarget(
+                next,
+                resolved,
+                missingModel = true,
+                workspaceRevoked = false,
+                firstUse = false,
+                showDisclosure = false,
+            ),
+        )
         assertTrue(
             shouldShowComposerSendTarget(
                 next, LastAssistantModelResolution.Resolved(next), false, false, firstUse = false, auxiliaryPending = true,

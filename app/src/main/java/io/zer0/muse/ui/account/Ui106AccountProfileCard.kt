@@ -71,7 +71,7 @@ internal fun Ui106AccountProfileCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = stringResource(R.string.ui106_about_local_profile),
+                            text = stringResource(R.string.account_shared_name_disclosure),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -102,7 +102,7 @@ internal fun Ui106AccountProfileCard(
         navigationItem(
             key = "account_avatar",
             title = stringResource(R.string.account_change_avatar),
-            subtitle = if (avatarSaving) stringResource(R.string.ui106_about_saving_avatar) else null,
+            value = if (avatarSaving) stringResource(R.string.ui106_about_saving_avatar) else null,
             icon = MuseIcons.camera,
             enabled = !busy,
             titleMaxLines = Int.MAX_VALUE,

@@ -19,6 +19,7 @@ import androidx.compose.ui.text.style.TextAlign
 import io.zer0.muse.R
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.ui.common.chat.replyReasoningMetadata
+import io.zer0.muse.ui.common.forReading
 import io.zer0.muse.ui.theme.BubbleRole
 import io.zer0.muse.ui.theme.BubbleSkin
 import io.zer0.muse.ui.theme.BubbleSkinResolver
@@ -47,7 +48,7 @@ private val previewTime = LocalTime.of(14, 30)
 internal fun SettingsModelNamePreview(prefs: ChatPreferences, assistantChat: Boolean, skin: BubbleSkin? = null) {
     val model = replyReasoningMetadata(
         raw = null,
-        showModel = if (assistantChat) prefs.agentShowModelName else prefs.showModelName,
+        showModel = if (assistantChat) prefs.agentShowModelName else prefs.forReading().showModelName,
         modelLabel = PREVIEW_MODEL,
     )
     val time = if (prefs.showTimestamp) {

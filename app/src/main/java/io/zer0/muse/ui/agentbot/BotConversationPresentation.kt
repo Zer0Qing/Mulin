@@ -62,6 +62,7 @@ internal data class BotExecutionStep(
 internal data class BotForegroundPresentation(
     val steps: List<BotExecutionStep> = emptyList(),
     val stopped: Boolean = false,
+    val outcomeUnverified: Boolean = false,
     val replyFailure: AgentReplyFailure? = null,
     val startedAtElapsedMs: Long? = null,
     val endedAtElapsedMs: Long? = null,

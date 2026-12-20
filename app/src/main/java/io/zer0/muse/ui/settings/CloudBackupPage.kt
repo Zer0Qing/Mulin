@@ -42,11 +42,12 @@ import io.zer0.common.FileSizeFormatter
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
-import io.zer0.muse.backup.SelectiveBackupCategory
 import io.zer0.muse.backup.BackupService
 import io.zer0.muse.backup.CloudBackupConfig
 import io.zer0.muse.backup.CloudBackupService
 import io.zer0.muse.backup.RemoteBackup
+import io.zer0.muse.backup.SelectiveBackupCategory
+import io.zer0.muse.backup.destinationId
 import io.zer0.muse.backup.operationConfig
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.ui.common.feedback.MuseDialog
@@ -69,17 +70,16 @@ import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseSpacing
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import kotlin.math.roundToInt
-import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
 
 internal class CloudBackupEditorState(initial: CloudBackupConfig = CloudBackupConfig()) : ViewModel() {
     var adopted by mutableStateOf(initial)
@@ -151,10 +151,11 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit, onOpenD
     var testedDraft by remember { mutableStateOf<CloudBackupConfig?>(null) }
     var testResult by remember { mutableStateOf<Boolean?>(null) }
     var showConnection by rememberSaveable { mutableStateOf(false) }
-    var backingUp by remember { mutableStateOf(false) }
-    var restoring by remember { mutableStateOf(false) }
-    var cloudBackupDialogVisible by remember { mutableStateOf(false) }
+    val operations = backupOperations()
+    val operation = operations.active
     val target = cloudConfig.operationConfig()
+    val destination = remember(target) { target.destinationId() }
+    var openRun by remember { mutableStateOf<Long?>(null) }
     var usesDeviceBackups by remember(target) { mutableStateOf<Boolean?>(null) }
     var changingSchedule by remember { mutableStateOf(false) }
     var confirmedPlainUpload by remember(target, usesDeviceBackups, includeSecrets) { mutableStateOf(false) }
@@ -195,7 +196,7 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit, onOpenD
 
     // 配置变化或保存后,自动刷新远端备份列表
     var refresh by remember(target) { mutableStateOf(0) }
-    LaunchedEffect(target, refresh) {
+    LaunchedEffect(target, refresh, operations.uploadVersion(destination)) {
         if (cloudConfig.isConfigured) {
             listLoading = true
             listLoadFailed = false
@@ -214,7 +215,7 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit, onOpenD
     // (Keystore 失效读回为空时守卫不丢)。
     // 写的是整份配置,但自动备份开关、间隔与上次同步时间由即时操作/后台任务维护,
     // 草稿里这几项可能已经过期 —— 一律透传持久值,否则保存表单会顺手把它们改回去。
-    val canOpenDeviceBackups = !testing && !savingDraft && !changingSchedule && !backingUp && !restoring
+    val canOpenDeviceBackups = !testing && !savingDraft && !changingSchedule && operation == null
     val canUseBackupActions = canOpenDeviceBackups && usesDeviceBackups != null && deleting == null
     fun ready(): Boolean {
         val message = when {
@@ -231,7 +232,7 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit, onOpenD
     }
 
     fun persistDraft(acceptUnencryptedAuto: Boolean = false) {
-        if (savingDraft || changingSchedule) return
+        if (savingDraft || changingSchedule || operations.active != null) return
         if (draftForSave != draft.ux89CloudDraftForSave(passwordEdited)) {
             MuseToast.show(context.getString(R.string.ux89_cloud_config_changed))
             return
@@ -312,9 +313,8 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit, onOpenD
             plaintextAction = CloudPlaintextAction.UPLOAD
             return
         }
-        backingUp = true
-        cloudBackupDialogVisible = true
-        scope.launch {
+        if (operations.active != null || savingDraft || changingSchedule) return
+        openRun = operations.start(BackupAction.CLOUD_BACKUP, destination) {
             try {
                 val current = resultOf {
                     val saved = settings.cloudBackupConfigFlow.first()
@@ -327,16 +327,18 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit, onOpenD
                         saved
                     }
                 }.onError { _, _ -> Logger.w("CloudBackupPage", "Could not check saved upload configuration") }.getOrNull()
-                if (current == null) {
-                    MuseToast.show(context.getString(R.string.ux89_cloud_config_changed))
-                    return@launch
+                val outcome = uploadIfVerified(current, includeSecrets) { verifiedTarget, selectedSecrets ->
+                    if (categories.isEmpty()) {
+                        backupService.exportToCloud(includeSecrets = selectedSecrets, expected = verifiedTarget)
+                    } else {
+                        resultOf { backupService.exportSelectiveCloudArchive(verifiedTarget, categories) }
+                            .onError { _, error -> Logger.w("CloudBackupPage", "Scoped cloud backup failed", error) }
+                            .getOrNull() ?: BackupService.CloudBackupOutcome.WRITE_FAILED
+                    }
                 }
-                val outcome = if (categories.isEmpty()) {
-                    backupService.exportToCloud(includeSecrets = includeSecrets, expected = current)
-                } else {
-                    resultOf { backupService.exportSelectiveCloudArchive(current, categories) }
-                        .onError { _, error -> Logger.w("CloudBackupPage", "Scoped cloud backup failed", error) }
-                        .getOrNull() ?: BackupService.CloudBackupOutcome.WRITE_FAILED
+                if (current == null || outcome == null) {
+                    receipt = context.getString(R.string.ux89_cloud_config_changed)
+                    return@start
                 }
                 val outcomeText = when (outcome) {
                     BackupService.CloudBackupOutcome.SUCCESS -> R.string.ux89_cloud_uploaded_verified
@@ -354,17 +356,19 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit, onOpenD
                 }
                 val verified = outcome == BackupService.CloudBackupOutcome.SUCCESS
                 confirmedPlainUpload = verified && manualFile == Ux89CloudBackupFile.UNENCRYPTED
-                if (verified) refresh++
-                MuseToast.show(context.getString(outcomeText))
-            } finally {
-                backingUp = false
-                cloudBackupDialogVisible = false
+                if (verified) operations.uploadVerified(id)
+                receipt = context.getString(outcomeText)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w("CloudBackupPage", "Upload failed: " + error.javaClass.simpleName)
+                receipt = context.getString(R.string.cloud_backup_backup_failed)
             }
         }
     }
 
     fun updateAutoBackup(enabled: Boolean, acceptUnencrypted: Boolean = false) {
-        if (enabled == cloudConfig.autoSync || changingSchedule || savingDraft) return
+        if (enabled == cloudConfig.autoSync || changingSchedule || savingDraft || operations.active != null) return
         if (enabled) {
             if (!cloudConfig.isConfigured) {
                 MuseToast.show(context.getString(R.string.settings_backup_configure_first))
@@ -541,7 +545,7 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit, onOpenD
         title = stringResource(R.string.cloud_backup_page_title),
         dirty = draftDirty,
         saving = savingDraft,
-        saveEnabled = !changingSchedule,
+        saveEnabled = !changingSchedule && operation == null,
         onSave = { persistDraft() },
         onDismiss = onBack,
     ) {
@@ -552,6 +556,9 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit, onOpenD
         // ── 2. 操作分组 ──
         item(key = "cloud_backup_actions_group") {
             CardGroup(title = { Text(stringResource(R.string.cloud_backup_section_actions)) }) {
+                backupOperationStatus(operation?.phaseText(destination), operations.lastCloud?.resultText(destination)) {
+                    openRun = operation?.id
+                }
                 content(key = "cloud_backup_upload_plan") {
                     CloudBackupUploadPlan(cloudConfig, manualFile, draftDirty, includeSecrets)
                 }
@@ -584,7 +591,7 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit, onOpenD
                 }
                 item(
                     key = "cloud_backup_now",
-                    onClick = if (backingUp) {
+                    onClick = if (operation != null) {
                         null
                     } else {
                         {
@@ -738,7 +745,7 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit, onOpenD
                     key = "cloud_backup_auto_enable",
                     title = stringResource(R.string.cloud_backup_auto_enable),
                     checked = cloudConfig.autoSync,
-                    enabled = !changingSchedule && !savingDraft,
+                    enabled = !changingSchedule && !savingDraft && operation == null,
                     onCheckedChange = { updateAutoBackup(it) },
                     leadingContent = {
                         Icon(
@@ -843,28 +850,8 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit, onOpenD
     }
 
     // 操作进度对话框(测试连接不弹窗,只显示按钮内 spinner)
-    if (cloudBackupDialogVisible) {
-        MuseDialog(
-            // 返回只关闭进度展示，云端备份/恢复任务继续运行。
-            onDismissRequest = { cloudBackupDialogVisible = false },
-            title = if (backingUp) {
-                stringResource(
-                    R.string.settings_backup_uploading,
-                )
-            } else {
-                stringResource(R.string.settings_backup_restoring)
-            },
-            content = {
-                val message = if (backingUp) R.string.settings_backup_uploading_cloud else R.string.settings_backup_restoring_cloud
-                val feedback = rememberSettingsFeedback(message, onFirstDisplay = true)
-                SettingsProgressStatus(
-                    stringResource(message),
-                    modifier = Modifier.settingsFeedback(feedback, MaterialTheme.colorScheme.primary),
-                )
-            },
-            onConfirm = null,
-            dismissText = null,
-        )
+    if (operation != null && openRun == operation.id) {
+        BackupRunDialog(operation, operations, destination) { openRun = null }
     }
 
     val pendingDeleteFile = confirmDeleteFile
@@ -910,33 +897,30 @@ fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit, onOpenD
             onDismiss = { pendingRestore = null },
             onRestore = { prepared, choice ->
                 pendingRestore = null
-                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        restoring = true
-                        cloudBackupDialogVisible = true
-                        resultOf {
-                            check(settings.cloudBackupConfigFlow.first().operationConfig() == target)
-                            backupService.importPrepared(context, prepared, choice)
-                        }
-                            .onSuccess { (sessions, messages) ->
-                                if (choice.selective != null) {
-                                    MuseToast.show(scopedBackupReceipt(localizedResources, backupService.lastImportSummary))
-                                } else {
-                                    MuseToast.show(localizedResources.getString(R.string.cloud_backup_restore_success, sessions, messages))
-                                }
-                            }
-                            .onError { _, error ->
-                                Logger.w("CloudBackupPage", "Cloud backup restore failed", error)
-                                if (error is io.zer0.muse.backup.BackupRestoreChanged) {
-                                    MuseToast.show(localizedResources.getString(R.string.ui107_backup_restore_changed))
-                                }
-                                failedRestore = selection
-                            }
-                    } finally {
-                        prepared.close()
-                        restoring = false
-                        cloudBackupDialogVisible = false
+                openRun = operations.start(BackupAction.CLOUD_RESTORE, destination, prepared) {
+                    resultOf {
+                        check(settings.cloudBackupConfigFlow.first().operationConfig() == target)
+                        beginTransfer()
+                        backupService.importPrepared(context.applicationContext, prepared, choice)
                     }
+                        .onSuccess { (sessions, messages) ->
+                            receipt = if (choice.selective != null) {
+                                scopedBackupReceipt(localizedResources, backupService.lastImportSummary)
+                            } else {
+                                localizedResources.getString(R.string.cloud_backup_restore_success, sessions, messages)
+                            }
+                        }
+                        .onError { _, error ->
+                            Logger.w("CloudBackupPage", "Cloud backup restore failed", error)
+                            if (error is io.zer0.muse.backup.BackupRestoreChanged) {
+                                MuseToast.show(localizedResources.getString(R.string.ui107_backup_restore_changed))
+                            }
+                            receipt = localizedResources.getString(
+                                if (error is io.zer0.muse.backup.BackupRestoreChanged) R.string.ui107_backup_restore_changed
+                                else R.string.cloud_backup_restore_failed_title,
+                            )
+                            failedRestore = selection
+                        }
                 }
             },
         )
@@ -1380,3 +1364,13 @@ private fun RemoteBackupRow(
 
 /** 把字节数格式化为 KB/MB/GB。 */
 private fun formatSize(bytes: Long): String = FileSizeFormatter.format(bytes)
+
+internal suspend fun BackupRun.uploadIfVerified(
+    current: CloudBackupConfig?,
+    includeSecrets: Boolean,
+    transfer: suspend (CloudBackupConfig, Boolean) -> BackupService.CloudBackupOutcome,
+): BackupService.CloudBackupOutcome? {
+    if (current == null) return null
+    beginTransfer()
+    return transfer(current, includeSecrets)
+}

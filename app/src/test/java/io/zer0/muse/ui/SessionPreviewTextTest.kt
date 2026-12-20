@@ -48,4 +48,54 @@ class SessionPreviewTextTest {
         val id = "7b7a65c4-1111-2222-3333-444455556666"
         assertEquals("正文", sessionPreviewText("正文 [artifact:$id]", "[Interrupted]", "(truncated)"))
     }
+
+    @Test
+    fun stripsMarkdownAndInternalMarkupInPreview() {
+        assertEquals(
+            "你点出的这四个名字——约翰·加尔文",
+            sessionPreviewText(
+                "你点出的这四个名字——**约翰·加尔文**",
+                "[Interrupted]",
+                "(truncated)",
+            ),
+        )
+        assertEquals(
+            "你点出的这四个名字——约翰·加尔文（1...",
+            sessionPreviewText(
+                "你点出的这四个名字——**约翰·加尔文（1...",
+                "[Interrupted]",
+                "(truncated)",
+            ),
+        )
+        assertEquals(
+            "标题 正文 code 链接 引用",
+            sessionPreviewText(
+                "### 标题\n正文 `code` [链接](https://example.com)\n> 引用",
+                "[Interrupted]",
+                "(truncated)",
+            ),
+        )
+        assertEquals(
+            "最终答案",
+            sessionPreviewText(
+                "<think>内部推理</think><mood>开心</mood>最终答案",
+                "[Interrupted]",
+                "(truncated)",
+            ),
+        )
+        assertEquals(
+            "[Interrupted]",
+            sessionPreviewText(
+                "<think>推理</think>$token",
+                "[Interrupted]",
+                "(truncated)",
+            ),
+        )
+        assertEquals(
+            "你好",
+            io.zer0.muse.transformer.InternalMarkupSanitizer.plainTextPreview(
+                "<think>hidden</think>**你好**",
+            ),
+        )
+    }
 }

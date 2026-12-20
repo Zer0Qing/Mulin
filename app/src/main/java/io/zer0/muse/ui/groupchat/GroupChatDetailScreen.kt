@@ -2,6 +2,7 @@
 
 package io.zer0.muse.ui.groupchat
 
+import kotlinx.coroutines.flow.drop
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -47,7 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -66,11 +66,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
+import androidx.compose.ui.layout.layout
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.forReading
+import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.roleVoiceSettings
 import io.zer0.muse.data.groupchat.GroupParticipation
@@ -89,7 +90,8 @@ import io.zer0.muse.ui.chat.ChatMoreRow
 import io.zer0.muse.ui.chat.ChatSelectionBar
 import io.zer0.muse.ui.chat.DateSeparator
 import io.zer0.muse.ui.chat.MuseExpandedInputEditor
-import io.zer0.muse.ui.chat.TextSelectionPanel
+import io.zer0.muse.ui.chat.ConversationTextSelection
+import io.zer0.muse.ui.chat.ConversationSelectionPanel
 import io.zer0.muse.ui.chat.copyChatText
 import io.zer0.muse.ui.chat.isSameDay
 import io.zer0.muse.ui.chat.rememberCameraAttachmentCapture
@@ -147,6 +149,13 @@ import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 import java.util.UUID
 
+/** Group mood and reasoning are independent. Model names and receipts use the shared reading preferences. */
+internal fun ChatPreferences.forGroupReading(): ChatPreferences = forReading().copy(
+    showMoodBlock = groupShowMoodBlock,
+    showReasoning = groupShowReasoning,
+    showToolCallDetails = groupShowReasoning && showToolCallDetails,
+)
+
 private data class GroupReadAloudRequest(val messageId: String, val utteranceId: String)
 private data class GroupReplySourcePreview(val source: GroupChatMessageEntity, val replyingSender: String?)
 
@@ -187,11 +196,7 @@ fun GroupChatDetailScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val chatPreferences = state.chatPreferences
     val displayPreferences = remember(chatPreferences) {
-        chatPreferences.forReading().copy(
-            showMoodBlock = chatPreferences.groupShowMoodBlock,
-            showReasoning = chatPreferences.groupShowReasoning,
-            showToolCallDetails = chatPreferences.groupShowReasoning && chatPreferences.showToolCallDetails,
-        )
+        chatPreferences.forGroupReading()
     }
     val messageActions = key(chatId) { rememberGroupMessageActions(chatId) }
     var exportWhispers by remember(chatId, state.selectedMessageIds) { mutableStateOf(false) }
@@ -228,7 +233,7 @@ fun GroupChatDetailScreen(
     var showProviderDialog by rememberSaveable(chatId) { mutableStateOf(false) }
     // v1.77: 消息长按菜单 + 删除确认
     var messageMenuTarget by remember(chatId) { mutableStateOf<GroupChatMessageEntity?>(null) }
-    var textSelection by remember(chatId) { mutableStateOf<String?>(null) }
+    val textSelection = remember(chatId) { ConversationTextSelection() }
     var pendingDeletion by rememberSaveable(chatId) { mutableStateOf(emptyList<String>()) }
     // v1.x: 多选批量删除确认
     // v2.x: 引用回复 / 悄悄话 / 表决 / 总结 对话框状态
@@ -265,7 +270,6 @@ fun GroupChatDetailScreen(
     }
     val latestRowIndex by rememberUpdatedState(messageRowIndex)
     val liveReply = state.copy(chatPreferences = displayPreferences).liveReplyFor(chatId)
-    val latestLiveReply by rememberUpdatedState(liveReply)
     val tailIndex = visibleMessages.size + (if (hasOlderRow) 1 else 0) + (if (liveReply != null) 1 else 0)
     val latestTailIndex by rememberUpdatedState(tailIndex)
     val ownsHistory = state.historyChatId == chatId
@@ -273,6 +277,7 @@ fun GroupChatDetailScreen(
         conversation = chatId.takeIf { ownsHistory },
         enabled = state.chatPreferences.showAssistantReplyBubbles,
         running = liveReply != null,
+        hasStreamingBody = liveReply?.content != null,
         turnKey = liveReply?.let { "${it.turnStartedAt}:${it.speakerId}" },
         latestReplyId = visibleMessages.lastOrNull {
             it.value.senderType == "assistant" && it.value.messageType == "normal"
@@ -312,7 +317,11 @@ fun GroupChatDetailScreen(
     LaunchedEffect(chatId, positioned) {
         if (!positioned) return@LaunchedEffect
         snapshotFlow {
-            if (followLatest) null else listState.groupReadingAnchor(latestRowIndex)
+            if (followLatest && (state.chatPreferences.autoScrollToBottom || !listState.canScrollForward)) {
+                null
+            } else {
+                listState.groupReadingAnchor(latestRowIndex)
+            }
         }.collect { viewModel.rememberReadingPosition(chatId, it) }
     }
     LaunchedEffect(chatId, positioned, messageJump) {
@@ -494,22 +503,36 @@ fun GroupChatDetailScreen(
             }
         }
     }
-    LaunchedEffect(chatId, positioned, followLatest, visibleMessages.lastOrNull()?.value?.id, tailIndex, liveReply?.phase, messageJump) {
-        if (positioned && followLatest && messageJump == null) listState.requestScrollToItem(tailIndex)
+    val readingCount = remember(chatId) { androidx.compose.runtime.mutableIntStateOf(0) }
+    val autoScroll = state.chatPreferences.autoScrollToBottom
+    val canFollow by rememberUpdatedState(
+        positioned && ownsHistory && followLatest && autoScroll && messageJump == null && !selectionMode &&
+            olderAnchor == null && readingCount.intValue == 0 && messageMenuTarget == null && !textSelection.active,
+    )
+    LaunchedEffect(chatId, canFollow, visibleMessages.lastOrNull()?.value?.id, tailIndex, liveReply?.phase) {
+        if (canFollow && !listState.isScrollInProgress) listState.requestScrollToItem(tailIndex)
     }
-    LaunchedEffect(chatId, positioned, followLatest, state.chatPreferences.showAssistantReplyBubbles) {
-        if (!positioned || !followLatest) return@LaunchedEffect
+    LaunchedEffect(chatId, canFollow) {
+        if (!canFollow) return@LaunchedEffect
         snapshotFlow {
-            val live = latestLiveReply
-            val holdText = state.chatPreferences.showAssistantReplyBubbles && live?.meetingAction == null
-            (if (holdText) 0 else live?.content?.length ?: 0) to (live?.reasoning?.text?.length ?: 0)
-        }
-            .sample(200L)
-            .collect { (contentLength, reasoningLength) ->
-                if (followLatest && !listState.isScrollInProgress && contentLength + reasoningLength > 0 && messageJump == null) {
-                    listState.requestScrollToItem(latestTailIndex)
-                }
+            val layout = listState.layoutInfo
+            val last = layout.visibleItemsInfo.lastOrNull()
+            Triple(last?.index, last?.size, listState.canScrollForward && !listState.isScrollInProgress)
+        }.sample(200L).collect { (_, _, overflow) ->
+            if (overflow && followLatest && canFollow && !textSelection.active && !listState.isScrollInProgress &&
+                listState.canScrollForward && state.historyChatId == chatId && state.chatPreferences.autoScrollToBottom
+            ) {
+                listState.requestScrollToItem(latestTailIndex, Int.MAX_VALUE / 2)
             }
+        }
+    }
+    LaunchedEffect(chatId, listState) {
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            layout.viewportSize.height to layout.afterContentPadding
+        }.drop(1).collect {
+            if (canFollow && followLatest && !listState.isScrollInProgress) listState.requestScrollToItem(latestTailIndex)
+        }
     }
     LaunchedEffect(chatId, state.isLoadingMore, state.lastHistoryLoadCount) {
         if (!ownsHistory || state.isLoadingMore) return@LaunchedEffect
@@ -660,6 +683,8 @@ fun GroupChatDetailScreen(
             LocalCardSourceSession provides chatId,
             LocalChatWallpaperIsDark provides wallpaperIsDark,
             LocalChatLinkConsent provides rememberChatLinkConsent(chatId),
+            io.zer0.muse.ui.common.chat.LocalReadingCount provides readingCount,
+            io.zer0.muse.ui.common.chat.LocalMessageMultiSelect provides selectionMode,
             LocalChatMessageCanvas provides MaterialTheme.colorScheme.background.takeIf {
                 chatBackground.isNullOrBlank() && chatGradient == null
             },
@@ -673,7 +698,9 @@ fun GroupChatDetailScreen(
                 chromeBackdrop = chromeBackdrop,
                 snackbarHost = { SnackbarHost(archiveActions.snackbarHost) },
                 floatingActionButton = {
-                    if (positioned && !selectionMode && !followLatest && listState.canScrollForward) {
+                    if (positioned && !selectionMode && !textSelection.active && listState.canScrollForward &&
+                        !listState.isScrollInProgress && (!followLatest || !autoScroll || liveReply == null)
+                    ) {
                         MuseTopBarIconButton(
                             icon = MuseIcons.arrowDown,
                             contentDescription = stringResource(R.string.groupchat_go_to_latest),
@@ -688,18 +715,26 @@ fun GroupChatDetailScreen(
                 },
                 topBar = {
                     var showTopMenu by rememberSaveable(chatId) { mutableStateOf(false) }
-                    GroupChatTitleBar(
-                        name = chatName,
-                        memberCount = memberIds.size.takeIf { currentGroup != null },
-                        onBack = onBack,
-                        onShowMembers = { showMembersDialog = true },
-                        menuOpen = showTopMenu,
-                        onOpenMenu = { showTopMenu = true },
-                        onStopReading = if (readingMessageId != null) ::stopGroupReading else null,
-                        museClassic = museClassic,
-                        duration = acquaintance?.duration,
-                        discussionMode = discussionModeLabel,
-                    )
+                    Column {
+                        GroupChatTitleBar(
+                            name = chatName,
+                            memberCount = memberIds.size.takeIf { currentGroup != null },
+                            onBack = onBack,
+                            onShowMembers = { showMembersDialog = true },
+                            menuOpen = showTopMenu,
+                            onOpenMenu = { showTopMenu = true },
+                            onStopReading = if (readingMessageId != null) ::stopGroupReading else null,
+                            museClassic = museClassic,
+                            duration = acquaintance?.duration,
+                            discussionMode = discussionModeLabel,
+                        )
+                        if (ownsHistory) {
+                            val errors = listOfNotNull(state.errorMessage) + state.activities
+                                .filter { it.status == AgentActivityStatus.ERROR }
+                                .map { stringResource(R.string.groupchat_speaker_reply_failed, it.assistantName) }
+                            GroupErrorNotice(chatId, errors)
+                        }
+                    }
                     if (showTopMenu) {
                         ChatMoreActionSheet(
                             quickActions = emptyList(),
@@ -814,7 +849,7 @@ fun GroupChatDetailScreen(
                                 ChatMoreRow.Action(
                                     key = "provider",
                                     icon = MuseIcons.memoryChip,
-                                    label = stringResource(R.string.groupchat_edit_provider),
+                                    label = stringResource(R.string.settings141_chat_member_models),
                                     enabled = currentGroup != null,
                                     onClick = {
                                         showTopMenu = false
@@ -1026,38 +1061,6 @@ fun GroupChatDetailScreen(
                     }
                 },
             ) { innerPadding ->
-                val errors = if (ownsHistory) {
-                    listOfNotNull(state.errorMessage) + state.activities
-                        .filter { it.status == AgentActivityStatus.ERROR }
-                        .map { stringResource(R.string.groupchat_speaker_reply_failed, it.assistantName) }
-                } else {
-                    emptyList()
-                }
-                if (errors.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .zIndex(1f)
-                            .padding(innerPadding)
-                            .padding(MusePaddings.cardInnerSpaced),
-                        contentAlignment = Alignment.TopCenter,
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(MuseCornerRadius.BUTTON.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = errors.joinToString("\n"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier
-                                    .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.itemGap)
-                                    .semantics { liveRegion = LiveRegionMode.Polite },
-                            )
-                        }
-                    }
-                }
                 // v1.77: 空消息引导状态(新群聊进入后不显示空白)
                 if (!ownsHistory || (visibleMessages.isEmpty() && liveReply == null)) {
                     Box(
@@ -1095,7 +1098,12 @@ fun GroupChatDetailScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .nestedScroll(userScroll)
-                            .alpha(if (positioned || visibleMessages.isEmpty()) 1f else 0f),
+                            .layout { measurable, constraints ->
+                                val list = measurable.measure(constraints)
+                                layout(list.width, list.height) {
+                                    if (positioned || visibleMessages.isEmpty()) list.placeRelative(0, 0)
+                                }
+                            },
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(
                             start = MusePaddings.screen,
                             end = MusePaddings.screen,
@@ -1151,7 +1159,7 @@ fun GroupChatDetailScreen(
                                     expanded = expandedState?.isReasoningExpanded ?: state.chatPreferences.reasoningExpandedByDefault,
                                     onToggle = { viewModel.toggleMessageReasoningExpanded(message.id) },
                                     translucentBackground = state.chatPreferences.translucentMoodBackground,
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = MusePaddings.tightGap),
                                 )
                                 GroupMissingReplyCard(
                                     memberName = message.senderName,
@@ -1205,7 +1213,7 @@ fun GroupChatDetailScreen(
                                     message = message,
                                     assistantReplyReveal = assistantReplyReveal?.takeIf { it.messageId == message.id },
                                     onAssistantBubbleRevealed = {
-                                        if (positioned && followLatest && !listState.isScrollInProgress && messageJump == null) {
+                                        if (canFollow && followLatest && !listState.isScrollInProgress) {
                                             listState.requestScrollToItem(latestTailIndex, Int.MAX_VALUE / 2)
                                         }
                                     },
@@ -1288,16 +1296,18 @@ fun GroupChatDetailScreen(
                         }
                         if (liveReply != null) {
                             item(key = "group_chat_live_reply") {
-                                val processReplyId = liveReply.process?.replyId
-                                GroupChatLiveReply(
-                                    reply = liveReply,
-                                    chatPrefs = displayPreferences,
-                                    isProcessExpanded = processReplyId?.let { state.messageExpandedStates[it]?.isReasoningExpanded }
-                                        ?: state.chatPreferences.reasoningExpandedByDefault.takeIf { processReplyId != null },
-                                    onToggleProcessExpanded = processReplyId?.let { id ->
-                                        { viewModel.toggleMessageReasoningExpanded(id) }
-                                    },
-                                )
+                                key(liveReply.speakerId, liveReply.turnStartedAt) {
+                                    val processReplyId = liveReply.process?.replyId
+                                    GroupChatLiveReply(
+                                        reply = liveReply,
+                                        chatPrefs = displayPreferences,
+                                        isProcessExpanded = processReplyId?.let { state.messageExpandedStates[it]?.isReasoningExpanded }
+                                            ?: state.chatPreferences.reasoningExpandedByDefault.takeIf { processReplyId != null },
+                                        onToggleProcessExpanded = processReplyId?.let { id ->
+                                            { viewModel.toggleMessageReasoningExpanded(id) }
+                                        },
+                                    )
+                                }
                             }
                         }
                         item(key = GROUP_CHAT_TAIL) {
@@ -1608,8 +1618,9 @@ fun GroupChatDetailScreen(
                         )
                         add(
                             ChatMoreRow.Action("select_text", MuseIcons.square, stringResource(R.string.action_select_text)) {
+                                followLatest = false
+                                textSelection.open(msg.id, msg.timestamp.toString(), copyBody)
                                 messageMenuTarget = null
-                                textSelection = copyBody
                             },
                         )
                     }
@@ -1683,8 +1694,10 @@ fun GroupChatDetailScreen(
                 )
             }
 
-            textSelection?.let { selectedText ->
-                TextSelectionPanel(text = selectedText, onDismiss = { textSelection = null })
+            if (textSelection.active && (selectionMode || !ownsHistory)) {
+                androidx.compose.runtime.SideEffect { textSelection.close() }
+            } else {
+                ConversationSelectionPanel(textSelection)
             }
 
             attachmentMessageId?.let { messageId ->
@@ -1948,5 +1961,42 @@ private fun GroupHistoryPageControl(isLoading: Boolean, failed: Boolean, onClick
                 variant = IosCapsuleButtonVariant.Text,
             )
         }
+    }
+}
+
+@Composable
+private fun GroupErrorNotice(chatId: String, errors: List<String>) {
+    var details by remember(chatId) { mutableStateOf<List<String>?>(null) }
+    if (errors.isNotEmpty()) {
+        Surface(
+            onClick = { details = errors },
+            shape = RoundedCornerShape(MuseCornerRadius.BUTTON.dp),
+            color = MaterialTheme.colorScheme.errorContainer,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = MusePaddings.screen),
+        ) {
+            Text(
+                text = if (errors.size == 1) {
+                    errors.first()
+                } else {
+                    stringResource(R.string.chat_motion_group_errors, errors.size, errors.first())
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier
+                    .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.itemGap)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+    }
+    details?.let { messages ->
+        MuseDialog(
+            onDismissRequest = { details = null },
+            title = stringResource(R.string.home_tab_group_chat),
+            content = { Text(messages.joinToString("\n")) },
+            confirmText = stringResource(R.string.common_close),
+            onConfirm = { details = null },
+        )
     }
 }

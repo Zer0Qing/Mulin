@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.common.chat
 
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -24,6 +26,20 @@ import androidx.compose.ui.semantics.semantics
 import io.zer0.muse.R
 
 internal val LocalSelectableMessageBody = staticCompositionLocalOf { false }
+internal val LocalMessageMultiSelect = androidx.compose.runtime.compositionLocalOf { false }
+internal val LocalReadingCount = staticCompositionLocalOf<androidx.compose.runtime.MutableIntState?> { null }
+
+/** Overlapping selection and menu lifetimes must not release each other's reading position. */
+@Composable
+internal fun KeepMessagePosition(active: Boolean) {
+    val count = LocalReadingCount.current ?: return
+    if (active) {
+        androidx.compose.runtime.DisposableEffect(count) {
+            count.intValue++
+            onDispose { count.intValue-- }
+        }
+    }
+}
 
 @Composable
 internal fun SelectableMessageBody(
@@ -32,10 +48,12 @@ internal fun SelectableMessageBody(
     onOpenMenu: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    if (!enabled) {
+    if (!enabled || LocalMessageMultiSelect.current) {
         content()
         return
     }
+    var focused by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    KeepMessagePosition(focused)
     val focusManager = LocalFocusManager.current
     val openMenu by rememberUpdatedState(onOpenMenu)
     val doubleTap = if (onOpenMenu != null) {
@@ -48,7 +66,10 @@ internal fun SelectableMessageBody(
     }
     CompositionLocalProvider(LocalSelectableMessageBody provides true) {
         MessageSelectionLens { lens ->
-            SelectionContainer(modifier = modifier.then(doubleTap).then(lens), content = content)
+            SelectionContainer(
+                modifier = modifier.onFocusChanged { focused = it.hasFocus }.then(doubleTap).then(lens),
+                content = content,
+            )
         }
     }
 }

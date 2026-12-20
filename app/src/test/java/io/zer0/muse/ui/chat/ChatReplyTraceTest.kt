@@ -143,6 +143,107 @@ class ChatReplyTraceTest {
         assertNull(recordedChatReplyElapsed(recordChatReplyElapsed(elapsed, null)))
     }
 
+    @Test
+    fun wipedOwnerBetweenRoundsStaysRenderableAndKeepsAllReceiptsFolded() {
+        val wipedOwner = UIMessage(role = MessageRole.ASSISTANT, content = "", reasoning = null)
+        val ownerId = wipedOwner.id.toString()
+        val first = receipt("call-1", name = "web_search", start = 1_000, finish = 1_500, reasoning = "Round 1 thinking")
+            .copy(parentMessageId = ownerId)
+        val second = receipt("call-2", name = "browser_navigate", start = 2_000, finish = 2_400, reasoning = "Round 2 thinking")
+            .copy(parentMessageId = ownerId)
+        val all = listOf(first, second, wipedOwner)
+
+        val index = buildChatReplyTraceIndex(all, includeOperations = true, includeReasoning = true)
+        assertTrue(ownerId in index.ownerIds)
+        assertEquals(ownerId, index.ownerByHiddenReceipt[first.id.toString()])
+        assertEquals(ownerId, index.ownerByHiddenReceipt[second.id.toString()])
+
+        fun renderable(message: UIMessage) = isRenderableChatWindowMessage(
+            message = message,
+            showToolCallDetails = true,
+            showProcess = true,
+            planMessageIds = emptySet(),
+            traceIndex = index,
+            taskCardOwnerIds = emptySet(),
+            hasMultipleBranches = false,
+            baseRenderable = { it.content.isNotBlank() || !it.reasoning.isNullOrBlank() || it.toolCallInfo != null },
+        )
+        assertTrue("wiped owner must stay renderable", renderable(wipedOwner))
+        assertFalse("folded receipt must not render standalone", renderable(first))
+        assertFalse("folded receipt must not render standalone", renderable(second))
+
+        val projected = projectChatReplyTrace(
+            owner = wipedOwner,
+            trace = ChatReplyTrace(index.receiptsByOwner[ownerId].orEmpty(), active = true, toolRoundActive = false, elapsedOriginMs = 1_000, generationId = "gen"),
+            taskSteps = emptyList(),
+            showReasoning = true,
+            currentReasoningMs = null,
+            thinkingActive = false,
+        ).process
+        assertEquals(2, projected.operations.size)
+        assertEquals(2, projected.entries.filterIsInstance<ReplyProcessEntry.Reasoning>().size)
+    }
+
+    @Test
+    fun activeTaskCardOwnerStaysRenderableAndPinnedOrDeliverableReceiptsStayVisible() {
+        val activeOwner = UIMessage(role = MessageRole.ASSISTANT, content = "", reasoning = null)
+        val ownerId = activeOwner.id.toString()
+        val deliverable = receipt("card", name = "show_card").copy(parentMessageId = ownerId)
+        val pinned = receipt("pinned", name = "terminal_exec").copy(parentMessageId = ownerId)
+        val withImage = receipt("img", name = "terminal_exec").copy(parentMessageId = ownerId, imageUrls = listOf("a.png"))
+        val hidden = receipt("hide", name = "terminal_exec").copy(parentMessageId = ownerId)
+        val index = buildChatReplyTraceIndex(
+            listOf(deliverable, pinned, withImage, hidden, activeOwner),
+            includeOperations = true,
+            includeReasoning = true,
+            pinnedReceiptIds = setOf(pinned.id.toString()),
+        )
+
+        fun renderable(message: UIMessage, taskCardOwners: Set<String> = emptySet()) = isRenderableChatWindowMessage(
+            message = message,
+            showToolCallDetails = true,
+            showProcess = true,
+            planMessageIds = setOf(pinned.id.toString()),
+            traceIndex = index,
+            taskCardOwnerIds = taskCardOwners,
+            hasMultipleBranches = false,
+            baseRenderable = { it.content.isNotBlank() || it.toolCallInfo != null },
+        )
+
+        val emptyIndexOwner = UIMessage(role = MessageRole.ASSISTANT, content = "", reasoning = null)
+        assertTrue(
+            isRenderableChatWindowMessage(
+                message = emptyIndexOwner,
+                showToolCallDetails = true,
+                showProcess = true,
+                planMessageIds = emptySet(),
+                traceIndex = ChatReplyTraceIndex(emptyMap(), emptyMap()),
+                taskCardOwnerIds = setOf(emptyIndexOwner.id.toString()),
+                hasMultipleBranches = false,
+                baseRenderable = { false },
+            ),
+        )
+        assertFalse(renderable(hidden))
+        assertTrue(renderable(deliverable))
+        assertTrue(renderable(pinned))
+        assertTrue(renderable(withImage))
+    }
+
+    @Test
+    fun matchingDraftReceiptDeduplicatesWhileRoundIsActiveEvenBeforeToolingPhase() {
+        val owner = reply.copy(reasoning = "Shared round thinking")
+        val draft = receipt("call-draft", reasoning = "Shared round thinking")
+        val entries = projectChatReplyTrace(
+            owner = owner,
+            trace = ChatReplyTrace(listOf(draft), active = true, toolRoundActive = false, elapsedOriginMs = 1_000, generationId = "gen"),
+            taskSteps = emptyList(),
+            showReasoning = true,
+            currentReasoningMs = null,
+            thinkingActive = false,
+        ).process.entries
+        assertEquals(1, entries.filterIsInstance<ReplyProcessEntry.Reasoning>().size)
+    }
+
     private fun project(
         owner: UIMessage,
         receipts: List<UIMessage>,

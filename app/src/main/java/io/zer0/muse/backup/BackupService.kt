@@ -1784,7 +1784,7 @@ class BackupService(
             restoreSpaceDirectory(restoreBuffers.fileStores, restoreBuffers.facts, restoreBuffers.scopedFacts)
             factDb.replaceFactsFromBackup(restoreBuffers.facts)
             replaceScopedFacts(restoreBuffers.scopedFacts)
-            // 恢复设置快照
+            clearLegacyChannelChoices(restoreBuffers.settings)
             if (restoreBuffers.settings.isNotEmpty()) {
                 settings.restoreSettingsSnapshot(
                     rewritePrivateSettingReferences(restoreBuffers.settings),
@@ -3063,6 +3063,7 @@ class BackupService(
         restoreStagingStore.writeRecoveryCredentials(
             entry,
             RestoreStagingStore.RecoveryCredentials(
+                channelChoices = settings.channelChoicesForLocalRecovery(),
                 rawProviders = settings.rawProvidersForLocalRecovery()?.takeUnless(String::isEmpty),
                 nodes = db.remoteComputeNodeDao().getAll().filter {
                     it.encryptedCredential.isNotEmpty() || it.encryptedNodeToken.isNotEmpty()
@@ -3074,6 +3075,7 @@ class BackupService(
     private suspend fun restoreLocalRecoveryCredentials(entry: RestoreJournal.Entry) {
         val credentials = restoreStagingStore.readRecoveryCredentials(entry) ?: return
         settings.restoreLocalProviders(credentials.rawProviders)
+        settings.restoreLocalChannelChoices(credentials.channelChoices)
         if (credentials.nodes.isNotEmpty()) db.remoteComputeNodeDao().upsertAll(credentials.nodes)
     }
 
@@ -3825,6 +3827,7 @@ class BackupService(
                         val sessionCount = db.sessionDao().count()
                         val messageCount = db.messageDao().countMessages()
                         // DataStore 写入是最后一步；失败时由它保留原设置，数据库仍可回滚。
+                        clearLegacyChannelChoices(snapshot)
                         snapshot?.let { settings.restoreSettingsSnapshot(it, includeSecrets = false) }
                         checkNotNull(saved).markCommitted()
                         restoreSucceeded = true
@@ -5039,6 +5042,7 @@ class BackupService(
         // 4. 恢复 DataStore 设置快照
         // 问题7.3: 过滤掉设备相关 key(theme_mode 跟随系统、dynamic_color 依赖设备 Material You 等),
         // 避免覆盖目标设备的本地偏好。bool:/int:/long: 前缀也匹配,如 "bool:dynamic_color"。
+        clearLegacyChannelChoices(backup.settingsSnapshot)
         restoreBackupSettings(backup.settingsSnapshot)
 
         // 5. v4: 恢复文件型存储(渠道/连接器/批注/收件箱/插件)
@@ -5057,6 +5061,11 @@ class BackupService(
         if (!recovering) imageTransfer.bindPublished(db, written::contains)
 
         return backup.sessions.size to backup.messages.size
+    }
+
+    // Only full replacements call this. New snapshots clear the choices in their own settings transaction.
+    private suspend fun clearLegacyChannelChoices(snapshot: Map<String, String>?) {
+        if (snapshot?.get(SettingsSnapshotPolicy.PORTABLE_CONTENT) != "1") settings.restoreLocalChannelChoices(emptyMap())
     }
 
     private suspend fun restoreBackupSettings(snapshot: Map<String, String>) {

@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
+import io.zer0.muse.ui.common.state.MuseLoadingState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -337,7 +337,7 @@ internal fun AgentMessageHandoffRouteHost(
     botViewModel: AgentBotViewModel?,
     onBack: () -> Boolean,
     onHome: () -> Boolean,
-    onOpenProfileDestination: (AgentProfileDestination, String) -> Unit,
+    onOpenProfileDestination: (AgentProfileDestination, String, Long?) -> Unit,
     onOpenSearch: () -> Unit = {},
 ) {
     val state by sharedViewModel.state.collectAsStateWithLifecycle()
@@ -348,6 +348,15 @@ internal fun AgentMessageHandoffRouteHost(
     }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    fun openProfile(destination: AgentProfileDestination, id: String, createdAt: Long?) {
+        scope.launch(Dispatchers.Main.immediate) {
+            if (route.authorized(id) && entry.lifecycle.currentState == Lifecycle.State.RESUMED) {
+                onOpenProfileDestination(destination, id, createdAt)
+            } else {
+                MuseToast.show(context.getString(R.string.ux91_identity_assistant_unavailable))
+            }
+        }
+    }
     val lifecycle by entry.lifecycle.currentStateAsState()
     val revision by ProcessWriteGate.restoreChanges.collectAsStateWithLifecycle()
     val assistantId = route.bound?.assistant.orEmpty()
@@ -375,7 +384,7 @@ internal fun AgentMessageHandoffRouteHost(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            CircularProgressIndicator()
+            MuseLoadingState(stringResource(R.string.chat_motion_handoff_return))
         }
         phase == HandoffPhase.UNSAVED -> {
             val target = route.bound
@@ -440,7 +449,7 @@ internal fun AgentMessageHandoffRouteHost(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            CircularProgressIndicator()
+            MuseLoadingState(stringResource(R.string.chat_motion_handoff_check))
         }
         else -> AgentBotScreen(
             viewModel = botViewModel,
@@ -453,15 +462,8 @@ internal fun AgentMessageHandoffRouteHost(
             leadingLabel = stringResource(R.string.action_back),
             onLeadingClick = leave,
             onOpenSearch = onOpenSearch,
-            onOpenProfileDestination = { destination, id ->
-                scope.launch(Dispatchers.Main.immediate) {
-                    if (route.authorized(id) && entry.lifecycle.currentState == Lifecycle.State.RESUMED) {
-                        onOpenProfileDestination(destination, id)
-                    } else {
-                        MuseToast.show(context.getString(R.string.ux91_identity_assistant_unavailable))
-                    }
-                }
-            },
+            onOpenProfileDestination = { destination, id -> openProfile(destination, id, null) },
+            onOpenAssistantChannels = { id, createdAt -> openProfile(AgentProfileDestination.CHANNELS, id, createdAt) },
             profileOpen = route.profileOpen,
             onProfileOpenChange = { route.profileOpen = it },
         )

@@ -45,20 +45,24 @@ class NotificationHistoryStore(
     /** 追加一条。写失败只记日志：通知历史是附加能力，不能影响通知本身。 */
     @Synchronized
     fun append(entry: Entry) {
+        appendChecked(entry, deduplicate = false)
+    }
+
+    @Synchronized
+    internal fun appendChecked(entry: Entry, deduplicate: Boolean = true): Boolean {
         val normalized = entry.copy(
             title = entry.title.trim().take(MAX_TITLE_CHARS),
             text = entry.text.trim().take(MAX_TEXT_CHARS),
         )
         val now = clock()
-        if (normalized.atMillis < cutoff(now)) return
-        val previous = readAll() ?: return
+        if (normalized.atMillis < cutoff(now)) return true
+        val previous = readAll() ?: return false
+        // 追加后刷新缓冲区可能报错，重试时先核实同一来源、时间和可见内容是否已写入。
+        if (deduplicate && normalized.sourceKey.isNotEmpty() && normalized in previous) return true
         val all = previous + normalized
         val kept = retained(all, now)
-        if (all.size != kept.size) {
-            rewrite(kept)
-            return
-        }
-        runCatching {
+        if (all.size != kept.size) return rewrite(kept)
+        return runCatching {
             file.parentFile?.mkdirs()
             val stream = writer ?: FileWriter(file, true).buffered().also { writer = it }
             stream.write(io.zer0.common.AppJson.encodeToString(Entry.serializer(), normalized))
@@ -69,7 +73,7 @@ class NotificationHistoryStore(
             closeWriter()
             cached = null
             Logger.w(TAG, "写入通知历史失败: ${it.message}")
-        }
+        }.isSuccess
     }
 
     /** 最近的条目（最新在前），并按条数上限裁剪。 */

@@ -9,7 +9,9 @@ import io.zer0.common.ProcessWriteGate
 import io.zer0.memory.runtime.ConversationMemoryAuthorization
 import io.zer0.memory.space.MemorySpaceEntity
 import io.zer0.memory.space.MemorySpaceRepository
+import io.zer0.muse.data.assistant.AssistantOpeningOwner
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.assistant.openingOwner
 import io.zer0.muse.data.chat.ConversationTree
 import io.zer0.muse.data.chat.ConversationTreeSnapshotStore
 import io.zer0.muse.data.proactive.FollowUpEvidence
@@ -416,7 +418,20 @@ internal class BriefingConversations(
             .getOrNull()
     }
 
-    suspend fun continueWith(entry: DailyBriefingRecord, assistantId: String, title: String): String? {
+    // Before seeding there is no target session. Once resolved its owner must still match.
+    internal suspend fun promptTargetCurrent(owner: AssistantOpeningOwner, sessionId: String?): Boolean {
+        if (sessionId != null && sessions.getSearchConversation(sessionId)?.assistantId != owner.id) return false
+        val assistant = assistants.getById(owner.id) ?: return false
+        return assistant.enabled && assistant.openingOwner == owner
+    }
+
+    suspend fun continueWith(
+        entry: DailyBriefingRecord,
+        assistantId: String,
+        title: String,
+        canSeed: (suspend () -> Boolean)? = null,
+    ): String? {
+        if (canSeed != null && !canSeed()) return null
         if (entry.source != null) {
             return entry.source.sessionId.takeIf { assistantId == entry.assistantId && canOpenSource(entry) }
         }
@@ -432,7 +447,9 @@ internal class BriefingConversations(
                 content = entry.text,
                 createdAt = System.currentTimeMillis(),
             ),
+            canSeed = canSeed,
         )
+        if (canSeed != null && !canSeed()) return null
         if (saved) settings.saveBriefingContinuation(sessionId, entry.id)
         return sessionId.takeIf { saved }
     }

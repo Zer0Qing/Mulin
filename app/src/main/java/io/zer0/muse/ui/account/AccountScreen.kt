@@ -115,7 +115,7 @@ fun AccountScreen(onBack: () -> Unit, onOpenUserProfile: () -> Unit, onOpenDataM
     fun confirmSafety(action: AccountSafetyAction) {
         pendingSafety = null
         when (action) {
-            AccountSafetyAction.ClearCache -> onOpenDataManagement?.invoke()
+            AccountSafetyAction.ClearCache -> Unit
             AccountSafetyAction.Logout -> {
                 if (signingOut || saving || avatarSaving) return
                 signingOut = true
@@ -170,16 +170,14 @@ fun AccountScreen(onBack: () -> Unit, onOpenUserProfile: () -> Unit, onOpenDataM
                 CardGroup(title = { Text(stringResource(R.string.ui106_safety_privacy)) }) {
                     if (onOpenDataManagement != null) {
                         navigationItem(
-                            title = stringResource(R.string.finish_n_account_clear_cache),
-                            subtitle = stringResource(R.string.finish_n_account_clear_cache_confirm),
+                            title = stringResource(R.string.settings_nav_manage_cache),
                             enabled = !busy,
                             titleMaxLines = Int.MAX_VALUE,
-                            onClick = { pendingSafety = AccountSafetyAction.ClearCache },
+                            onClick = onOpenDataManagement,
                         )
                     }
                     navigationItem(
                         title = stringResource(R.string.finish_n_account_logout),
-                        subtitle = stringResource(R.string.finish_n_account_logout_confirm),
                         enabled = !busy,
                         titleMaxLines = Int.MAX_VALUE,
                         onClick = { pendingSafety = AccountSafetyAction.Logout },
@@ -194,7 +192,7 @@ fun AccountScreen(onBack: () -> Unit, onOpenUserProfile: () -> Unit, onOpenDataM
         }
     }
 
-    pendingSafety?.let { action ->
+    pendingSafety?.takeUnless { it == AccountSafetyAction.ClearCache }?.let { action ->
         val destructive = AccountSafetyPolicy.destructive(action)
         MuseDialog(
             onDismissRequest = { pendingSafety = null },

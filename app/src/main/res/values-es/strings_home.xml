@@ -355,4 +355,5 @@
     <string name="reminder_notified">Notificación enviada</string>
     <string name="reminder_already_recorded">Recordatorio ya registrado (%1$s, %2$s)</string>
     <string name="reminder_notification_settings">Ajustes de notificaciones</string>
+    <string name="briefing_feed_checked">Se buscaron nuevas historias</string>
 </resources>

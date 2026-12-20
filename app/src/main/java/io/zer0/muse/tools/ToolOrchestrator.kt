@@ -2061,7 +2061,8 @@ class ToolOrchestrator(
                                     tc.name,
                                     argsMap,
                                     sessionBm,
-                                    userApproved = approvalState is ToolApprovalState.Approved && sessionBm === approvalBrowser,
+                                    userApproved = (approvalState is ToolApprovalState.Approved || approvalState is ToolApprovalState.Auto) &&
+                                        sessionBm === approvalBrowser,
                                     approvedOrigin = approvalOrigin,
                                 )
                             } else {

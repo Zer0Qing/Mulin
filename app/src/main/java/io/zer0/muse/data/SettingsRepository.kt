@@ -25,6 +25,7 @@ import io.zer0.muse.auth.prepareProviderOAuth
 import io.zer0.ai.registry.ModelRegistry
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
 import io.zer0.muse.mcp.McpServerConfig
 import io.zer0.muse.R
@@ -33,6 +34,8 @@ import io.zer0.muse.backup.destinationId
 import io.zer0.muse.backup.deviceStateDirectory
 import io.zer0.muse.backup.operationConfig
 import io.zer0.muse.backup.CloudBackupConfig
+import io.zer0.muse.data.assistant.AssistantOpeningOwner
+import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.audit.AuditLogger
 import io.zer0.muse.data.preset.ModelCatalogStore
 import io.zer0.muse.data.preset.PresetProviders
@@ -64,6 +67,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -80,6 +85,9 @@ import kotlinx.serialization.builtins.serializer
 import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
+
+private const val CHANNEL_HUB_CHOICE_PREFIX = "channel_hub_assistant/"
+internal val AssistantOpeningOwner.channelChoice: String get() = "$createdAt/$id"
 
 /** 最近一次成功生成的每日助手总结,供首页问候语复用。 */
 data class DailySummarySnapshot(
@@ -750,7 +758,74 @@ class SettingsRepository(
             prefs[KEY_EXPERIENCE_ENABLED] ?: false
         }
 
-    // PII Guard:发送消息给 LLM 前自动遮蔽敏感信息(身份证/手机/邮箱等),默认开启。
+    internal data class ChannelHubScope(val account: ProfileEditIdentity, val spaceId: String, val spaceChangedAt: Long) {
+        val choiceKey = stringPreferencesKey(
+            "$CHANNEL_HUB_CHOICE_PREFIX${account.sessionRevision}/$spaceId",
+        )
+    }
+
+    internal data class ChannelHubPreferences(val scope: ChannelHubScope, val defaultId: String, val lastChoice: String?)
+
+    private fun channelHubScope(prefs: Preferences) = ChannelHubScope(
+        profileEditIdentity(prefs),
+        prefs[KEY_CURRENT_SPACE_ID] ?: MemorySpaceEntity.DEFAULT_SPACE_ID,
+        prefs[KEY_CURRENT_SPACE_CHANGED_AT] ?: 0L,
+    )
+
+    private class PendingChannelChoice(val scope: ChannelHubScope, val generation: Long, val choice: String) {
+        fun matches(current: ChannelHubScope) =
+            scope == current && generation == ProcessWriteGate.generation && !ProcessWriteGate.restoring
+    }
+
+    private val pendingChannelChoice = MutableStateFlow<PendingChannelChoice?>(null)
+
+    internal val channelHubPreferences = store.data.mapDistinct { prefs ->
+        val scope = channelHubScope(prefs)
+        ChannelHubPreferences(scope, prefs[KEY_DEFAULT_ASSISTANT_ID] ?: "default", prefs[scope.choiceKey])
+    }
+
+    // 结算后重新订阅磁盘快照，避免先发布旧值再收到最后一次写入。
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    internal val channelHubView = pendingChannelChoice.flatMapLatest { pending ->
+        channelHubPreferences.map { stored ->
+            if (pending != null && pending.matches(stored.scope)) stored.copy(lastChoice = pending.choice) else stored
+        }
+    }.distinctUntilChanged()
+
+    // 按点选顺序提交，离页后继续完成。写锁内再次核对会话、空间和恢复代数。
+    internal fun rememberChannelAssistant(
+        scope: ChannelHubScope,
+        owner: AssistantOpeningOwner,
+        assistants: AssistantRepository,
+        generation: Long,
+        onFailure: () -> Unit,
+    ): Job {
+        val pending = PendingChannelChoice(scope, generation, owner.channelChoice)
+        pendingChannelChoice.value = pending
+        return cacheScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                assistants.withCurrentWorkspaceOwner(owner, generation) {
+                    var saved = false
+                    store.edit { prefs ->
+                        if (pending.matches(channelHubScope(prefs))) {
+                            prefs[scope.choiceKey] = pending.choice
+                            saved = true
+                        }
+                    }
+                    saved
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w("SettingsRepository", "无法保存渠道中心的助手选择")
+                if (pendingChannelChoice.value === pending &&
+                    pending.matches(channelHubPreferences.first().scope) && pendingChannelChoice.value === pending
+                ) onFailure()
+            } finally {
+                pendingChannelChoice.compareAndSet(pending, null)
+            }
+        }
+    }
 
     // v1.0.63: 新任务默认助手(每次开启新任务时绑定)
     val defaultAssistantIdFlow: Flow<String> =
@@ -758,6 +833,7 @@ class SettingsRepository(
             prefs[KEY_DEFAULT_ASSISTANT_ID] ?: "default"
         }
 
+    // PII Guard:发送消息给 LLM 前自动遮蔽敏感信息(身份证/手机/邮箱等),默认开启。
     val piiGuardEnabledFlow: Flow<Boolean> =
         store.data.mapDistinct { prefs ->
             prefs[KEY_PII_GUARD_ENABLED] ?: true
@@ -2186,6 +2262,7 @@ class SettingsRepository(
     }
 
     private fun advanceProfileEditorSession(prefs: MutablePreferences) {
+        prefs.clearChannelChoices()
         // A guest session can be reopened with the same visible account properties.
         prefs[KEY_PROFILE_EDITOR_SESSION_REVISION] = (prefs[KEY_PROFILE_EDITOR_SESSION_REVISION] ?: 0L) + 1
     }
@@ -2808,6 +2885,22 @@ class SettingsRepository(
     // 主动消息配置读写
     suspend fun saveProactiveMessageConfig(config: ProactiveMessageConfig) {
         store.edit { it[KEY_PROACTIVE_MESSAGE] = AppJson.encodeToString(ProactiveMessageConfig.serializer(), config) }
+    }
+
+    /** Merge only the edited fields into the latest saved reminder. Reject stale identity and restore windows. */
+    internal suspend fun updateReminder(
+        expectedSender: String,
+        generation: Long,
+        change: (ProactiveMessageConfig) -> ProactiveMessageConfig,
+    ) {
+        store.edit { prefs ->
+            check(!io.zer0.common.ProcessWriteGate.restoring && generation == io.zer0.common.ProcessWriteGate.generation)
+            val current = prefs[KEY_PROACTIVE_MESSAGE]?.let {
+                AppJson.decodeFromString(ProactiveMessageConfig.serializer(), it)
+            } ?: ProactiveMessageConfig()
+            check(current.agentId == expectedSender)
+            prefs[KEY_PROACTIVE_MESSAGE] = AppJson.encodeToString(ProactiveMessageConfig.serializer(), change(current))
+        }
     }
 
     // v0.34: 图片生成默认参数配置读写
@@ -4070,6 +4163,8 @@ class SettingsRepository(
                     KEY_DAILY_SUMMARY_TEXT,
                 ).forEach { prefs.remove(it) }
                 prefs.remove(KEY_CURRENT_SPACE_ID)
+                // 完整恢复后不沿用这台设备之前的渠道管理视图。
+                prefs.clearChannelChoices()
                 prefs.remove(KEY_MULTI_AGENT_LLM_REVIEW_ENABLED)
                 prefs.remove(KEY_DAILY_BRIEFINGS)
                 prefs.asMap().keys.map { it.name }.filter(SettingsSnapshotPolicy::isContentKey)
@@ -4077,6 +4172,25 @@ class SettingsRepository(
             }
             if (completeContent || KEY_MULTI_AGENT_REVIEW_MODEL.name in safe) prefs.remove(KEY_MULTI_AGENT_REVIEW_PROVIDER)
             for ((rawKey, value) in safe) prefs.writeSnapshotEntry(rawKey, value)
+        }
+    }
+
+    private fun MutablePreferences.clearChannelChoices() {
+        asMap().keys.filter { it.name.startsWith(CHANNEL_HUB_CHOICE_PREFIX) }
+            .forEach { remove(stringPreferencesKey(it.name)) }
+    }
+
+    internal suspend fun channelChoicesForLocalRecovery(): Map<String, String> {
+        val prefs = store.data.first()
+        return prefs.asMap().keys.map { it.name }.filter { it.startsWith(CHANNEL_HUB_CHOICE_PREFIX) }
+            .associateWith { prefs[stringPreferencesKey(it)].orEmpty() }
+    }
+
+    internal suspend fun restoreLocalChannelChoices(choices: Map<String, String>) {
+        store.edit { prefs ->
+            prefs.clearChannelChoices()
+            val prefix = "$CHANNEL_HUB_CHOICE_PREFIX${profileEditIdentity(prefs).sessionRevision}/"
+            choices.filterKeys { it.startsWith(prefix) }.forEach { (name, value) -> prefs[stringPreferencesKey(name)] = value }
         }
     }
 

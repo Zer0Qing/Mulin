@@ -166,7 +166,7 @@ fun VisionSettingsPage(onBack: () -> Unit) {
             CardGroup {
                 switchItem(
                     key = "vision_enabled",
-                    title = stringResource(R.string.settings_vision_enabled),
+                    title = stringResource(R.string.settings141_scope_vision_enabled),
                     checked = enabled,
                     enabled = !toggle.pending,
                     icon = MuseIcons.eye,
@@ -302,7 +302,7 @@ fun VisionSettingsPage(onBack: () -> Unit) {
                     item(key = "save_feedback") { ListActionFeedback(selection, R.string.common_save_failed) }
                 }
                 if (visionModels.isEmpty()) {
-                    item(key = "no_models") { Ui106SearchModelNote(stringResource(R.string.settings_vision_no_models)) }
+                    item(key = "no_models") { Ui106SearchModelNote(stringResource(R.string.settings141_scope_vision_missing)) }
                 }
                 if (canShowMore) {
                     item(key = "vision_show_all") {

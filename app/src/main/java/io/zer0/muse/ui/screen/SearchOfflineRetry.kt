@@ -11,12 +11,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 
-/**
- * H33：离线时正文检索失败只提示可重试；网络恢复后自动补搜一次当前查询。
- */
-internal fun shouldRetrySearchOnReconnect(searchError: String?, isSearching: Boolean): Boolean =
-    searchError != null && !isSearching
-
 /** 仅在 [enabled] 为真时监听网络恢复事件；恢复时回调一次，离开组合或条件结束时注销。 */
 @Composable
 internal fun OnNetworkRestored(enabled: Boolean, onRestored: () -> Unit) {
@@ -32,9 +26,12 @@ internal fun OnNetworkRestored(enabled: Boolean, onRestored: () -> Unit) {
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         } == true
         if (manager == null || online) return@DisposableEffect onDispose {}
+        val restored = java.util.concurrent.atomic.AtomicBoolean(false)
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                current()
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val validated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (validated && network == manager.activeNetwork && restored.compareAndSet(false, true)) current()
             }
         }
         val registered = runCatching {
@@ -44,6 +41,7 @@ internal fun OnNetworkRestored(enabled: Boolean, onRestored: () -> Unit) {
             manager.registerNetworkCallback(request, callback)
         }.onFailure { io.zer0.common.Logger.w("SearchScreen", "Could not watch network for retrying search", it) }.isSuccess
         onDispose {
+            restored.set(true)
             if (registered) runCatching { manager.unregisterNetworkCallback(callback) }
                 .onFailure { io.zer0.common.Logger.w("SearchScreen", "Could not stop watching network", it) }
         }

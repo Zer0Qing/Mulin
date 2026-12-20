@@ -27,7 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -83,7 +82,6 @@ import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.ui.theme.statusColors
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -239,12 +237,7 @@ private fun WorkbenchWatchersSection(
     onAction: (AgentWatcherEntity, WatcherCardAction) -> Unit,
     onDismissEnded: (AgentWatcherFeedback.EndedReceipt) -> Unit,
 ) {
-    val nowMillis by produceState(System.currentTimeMillis(), watchers.isNotEmpty()) {
-        while (watchers.isNotEmpty()) {
-            value = System.currentTimeMillis()
-            delay(30_000L)
-        }
-    }
+    val nowMillis by rememberWorkbenchClock(watchers.isNotEmpty())
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
         feedback.ended?.let { receipt ->
             Row(

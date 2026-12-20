@@ -454,7 +454,7 @@ private fun ReadImageModelsAction(@StringRes reason: Int, enabled: Boolean, onCl
     Surface(
         shape = MuseShapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth().clickable(
+        modifier = Modifier.fillMaxWidth().clip(MuseShapes.medium).clickable(
             enabled = enabled,
             onClickLabel = label,
             role = Role.Button,

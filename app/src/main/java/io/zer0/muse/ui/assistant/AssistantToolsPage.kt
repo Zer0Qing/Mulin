@@ -66,6 +66,7 @@ import io.zer0.muse.ui.settings.ToolsSettingsPage
 import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.edgeGlowIndication
 import kotlinx.coroutines.flow.catch
@@ -247,9 +248,17 @@ private fun AssistantToolDraft(assistant: AssistantEntity, repository: Assistant
                 item(
                     onClick = if (saving) null else { { showPermissions = true } },
                     leadingContent = { Icon(MuseIcons.shield, null, Modifier.size(MuseIconSizes.iconMedium)) },
-                    headlineContent = { Text(stringResource(R.string.ui106_assistant_global_permissions)) },
+                    headlineContent = { Text(stringResource(R.string.settings_nav_approval)) },
                     trailingContent = { ChevronRight() },
                 )
+                continuation(key = "global_policy_scope") {
+                    Text(
+                        stringResource(R.string.settings141_scope_global_policy),
+                        modifier = Modifier.padding(MusePaddings.cardInner),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 item(
                     onClick = if (saving) null else { { showKnowledge = true } },
                     leadingContent = { Icon(MuseIcons.bookOpen, null, Modifier.size(MuseIconSizes.iconMedium)) },

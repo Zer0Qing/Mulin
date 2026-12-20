@@ -677,9 +677,17 @@ internal fun MemorySelectionActions(
  * 之前点一下就直推 deleteFacts,误触没有任何挽回余地。
  */
 @Composable
-internal fun MemoryBulkDeleteDialog(count: Int, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+internal fun MemoryBulkDeleteDialog(
+    count: Int,
+    deleting: Boolean = false,
+    failed: Boolean = false,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     ConfirmDeleteDialog(
         title = stringResource(R.string.memory_bulk_delete_confirm_title),
+        deleting = deleting,
+        errorMessage = if (failed) stringResource(R.string.memory_remove_retry) else null,
         itemName = stringResource(R.string.memory_bulk_delete_item_name, count),
         consequence = stringResource(R.string.memory_bulk_delete_consequence, count),
         onConfirm = onConfirm,

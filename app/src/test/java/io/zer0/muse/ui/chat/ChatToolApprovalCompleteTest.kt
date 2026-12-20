@@ -312,4 +312,25 @@ class ChatToolApprovalCompleteTest {
 
         assertTrue(deferred.getCompleted() is ToolApprovalState.Approved)
     }
+
+    @Test
+    fun dismissResolvedToolApprovalClearsTargetSessionOnly() = runTest {
+        val r1 = ResolvedToolApproval("session-a", "req-1", "call-1", "browser_click", ToolApprovalCardState.APPROVED, 1L)
+        val r2 = ResolvedToolApproval("session-a", "req-2", "call-2", "browser_type", ToolApprovalCardState.DENIED, 2L)
+        val other = ResolvedToolApproval("session-b", "req-3", "call-3", "web_search", ToolApprovalCardState.APPROVED, 3L)
+        val accessor = ScopedAccessor(
+            ChatUiState().copy(currentSessionId = "session-a", resolvedToolApprovals = listOf(r1, r2, other)),
+            this,
+        )
+        val controller = ChatToolController(
+            accessor = accessor,
+            sessionPermissionStore = mockk(relaxed = true),
+            approvalResults = ConcurrentHashMap(),
+            toolConfigStore = null,
+        )
+
+        controller.dismissResolvedToolApproval("session-a", "req-2")
+
+        assertEquals(listOf(other), accessor.snapshot.resolvedToolApprovals)
+    }
 }

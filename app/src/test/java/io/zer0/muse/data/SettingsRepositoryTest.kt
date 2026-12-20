@@ -32,6 +32,42 @@ class SettingsRepositoryTest {
     private fun newRepository(): SettingsRepository = SettingsRepository(context, mockk(relaxed = true))
 
     @Test
+    fun reminderEditsKeepConcurrentFieldsAndRejectStaleOwnersAndRestoreGenerations() = runBlocking {
+        val repo = newRepository()
+        val previous = ProactiveMessageConfig(agentId = "sender", enabled = false, intervalMinutes = 120)
+        repo.saveProactiveMessageConfig(previous)
+        val epoch = io.zer0.common.ProcessWriteGate.generation
+        repo.updateReminder("sender", epoch) { it.copy(intervalMinutes = 90) }
+        repo.updateReminder("sender", epoch) { it.copy(enabled = true) }
+        val expected = previous.copy(intervalMinutes = 90, enabled = true)
+        assertEquals(expected, repo.proactiveMessageConfigFlow.first())
+        repo.updateReminder("sender", epoch) { it.copy(agentId = "replacement") }
+        assertTrue(runCatching { repo.updateReminder("sender", epoch) { it.copy(enabled = false) } }.isFailure)
+        assertTrue(runCatching { repo.updateReminder("replacement", epoch - 1) { it.copy(agentId = "stale") } }.isFailure)
+        assertEquals(expected.copy(agentId = "replacement"), newRepository().proactiveMessageConfigFlow.first())
+    }
+
+    @Test
+    fun nicknameIsSharedWithTheProfileAndTemplateRegardlessOfProfileInjection() = runBlocking {
+        val repo = newRepository()
+        repo.saveUserProfile(UserProfile(userNickName = "Fixture old"))
+        assertEquals("Fixture old", repo.accountStateFlow.first().profileName)
+        val template = "Hello {{user_name}}"
+        for (enabled in listOf(false, true)) {
+            repo.updateChatPreferences { it.copy(aboutYouProfileEnabled = enabled) }
+            val reopened = newRepository()
+            val builder = io.zer0.muse.data.agentbot.AgentCapabilityPromptBuilder(settingsRepository = reopened)
+            val prompt = builder.build("Fixture", template, emptyList())
+            assertTrue(prompt.startsWith("Hello Fixture old"))
+            assertEquals(enabled, reopened.getChatPreferences().aboutYouProfileEnabled)
+            assertEquals("Fixture old", reopened.getUserProfile().userNickName)
+        }
+        repo.updateUserProfile { it.copy(userNickName = "Fixture new") }
+        assertEquals("Fixture new", repo.accountStateFlow.first().profileName)
+        assertEquals("Fixture new", newRepository().getUserProfile().userNickName)
+    }
+
+    @Test
     fun disablingQuickCaptureClearsCrossAppPermissionPreferenceAndIgnoresALateEnable() = runBlocking {
         val repository = newRepository()
         repository.saveQuickCaptureEnabled(true)

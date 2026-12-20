@@ -28,7 +28,7 @@ class ChatToolVisibilityWiringTest {
         assertTrue(source.contains("(!preferences.showProcess && msg.hasEssentialToolResult())"))
         assertTrue(source.contains("state.taskCards[msg.id.toString()].takeIf { showToolDetailsForMessage }"))
         assertTrue(source.contains("if (state.selectionMode || (!showToolCallDetails && !showReasoning)) emptyMap()"))
-        assertTrue(source.contains("toolReceiptParents(visibleMessages, includeOperations = showToolCallDetails)"))
+        assertTrue(source.contains("toolReceiptParents(messages, includeOperations = showToolCallDetails)"))
         assertTrue(
             source.contains(
                 "isRenderableChatMessage(message, showToolCallDetails || (!preferences.showProcess && message.hasEssentialToolResult()))",

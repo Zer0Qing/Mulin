@@ -34,7 +34,7 @@ internal fun Modifier.museBottomSheetDrag(offset: MutableFloatState, onDismiss: 
     val threshold = with(density) { (MuseSheetSizes.dragDismissThreshold * 2.25f).toPx() }
     val rubberCap = with(density) { MuseSheetSizes.rubberBandMax.toPx() }
     val reduced = MuseMotion.isReducedMotion()
-    val settleSpec = MuseMotion.tween<Float>(MuseAnimation.NAV_VERTICAL_EXIT_MS, easing = MuseAnimation.EaseOutCubic)
+    val settleSpec = MuseMotion.tween<Float>(MuseAnimation.FAST_NORMAL_MS, easing = MuseAnimation.EaseOutCubic)
     val latestDismiss by rememberUpdatedState(onDismiss)
     val scope = rememberCoroutineScope()
 

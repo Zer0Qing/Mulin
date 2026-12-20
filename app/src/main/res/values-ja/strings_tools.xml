@@ -1271,7 +1271,7 @@
     <string name="skill_image_failed">イメージの生成に失敗しました: %1$s</string>
     <string name="skill_image_generated">\"%1$s\" の生成されたイメージ:\n%2$s</string>
     <string name="skill_image_no_result">イメージ生成では結果が返されませんでした: %1$s</string>
-    <string name="skill_image_not_configured">generate_image が構成されていません: ImageService が挿入されていません (OpenAI 互換のイメージ プロバイダーを構成します)</string>
+    <string name="skill_image_not_configured">画像生成を利用できません。「設定 → プロバイダーとモデル」で画像生成モデルを設定してください。</string>
     <string name="skill_impl_not_configured">ファイルツール未設定</string>
     <string name="skill_install_conflict">インストールが拒否されました: ID \'%1$s\' が組み込みスキルと競合します。</string>
     <string name="skill_install_db_failed">保存に失敗しました: %1$s</string>
@@ -1946,7 +1946,7 @@
     <string name="tts_preview_action">試聴</string>
     <string name="tts_preview_failed">試聴に失敗しました：%1$s</string>
     <string name="tts_preview_sample_text">こんにちは。この声はこんな感じです。</string>
-    <string name="video_no_video_model_hint">現在のプロバイダーには動画出力に対応したモデルがありません。設定 › モデルとプロバイダーで「動画出力」を有効にしてください。</string>
+    <string name="video_no_video_model_hint">現在のプロバイダーには動画出力に対応したモデルがありません。「設定 → プロバイダーとモデル」で動画出力を有効にしてください。</string>
     <string name="voice_release_to_cancel">指を離してキャンセル</string>
     <string name="wake_diagnostics_attempts">試行 %1$d 回</string>
     <string name="wake_diagnostics_battery">バッテリー最適化の除外: %1$s</string>

@@ -32,15 +32,9 @@ import io.zer0.muse.ui.theme.MuseSpacing
  * 注:助手背景图/透明度/渐变设置已移除(无渲染消费端,半成品原则)。
  */
 @Composable
-fun AssistantAdvancedPage(assistantId: String, onOpenCollaboration: (() -> Unit)? = null, onBack: () -> Unit) {
-    AssistantAdvancedPage(assistantId, onOpenCollaboration, onOpenChannels = null, onBack = onBack)
-}
-
-@Composable
 fun AssistantAdvancedPage(
     assistantId: String,
     onOpenCollaboration: (() -> Unit)? = null,
-    onOpenChannels: ((String) -> Unit)?,
     onOpenModelManagement: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
@@ -63,20 +57,15 @@ fun AssistantAdvancedPage(
         item(key = "assistant_model_settings") {
             Ui106AssistantModelSection(a, editor, update, onOpenModelManagement)
         }
-        if (onOpenModelManagement != null || onOpenChannels != null) {
+        if (onOpenModelManagement != null) {
             item(key = "assistant_connections") {
                 CardGroup {
-                    if (onOpenModelManagement != null) {
-                        item(
-                            onClick = onOpenModelManagement,
-                            leadingContent = { Icon(MuseIcons.sparkle, null, Modifier.size(MuseIconSizes.iconMedium)) },
-                            headlineContent = { Text(stringResource(R.string.ui107_assistant_manage_models)) },
-                            trailingContent = { ChevronRight() },
-                        )
-                    }
-                    if (onOpenChannels != null) {
-                        assistantChannelsRow { onOpenChannels(a.id) }
-                    }
+                    item(
+                        onClick = onOpenModelManagement,
+                        leadingContent = { Icon(MuseIcons.sparkle, null, Modifier.size(MuseIconSizes.iconMedium)) },
+                        headlineContent = { Text(stringResource(R.string.settings_paper_providers)) },
+                        trailingContent = { ChevronRight() },
+                    )
                 }
             }
         }
@@ -148,7 +137,7 @@ internal fun CardGroupScope.assistantChannelsRow(onClick: () -> Unit) {
     item(
         onClick = onClick,
         leadingContent = { Icon(MuseIcons.link, null, Modifier.size(MuseIconSizes.iconMedium)) },
-        headlineContent = { Text(stringResource(R.string.ui107_assistant_channels)) },
+        headlineContent = { Text(stringResource(R.string.channel_page_title)) },
         trailingContent = { ChevronRight() },
     )
 }

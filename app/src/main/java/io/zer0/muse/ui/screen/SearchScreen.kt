@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,8 +16,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -30,14 +29,16 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -46,33 +47,36 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.groupchat.GroupChatListEntry
 import io.zer0.muse.data.groupchat.GroupChatMessageDao
-import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.data.session.displaySessionTitle
 import io.zer0.muse.data.session.folderDisplayPath
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.chat.CommandEntry
 import io.zer0.muse.ui.chat.SelectionBranchAndLocatorContract
-import io.zer0.muse.data.session.displaySessionTitle
-import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.museAnimateItem
 import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseLoadingState
 import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.navigation.InstalledPluginRoute
+import io.zer0.muse.ui.settings.SettingsActionId
+import io.zer0.muse.ui.settings.SettingsEntryAction
 import io.zer0.muse.ui.settings.SettingsSearchRecord
 import io.zer0.muse.ui.settings.rememberMatchingSettings
 import io.zer0.muse.ui.settings.settingsSearchItems
 import io.zer0.muse.ui.theme.MuseDateFormats
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseInlineTextStyles
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.statusColors
-import io.zer0.common.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
@@ -98,6 +102,7 @@ internal fun SearchScreen(
     viewModel: ChatViewModel = koinInject(),
     onOpenMcp: ((String) -> Unit)? = null,
     onOpenSetting: ((SettingsSearchRecord) -> Unit)? = null,
+    settingsBusyAction: SettingsActionId? = null,
     shortcuts: List<CommandEntry> = emptyList(),
     includeLibraryInAll: Boolean = false,
     onOpenGroupChat: ((String) -> Unit)? = null,
@@ -264,11 +269,21 @@ internal fun SearchScreen(
         }
     }
 
-    // H33：正文检索失败（含离线）时提示可重试；恢复联网后自动补搜当前查询。
-    val canRetryOnReconnect = !commandMode && searchTab != 2 && !sessionOnly && !groupsOnly &&
-        shouldRetrySearchOnReconnect(state.searchError, state.isSearching)
-    OnNetworkRestored(enabled = canRetryOnReconnect) {
-        scope.launch { refresh() }
+    // 网络恢复只重查当前词的失败来源，不连带重查资料、插件或群聊。
+    val retryScope = !commandMode && !sessionOnly && !groupsOnly && query.isNotBlank() && lookupStarted
+    val retryStillActive by rememberUpdatedState(retryScope)
+    key(query, searchTab, retryScope) {
+        OnNetworkRestored(enabled = retryScope && retryCurrentSearch(
+            searchTab, state.searchError, state.isSearching, state.messageSearchError, state.isSearchingMessages,
+        )) {
+            scope.launch {
+                val current = viewModel.state.value
+                val stillFailed = retryCurrentSearch(
+                    searchTab, current.searchError, current.isSearching, current.messageSearchError, current.isSearchingMessages,
+                )
+                if (retryStillActive && stillFailed) startLookup()
+            }
+        }
     }
 
     SearchPageScaffold(
@@ -381,11 +396,7 @@ internal fun SearchScreen(
                 onOpenMcp = onOpenMcp?.let { open -> { if (!openingResult) open(it) } },
             )
         } else {
-            PullToRefreshBox(
-                isRefreshing = !sessionOnly && (if (searchTab == 0) state.isSearching else state.isSearchingMessages),
-                onRefresh = { if (!sessionOnly) refresh() },
-                modifier = Modifier.fillMaxSize(),
-            ) {
+            val results: @Composable () -> Unit = {
                 if (searchTab == 0) {
                     SearchResults(
                         query = query,
@@ -408,6 +419,7 @@ internal fun SearchScreen(
                         searchError = state.searchError.takeUnless { sessionOnly },
                         onRetry = refresh,
                         submitSignal = submitSignal,
+                        settingsBusyAction = settingsBusyAction,
                         onOpenSetting = onOpenSetting.takeUnless { sessionOnly }?.let { open ->
                             { record ->
                                 if (!openingResult) {
@@ -448,6 +460,15 @@ internal fun SearchScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
+            }
+            if (sessionOnly) {
+                results()
+            } else {
+                PullToRefreshBox(
+                    isRefreshing = if (searchTab == 0) state.isSearching else state.isSearchingMessages,
+                    onRefresh = refresh,
+                    modifier = Modifier.fillMaxSize(),
+                ) { results() }
             }
         }
     }
@@ -494,6 +515,7 @@ private fun SearchResults(
     submitSignal: Deferred<Unit>,
     onRetry: () -> Unit = {},
     onOpenSetting: ((SettingsSearchRecord) -> Unit)?,
+    settingsBusyAction: SettingsActionId?,
     onOpenSession: (String) -> Unit,
     onOpenMessage: (sessionId: String, messageId: String, query: String) -> Unit,
     modifier: Modifier = Modifier,
@@ -506,13 +528,16 @@ private fun SearchResults(
     onOpenTask: (String) -> Unit,
     onOpenMcp: ((String) -> Unit)?,
 ) {
-    val settingsResults = if (onOpenSetting == null) emptyList() else rememberMatchingSettings(query)
+    val settingsResults = if (onOpenSetting == null) emptyList() else rememberMatchingSettings(query, includePlugins = includeLibrary)
     val matchedSessions = remember(sessions, query, sourcePaths) { filterSearchSessions(sessions, query, sourcePaths) }
     val uniqueMessageResults = remember(messageResults) { uniqueSearchResults(messageResults) }
     // H33：把实际搜过的来源分开计数；正文没搜完时不报成“没有记录”。
     val titleSourceLabel = stringResource(R.string.search_section_sessions)
     val bodySourceLabel = stringResource(R.string.search_section_messages)
-    val scopeSummary = remember(query, matchedSessions.size, uniqueMessageResults.size, searchError, titleSourceLabel, bodySourceLabel) {
+    val interruptedText = stringResource(R.string.msg_interrupted_note)
+    val truncatedText = stringResource(R.string.err_reply_truncated)
+    val missingReplyText = stringResource(R.string.chat_reply_missing)
+    val scopeSummary = remember(query, matchedSessions.size, uniqueMessageResults.size, searchError, titleSourceLabel, bodySourceLabel, interruptedText, truncatedText, missingReplyText) {
         SelectionBranchAndLocatorContract.summarizeGlobalSearch(
             query,
             listOf(
@@ -526,7 +551,9 @@ private fun SearchResults(
                             sourceKind = io.zer0.muse.ui.chat.SearchSourceKind.CONVERSATION_TITLE,
                             itemId = session.id,
                             title = session.title,
-                            snippet = session.lastMessagePreview,
+                            snippet = io.zer0.muse.ui.chat.sessionPreviewText(
+                                session.lastMessagePreview, interruptedText, truncatedText, missingReplyText,
+                            ),
                             matchedField = io.zer0.muse.ui.chat.SearchMatchedField.TITLE,
                         )
                     },
@@ -618,10 +645,13 @@ private fun SearchResults(
                     SessionResultRow(
                         title = displaySessionTitle(
                             session.title,
-                            session.lastMessagePreview.trim().lineSequence().firstOrNull()?.take(20)
-                                ?.takeIf(String::isNotBlank) ?: stringResource(R.string.chat_new_session),
+                            io.zer0.muse.ui.chat.sessionPreviewText(
+                                session.lastMessagePreview, interruptedText, truncatedText, missingReplyText,
+                            ).take(20).takeIf(String::isNotBlank) ?: stringResource(R.string.chat_new_session),
                         ),
-                        preview = session.lastMessagePreview,
+                        preview = io.zer0.muse.ui.chat.sessionPreviewText(
+                            session.lastMessagePreview, interruptedText, truncatedText, missingReplyText,
+                        ),
                         query = query,
                         location = sourcePaths[session.id],
                         updatedAt = session.updatedAt,
@@ -632,7 +662,7 @@ private fun SearchResults(
         }
         if (onOpenSetting != null && settingsResults.isNotEmpty()) {
             item(key = "section_settings") { Ui106FindHeading(stringResource(R.string.settings_screen_title), settingsResults.size) }
-            settingsSearchItems(settingsResults, onOpenSetting)
+            settingsSearchItems(settingsResults, settingsBusyAction, onOpenSetting)
         }
         if (uniqueMessageResults.isNotEmpty()) {
             item(key = "section_messages") { Ui106FindHeading(stringResource(R.string.search_section_messages), uniqueMessageResults.size) }
@@ -677,6 +707,11 @@ private fun SearchResults(
             onOpenTask = onOpenTask,
             onOpenMcp = onOpenMcp,
             beforeResults = conversationResults.takeIf { hasAny || searchError != null },
+            shownPlugins = remember(settingsResults) {
+                settingsResults.mapNotNull { record ->
+                    (record.action as? SettingsEntryAction.Navigate)?.route as? InstalledPluginRoute
+                }.toSet()
+            },
             waitingForOtherResults = (isSearching && searchError == null) || groupHits.loading || groupHistory.loading,
         )
     } else {
@@ -857,9 +892,10 @@ private fun MessageSearchResultRow(
 ) {
     val displayText = remember(content, fallbackSnippet, query) {
         if (content.isNotBlank()) {
-            extractContext(content, query, sentencesAround = 2)
+            val cleaned = io.zer0.muse.transformer.InternalMarkupSanitizer.plainTextPreview(content)
+            extractContext(cleaned, query, sentencesAround = 2)
         } else {
-            fallbackSnippet
+            io.zer0.muse.transformer.InternalMarkupSanitizer.stripForDisplay(fallbackSnippet)
         }
     }
     val highlightColor = MaterialTheme.statusColors.highlight

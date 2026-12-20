@@ -89,25 +89,27 @@ fun MediaSettingsPage(
     onOpenVoiceCloning: () -> Unit = {},
     /** 模型候选为空时的出口：供应商统一管模型，得回到那页去加。 */
     onOpenProviderSettings: () -> Unit = {},
-    onOpenMediaGeneration: (() -> Unit)? = null,
 ) {
     val settings: SettingsRepository = koinInject()
+    val load = rememberSettingsLoad()
+    val config = load.observe(settings.mediaConfigFlow)
+    // Once loaded, a refresh error must not unmount the editor or discard unsaved changes.
+    if (config == null) {
+        SettingsSubPageScaffold(title = stringResource(R.string.settings_media_page_title), onBack = onBack) {
+            item(key = "media_loading") { load.Pending() }
+        }
+        return
+    }
     val ttsManager: TtsManager = koinInject()
-    val config by settings.mediaConfigFlow.collectAsStateWithLifecycle(initialValue = MediaConfig())
     val scope = rememberCoroutineScope()
 
     // 草稿随页面存活，滚出可视区不会丢失，也不把凭据放进 saved state。
-    val connection = remember(config.ttsEngine, config.ttsApiKey, config.ttsEndpoint, config.ttsVoice) {
-        SpeechConnectionDraft(config)
+    val connection = remember(config.ttsEngine) { SpeechConnectionDraft(config) }
+    val advanced = remember(config.ttsEngine) { AdvancedSpeechDraft(config) }
+    LaunchedEffect(config) {
+        connection.refresh(config)
+        advanced.refresh(config)
     }
-    val advanced = remember(
-        config.ttsEngine,
-        config.ttsStability,
-        config.ttsSimilarityBoost,
-        config.ttsEmotion,
-        config.ttsCloudSpeed,
-        config.ttsResponseFormat,
-    ) { AdvancedSpeechDraft(config) }
     val unsaved = connection.dirty(config) || advanced.dirty(config)
     var pendingNavigation by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingEngine by remember(config.ttsEngine) { mutableStateOf<String?>(null) }
@@ -185,8 +187,6 @@ fun MediaSettingsPage(
         }
 
         item(key = "media_tts_core") {
-            val speechRateDraft = config.ttsSpeechRate
-            val pitchDraft = config.ttsPitch
             val systemReady by ttsManager.isReady.collectAsStateWithLifecycle()
             val systemInitFailed by ttsManager.initFailedState.collectAsStateWithLifecycle()
             val voices = rememberSystemVoices(ttsManager)
@@ -204,7 +204,10 @@ fun MediaSettingsPage(
             CardGroup(title = { Text(stringResource(R.string.settings_media_tts_section)) }) {
                 item(
                     key = "tts_system_voice",
-                    modifier = if (canPickVoice) Modifier else Modifier.semantics(mergeDescendants = true) { disabled() },
+                    modifier = Modifier.settingsSearchTarget(
+                        SettingsSearchFocus.Voice,
+                        requestKeyboardFocus = canPickVoice,
+                    ).then(if (canPickVoice) Modifier else Modifier.semantics(mergeDescendants = true) { disabled() }),
                     headlineContent = {
                         val colors = MaterialTheme.colorScheme
                         Text(voiceTitle, color = if (canPickVoice) colors.onSurface else colors.onSurfaceVariant)
@@ -235,28 +238,7 @@ fun MediaSettingsPage(
                         },
                     )
                 }
-                content(key = "tts_rate") {
-                    SettingsSliderRow(
-                        icon = MuseIcons.microphone,
-                        title = stringResource(R.string.settings_media_speech_rate),
-                        value = speechRateDraft,
-                        valueRange = 0.5f..2.0f,
-                        steps = 14,
-                        valueText = "%.1fx".format(speechRateDraft),
-                        onValueChange = { settings.saveSpeechControls(rate = it) },
-                    )
-                }
-                content(key = "tts_pitch") {
-                    SettingsSliderRow(
-                        icon = MuseIcons.microphone,
-                        title = stringResource(R.string.settings_media_pitch),
-                        value = pitchDraft,
-                        valueRange = 0.5f..2.0f,
-                        steps = 14,
-                        valueText = "%.1fx".format(pitchDraft),
-                        onValueChange = { settings.saveSpeechControls(pitch = it) },
-                    )
-                }
+                speechControlRows(config, settings)
 
             }
             if (voiceExpanded && canPickVoice) {
@@ -291,7 +273,7 @@ fun MediaSettingsPage(
             CardGroup {
                 navigationItem(
                     key = "voice_cloning_entry",
-                    title = stringResource(R.string.voice_clone_picker_title),
+                    title = stringResource(SettingsDirectory.title(SettingsEntryId.VOICE_CLONING)),
                     leadingContent = {
                         Icon(
                             MuseIcons.microphone,
@@ -302,21 +284,6 @@ fun MediaSettingsPage(
                     },
                     onClick = { requestNavigation(onOpenVoiceCloning) },
                 )
-                if (onOpenMediaGeneration != null) {
-                    navigationItem(
-                        key = "ui106_handoff_media_generation",
-                        title = stringResource(R.string.settings_media_gen_models_title),
-                        leadingContent = {
-                            Icon(
-                                MuseIcons.video,
-                                null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(MuseIconSizes.iconMedium),
-                            )
-                        },
-                        onClick = { requestNavigation(onOpenMediaGeneration) },
-                    )
-                }
             }
         }
         // ── 云端 TTS 高级参数（仅云端引擎显示）──
@@ -909,6 +876,16 @@ internal class SpeechConnectionDraft(config: MediaConfig) {
     val voice = mutableStateOf(config.ttsVoice)
     val endpoint = mutableStateOf(config.ttsEndpoint)
 
+    private var previous = config
+
+    // Refresh untouched fields, but keep the user's input during an independent preference update.
+    fun refresh(current: MediaConfig) {
+        if (apiKey.value == previous.ttsApiKey) apiKey.value = current.ttsApiKey
+        if (voice.value == previous.ttsVoice) voice.value = current.ttsVoice
+        if (endpoint.value == previous.ttsEndpoint) endpoint.value = current.ttsEndpoint
+        previous = current
+    }
+
     fun dirty(current: MediaConfig) = current.ttsEngine != "system" &&
         (
             apiKey.value.trim() != current.ttsApiKey || voice.value.trim() != current.ttsVoice ||
@@ -922,6 +899,19 @@ internal class AdvancedSpeechDraft(config: MediaConfig) {
     val emotion = mutableStateOf(config.ttsEmotion)
     val speed = mutableStateOf(config.ttsCloudSpeed)
     val responseFormat = mutableStateOf(config.ttsResponseFormat.ifBlank { "mp3" })
+
+    private var previous = config
+
+    fun refresh(current: MediaConfig) {
+        if (stability.value == previous.ttsStability) stability.value = current.ttsStability
+        if (similarity.value == previous.ttsSimilarityBoost) similarity.value = current.ttsSimilarityBoost
+        if (emotion.value == previous.ttsEmotion) emotion.value = current.ttsEmotion
+        if (speed.value == previous.ttsCloudSpeed) speed.value = current.ttsCloudSpeed
+        if (responseFormat.value == previous.ttsResponseFormat.ifBlank { "mp3" }) {
+            responseFormat.value = current.ttsResponseFormat.ifBlank { "mp3" }
+        }
+        previous = current
+    }
 
     fun dirty(current: MediaConfig) = hasAdvancedParams(current.ttsEngine) &&
         advancedTtsDraftDirty(current, stability.value, similarity.value, emotion.value, speed.value, responseFormat.value)
@@ -937,4 +927,34 @@ internal fun rememberSystemVoices(manager: TtsManager): List<android.speech.tts.
         if (ready) voices = manager.getAvailableVoices()
     }
     return voices
+}
+
+internal fun io.zer0.muse.ui.common.surface.CardGroupScope.speechControlRows(
+    config: MediaConfig,
+    settings: SettingsRepository,
+) {
+    content(key = "tts_rate") {
+        SettingsSliderRow(
+            icon = MuseIcons.microphone,
+            title = stringResource(R.string.settings_media_speech_rate),
+            modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.SpeechRate),
+            value = config.ttsSpeechRate,
+            valueRange = 0.5f..2.0f,
+            steps = 14,
+            valueText = "%.1fx".format(config.ttsSpeechRate),
+            onValueChange = { settings.saveSpeechControls(rate = it) },
+        )
+    }
+    content(key = "tts_pitch") {
+        SettingsSliderRow(
+            icon = MuseIcons.microphone,
+            title = stringResource(R.string.settings_media_pitch),
+            modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Pitch),
+            value = config.ttsPitch,
+            valueRange = 0.5f..2.0f,
+            steps = 14,
+            valueText = "%.1fx".format(config.ttsPitch),
+            onValueChange = { settings.saveSpeechControls(pitch = it) },
+        )
+    }
 }

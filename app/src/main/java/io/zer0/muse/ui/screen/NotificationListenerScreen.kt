@@ -31,6 +31,8 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,13 +67,13 @@ import io.zer0.muse.ui.settings.ui106OpenPermissionsSettings
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private enum class Ui106NotificationPanel { FILTER, SOURCE, MANAGE, BRIDGE, SETTINGS }
 
@@ -184,10 +186,27 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
         }
     }
 
+    val refreshGeneration by MuseNotificationListenerService.refreshGeneration.collectAsStateWithLifecycle()
+    var request by remember { mutableStateOf(0L) }
+    var refreshing by remember { mutableStateOf(false) }
+    var missingHistory by remember { mutableStateOf(0) }
+    var refreshResult by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(context, refreshGeneration) {
+        request++
+        connected = MuseNotificationListenerService.hasListenerAccess(context)
+        refreshing = false
+        refreshResult = null
+    }
+
     // 从系统设置返回时(ON_RESUME)刷新授权状态 — isConnected 是 @Volatile 字段,
     // 系统绑定/解绑服务时会更新;返回页面时必须重读才能反映用户在系统设置中的操作
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_RESUME) {
+                request++
+                refreshing = false
+                refreshResult = null
+            }
             if (event == Lifecycle.Event.ON_RESUME) {
                 MuseNotificationListenerService.initialize(context)
                 connected = MuseNotificationListenerService.hasListenerAccess(context)
@@ -196,10 +215,6 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    LaunchedEffect(context) {
-        connected = MuseNotificationListenerService.hasListenerAccess(context)
     }
 
     val listenerFailure = stringResource(R.string.notif_listener_open_settings_failed)
@@ -247,8 +262,29 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
             MuseTactileButton(
                 icon = MuseIcons.refresh,
                 contentDescription = stringResource(R.string.notif_listener_refresh_cd),
-                onClick = {
-                    MuseNotificationListenerService.refreshActiveNotifications()
+                enabled = !refreshing,
+                onClick = refresh@{
+                    if (refreshing) return@refresh
+                    val currentRequest = ++request
+                    val generation = refreshGeneration
+                    refreshing = true
+                    refreshResult = R.string.motion_notif_reading
+                    MuseNotificationListenerService.refreshWithHistory { ok, missing ->
+                        scope.launch {
+                            if (request != currentRequest || generation != MuseNotificationListenerService.refreshGeneration.value) {
+                                return@launch
+                            }
+                            refreshing = false
+                            connected = MuseNotificationListenerService.hasListenerAccess(context)
+                            missingHistory = missing
+                            refreshResult = when {
+                                !connected || !MuseNotificationListenerService.isConnected() -> R.string.motion_notif_failed
+                                missing > 0 -> R.string.motion_notif_partial
+                                ok -> R.string.motion_notif_read
+                                else -> R.string.motion_notif_failed
+                            }
+                        }
+                    }
                     connected = MuseNotificationListenerService.hasListenerAccess(context)
                     sendAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
                 },
@@ -266,10 +302,19 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                 ),
             )
         }
+        refreshResult?.let { result ->
+            item(key = "refresh_result") {
+                Text(
+                    if (result == R.string.motion_notif_partial) stringResource(result, missingHistory) else stringResource(result),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+        }
         item(key = "notification_controls") {
             CardGroup {
                 navigationItem(
-                    title = stringResource(R.string.notif_listener_auth_settings),
+                    title = stringResource(R.string.settings141_scope_read_access),
                     subtitle = stringResource(R.string.ui106_permissions_read_use),
                     icon = MuseIcons.externalLink,
                     onClick = {
@@ -454,7 +499,7 @@ fun NotificationListenerScreen(onBack: () -> Unit) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                     Text(stringResource(R.string.notif_bridge_desc), style = MaterialTheme.typography.bodyMedium)
                     if (!connected) {
-                        Ui106PermissionsAction(stringResource(R.string.notif_listener_auth_settings), MuseIcons.externalLink) {
+                        Ui106PermissionsAction(stringResource(R.string.settings141_scope_read_access), MuseIcons.externalLink) {
                             ui106OpenPermissionsSettings(
                                 context,
                                 Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),

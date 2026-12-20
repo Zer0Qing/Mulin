@@ -83,7 +83,7 @@ internal object DiscoverySources {
             throw IOException("Discovery source is not a public HTTPS address")
         }
         val request = Request.Builder().url(parsed).header("Accept", accept)
-            .header("User-Agent", "Mulin/Android (https://github.com/Zer0Qing/Muse)")
+            .header("User-Agent", "Mulin/Android (https://github.com/Zer0Qing/Mulin)")
             .build()
         requestClient(parsed.host, allowed).executeAsync(request).use { response ->
             if (response.code in 300..399) throw IOException("Discovery source redirected")

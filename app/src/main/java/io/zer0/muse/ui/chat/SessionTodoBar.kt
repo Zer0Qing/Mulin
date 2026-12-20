@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -27,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.tools.TodoTool
 import io.zer0.muse.ui.common.form.MuseBottomSheet
+import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.taskcard.ProgressCardHeader
 import io.zer0.muse.ui.taskcard.ProgressCardSummary
 import io.zer0.muse.ui.taskcard.ProgressHeaderIndicator
@@ -39,12 +42,12 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 
 @Composable
-fun SessionTodoBar(sessionId: String, modifier: Modifier = Modifier) {
+fun SessionTodoBar(sessionId: String, modifier: Modifier = Modifier, showSettled: Boolean = true) {
     if (sessionId.isBlank()) return
     key(sessionId) {
         val todoList by remember(sessionId) { TodoTool.observeTodos(sessionId) }
             .collectAsStateWithLifecycle(initialValue = TodoTool.TodoList())
-        SessionTodoContent(todoList.todos, modifier)
+        SessionTodoContent(todoList.todos, modifier, showSettled = showSettled)
     }
 }
 
@@ -70,11 +73,18 @@ internal fun sessionTodoSummary(todos: List<TodoTool.TodoItem>): ProgressCardSum
 }
 
 @Composable
-private fun SessionTodoContent(todos: List<TodoTool.TodoItem>, modifier: Modifier = Modifier) {
+private fun SessionTodoContent(
+    todos: List<TodoTool.TodoItem>,
+    modifier: Modifier = Modifier,
+    showSettled: Boolean = true,
+) {
     if (todos.isEmpty()) return
 
     var showSheet by rememberSaveable { mutableStateOf(false) }
     val summary = remember(todos) { sessionTodoSummary(todos) }
+    val signature = remember(todos) { todos.joinToString("|") { "${it.content}:${it.status}" } }
+    var dismissedSignature by rememberSaveable { mutableStateOf<String?>(null) }
+    if (summary.settled && (!showSettled || dismissedSignature == signature)) return
     val title = stringResource(R.string.ux91_planui_session_todo)
     Surface(
         modifier = modifier
@@ -84,13 +94,25 @@ private fun SessionTodoContent(todos: List<TodoTool.TodoItem>, modifier: Modifie
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        ProgressCardHeader(
-            title = title,
-            summary = summary,
-            actionLabel = stringResource(R.string.common_expand),
-            indicator = ProgressHeaderIndicator.SHEET,
-            onClick = { showSheet = true },
-        )
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            ProgressCardHeader(
+                title = title,
+                summary = summary,
+                actionLabel = stringResource(R.string.common_expand),
+                indicator = ProgressHeaderIndicator.SHEET,
+                onClick = { showSheet = true },
+                modifier = Modifier.weight(1f),
+            )
+            if (summary.settled) {
+                IconButton(onClick = { dismissedSignature = signature }) {
+                    Icon(
+                        imageVector = MuseIcons.x,
+                        contentDescription = stringResource(R.string.common_close),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
     }
 
     if (showSheet) {

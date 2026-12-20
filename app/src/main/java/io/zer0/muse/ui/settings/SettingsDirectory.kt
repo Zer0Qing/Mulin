@@ -5,9 +5,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.navigation.SettingsAppearanceSectionRoute
-import io.zer0.muse.ui.navigation.SettingsDesktopPetRoute
 import io.zer0.muse.ui.navigation.SettingsDirectoryGroupRoute
-import io.zer0.muse.ui.navigation.StickerSettingsRoute
 
 internal enum class AppearanceSection(@StringRes val titleRes: Int, val icon: ImageVector) {
     STARTUP(R.string.settings_directory_startup, MuseIcons.deviceMobile),
@@ -19,9 +17,19 @@ internal enum class AppearanceSection(@StringRes val titleRes: Int, val icon: Im
     LAUNCHER(R.string.settings_launcher_icon_title, MuseIcons.square),
 }
 
+/** Both pages share the original CONNECTION catalog and its stable entry ids. */
+internal enum class SettingsNetworkGroup(@StringRes val titleRes: Int, val icon: ImageVector) {
+    BROWSER_PROXY(R.string.settings_nav_browser_proxy, MuseIcons.globe),
+    APP_CONNECTIONS(R.string.settings_nav_connections, MuseIcons.router),
+}
+
 internal sealed interface SettingsDirectoryRow {
     data class Entry(val id: SettingsEntryId) : SettingsDirectoryRow
-    data class Group(val kind: SettingsGroupKind) : SettingsDirectoryRow
+    data class Group(val kind: SettingsGroupKind, val network: SettingsNetworkGroup? = null) : SettingsDirectoryRow {
+        val routeName: String get() = network?.name ?: kind.name
+        val titleRes: Int get() = network?.titleRes ?: SettingsDirectory.title(kind)
+        val icon: ImageVector get() = network?.icon ?: SettingsCatalog.group(kind).icon
+    }
     data class Page(@StringRes val titleRes: Int, val icon: ImageVector, val action: SettingsEntryAction.Navigate) : SettingsDirectoryRow
 }
 
@@ -37,23 +45,14 @@ internal object SettingsDirectory {
             page(AppearanceSection.STARTUP),
             entry(SettingsEntryId.APPEARANCE),
             page(AppearanceSection.LANGUAGE),
-            SettingsDirectoryRow.Page(
-                R.string.desktop_pet_title,
-                MuseIcons.sparkle,
-                SettingsEntryAction.Navigate(SettingsDesktopPetRoute()),
-            ),
         ),
         section(
             R.string.settings_directory_agent,
             entry(SettingsEntryId.CHAT),
             entry(SettingsEntryId.ASSISTANTS),
             entry(SettingsEntryId.AGENT),
+            entry(SettingsEntryId.PROACTIVE),
             group(SettingsGroupKind.MEMORY),
-            SettingsDirectoryRow.Page(
-                R.string.settings_chat_sticker_section,
-                MuseIcons.sticker,
-                SettingsEntryAction.Navigate(StickerSettingsRoute),
-            ),
         ),
         section(
             R.string.settings_directory_models,
@@ -64,8 +63,12 @@ internal object SettingsDirectory {
         section(
             R.string.settings_directory_integrations,
             entry(SettingsEntryId.WEB_SEARCH),
+            network(SettingsNetworkGroup.BROWSER_PROXY),
             entry(SettingsEntryId.CHANNEL),
-            group(SettingsGroupKind.CONNECTION),
+            network(SettingsNetworkGroup.APP_CONNECTIONS),
+        ),
+        section(
+            R.string.settings_nav_tools_automation,
             group(SettingsGroupKind.TOOLS),
             group(SettingsGroupKind.AUTOMATION),
             entry(SettingsEntryId.RUNTIME),
@@ -74,9 +77,6 @@ internal object SettingsDirectory {
             R.string.settings_directory_data,
             entry(SettingsEntryId.BACKUP),
             group(SettingsGroupKind.DATA_STORAGE),
-        ),
-        section(
-            R.string.settings_directory_me,
             group(SettingsGroupKind.PRIVACY_SECURITY),
             entry(SettingsEntryId.STATS),
         ),
@@ -97,48 +97,65 @@ internal object SettingsDirectory {
         section.rows.any { row ->
             when (row) {
                 is SettingsDirectoryRow.Entry -> SettingsCatalog.entry(row.id).action == action
-                is SettingsDirectoryRow.Group -> route(row.kind) == action.route
+                is SettingsDirectoryRow.Group -> route(row) == action.route
                 is SettingsDirectoryRow.Page -> row.action == action
             }
         }
     }?.titleRes
 
     private val branches = mapOf(
-        SettingsGroupKind.PRIVACY_SECURITY to listOf(
-            branch(R.string.settings_directory_privacy, SettingsEntryId.DEVICE_CONTEXT, SettingsEntryId.PII_GUARD, SettingsEntryId.SHARE),
-            branch(R.string.settings_directory_access, SettingsEntryId.PERMISSION_WIZARD, SettingsEntryId.AUDIT_LOG),
-        ),
-        SettingsGroupKind.ASSISTANTS to listOf(
-            branch(null, SettingsEntryId.AGENT, SettingsEntryId.AGENT_DIRECTIVES, SettingsEntryId.ASSISTANT_RESOURCES, SettingsEntryId.MINIPHONE),
-        ),
-        SettingsGroupKind.MEMORY to SettingsCatalog.group(SettingsGroupKind.MEMORY).sections,
-        SettingsGroupKind.MEDIA to SettingsCatalog.group(SettingsGroupKind.MEDIA).sections,
-        SettingsGroupKind.CONNECTION to listOf(
-            branch(null, SettingsEntryId.CONNECTOR, SettingsEntryId.BROWSER, SettingsEntryId.CONNECTION_SERVICE, SettingsEntryId.PROXY),
-        ),
-        SettingsGroupKind.TOOLS to listOf(
-            branch(R.string.settings_directory_access, SettingsEntryId.TOOL_APPROVAL, SettingsEntryId.TOOLS),
-            branch(R.string.settings_directory_extensions, SettingsEntryId.SKILLS, SettingsEntryId.MCP, SettingsEntryId.PROVIDER_PLUGINS),
-        ),
-        SettingsGroupKind.AUTOMATION to listOf(
-            branch(R.string.settings_directory_alerts, SettingsEntryId.PROACTIVE, SettingsEntryId.NOTIFICATION_LISTENER),
-            branch(R.string.settings_directory_device, SettingsEntryId.UI_AUTOMATION, SettingsEntryId.KEEP_ALIVE),
-        ),
-        SettingsGroupKind.DATA_STORAGE to listOf(
+        group(SettingsGroupKind.PRIVACY_SECURITY) to listOf(
+            branch(R.string.settings_nav_sent, SettingsEntryId.DEVICE_CONTEXT, SettingsEntryId.PII_GUARD),
+            branch(R.string.common_share, SettingsEntryId.SHARE),
             branch(
-                null,
-                SettingsEntryId.DATA_MANAGEMENT,
-                SettingsEntryId.DATA_IMPORT,
-                SettingsEntryId.ARCHIVED_CHATS,
-                SettingsEntryId.ARCHIVED_GROUP_CHATS,
-                SettingsEntryId.RECENTLY_DELETED,
-                SettingsEntryId.WORKSPACE,
+                R.string.settings_nav_access,
+                SettingsEntryId.PERMISSION_WIZARD, SettingsEntryId.TOOL_APPROVAL, SettingsEntryId.AUDIT_LOG,
             ),
         ),
-        SettingsGroupKind.DEVELOPER to listOf(
-            branch(null, SettingsEntryId.EXPERIMENTS),
+        group(SettingsGroupKind.ASSISTANTS) to listOf(
+            branch(null, SettingsEntryId.AGENT, SettingsEntryId.AGENT_DIRECTIVES, SettingsEntryId.ASSISTANT_RESOURCES, SettingsEntryId.MINIPHONE),
+        ),
+        group(SettingsGroupKind.MEMORY) to listOf(
+            branch(
+                R.string.memory_screen_title,
+                SettingsEntryId.MEMORY, SettingsEntryId.MEMORY_CONFIG, SettingsEntryId.PREFERENCES, SettingsEntryId.SESSION_TERMS,
+            ),
+            branch(R.string.knowledge_title, SettingsEntryId.KNOWLEDGE_MANAGE, SettingsEntryId.RAG),
+        ),
+        group(SettingsGroupKind.MEDIA) to listOf(
+            branch(R.string.resource_model_filter_speech, SettingsEntryId.TTS, SettingsEntryId.ASR, SettingsEntryId.VOICE_CLONING),
+            branch(R.string.settings_nav_images_video, SettingsEntryId.VISION, SettingsEntryId.IMAGE_VIDEO_GEN),
+        ),
+        // Existing saved links still reach all four entries and can focus any one of them.
+        group(SettingsGroupKind.CONNECTION) to listOf(
+            branch(null, SettingsEntryId.CONNECTOR, SettingsEntryId.BROWSER, SettingsEntryId.CONNECTION_SERVICE, SettingsEntryId.PROXY),
+        ),
+        network(SettingsNetworkGroup.BROWSER_PROXY) to listOf(
+            branch(null, SettingsEntryId.BROWSER, SettingsEntryId.PROXY),
+        ),
+        network(SettingsNetworkGroup.APP_CONNECTIONS) to listOf(
+            branch(null, SettingsEntryId.CONNECTOR, SettingsEntryId.CONNECTION_SERVICE),
+        ),
+        group(SettingsGroupKind.TOOLS) to listOf(
+            branch(R.string.ui107_system_audit_tools, SettingsEntryId.TOOLS, SettingsEntryId.TOOL_APPROVAL),
+            branch(R.string.assistant_detail_extensions, SettingsEntryId.SKILLS, SettingsEntryId.MCP, SettingsEntryId.PROVIDER_PLUGINS),
+        ),
+        group(SettingsGroupKind.AUTOMATION) to listOf(
+            branch(null, SettingsEntryId.NOTIFICATION_LISTENER, SettingsEntryId.UI_AUTOMATION, SettingsEntryId.KEEP_ALIVE),
+            branch(R.string.settings_nav_shortcuts, SettingsEntryId.PROACTIVE),
+        ),
+        group(SettingsGroupKind.DATA_STORAGE) to listOf(
+            branch(
+                R.string.settings_nav_history,
+                SettingsEntryId.ARCHIVED_CHATS, SettingsEntryId.ARCHIVED_GROUP_CHATS, SettingsEntryId.RECENTLY_DELETED,
+            ),
+            branch(R.string.settings_nav_files, SettingsEntryId.WORKSPACE, SettingsEntryId.DATA_IMPORT),
+            branch(null, SettingsEntryId.DATA_MANAGEMENT),
+        ),
+        group(SettingsGroupKind.DEVELOPER) to listOf(
             branch(R.string.settings_directory_troubleshoot, SettingsEntryId.DIAGNOSTICS, SettingsEntryId.DEBUG_LOG, SettingsEntryId.CRASH_REPORT),
-            branch(R.string.settings_directory_advanced, SettingsEntryId.BOT_EXECUTION_DETAILS),
+            branch(null, SettingsEntryId.EXPERIMENTS),
+            branch(R.string.settings_nav_shortcuts, SettingsEntryId.BOT_EXECUTION_DETAILS),
         ),
     )
 
@@ -151,6 +168,25 @@ internal object SettingsDirectory {
     }
 
     fun title(id: SettingsEntryId): Int = when (id) {
+        SettingsEntryId.ASSISTANTS -> R.string.settings_assistant_manage
+        SettingsEntryId.AGENT -> R.string.settings_nav_agent
+        SettingsEntryId.AGENT_DIRECTIVES -> R.string.settings_nav_directives
+        SettingsEntryId.SESSION_TERMS -> R.string.settings_nav_terms
+        SettingsEntryId.VISION -> R.string.ui106_searchmodel_vision_title
+        SettingsEntryId.CONNECTOR -> R.string.settings_nav_connector
+        SettingsEntryId.CONNECTION_SERVICE -> R.string.settings_nav_device_service
+        SettingsEntryId.TOOL_APPROVAL -> R.string.settings_nav_approval
+        SettingsEntryId.MCP -> R.string.section_mcp
+        SettingsEntryId.PROVIDER_PLUGINS -> R.string.muse_plugins_manage
+        SettingsEntryId.NOTIFICATION_LISTENER -> R.string.settings_nav_read_notifications
+        SettingsEntryId.UI_AUTOMATION -> R.string.settings_nav_screen
+        SettingsEntryId.KEEP_ALIVE -> R.string.ui106_permissions_background
+        SettingsEntryId.BACKUP -> R.string.settings_nav_backup
+        SettingsEntryId.DATA_MANAGEMENT -> R.string.settings_nav_storage
+        SettingsEntryId.DATA_IMPORT -> R.string.settings_nav_import
+        SettingsEntryId.ARCHIVED_CHATS -> R.string.settings_nav_archived
+        SettingsEntryId.EXPERIMENTS -> R.string.settings_experiments_features
+        SettingsEntryId.BOT_EXECUTION_DETAILS -> R.string.settings_nav_execution
         SettingsEntryId.PROVIDER -> R.string.settings_paper_providers
         SettingsEntryId.ABOUT -> R.string.settings_paper_about
         SettingsEntryId.STATS -> R.string.settings_directory_usage
@@ -160,25 +196,53 @@ internal object SettingsDirectory {
         else -> SettingsCatalog.entry(id).titleRes
     }
 
-    fun sections(kind: SettingsGroupKind): List<SettingsSectionSpec> = branches.getValue(kind)
+    fun sections(row: SettingsDirectoryRow.Group): List<SettingsSectionSpec> = branches.getValue(row)
 
-    fun groupContaining(id: SettingsEntryId): SettingsGroupKind? =
-        branches.entries.firstOrNull { (_, sections) -> sections.any { section -> section.entries.any { it.id == id } } }?.key
+    fun sections(kind: SettingsGroupKind): List<SettingsSectionSpec> = sections(group(kind))
 
-    fun breadcrumb(id: SettingsEntryId): Int? {
-        if (id == SettingsEntryId.ASSISTANT_RESOURCES) return R.string.settings_screen_assistant
-        groupContaining(id)?.let { return title(it) }
-        val parent = when (id) {
-            SettingsEntryId.USER_PROFILE -> R.string.settings_paper_profile
-            SettingsEntryId.CHECK_UPDATE -> R.string.settings_paper_about
-            else -> homeSection(SettingsDirectoryRow.Entry(id))
-        }
-        return parent
+    private val primaryGroups = home.flatMap { it.rows }.filterIsInstance<SettingsDirectoryRow.Group>()
+
+    private fun parent(id: SettingsEntryId): SettingsDirectoryRow.Group? = primaryGroups.firstOrNull { row ->
+        sections(row).any { card -> card.entries.any { it.id == id } }
     }
 
-    fun route(kind: SettingsGroupKind, focus: SettingsEntryId? = null) = SettingsDirectoryGroupRoute(kind.name, focus?.name.orEmpty())
+    fun groupContaining(id: SettingsEntryId): SettingsGroupKind? =
+        if (homeSection(entry(id)) != null || id == SettingsEntryId.SHARE || id == SettingsEntryId.BOT_EXECUTION_DETAILS) {
+            null
+        } else {
+            parent(id)?.kind
+        }
 
-    fun groupKind(value: String): SettingsGroupKind? = branches.keys.firstOrNull { it.name == value }
+    /** Canonical visible path, excluding shortcuts, hidden entries and compatibility-only pages. */
+    fun path(id: SettingsEntryId): List<Int> {
+        val name = title(id)
+        homeSection(entry(id))?.let { return listOf(it, name) }
+        return when (id) {
+            SettingsEntryId.MINIPHONE -> emptyList()
+            SettingsEntryId.USER_PROFILE -> listOf(R.string.settings_directory_edit_profile, name)
+            SettingsEntryId.CHECK_UPDATE -> path(SettingsEntryId.ABOUT) + name
+            SettingsEntryId.ASSISTANT_RESOURCES -> listOf(R.string.settings_paper_search, name)
+            SettingsEntryId.AGENT_DIRECTIVES, SettingsEntryId.BOT_EXECUTION_DETAILS -> path(SettingsEntryId.AGENT) + name
+            SettingsEntryId.SHARE -> path(SettingsEntryId.CHAT) + name
+            else -> {
+                val row = parent(id) ?: return emptyList()
+                listOfNotNull(homeSection(row), row.titleRes, name)
+            }
+        }
+    }
+
+    fun breadcrumb(id: SettingsEntryId): Int? = path(id).dropLast(1).lastOrNull()
+
+    fun route(row: SettingsDirectoryRow.Group, focus: SettingsEntryId? = null) =
+        SettingsDirectoryGroupRoute(row.routeName, focus?.name.orEmpty())
+
+    fun route(kind: SettingsGroupKind, focus: SettingsEntryId? = null) = route(group(kind), focus)
+
+    fun resolve(value: String): SettingsDirectoryRow.Group? = branches.keys.firstOrNull { it.routeName == value }
+
+    fun groupKind(value: String): SettingsGroupKind? = resolve(value)?.kind
+
+    private fun network(network: SettingsNetworkGroup) = SettingsDirectoryRow.Group(SettingsGroupKind.CONNECTION, network)
 
     private fun section(@StringRes title: Int, vararg rows: SettingsDirectoryRow) = SettingsDirectorySection(title, rows.toList())
 

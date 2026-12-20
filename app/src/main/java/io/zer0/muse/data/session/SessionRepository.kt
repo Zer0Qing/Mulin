@@ -643,7 +643,13 @@ class SessionRepository(
         }
     }
 
-    internal suspend fun openBriefingConversation(sessionId: String, assistantId: String, title: String, message: UIMessage): Boolean =
+    internal suspend fun openBriefingConversation(
+        sessionId: String,
+        assistantId: String,
+        title: String,
+        message: UIMessage,
+        canSeed: (suspend () -> Boolean)? = null,
+    ): Boolean =
         withDatabaseRecovery("openBriefingConversation") {
             withWorkspaceSeeds {
                 database.withTransaction {
@@ -651,14 +657,18 @@ class SessionRepository(
                         return@withTransaction false
                     }
                     val existing = sessionDao.getById(sessionId)
+                    if (canSeed != null && !canSeed()) return@withTransaction false
                     if (existing != null) {
                         return@withTransaction existing.deletedAt == null && existing.assistantId == assistantId
                     }
                     val now = message.createdAt
                     seedAssistantWorkspace(sessionId, assistantId)
+                    // Throw after seeding so both the transaction and the reserved workspace roll back.
+                    check(canSeed == null || canSeed())
                     sessionDao.insert(SessionEntity(sessionId, title, now, now, assistantId = assistantId))
                     appendMessageInternal(sessionId, message)
                     sessionDao.updateLastReadMessage(sessionId, message.id.toString(), 1)
+                    check(canSeed == null || canSeed())
                     true
                 }
             }

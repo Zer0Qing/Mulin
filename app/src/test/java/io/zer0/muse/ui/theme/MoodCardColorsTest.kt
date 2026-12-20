@@ -3,8 +3,10 @@ package io.zer0.muse.ui.theme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
+import io.zer0.muse.ui.common.chat.ghostCardBackdrop
 import io.zer0.muse.ui.common.chat.resolveMoodCardColors
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -87,6 +89,20 @@ class MoodCardColorsTest {
                 assertEquals(endpoints.minBy { contrast(it, colors.foreground) }, colors.textSurface)
                 assertTrue(contrast(colors.textSurface, colors.foreground) >= 4.5f)
             }
+        }
+    }
+
+    @Test
+    fun ghostProcessCardPaintsAMaskOnlyWhenTranslucentBackgroundIsOn() {
+        val schemes = listOf(Color(0xFFF5EEE9) to Color(0xFF141414), Color(0xFF1B2026) to Color.White)
+        for ((base, ink) in schemes) {
+            val translucent = resolveMoodCardColors(base, ink, translucent = true, hasCustomBackdrop = true)
+            val masked = ghostCardBackdrop(translucent, translucentBackground = true)
+            assertEquals(translucent.surface, masked)
+            assertTrue(masked != null && masked.alpha > 0f && masked.alpha < 1f)
+
+            assertNull(ghostCardBackdrop(resolveMoodCardColors(base, ink, translucent = false, hasCustomBackdrop = true), false))
+            assertNull(ghostCardBackdrop(resolveMoodCardColors(base, ink, translucent = false, hasCustomBackdrop = false), false))
         }
     }
 

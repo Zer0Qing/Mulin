@@ -21,11 +21,12 @@ internal fun SettingField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     enabled: Boolean = true,
     error: String? = null,
+    modifier: Modifier = Modifier,
 ) {
     MuseTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         label = { Text(label) },
         placeholder = placeholder?.let { { Text(it) } },
         enabled = enabled,

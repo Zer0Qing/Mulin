@@ -28,7 +28,10 @@ internal fun ProcessCard(progressText: String, modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            MuseInkGlyph(modifier = Modifier.size(MuseIconSizes.iconSmall), animate = true)
+            MuseInkGlyph(
+                modifier = Modifier.size(MuseIconSizes.iconSmall),
+                animate = !io.zer0.muse.ui.theme.MuseMotion.isReducedMotion(),
+            )
             Text(progressText, style = MaterialTheme.typography.bodySmall)
         }
     }

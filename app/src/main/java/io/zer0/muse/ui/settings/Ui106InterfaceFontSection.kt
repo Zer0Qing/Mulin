@@ -26,7 +26,12 @@ import java.text.NumberFormat
 
 @Composable
 internal fun Ui106InterfaceFontSection(settings: SettingsRepository) {
-    val fontSizeScale by settings.fontSizeScaleFlow.collectAsStateWithLifecycle(initialValue = "medium")
+    val load = rememberSettingsLoad()
+    val fontSizeScale = load.observe(settings.fontSizeScaleFlow)
+    if (fontSizeScale == null || load.failed) {
+        load.Pending()
+        return
+    }
     val scope = rememberCoroutineScope()
     val saveFailure = stringResource(R.string.settings_appearance_save_failed)
     val default = InterfaceFontSizePreset.MEDIUM.factor
@@ -36,7 +41,7 @@ internal fun Ui106InterfaceFontSection(settings: SettingsRepository) {
     val shown = draft ?: saved
     val locale = LocalConfiguration.current.locales[0]
     val percentage = NumberFormat.getPercentInstance(locale).apply { maximumFractionDigits = 1 }.format(shown.toDouble())
-    val label = stringResource(R.string.settings_theme_font_size)
+    val label = stringResource(R.string.settings141_chat_interface_size)
 
     LaunchedEffect(saved, pending) {
         if (pending == saved) {

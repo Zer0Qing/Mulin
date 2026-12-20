@@ -23,6 +23,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseIconSizes
@@ -54,7 +57,8 @@ fun MuseSpinner(
     val density = LocalDensity.current
     val diameterPx = with(density) { size.toPx() }
     val strokePx = with(density) { strokeWidth.toPx() }
-    val reducedMotion = MuseMotion.isReducedMotion()
+    val reducedMotion = MuseMotion.isReducedMotion() || !LocalLifecycleOwner.current.lifecycle.currentStateAsState().value
+        .isAtLeast(Lifecycle.State.RESUMED)
 
     val motion = if (progress == null && !reducedMotion) rememberInfiniteTransition(label = "muse_spinner") else null
     val angle = motion?.animateFloat(
@@ -144,7 +148,8 @@ fun MuseIndeterminateProgressBar(
     trackColor: Color = MuseActionColors.neutralContainer,
     height: Dp = MuseProgressDefaults.trackHeight,
 ) {
-    val reducedMotion = MuseMotion.isReducedMotion()
+    val reducedMotion = MuseMotion.isReducedMotion() || !LocalLifecycleOwner.current.lifecycle.currentStateAsState().value
+        .isAtLeast(Lifecycle.State.RESUMED)
     val head = if (reducedMotion) {
         null
     } else {

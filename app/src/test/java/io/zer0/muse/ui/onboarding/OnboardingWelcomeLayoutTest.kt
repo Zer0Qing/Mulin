@@ -156,7 +156,7 @@ class OnboardingWelcomeLayoutTest {
         }
         compose.onAllNodes(hasClickAction()).assertCountEquals(1)
         capture("hello-paper-light-initial")
-        welcome().performTouchInput { doubleClick(Offset(width * .75f, height - 40f)) }
+        welcome().performTouchInput { doubleClick() }
         awaitText(R.string.onboarding_paper_preferences)
         assertEquals(OnboardingProgress.PREFERENCES, runBlocking { settings.readOnboardingPage() })
         assertEquals(AppLocales.SYSTEM, runBlocking { settings.languageFlow.first() })
@@ -230,8 +230,11 @@ class OnboardingWelcomeLayoutTest {
         val buttonLabel = compose.activity.getString(R.string.onboarding_first_run_continue)
         visibleWord(buttonLabel)
         compose.onAllNodes(hasClickAction()).assertCountEquals(1)
-        welcome().assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
-            .performTouchInput { click(Offset(width * .5f, height * .5f)) }
+        compose.onNodeWithText("你好", useUnmergedTree = true)
+            .performTouchInput { click() }
+        compose.runOnIdle { assertEquals(0, attempts) }
+        node(R.string.onboarding_progress_save_failed).assertDoesNotExist()
+        welcome().assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)).performClick()
         node(R.string.onboarding_progress_save_failed)
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
         compose.onAllNodes(hasClickAction()).assertCountEquals(1)
@@ -364,7 +367,10 @@ class OnboardingWelcomeLayoutTest {
         compose.waitUntil(10_000) { runCatching { welcome().fetchSemanticsNode() }.isSuccess }
         visibleWord("你好")
         capture("hello-custom-dark-rtl-large")
-        welcome().performTouchInput { click(Offset(15f, 15f)) }
+        compose.onNodeWithText("你好", useUnmergedTree = true).performTouchInput { click(Offset(15f, 15f)) }
+        compose.runOnIdle { assertTrue(runBlocking { settings.readOnboardingPage() == OnboardingProgress.WELCOME }) }
+        awaitText(R.string.onboarding_first_run_continue)
+        welcome().performClick()
         awaitText(R.string.onboarding_paper_preferences)
         capture("preferences-custom-dark-rtl-large")
         node(R.string.onboarding_paper_language).performScrollTo().performClick()

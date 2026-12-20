@@ -153,6 +153,7 @@ class ToolCallGate(
     private val toolRegistry: ToolRegistry,
     private val toolConfigStore: ToolConfigStore,
     private val settings: SettingsRepository? = null,
+    private val sessionPermissionStore: SessionPermissionStore? = null,
 ) {
 
     /** 闸门结论。[reason] 是给模型看的：要能让它知道该改道去做什么。 */
@@ -204,7 +205,7 @@ class ToolCallGate(
         return if (explicit || approvalRouter.delegate != null) {
             viaBridge(toolName, toolCallId, argumentsJson, args, subject, explicit, scope)
         } else {
-            withoutBridge(toolName, args, subject)
+            withoutBridge(toolName, args, subject, scope.sessionId)
         }
     }
 
@@ -220,9 +221,10 @@ class ToolCallGate(
         argumentsJson: String,
         fallbackMode: SessionPermissionMode = SessionPermissionMode.ASK,
         assistantId: String? = null,
+        sessionId: String? = null,
     ): ToolApprovalState {
         val args = parseToolArgs(toolName, argumentsJson)
-        val mode = try {
+        val defaultMode = try {
             settings?.defaultSessionPermissionModeFlow?.first() ?: fallbackMode
         } catch (e: CancellationException) {
             throw e
@@ -230,12 +232,25 @@ class ToolCallGate(
             Logger.w(TAG, "读取会话权限模式失败,按 $fallbackMode 处理", e)
             fallbackMode
         }
+        val mode = if (sessionId != null && sessionPermissionStore != null) {
+            try {
+                sessionPermissionStore.getMode(sessionId, defaultMode)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+                Logger.w(TAG, "读取单会话权限模式失败,按 $defaultMode 处理", e)
+                defaultMode
+            }
+        } else {
+            defaultMode
+        }
+        val allowedThisSession = sessionId != null && sessionPermissionStore?.isAllowedThisSession(sessionId, toolName) == true
         return try {
             val existing = ToolPermissionResolver.resolve(
                 toolName = toolName,
                 risk = gateRiskLevel(toolName),
                 mode = mode,
-                perToolPolicy = explicitPolicyOf(toolName),
+                perToolPolicy = effectivePerToolPolicy(explicitPolicyOf(toolName), allowedThisSession),
                 args = args,
             )
             if (assistantId == null) {
@@ -303,14 +318,22 @@ class ToolCallGate(
     }
 
     /** 无通道：本地判定，放行条件比主路径更窄（Pending 弹不出卡一律拒绝）。 */
-    private suspend fun withoutBridge(toolName: String, args: Map<String, Any?>, subject: String): Outcome {
+    private suspend fun withoutBridge(
+        toolName: String,
+        args: Map<String, Any?>,
+        subject: String,
+        sessionId: String? = null,
+    ): Outcome {
         // 只读一次单工具策略：AUTO_REVIEW 的拒绝文案要按它区分「自动复核未放行」与普通待审批。
-        val perToolPolicy = explicitPolicyOf(toolName)
+        val configuredPolicy = explicitPolicyOf(toolName)
+        val allowedThisSession = sessionId != null && sessionPermissionStore?.isAllowedThisSession(sessionId, toolName) == true
+        val perToolPolicy = effectivePerToolPolicy(configuredPolicy, allowedThisSession)
+        val mode = localPermissionMode(sessionId)
         val resolved = try {
             ToolPermissionResolver.resolve(
                 toolName = toolName,
                 risk = gateRiskLevel(toolName),
-                mode = localPermissionMode(),
+                mode = mode,
                 perToolPolicy = perToolPolicy,
                 args = args,
             )
@@ -371,9 +394,14 @@ class ToolCallGate(
         ToolApprovalPolicy.ALWAYS_DENY
     }
 
-    /** 本地判定用的会话模式：取全局默认；读不到按 STRICT（最保守）。 */
-    private suspend fun localPermissionMode(): SessionPermissionMode = try {
-        settings?.defaultSessionPermissionModeFlow?.first() ?: SessionPermissionMode.STRICT
+    /** 本地判定用的会话模式：优先单会话覆盖，再取全局默认；读不到按 STRICT（最保守）。 */
+    private suspend fun localPermissionMode(sessionId: String? = null): SessionPermissionMode = try {
+        val defaultMode = settings?.defaultSessionPermissionModeFlow?.first() ?: SessionPermissionMode.STRICT
+        if (sessionId != null && sessionPermissionStore != null) {
+            sessionPermissionStore.getMode(sessionId, defaultMode)
+        } else {
+            defaultMode
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {

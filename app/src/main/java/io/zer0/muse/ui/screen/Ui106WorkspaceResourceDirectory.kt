@@ -64,7 +64,7 @@ internal fun ui106ResourceLinks(
     val quickTask = stringResource(R.string.quick_task_title)
     val media = stringResource(R.string.media_studio_title)
     val artifacts = stringResource(R.string.artifact_center_title)
-    val approvals = stringResource(R.string.tools_settings_title)
+    val approvals = stringResource(R.string.settings_nav_approval)
     val knowledge = stringResource(R.string.knowledge_title)
     val assistants = stringResource(R.string.settings_assistant_manage)
     return listOfNotNull(

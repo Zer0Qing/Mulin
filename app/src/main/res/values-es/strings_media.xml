@@ -7,7 +7,7 @@
     <string name="cover_empty_title">Aún no hay portadas</string>
     <string name="cover_generate">Generar portada</string>
     <string name="cover_generate_failed">Error al generar la portada: %1$s</string>
-    <string name="cover_generate_no_provider">No hay un modelo de imagen configurado. Configura uno en Ajustes → Modelos y servicios e inténtalo de nuevo.</string>
+    <string name="cover_generate_no_provider">No hay un modelo de imagen configurado. Configura uno en «Ajustes → Proveedores y modelos» e inténtalo de nuevo.</string>
     <string name="cover_generating">Generando portada…</string>
     <string name="cover_import">Importar portada</string>
     <string name="cover_import_failed">Error al importar la portada: %1$s</string>
@@ -78,4 +78,6 @@
     <string name="media_studio_task_http_status">Código de estado HTTP %1$d</string>
     <string name="media_studio_task_image_download_incomplete">Aún quedan imágenes por descargar</string>
     <string name="media_studio_task_result_unconfirmed">Resultado de la generación sin confirmar</string>
+    <string name="image_preview_enlarge">Ampliar imagen</string>
+    <string name="image_preview_reset_zoom">Restablecer el zoom de la imagen</string>
 </resources>

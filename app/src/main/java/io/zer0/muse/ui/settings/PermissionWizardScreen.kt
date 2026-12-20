@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.settings
 
+import androidx.compose.foundation.layout.Box
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -206,8 +207,10 @@ fun PermissionWizardScreen(onBack: () -> Unit) {
             AndroidPermissionLevel.ROOT to (rootAvailable || suiAvailable),
         )
 
+    val scroll = rememberScrollState()
     SettingsSubPageScaffold(
         title = stringResource(R.string.permission_wizard_title),
+        bodyInteractions = scroll.interactionSource,
         onBack = onBack,
         headerActions = {
             MuseTactileButton(
@@ -220,7 +223,7 @@ fun PermissionWizardScreen(onBack: () -> Unit) {
         body = {
             Column(
                 modifier = Modifier.fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .padding(horizontal = MusePaddings.screen)
                     .padding(bottom = MusePaddings.screen),
                 verticalArrangement = Arrangement.spacedBy(MusePaddings.cardGap),
@@ -259,19 +262,21 @@ fun PermissionWizardScreen(onBack: () -> Unit) {
                 CardGroup {
                     val appUri = Uri.fromParts("package", context.packageName, null)
                     content(key = "send_notifications") {
-                        Ui106PermissionsSystemRow(
-                            title = stringResource(R.string.ui106_permissions_send),
-                            detail = stringResource(R.string.ui106_permissions_send_use),
-                            granted = sendAllowed.takeIf { systemChecked },
-                            onClick = {
-                                ui106OpenPermissionsSettings(
-                                    context,
-                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
-                                    systemError,
-                                )
-                            },
-                        )
+                        Box(Modifier.settingsSearchTarget(SettingsSearchFocus.SystemNotifications, ready = systemChecked)) {
+                            Ui106PermissionsSystemRow(
+                                title = stringResource(R.string.ui106_permissions_send),
+                                detail = stringResource(R.string.ui106_permissions_send_use),
+                                granted = sendAllowed.takeIf { systemChecked },
+                                onClick = {
+                                    ui106OpenPermissionsSettings(
+                                        context,
+                                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                                        systemError,
+                                    )
+                                },
+                            )
+                        }
                     }
                     content(key = "read_notifications") {
                         Ui106PermissionsSystemRow(

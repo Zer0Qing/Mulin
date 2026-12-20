@@ -1,6 +1,7 @@
 package io.zer0.muse.ui.settings
 
 import io.zer0.muse.data.MediaConfig
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -47,6 +48,36 @@ class MediaTtsDraftDirtyTest {
                 responseFormat = "mp3",
             ),
         )
+    }
+
+    @Test
+    fun refreshUpdatesOnlyCleanSpeechFieldsAndAcceptsAnExplicitSave() {
+        val initial = saved.copy(ttsEngine = "elevenlabs", ttsEndpoint = "fixture-original", ttsResponseFormat = "")
+        val connection = SpeechConnectionDraft(initial)
+        val advanced = AdvancedSpeechDraft(initial)
+        connection.endpoint.value = "fixture-draft"
+        advanced.stability.value = 0.7f
+        val refreshed = initial.copy(
+            ttsVoice = "fixture-voice",
+            ttsEndpoint = "fixture-upstream",
+            ttsStability = 0.2f,
+            ttsEmotion = "calm",
+            ttsResponseFormat = "opus",
+        )
+        connection.refresh(refreshed)
+        advanced.refresh(refreshed)
+        assertEquals("fixture-draft", connection.endpoint.value)
+        assertEquals("fixture-voice", connection.voice.value)
+        assertEquals(0.7f, advanced.stability.value)
+        assertEquals("calm", advanced.emotion.value)
+        assertEquals("opus", advanced.responseFormat.value)
+        assertTrue(connection.dirty(refreshed))
+        assertTrue(advanced.dirty(refreshed))
+        val accepted = refreshed.copy(ttsEndpoint = connection.endpoint.value, ttsStability = advanced.stability.value)
+        connection.refresh(accepted)
+        advanced.refresh(accepted)
+        assertFalse(connection.dirty(accepted))
+        assertFalse(advanced.dirty(accepted))
     }
 
     @Test

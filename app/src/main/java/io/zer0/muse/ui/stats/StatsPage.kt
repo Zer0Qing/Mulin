@@ -22,9 +22,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -77,8 +77,8 @@ import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.MuseScaffold
-import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.MuseSurface
+import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
@@ -150,7 +150,7 @@ fun StatsScreen(onBack: () -> Unit, onOpenSession: (String) -> Unit = {}, viewMo
                     MusePropertyOptions(
                         title = stringResource(R.string.stats_range_cd),
                         options = ranges.map { stringResource(it.labelRes) },
-                        selectedIndex = state.timeRange.ordinal,
+                        selectedIndex = if (state.isLoading) (state.requestedRange ?: state.timeRange).ordinal else state.timeRange.ordinal,
                         onSelect = { viewModel.setTimeRange(ranges[it]) },
                         modifier = Modifier.testTag("ui106_about_stats_range"),
                     )
@@ -161,7 +161,8 @@ fun StatsScreen(onBack: () -> Unit, onOpenSession: (String) -> Unit = {}, viewMo
                             MuseSpinner()
                         }
                         state.loadFailed -> MuseErrorStateBox(
-                            message = stringResource(R.string.common_load_failed),
+                            message = stringResource((state.requestedRange ?: state.timeRange).labelRes) +
+                                " · " + stringResource(R.string.common_load_failed),
                             onRetry = viewModel::loadStats,
                         )
                         else -> Ui106StatsSummary(

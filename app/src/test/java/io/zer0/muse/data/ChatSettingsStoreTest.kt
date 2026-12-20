@@ -136,7 +136,7 @@ class ChatSettingsStoreTest {
     }
 
     @Test
-    fun translucentMoodBackgroundDefaultsOnAndPersistsWithoutChangingMoodBehavior() = runBlocking {
+    fun translucentMoodBackgroundDefaultsOffAndPersistsWithoutChangingMoodBehavior() = runBlocking {
         val key = stringPreferencesKey("chat_preferences_json")
         context.museSettingsDataStore.edit { prefs ->
             prefs[key] = """{"showMoodBlock":false,"agentShowMood":true,"moodExpandedByDefault":true}"""
@@ -144,20 +144,59 @@ class ChatSettingsStoreTest {
         }
         val settings = ChatSettingsStore(context)
         val before = settings.getChatPreferences()
-        assertEquals(true, before.translucentMoodBackground)
+        assertEquals(false, before.showProcessResults)
+        assertEquals(false, before.translucentMoodBackground)
         assertEquals(false, before.showAssistantReplyBubbles)
         assertEquals(false, before.showMoodBlock)
         assertEquals(true, before.agentShowMood)
         assertEquals(true, before.moodExpandedByDefault)
 
-        settings.updateChatPreferences { it.copy(translucentMoodBackground = false) }
-        assertEquals(before.copy(translucentMoodBackground = false), ChatSettingsStore(context).getChatPreferences())
-
         settings.updateChatPreferences { it.copy(translucentMoodBackground = true) }
+        assertEquals(before.copy(translucentMoodBackground = true), ChatSettingsStore(context).getChatPreferences())
+
+        settings.updateChatPreferences { it.copy(translucentMoodBackground = false) }
         assertEquals(before, ChatSettingsStore(context).getChatPreferences())
 
         settings.updateChatPreferences { it.copy(showAssistantReplyBubbles = true) }
         assertEquals(before.copy(showAssistantReplyBubbles = true), ChatSettingsStore(context).getChatPreferences())
+    }
+
+    @Test
+    fun upgradeForcesTranslucentMoodBackgroundOffOnceAndKeepsLaterOptIn() = runBlocking {
+        val files = File(context.cacheDir, "old-translucent-settings").apply { mkdirs() }
+        val scope = CoroutineScope(Dispatchers.IO)
+        val legacyStore = PreferenceDataStoreFactory.create(scope = scope) {
+            File(files, "datastore/muse_settings.preferences_pb")
+        }
+        val key = stringPreferencesKey("chat_preferences_json")
+        val oldJson = """{"translucentMoodBackground":true,"showModelName":true,"showMoodBlock":false,"futureField":"kept"}"""
+        try {
+            legacyStore.edit { prefs ->
+                prefs[key] = oldJson
+                prefs[booleanPreferencesKey("reply_metadata_initialized")] = true
+            }
+        } finally {
+            scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+        val upgradedContext = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir(): File = files
+        }
+        val settings = ChatSettingsStore(upgradedContext)
+        val firstRead = settings.getChatPreferences()
+        assertEquals(false, firstRead.translucentMoodBackground)
+        assertEquals(true, firstRead.showModelName)
+        assertEquals(false, firstRead.showMoodBlock)
+        val migratedJson = upgradedContext.museSettingsDataStore.data.first()[key].orEmpty()
+        assertEquals(
+            AppJson.parseToJsonElement(oldJson.replace("\"translucentMoodBackground\":true", "\"translucentMoodBackground\":false")),
+            AppJson.parseToJsonElement(migratedJson),
+        )
+        assertEquals(false, TranslucentMoodBackgroundDefaultOffMigration.shouldMigrate(upgradedContext.museSettingsDataStore.data.first()))
+
+        settings.updateChatPreferences { it.copy(translucentMoodBackground = true) }
+        assertEquals(false, TranslucentMoodBackgroundDefaultOffMigration.shouldMigrate(upgradedContext.museSettingsDataStore.data.first()))
+        assertEquals(true, ChatSettingsStore(upgradedContext).getChatPreferences().translucentMoodBackground)
     }
 
     @Test

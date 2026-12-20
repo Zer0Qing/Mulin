@@ -40,6 +40,7 @@ data class MemoryUiState(
     val contradictions: List<MemoryConflictUi> = emptyList(),
     val searchResults: List<MemoryItem> = emptyList(),
     val isSearching: Boolean = false,
+    val searchFailed: Boolean = false,
     val factCount: Int = 0,
     val summaryCount: Int = 0,
     val lastUpdatedAt: String? = null,

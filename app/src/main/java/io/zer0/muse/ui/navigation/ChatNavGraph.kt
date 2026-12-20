@@ -1,10 +1,12 @@
 package io.zer0.muse.ui.navigation
 
+import io.zer0.muse.ui.settings.SettingsSearchLanding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -21,7 +23,6 @@ import androidx.navigation.compose.rememberNavController
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.toRoute
-import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.feature.FeatureFlags
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
@@ -32,7 +33,6 @@ import io.zer0.muse.ui.agentbot.AgentMessageHandoffRouteHost
 import io.zer0.muse.ui.chat.ChatListScreen
 import io.zer0.muse.ui.chat.ChatScreen
 import io.zer0.muse.ui.chat.ChatViewModel
-import io.zer0.muse.ui.chat.effectiveChatSessionId
 import io.zer0.muse.ui.chat.homeShortcutCommands
 import io.zer0.muse.ui.common.animation.LocalMuseAnimatedVisibilityScope
 import io.zer0.muse.ui.common.feedback.MuseToast
@@ -124,7 +124,10 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
                     navController.navigateSingleTop(AgentMessageHandoffRoute(assistantId))
                 },
                 onOpenRuntimeInstall = { navController.navigateSingleTop(SettingsRuntimeRoute) },
-                onOpenAgentProfileDestination = navController::openAgentProfileDestination,
+                onOpenAgentProfileDestination = { destination, id -> navController.openAgentProfileDestination(destination, id) },
+                onOpenAssistantChannels = { id, createdAt ->
+                    navController.openAgentProfileDestination(AgentProfileDestination.CHANNELS, id, createdAt)
+                },
             )
         } // 关闭共享元素作用域注入（目的地级 AnimatedVisibilityScope，见 F2 基建）
     }
@@ -171,13 +174,15 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
             onOpenMcp = { navController.navigateSingleTop(McpServerSettingsRoute(it)) },
             viewModel = sharedViewModel,
             shortcuts = shortcuts,
-            onOpenSetting = { record ->
+            settingsBusyAction = settingsActionHost.busyAction,
+            onOpenSetting = open@{ record ->
+                if (navController.currentBackStackEntry !== backStackEntry) return@open
                 when (val action = record.action) {
                     is SettingsEntryAction.Navigate -> {
                         if (action.route == SettingsAppearanceSectionRoute(AppearanceSection.LANGUAGE.name)) {
                             choosingLanguage = true
                         } else {
-                            navController.openSettingsResult(action, record.titleRes)
+                            navController.openSettingsResult(action, record.focus)
                         }
                     }
                     is SettingsEntryAction.Toggle -> navController.navigateSingleTop(SettingsDirectory.route(record.group, record.entryId))
@@ -218,37 +223,18 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
                 if (opened && !ready && messageId != null) sharedViewModel.cancelMessageLocation()
                 ready
             },
-            onOpenDiscussion = discussion@{ sessionId, draft, canOpen ->
-                val generation = ProcessWriteGate.generation
-                fun routeIsCurrent() = navController.currentBackStackEntry === entry &&
-                    !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation
-                if (draft.isBlank() || !routeIsCurrent() || !canOpen() || !routeIsCurrent() ||
-                    !sharedViewModel.openSearchResult(sessionId)
-                ) return@discussion false
-                val owner = sharedViewModel.composerRecipient() ?: return@discussion false
-                if (!routeIsCurrent() || !canOpen() || !routeIsCurrent() ||
-                    sharedViewModel.composerRecipient() != owner
-                ) return@discussion false
-                val state = sharedViewModel.state.value
-                if (effectiveChatSessionId(state) != sessionId || state.isSessionLocked) return@discussion false
-                if (!state.hasDraft && state.input.isEmpty() && state.inputHistoryDraft == null &&
-                    state.pendingDocuments.isEmpty() && state.pendingImages.isEmpty() &&
-                    state.replyingTo == null && state.replyQuoteOverride == null && !state.isStreaming
-                ) {
-                    if (!sharedViewModel.applyChatDraft(draft, sessionId, state.isAgentMode, replaceInput = "")) {
-                        return@discussion false
-                    }
-                }
-                navController.navigateSingleTop(ChatDetailRoute)
-                true
+            onOpenDiscussion = { sessionId, draft, canOpen ->
+                navController.openBriefingDiscussion(entry, sharedViewModel, sessionId, draft, canOpen)
             },
         )
     }
     // v2.6.9: 常驻后台设置页
-    composable<KeepAliveSettingsRoute> {
-        io.zer0.muse.ui.settings.KeepAliveSettingsPage(
-            onBack = { navController.popBackStackSafe() },
-        )
+    composable<KeepAliveSettingsRoute> { entry ->
+        SettingsSearchLanding(entry) {
+            io.zer0.muse.ui.settings.KeepAliveSettingsPage(
+                onBack = { navController.popBackStackSafe() },
+            )
+        }
     }
 
     if (io.zer0.muse.feature.FeatureFlags.MINI_PHONE || io.zer0.muse.feature.FeatureFlags.MINI_PHONE_PROFILE_ENTRY) {
@@ -381,9 +367,9 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
                 }
             },
             onOpenSearch = { navController.navigateSingleTop(SearchRoute) },
-            onOpenProfileDestination = { destination, assistantId ->
+            onOpenProfileDestination = { destination, assistantId, createdAt ->
                 if (navController.currentBackStackEntry == backStackEntry) {
-                    navController.openAgentProfileDestination(destination, assistantId)
+                    navController.openAgentProfileDestination(destination, assistantId, createdAt)
                 }
             },
         )
@@ -391,9 +377,10 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
     // v0.27: 聊天详情页 — 从首页 push 进入,右滑入场 + 左滑返回(滑动式 push 过渡)
     // P1-4 平板适配:Expanded 模式下双列布局(左 ChatListScreen 40% + 右 ChatScreen 60%),
     //               Compact/Medium 保持单列 push/pop
-    composable<ChatDetailRoute> {
+    composable<ChatDetailRoute> { entry ->
         CompositionLocalProvider(LocalMuseAnimatedVisibilityScope provides this) {
             val state by sharedViewModel.state.collectAsStateWithLifecycle()
+            ChatDetailBack(navController, entry, state.chatPreferences.predictiveBackEnabled)
             val widthClass = rememberWindowWidthClass()
             if (widthClass == WindowWidthClass.Expanded) {
                 val scope = rememberCoroutineScope()
@@ -472,7 +459,8 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
                         navController.navigateSingleTop(AgentMessageHandoffRoute(assistantId))
                     },
                     onOpenAssistants = { navController.navigateSingleTop(AssistantsRoute) },
-                    onBack = {
+                    onBack = back@{
+                        if (navController.currentBackStackEntry !== entry) return@back
                         // 退出对话时触发 AI 摘要命名(仅当标题仍为默认值且有至少一轮完整对话)
                         val currentSessionId = sharedViewModel.state.value.currentSessionId
                         if (!sharedViewModel.state.value.isAgentMode && currentSessionId != null) {
@@ -507,11 +495,14 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
     }
     composable<GroupChatDetailRoute> { backStackEntry ->
         val route = backStackEntry.toRoute<GroupChatDetailRoute>()
+        val chatState = sharedViewModel.state.collectAsStateWithLifecycle()
+        val predictive by remember(chatState) { derivedStateOf { chatState.value.chatPreferences.predictiveBackEnabled } }
+        ChatDetailBack(navController, backStackEntry, predictive)
         io.zer0.muse.ui.groupchat.GroupChatDetailScreen(
             chatId = route.chatId,
             initialMessageId = route.messageId,
             initialSearchQuery = route.query,
-            onBack = { navController.popBackStackSafe() },
+            onBack = { if (navController.currentBackStackEntry === backStackEntry) navController.popBackStackSafe() },
             // HTML/SVG 代码块全屏预览:通过 HtmlPreviewStore 中转 ID 跳转，避免 SavedState 超限
             onHtmlPreview = { html ->
                 navController.navigateSingleTop(
@@ -572,31 +563,27 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
             chatActions = navController.rememberSendQuickNote(backStackEntry, sharedViewModel),
         )
     }
-    composable<UserInboxRoute> {
+    composable<UserInboxRoute> { entry ->
         io.zer0.muse.ui.agentdm.UserInboxScreen(
-            onBack = { navController.popBackStackSafe() },
-            onOpenMessage = { navController.navigateSingleTop(UserInboxMessageRoute(it)) },
+            onBack = { if (navController.isActiveSource(entry)) navController.popBackStackSafe() },
+            onOpenMessage = { id ->
+                if (navController.isActiveSource(entry)) navController.navigateSingleTop(UserInboxMessageRoute(id))
+            },
         )
     }
     composable<UserInboxMessageRoute> { entry ->
         val message = entry.toRoute<UserInboxMessageRoute>()
         io.zer0.muse.ui.agentdm.UserInboxMessageScreen(
             id = message.id,
-            onBack = { navController.popBackStackSafe() },
+            onBack = { if (navController.isActiveSource(entry)) navController.popBackStackSafe() },
             onOpenConversation = { sessionId, messageId ->
-                val opened = navController.currentBackStackEntry == entry && sharedViewModel.openSearchResult(sessionId, messageId)
-                if (opened && navController.currentBackStackEntry == entry) navController.navigateSingleTop(ChatDetailRoute)
-                opened
+                navController.openInboxConversation(entry, sharedViewModel, sessionId, messageId)
             },
             onOpenScheduledExecution = { taskId, executionId ->
-                navController.navigateSingleTop(ScheduledTaskRoute(taskId, executionId))
+                navController.openInboxExecution(entry, taskId, executionId)
             },
             onOpenTask = { taskId, originSessionId ->
-                val opened = navController.currentBackStackEntry == entry && sharedViewModel.openAgentTaskFromInbox(originSessionId, taskId)
-                if (opened && navController.currentBackStackEntry == entry && !navController.popBackStack(HomeRoute, inclusive = false)) {
-                    navController.navigateSingleTop(HomeRoute)
-                }
-                opened
+                navController.openInboxTask(entry, sharedViewModel, originSessionId, taskId)
             },
         )
     }
@@ -604,13 +591,9 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
     // v1.126: Agent 私信收件箱(从 Agent 设置页进入)
     composable<AgentDmRoute> { entry ->
         io.zer0.muse.ui.agentdm.AgentDmScreen(
-            onBack = { navController.popBackStackSafe() },
+            onBack = { if (navController.isActiveSource(entry)) navController.popBackStackSafe() },
             onOpenTask = { taskId, originSessionId ->
-                val opened = navController.currentBackStackEntry == entry && sharedViewModel.openAgentTaskFromInbox(originSessionId, taskId)
-                if (opened && navController.currentBackStackEntry == entry && !navController.popBackStack(HomeRoute, inclusive = false)) {
-                    navController.navigateSingleTop(HomeRoute)
-                }
-                opened
+                navController.openInboxTask(entry, sharedViewModel, originSessionId, taskId)
             },
         )
     }
@@ -653,9 +636,17 @@ fun NavGraphBuilder.chatNavGraph(navController: NavHostController, sharedViewMod
     }
 }
 
-private fun NavHostController.openAgentProfileDestination(destination: AgentProfileDestination, assistantId: String) {
+internal fun NavHostController.openAgentProfileDestination(
+    destination: AgentProfileDestination,
+    assistantId: String,
+    createdAt: Long? = null,
+) {
     when (destination) {
-        AgentProfileDestination.CHANNELS -> navigateSingleTop(ChannelSettingsRoute)
+        AgentProfileDestination.CHANNELS -> if (createdAt != null) {
+            navigateSingleTop(AssistantChannelOwnerRoute(assistantId, createdAt))
+        } else {
+            navigateSingleTop(AssistantChannelsRoute(assistantId))
+        }
         AgentProfileDestination.MINI_PHONE -> navigateSingleTop(MiniPhoneRoute)
         AgentProfileDestination.MCP -> openMcpSettings(null)
         AgentProfileDestination.EXTENSIONS -> navigateSingleTop(AssistantExtensionsRoute(assistantId))

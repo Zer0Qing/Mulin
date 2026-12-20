@@ -256,6 +256,7 @@ private fun OnboardingFlow(
                         modifier = Modifier.recordWelcomeTap { welcomeTap = it },
                         onContinue = { runAction { openStep(OnboardingProgress.PREFERENCES) } },
                         saveFailed = error != null,
+                        saving = busy,
                         active = active,
                     )
                     OnboardingProgress.PREFERENCES -> OnboardingPaperPage(

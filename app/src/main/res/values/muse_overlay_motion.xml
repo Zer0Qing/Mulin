@@ -3,4 +3,7 @@
     <style name="MuseOverlayWindowExit">
         <item name="android:windowExitAnimation">@anim/muse_overlay_exit</item>
     </style>
+    <style name="MuseSheetWindowExit">
+        <item name="android:windowExitAnimation">@anim/muse_sheet_exit</item>
+    </style>
 </resources>

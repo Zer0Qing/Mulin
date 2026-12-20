@@ -4,7 +4,6 @@ package io.zer0.muse.ui.chat
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
@@ -104,7 +103,6 @@ internal fun QuickActionButton(
             icon = icon,
             onClick = onClick,
             contentDescription = description,
-            modifier = Modifier.chatWallpaperActionBackdrop(),
             tint = tint,
             size = MuseIconSizes.touchTarget,
             iconSize = MuseIconSizes.iconSmall,

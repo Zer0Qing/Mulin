@@ -142,7 +142,12 @@ internal fun Ui106AssistantProfile(
         item(
             onClick = onModel,
             leadingContent = { Icon(MuseIcons.sparkle, null, Modifier.size(MuseIconSizes.iconMedium)) },
-            headlineContent = { Text(model, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            headlineContent = {
+                Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                    Text(stringResource(R.string.assistant_detail_exclusive_model))
+                    Text(model, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
             trailingContent = onModel?.let { { ChevronRight() } },
         )
     }

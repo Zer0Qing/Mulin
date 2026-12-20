@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.knowledge.KnowledgeDocEntity
 import io.zer0.muse.ui.screen.KnowledgeSearchPassage
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -109,6 +110,31 @@ class KnowledgeReaderStateTest {
         assertEquals(body, reading.pages.indices.joinToString("") { reading.pageText(it) })
         assertFalse(reading.pages.any { body[it].isLowSurrogate() })
         assertEquals(1, reading.pageAt(chapter.offset))
+    }
+
+    @Test
+    fun lateSearchCannotUndoManualPagingEvenAfterRelease() = runBlocking {
+        val text = "Signal first\n" + "x".repeat(12_025) + "\nSignal second"
+        val reading = buildKnowledgeReaderText(document.copy(content = text), text)
+        val pending = kotlinx.coroutines.CompletableDeferred<Int>()
+        val entry = KnowledgeEntryPosition()
+        var page = 0
+        val response = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            val hit = pending.await()
+            entry.claim(resolved = true, historyReady = true, hit = hit, history = text.lastIndex)?.let {
+                page = reading.pageAt(it)
+            }
+        }
+        entry.takeOver()
+        page = reading.pageAt(text.lastIndex)
+        assertEquals(1, page)
+        pending.complete(requireNotNull(reading.search("Signal").first().bodyMatch).first)
+        response.join()
+        assertEquals(1, page)
+        assertNull(entry.claim(true, true, 0, 0))
+        val untouched = KnowledgeEntryPosition()
+        assertEquals(0, untouched.claim(true, true, 0, text.lastIndex))
+        assertNull(untouched.claim(true, true, text.lastIndex, 0))
     }
 
     @Test

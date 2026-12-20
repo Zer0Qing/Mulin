@@ -180,7 +180,7 @@ internal fun CloudBackupImportPreview(
 }
 
 @Composable
-private fun PreparedRestoreDialog(
+internal fun PreparedRestoreDialog(
     prepared: PreparedBackupImport,
     backupService: BackupService,
     allowCopyMerge: Boolean,
@@ -224,13 +224,16 @@ private fun PreparedRestoreDialog(
                 }
                 if (verdict == null) {
                     BackupPreviewContents(preview)
-                    if (preview.isLegacy) Text(stringResource(R.string.settings_backup_preview_legacy))
+                    when {
+                        preview.settingsOnly -> Text(stringResource(R.string.settings_backup_restore_settings_notice))
+                        preview.isLegacy -> Text(stringResource(R.string.settings_backup_preview_legacy))
+                    }
                     if (!preview.selectiveOnly && !preview.isLegacy) {
                         Column(
                             Modifier.selectableGroup(),
                             verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                         ) {
-                            BackupModeChoice(R.string.ui107_backup_complete, mode == BackupImportMode.OVERWRITE) {
+                            BackupModeChoice(R.string.settings_backup_import_mode_overwrite, mode == BackupImportMode.OVERWRITE) {
                                 mode = BackupImportMode.OVERWRITE
                                 selected = emptySet()
                             }

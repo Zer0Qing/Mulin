@@ -30,6 +30,8 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -42,18 +44,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
+import io.zer0.memory.runtime.ConversationMemoryAuthorization
 import io.zer0.muse.R
 import io.zer0.muse.data.BriefingConversations
 import io.zer0.muse.data.BriefingLocalEvidenceContent
@@ -64,6 +70,7 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.Ui107DailyInterestScope
 import io.zer0.muse.data.Ui107DailyInterests
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.assistant.openingOwner
 import io.zer0.muse.data.ui107DailyActionId
 import io.zer0.muse.schedule.DailySummaryService
 import io.zer0.muse.ui.common.feedback.MuseDialog
@@ -71,6 +78,8 @@ import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MuseChoiceRow
+import io.zer0.muse.ui.common.form.MuseSelectionGroup
 import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.form.MuseTwoPageTabs
@@ -127,18 +136,6 @@ internal fun BriefingCornerPeekCard(
             .fillMaxWidth()
             .padding(top = MuseSpacing.xs),
     ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .graphicsLayer {
-                    rotationZ = -2.2f
-                    translationY = 4f
-                    scaleX = 0.97f
-                }
-                .clip(MuseShapes.largeCard)
-                .background(accent.copy(alpha = 0.16f))
-                .border(MuseBorderWidth.hairline, accent.copy(alpha = 0.34f), MuseShapes.largeCard),
-        )
         MuseSurface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -159,35 +156,18 @@ internal fun BriefingCornerPeekCard(
                 horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
             ) {
                 Box(
-                    modifier = Modifier.size(MuseIconSizes.iconLarge),
+                    modifier = Modifier
+                        .size(MuseIconSizes.iconLarge)
+                        .clip(CircleShape)
+                        .background(colors.surfaceContainer),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(MuseIconSizes.iconMedium)
-                            .graphicsLayer {
-                                rotationZ = -8f
-                                translationX = -2f
-                            }
-                            .clip(MuseShapes.tiny)
-                            .background(accent.copy(alpha = 0.20f))
-                            .border(MuseBorderWidth.hairline, accent.copy(alpha = 0.38f), MuseShapes.tiny),
+                    Icon(
+                        imageVector = MuseIcons.fileText,
+                        contentDescription = null,
+                        tint = if (unreadCount > 0) accent else colors.onSurfaceVariant,
+                        modifier = Modifier.size(MuseIconSizes.iconSmall),
                     )
-                    Box(
-                        modifier = Modifier
-                            .size(MuseIconSizes.iconMedium)
-                            .clip(MuseShapes.tiny)
-                            .background(colors.surface)
-                            .border(MuseBorderWidth.hairline, colors.outlineVariant, MuseShapes.tiny),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = MuseIcons.fileText,
-                            contentDescription = null,
-                            tint = if (unreadCount > 0) accent else colors.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconSmallTiny),
-                        )
-                    }
                 }
                 Column(
                     modifier = Modifier.weight(1f),
@@ -260,39 +240,12 @@ internal fun DailyBriefingEntry(
         horizontalArrangement = Arrangement.spacedBy(if (inCard) MuseSpacing.sm else MuseSpacing.md),
     ) {
         if (inCard) {
-            // 首页叠纸微章：底层微倾纸角 + 顶层正向纸面，零额外文本开销强化刊物入口识别。
-            Box(
-                modifier = Modifier.size(MuseIconSizes.iconLarge),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(MuseIconSizes.iconMedium)
-                        .graphicsLayer {
-                            rotationZ = -7f
-                            translationX = -2f
-                            translationY = 1f
-                        }
-                        .clip(MuseShapes.tiny)
-                        .background(colors.surfaceContainerHigh)
-                        .border(MuseBorderWidth.hairline, colors.outlineVariant, MuseShapes.tiny),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(MuseIconSizes.iconMedium)
-                        .clip(MuseShapes.tiny)
-                        .background(colors.surface)
-                        .border(MuseBorderWidth.hairline, colors.outlineVariant, MuseShapes.tiny),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = MuseIcons.fileText,
-                        contentDescription = null,
-                        tint = if (unread) colors.onSurface else colors.onSurfaceVariant,
-                        modifier = Modifier.size(MuseIconSizes.iconSmallTiny),
-                    )
-                }
-            }
+            Icon(
+                imageVector = MuseIcons.fileText,
+                contentDescription = null,
+                tint = if (unread) MaterialTheme.accentColors.accent else colors.onSurfaceVariant,
+                modifier = Modifier.size(MuseIconSizes.iconMedium),
+            )
         } else {
             Icon(
                 imageVector = MuseIcons.fileText,
@@ -420,7 +373,7 @@ internal fun DailyBriefingScreen(
         uiPrefs.edit().putBoolean("show_feed", showFeed).apply()
     }
 
-    var busy by remember { mutableStateOf(false) }
+    var busy by remember(currentSpace) { mutableStateOf(false) }
     var panel by remember(currentSpace) { mutableStateOf<BriefingPanel?>(null) }
     var openedId by rememberSaveable(currentSpace) { mutableStateOf<String?>(null) }
     var openedWebUpdate by remember(currentSpace) { mutableStateOf<io.zer0.muse.schedule.Ui107WebUpdate?>(null) }
@@ -539,6 +492,9 @@ internal fun DailyBriefingScreen(
     val panelEntry = records.orEmpty().firstOrNull { record ->
         currentSpace != null && record.isInSpace(currentSpace) && record.id == panel?.recordId
     }
+    LaunchedEffect(panel, panelEntry?.id, records == null) {
+        if (records != null && panelEntry == null && panel?.kind == BriefingPanelKind.INLINE_CHAT) panel = null
+    }
     val modalOpen = panelEntry != null
     MusePageScaffold(
         containerColor = if (showFeed || discovery) colors.background else paper.desk,
@@ -639,6 +595,15 @@ internal fun DailyBriefingScreen(
                         selection = paperSelection,
                         onRefreshBriefing = refresh.retry,
                         refreshLoading = refresh.loading,
+                        refreshEnabled = refresh.memoryEnabled == true && refresh.scheduleEnabled == true,
+                        refreshNotice = when {
+                            refresh.memoryEnabled == false -> R.string.daily_briefing_memory_disabled
+                            refresh.scheduleEnabled == false -> R.string.daily_briefing_schedule_paused
+                            refresh.loading -> null
+                            refresh.failed -> R.string.ui106_daily_load_failed
+                            refresh.checked -> R.string.briefing_feed_checked
+                            else -> null
+                        },
                         onSwitchToFeed = ::switchMode,
                     )
                 }
@@ -717,16 +682,34 @@ internal fun DailyBriefingScreen(
                 )
             }
         }
-        BriefingPanelKind.INLINE_CHAT -> {
+        BriefingPanelKind.INLINE_CHAT -> key(spaceId, selectedPanel) {
+            val owner = remember { BriefingPromptOwner() }
+            val openedRecord = remember { entry.copy(read = false) }
+            val submitScope = rememberCoroutineScope()
+            val editor = remember { FocusRequester() }
+            var submitting by remember { mutableStateOf(false) }
+            DisposableEffect(owner) { onDispose { owner.detach() } }
             val liveContent = rememberBriefingContent(entry, conversations, includeImage = false)
             val availableContent = liveContent as? BriefingConversations.Content.Available
             val defaultPrompt = availableContent?.article?.suggestion?.takeIf { it.isNotBlank() }
                 ?: stringResource(if (entry.source == null) R.string.daily_briefing_continue else R.string.mu316_dailyui_continue)
-            var promptDraft by rememberSaveable(entry.id) { mutableStateOf(defaultPrompt) }
+            var promptDraft by rememberSaveable(spaceId, entry.id) { mutableStateOf(defaultPrompt) }
+            var rejected by remember(spaceId, entry.id) { mutableStateOf(false) }
+            var picked by rememberSaveable(spaceId, entry.id) { mutableStateOf<String?>(null) }
+            var reselect by remember { mutableStateOf(false) }
+            val original = entry.assistantId?.takeIf { it in enabledIds }
+            val assistantId = briefingPromptAssistant(original, picked, enabledIds)
+            val target = enabledAssistants.singleOrNull { !reselect && it.id == assistantId }?.openingOwner
+            val recordChanged = entry.copy(read = false) != openedRecord
+            LaunchedEffect(rejected, submitting) {
+                if (rejected && !submitting) editor.requestFocus()
+            }
             val cardTitle = availableContent?.article?.title ?: briefingDateLabel(entry.date, FormatStyle.MEDIUM)
             val cardReason = availableContent?.article?.reason?.takeIf { it.isNotBlank() }
             MuseBottomSheet(
-                onDismissRequest = close,
+                onDismissRequest = { if (!submitting) close() },
+                canDismiss = { !submitting },
+                canRequestDismiss = { !submitting },
             ) {
                 Column(
                     modifier = Modifier
@@ -770,30 +753,106 @@ internal fun DailyBriefingScreen(
                     }
                     MuseTextField(
                         value = promptDraft,
-                        onValueChange = { promptDraft = it },
+                        onValueChange = {
+                            promptDraft = it
+                            rejected = false
+                        },
+                        readOnly = submitting,
+                        isError = rejected,
                         placeholder = { Text(stringResource(R.string.briefing_inline_chat_placeholder)) },
                         maxLines = 3,
+                        focusRequester = editor,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (reselect || entry.source == null && (original == null || picked != null)) {
+                        Text(stringResource(R.string.daily_briefing_pick_assistant))
+                        MuseSelectionGroup {
+                            enabledAssistants.filter { entry.source == null || it.id == entry.assistantId }.forEach { assistant ->
+                                MuseChoiceRow(
+                                    title = assistant.name,
+                                    selected = target?.id == assistant.id,
+                                    enabled = !submitting,
+                                ) {
+                                    picked = assistant.id
+                                    reselect = false
+                                    rejected = false
+                                }
+                            }
+                        }
+                    }
+                    if (rejected || recordChanged || assistantId == null && (picked != null || entry.source != null || enabledIds.isEmpty())) {
+                        Text(
+                            stringResource(
+                                when {
+                                    recordChanged -> R.string.ux91_daily_source_unavailable
+                                    target == null -> R.string.daily_briefing_assistant_unavailable
+                                    else -> R.string.chat_open_session_failed
+                                },
+                            ),
+                            color = colors.error,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
                     MuseCapsuleButton(
-                        text = stringResource(R.string.briefing_inline_chat_send),
+                        text = stringResource(R.string.mu316_dailyui_continue),
                         onClick = {
-                            close()
-                            val sessionId = entry.source?.sessionId
                             val trimmed = promptDraft.trim()
-                            if (sessionId != null && onOpenDiscussion != null && trimmed.isNotBlank()) {
-                                runAction(actionError) {
-                                    onOpenDiscussion(sessionId, trimmed) {
-                                        settings.currentSpaceIdFlow.first() == spaceId && conversations.canOpenSource(entry)
+                            if (!submitting && !recordChanged && trimmed.isNotEmpty() &&
+                                target != null && onOpenDiscussion != null
+                            ) {
+                                val generation = ProcessWriteGate.generation
+                                val ticket = ConversationMemoryAuthorization.capture(target.id, entry.source?.sessionId)
+                                var resolvedId = entry.source?.sessionId
+                                var targetChanged = false
+                                submitting = true
+                                rejected = false
+                                submitScope.launch {
+                                    try {
+                                        suspend fun readable(): Boolean = owner.current(
+                                            authorized = {
+                                                panel === selectedPanel && ticket?.isCurrent() == true &&
+                                                    !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation
+                                            },
+                                            readable = {
+                                                val current = conversations.promptTargetCurrent(target, resolvedId)
+                                                if (!current) targetChanged = true
+                                                current
+                                            },
+                                            recordCurrent = {
+                                                (entry.source == null || conversations.canOpenSource(entry)) &&
+                                                    settings.currentSpaceIdFlow.first() == spaceId &&
+                                                    settings.dailyBriefingsFlow.first().singleOrNull {
+                                                        it.id == entry.id && it.isInSpace(spaceId)
+                                                    }?.copy(read = false) == openedRecord
+                                            },
+                                        )
+                                        val accepted = openBriefingPrompt(
+                                            prompt = trimmed,
+                                            canOpen = ::readable,
+                                            resolveSession = {
+                                                resolvedId = entry.source?.sessionId ?:
+                                                    conversations.continueWith(entry, target.id, title, ::readable)
+                                                resolvedId
+                                            },
+                                            open = onOpenDiscussion,
+                                        )
+                                        if (panel === selectedPanel) {
+                                            if (accepted) close() else rejected = true
+                                        }
+                                    } catch (error: CancellationException) {
+                                        throw error
+                                    } catch (error: Exception) {
+                                        Logger.w("DailyBriefing", "Could not open the requested discussion", error)
+                                        rejected = true
+                                    } finally {
+                                        if (rejected && (targetChanged || ticket?.isCurrent() != true)) reselect = true
+                                        submitting = false
                                     }
                                 }
-                            } else {
-                                val original = entry.assistantId?.takeIf { it in enabledIds }
-                                if (original != null) continueWith(entry, original)
-                                else if (entry.source == null) panel = BriefingPanel(entry.id, BriefingPanelKind.ASSISTANT)
                             }
                         },
-                        enabled = promptDraft.isNotBlank(),
+                        loading = submitting,
+                        enabled = !submitting && !recordChanged && target != null && onOpenDiscussion != null && promptDraft.isNotBlank(),
                         variant = IosCapsuleButtonVariant.Primary,
                         size = MuseButtonSize.Medium,
                         modifier = Modifier.fillMaxWidth().heightIn(min = MuseIconSizes.touchTarget),

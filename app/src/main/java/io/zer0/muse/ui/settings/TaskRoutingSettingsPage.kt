@@ -23,7 +23,6 @@ import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.hasProviderCredentials
 import io.zer0.common.resultOf
 import io.zer0.muse.R
-import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.provider.canCheckTextReply
 import io.zer0.muse.data.routing.UtilityModelBinding
@@ -39,12 +38,13 @@ import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.ChevronRight
-import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseSpacing
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -69,22 +69,28 @@ fun TaskRoutingSettingsPage(
     onOpenVision: () -> Unit = {},
 ) {
     val settings: SettingsRepository = koinInject()
-    val providerSnapshot by settings.providersFlow.collectAsStateWithLifecycle(initialValue = null)
+    val load = rememberSettingsLoad()
+    val providerSnapshot = load.observe(settings.providersFlow)
     val providers = providerSnapshot.orEmpty()
-    val activeProviderId by settings.activeProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
-    // v2.x: 全局默认模型(主对话/Agent 共用)
-    val selectedModelId by settings.selectedModelIdFlow.collectAsStateWithLifecycle(initialValue = null)
-    val defaultBinding by settings.defaultChatBindingFlow.collectAsStateWithLifecycle(initialValue = null)
+    // A null binding means inheritance only after all three saved selections have emitted.
+    val selection = load.observe(remember(settings) {
+        combine(settings.activeProviderIdFlow, settings.selectedModelIdFlow, settings.defaultChatBindingFlow) { provider, model, binding ->
+            Triple(provider, model, binding)
+        }
+    })
+    val activeProviderId = selection?.first
+    val selectedModelId = selection?.second
+    val defaultBinding = selection?.third
     val choices = remember(providers) { routingChoices(providers) }
     val currentProvider = if (defaultBinding != null) {
-        choices.firstOrNull { it.id == defaultBinding?.providerId }
+        choices.firstOrNull { it.id == defaultBinding.providerId }
     } else {
         val provider = providers.firstOrNull { it.enabled && it.id == activeProviderId }
             ?: providers.firstOrNull { it.enabled && it.allowImplicitChatSelection }
         choices.firstOrNull { it.id == provider?.id }
     }
     val currentModel = if (defaultBinding != null) {
-        currentProvider?.takeIf { it.enabled }?.models?.firstOrNull { it.id == defaultBinding?.modelId }
+        currentProvider?.takeIf { it.enabled }?.models?.firstOrNull { it.id == defaultBinding.modelId }
     } else {
         currentProvider?.models?.firstOrNull { it.id == selectedModelId } ?: currentProvider?.models?.firstOrNull()
     }
@@ -105,10 +111,9 @@ fun TaskRoutingSettingsPage(
         val binding = UtilityModelBinding(visionProviderId.orEmpty(), modelId)
         routingLabel(providers, binding) ?: unavailable
     }
-    val customCompressPrompt by settings.customCompressPromptFlow.collectAsStateWithLifecycle(initialValue = null)
+    val customCompressPrompt = load.observe(remember(settings) { settings.customCompressPromptFlow.map { it.orEmpty() } })
     // 默认深度思考：主对话是否默认开推理
-    val chatPrefs by settings.chatPreferencesFlow
-        .collectAsStateWithLifecycle(initialValue = ChatPreferences())
+    val chatSnapshot = load.observe(settings.chatPreferencesFlow)
     var showCompressPromptDialog by rememberSaveable { mutableStateOf(false) }
     var compressPromptDraft by rememberSaveable { mutableStateOf(customCompressPrompt.orEmpty()) }
     val utilitySmallInheritText = stringResource(R.string.settings_agent_tool_model_not_set_inherit)
@@ -123,11 +128,11 @@ fun TaskRoutingSettingsPage(
     }
 
     SettingsSubPageScaffold(
-        title = stringResource(R.string.ui106_models_task_routing),
+        title = stringResource(SettingsDirectory.title(SettingsEntryId.TASK_ROUTING)),
         onBack = onBack,
     ) {
-        if (providerSnapshot == null) {
-            item(key = "loading_models") { MuseSpinner() }
+        if (load.failed || providerSnapshot == null || selection == null || chatSnapshot == null || customCompressPrompt == null) {
+            item(key = "loading_models") { load.Pending() }
             return@SettingsSubPageScaffold
         }
         item(key = "main_models_group") {
@@ -137,7 +142,8 @@ fun TaskRoutingSettingsPage(
                     currentProvider?.displayName,
                 ).joinToString(" · ")
                 defaultBinding != null -> stringResource(R.string.provider_edit_model_unavailable)
-                else -> stringResource(R.string.settings_agent_no_models_hint)
+                // The shared-model summary supplies the punctuation before its scope note.
+                else -> stringResource(R.string.settings_agent_no_models_hint).trimEnd('.', '。')
             }
             key(currentProvider?.id, currentModel?.id) {
                 MainModelSettingsGroup(
@@ -146,8 +152,9 @@ fun TaskRoutingSettingsPage(
                 ) { hasFailure ->
                     navigationItem(
                         key = "main_model",
+                        modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.ShareDefault),
                         title = stringResource(R.string.settings_shared_default_model),
-                        subtitle = mainSubtitle,
+                        subtitle = stringResource(R.string.settings141_scope_shared_model, mainSubtitle),
                         value = if (hasFailure || (currentModel == null && defaultBinding != null)) {
                             stringResource(R.string.settings_main_model_switch)
                         } else {
@@ -229,7 +236,7 @@ fun TaskRoutingSettingsPage(
                 )
                 navigationItem(
                     key = "aux_vision",
-                    title = stringResource(R.string.settings_vision_title),
+                    title = stringResource(SettingsDirectory.title(SettingsEntryId.VISION)),
                     subtitle = visionSubtitle,
                     leadingContent = {
                         Icon(
@@ -244,13 +251,14 @@ fun TaskRoutingSettingsPage(
             }
         }
         item(key = "model_behavior_group") {
-            val compressSubtitle = customCompressPrompt?.takeIf { it.isNotBlank() }
+            val compressSubtitle = customCompressPrompt.takeIf { it.isNotBlank() }
                 ?: stringResource(R.string.settings_memory_custom_compress_prompt_default)
             CardGroup(title = { Text(stringResource(R.string.ui106_models_behavior)) }) {
                 switchItem(
                     key = "default_deep_thinking",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.DefaultThinking),
                     title = stringResource(R.string.settings_chat_default_deep_thinking),
-                    checked = chatPrefs.defaultDeepThinking,
+                    checked = chatSnapshot.defaultDeepThinking,
                     onCheckedChange = { v ->
                         scope.launch { settings.updateChatPreferences { it.copy(defaultDeepThinking = v) } }
                     },
@@ -265,6 +273,7 @@ fun TaskRoutingSettingsPage(
                 )
                 navigationItem(
                     key = "aux_compress_prompt",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.CompressPrompt),
                     title = stringResource(R.string.settings_memory_custom_compress_prompt),
                     subtitle = compressSubtitle,
                     leadingContent = {

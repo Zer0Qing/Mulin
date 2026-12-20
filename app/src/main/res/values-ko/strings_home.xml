@@ -351,4 +351,5 @@
     <string name="reminder_notified">알림 보냄</string>
     <string name="reminder_already_recorded">이미 기록된 알림입니다(%1$s, %2$s)</string>
     <string name="reminder_notification_settings">알림 설정</string>
+    <string name="briefing_feed_checked">새 소식을 확인했어요</string>
 </resources>

@@ -22,7 +22,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -31,6 +30,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -41,6 +43,7 @@ import io.zer0.muse.backup.AutoBackupRestorePreview
 import io.zer0.muse.backup.BackupImportMode
 import io.zer0.muse.backup.BackupService
 import io.zer0.muse.backup.CloudBackupConfig
+import io.zer0.muse.backup.destinationId
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.audit.AuditLogger
 import io.zer0.muse.data.audit.Ui107DataAuditActions
@@ -56,6 +59,7 @@ import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.settings.StatusDot
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.CardGroupScope
 import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
@@ -63,13 +67,12 @@ import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
-import java.util.Date
-import java.util.Locale
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Date
+import java.util.Locale
 
 /**
  * 阶段 7 + P1 修复: 备份与统计 section — 分组列表。
@@ -91,7 +94,9 @@ internal fun BackupSection(
     autoBackupLogDao: io.zer0.muse.data.stats.AutoBackupLogDao,
     onOpenCloudBackup: (Boolean) -> Unit = {},
 ) {
-    val scope = rememberCoroutineScope()
+    val operations = backupOperations()
+    val operation = operations.active
+    val busy = operation != null
     val context = LocalContext.current
     val snapshotHelper = org.koin.compose.koinInject<io.zer0.muse.data.stats.AutoBackupHelper>()
     val audit = org.koin.compose.koinInject<AuditLogger>()
@@ -114,16 +119,13 @@ internal fun BackupSection(
     var exportScopeVisible by rememberSaveable { mutableStateOf(false) }
 
     // 进度反馈状态
-    var exporting by remember { mutableStateOf(false) }
-    var importing by remember { mutableStateOf(false) }
-    var localBackupDialogVisible by remember { mutableStateOf(false) }
+    var openRun by remember { mutableStateOf<Long?>(null) }
     var showSessionExportDialog by remember { mutableStateOf(false) }
     var pendingSessionExport by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingSessionCreatedAt by rememberSaveable { mutableStateOf<Long?>(null) }
     // F-27: 自动备份恢复
     var autoRestoreTarget by remember { mutableStateOf<io.zer0.muse.data.stats.AutoBackupLogEntity?>(null) }
-    var autoRestoring by remember { mutableStateOf(false) }
-    var creatingSnapshot by remember { mutableStateOf(false) }
+    val autoRestoring = operation?.action == BackupAction.RESTORE
     var confirmSnapshotCreation by remember { mutableStateOf(false) }
 
     // 云端备份状态
@@ -132,8 +134,8 @@ internal fun BackupSection(
     // v1.48: h17 区分"检查失败"与"无备份",不再静默吞错误
     var cloudCheckError by remember { mutableStateOf(false) }
 
-    // 配置变化后重新检查云端备份状态
-    LaunchedEffect(cloudConfig) {
+    val destination = remember(cloudConfig) { cloudConfig.destinationId() }
+    LaunchedEffect(cloudConfig, operations.uploadVersion(destination)) {
         if (cloudConfig.isConfigured) {
             checkingCloudBackup = true
             cloudCheckError = false
@@ -157,35 +159,32 @@ internal fun BackupSection(
     var importSummary by remember { mutableStateOf<io.zer0.muse.backup.BackupImportSummary?>(null) }
 
     fun startExport(uri: android.net.Uri, request: BackupExportRequest, includeSecrets: Boolean) {
-        scope.launch {
-            exporting = true
-            localBackupDialogVisible = true
+        openRun = operations.start(BackupAction.EXPORT) {
             resultOf {
-                backupService.exportSelectedBackup(context, uri, request.categories, includeSecrets, request.password)
+                backupService.exportSelectedBackup(context.applicationContext, uri, request.categories, includeSecrets, request.password)
             }
                 .onSuccess { report ->
                     if (report.skippedBinaryFiles > 0) {
+                        receipt = resources.getString(R.string.motion_backup_export_partial)
                         exportNotice = resources.getString(R.string.settings_backup_export_partial, report.skippedBinaryFiles)
                     } else {
-                        MuseToast.show(resources.getString(
+                        receipt = resources.getString(
                             if (request.categories.isEmpty()) R.string.settings_backup_export_success
                             else R.string.ui107_backup_selected_exported,
                             report.sessions,
                             report.messages,
-                        ))
+                        )
                     }
                 }.onError { message, error ->
                     exportNotice = resources.getString(R.string.settings_backup_export_failed, error?.localizedMessage ?: message)
+                    receipt = exportNotice
                 }
-            exporting = false
-            localBackupDialogVisible = false
+            if (receipt == null) receipt = resources.getString(R.string.motion_backup_export_incomplete)
         }
     }
 
     fun startSessionExport(id: String, createdAt: Long, uri: android.net.Uri) {
-        scope.launch {
-            exporting = true
-            localBackupDialogVisible = true
+        openRun = operations.start(BackupAction.EXPORT) {
             resultOf {
                 val (session, messages) = sessionRepository.readSessionForExport(id, createdAt)
                     ?: error(resources.getString(R.string.storage_export_unavailable))
@@ -204,20 +203,11 @@ internal fun BackupSection(
                         output.write(json.toByteArray(Charsets.UTF_8))
                     } ?: error(resources.getString(R.string.backup_cannot_write, uri))
                 }
-                MuseToast.show(
-                    resources.getString(
-                        R.string.settings_backup_export_session_success,
-                        messages.size,
-                    ),
-                )
+                receipt = resources.getString(R.string.settings_backup_export_session_success, messages.size)
             }.onError { _, t ->
-                MuseToast.show(
-                    resources.getString(R.string.settings_backup_export_session_failed, t?.message),
-                    3500,
-                )
+                receipt = resources.getString(R.string.settings_backup_export_session_failed, t?.message)
             }
-            exporting = false
-            localBackupDialogVisible = false
+            if (receipt == null) receipt = resources.getString(R.string.motion_backup_export_incomplete)
         }
     }
 
@@ -276,7 +266,9 @@ internal fun BackupSection(
         uri?.let { pendingImportUri = it }
     }
 
+    val phase = operation?.takeIf { it.destination == null }?.phaseText(null)
     CardGroup(title = { Text(stringResource(R.string.settings_backup_local_title)) }) {
+        backupOperationStatus(phase, operations.lastLocal?.resultText()) { openRun = operation?.id }
         if (sessionCount >= 0 && messageCount >= 0) {
             content(key = "backup_local_counts") {
                 Text(
@@ -288,20 +280,22 @@ internal fun BackupSection(
         }
         navigationItem(
             key = "backup_export",
+            modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.ExportBackup),
             title = stringResource(R.string.settings_backup_export),
             icon = MuseIcons.upload,
             titleMaxLines = Int.MAX_VALUE,
-            enabled = !exporting && !importing && !autoRestoring && !creatingSnapshot,
+            enabled = !busy,
             onClick = {
                 exportScopeVisible = true
             },
         )
         navigationItem(
             key = "backup_import",
+            modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.ImportBackup),
             title = stringResource(R.string.settings_backup_import),
             icon = MuseIcons.download,
             titleMaxLines = Int.MAX_VALUE,
-            enabled = !exporting && !importing && !autoRestoring && !creatingSnapshot,
+            enabled = !busy,
             onClick = {
                 runCatching {
                     importLauncher.launch(
@@ -332,7 +326,7 @@ internal fun BackupSection(
             title = stringResource(R.string.settings_backup_export_session),
             icon = MuseIcons.messages,
             titleMaxLines = Int.MAX_VALUE,
-            enabled = !exporting && !importing && !autoRestoring && !creatingSnapshot,
+            enabled = !busy,
             onClick = { showSessionExportDialog = true },
         )
     }
@@ -432,6 +426,10 @@ internal fun BackupSection(
     CardGroup(
         modifier = Modifier.padding(top = MusePaddings.cardGap),
     ) {
+        val cloudRun = operation?.takeIf { it.destination != null }
+        backupOperationStatus(cloudRun?.phaseText(destination), operations.lastCloud?.resultText(destination)) {
+            openRun = cloudRun?.id
+        }
         // 云端备份状态(StatusDot + 文字);点击进入独立云备份页
         val statusColor = when {
             !cloudConfig.isConfigured -> MaterialTheme.colorScheme.outlineVariant
@@ -473,12 +471,17 @@ internal fun BackupSection(
     }
 
     // ── F-04: 最近备份记录(诊断可见,来自 auto_backup_log 表)──
-    CardGroup(title = { Text(stringResource(R.string.settings_backup_log_title)) }) {
+    CardGroup(title = {
+        Text(
+            stringResource(R.string.settings_backup_log_title),
+            modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Snapshots),
+        )
+    }) {
         navigationItem(
             key = "backup_create_local_snapshot",
             title = stringResource(R.string.ui107_backup_create_snapshot),
             icon = MuseIcons.archive,
-            enabled = !creatingSnapshot && !exporting && !importing && !autoRestoring,
+            enabled = !busy,
             onClick = { confirmSnapshotCreation = true },
         )
         val history = remember(autoBackupLogDao, autoRestoring, context) {
@@ -524,7 +527,7 @@ internal fun BackupSection(
                 val isSuccess = log.status == "success"
                 item(
                     key = if (isSuccess) log.backupPath else "backup_log_${log.id}",
-                    onClick = if (isSuccess && !autoRestoring && !creatingSnapshot && !importing && !exporting) {
+                    onClick = if (isSuccess && !busy) {
                         { autoRestoreTarget = log }
                     } else {
                         null
@@ -582,24 +585,17 @@ internal fun BackupSection(
             confirmText = stringResource(R.string.ui107_backup_create_snapshot),
             onConfirm = {
                 confirmSnapshotCreation = false
-                creatingSnapshot = true
-                localBackupDialogVisible = true
-                scope.launch {
-                    try {
-                        val created = resultOf { snapshotHelper.backupNow() }
-                            .onError { _, error ->
-                                val errorType = error?.let { " (${it.javaClass.simpleName})" }.orEmpty()
-                                Logger.w("BackupSection", "Could not create local snapshot$errorType")
-                            }
-                            .getOrNull() == true
-                        audit.log(category = "user_action", action = Ui107DataAuditActions.LOCAL_BACKUP, success = created)
-                        MuseToast.show(resources.getString(
-                            if (created) R.string.ui107_backup_snapshot_created else R.string.settings_backup_log_failed,
-                        ))
-                    } finally {
-                        creatingSnapshot = false
-                        localBackupDialogVisible = false
-                    }
+                openRun = operations.start(BackupAction.SNAPSHOT) {
+                    val created = resultOf { snapshotHelper.backupNow() }
+                        .onError { _, error ->
+                            val errorType = error?.let { " (${it.javaClass.simpleName})" }.orEmpty()
+                            Logger.w("BackupSection", "Could not create local snapshot$errorType")
+                        }
+                        .getOrNull() == true
+                    audit.log(category = "user_action", action = Ui107DataAuditActions.LOCAL_BACKUP, success = created)
+                    receipt = resources.getString(
+                        if (created) R.string.ui107_backup_snapshot_created else R.string.settings_backup_log_failed,
+                    )
                 }
             },
         )
@@ -650,38 +646,31 @@ internal fun BackupSection(
                 }
             },
             confirmText = stringResource(if (confirmingSnapshot) R.string.settings_backup_restore_auto_confirm_action else R.string.ui106_safety_review_restore),
-            confirmEnabled = selectedSnapshot != null && !autoRestoring,
+            confirmEnabled = selectedSnapshot != null && !busy,
             destructive = confirmingSnapshot,
             onConfirm = {
                 if (!confirmingSnapshot) {
                     confirmingSnapshot = true
-                } else if (selectedSnapshot != null && !autoRestoring) {
+                } else if (selectedSnapshot != null && !busy) {
                     autoRestoreTarget = null
-                    autoRestoring = true
-                    localBackupDialogVisible = true
-                    scope.launch {
-                        try {
-                            resultOf { backupService.restoreFromAutoBackup(selectedSnapshot) }
-                                .onSuccess { (sessions, messages) ->
-                                    MuseToast.show(resources.getString(R.string.settings_backup_restore_auto_done, sessions, messages))
-                                    MuseToast.show(resources.getString(R.string.settings_backup_restore_auto_restart_hint))
+                    openRun = operations.start(BackupAction.RESTORE) {
+                        resultOf { backupService.restoreFromAutoBackup(selectedSnapshot) }
+                            .onSuccess { (sessions, messages) ->
+                                receipt = resources.getString(R.string.settings_backup_restore_auto_done, sessions, messages)
+                                MuseToast.show(resources.getString(R.string.settings_backup_restore_auto_restart_hint))
+                            }
+                            .onError { _, error ->
+                                Logger.w("BackupSection", "自动备份恢复失败", error)
+                                val message = when {
+                                    io.zer0.common.ProcessWriteGate.requiresRecovery -> R.string.backup_recovery_required
+                                    error is io.zer0.muse.backup.SnapshotRolledBack -> R.string.settings_backup_restore_auto_failed
+                                    error is io.zer0.muse.backup.BackupService.SnapshotVersionTooNewException -> R.string.backup_snapshot_too_new
+                                    error is io.zer0.muse.backup.BackupService.SnapshotVersionUnsupportedException -> R.string.backup_snapshot_unsupported
+                                    error is io.zer0.muse.backup.BackupService.SnapshotCorruptException -> R.string.backup_snapshot_corrupt
+                                    else -> R.string.backup_snapshot_unavailable
                                 }
-                                .onError { _, error ->
-                                    Logger.w("BackupSection", "自动备份恢复失败", error)
-                                    val message = when {
-                                        io.zer0.common.ProcessWriteGate.requiresRecovery -> R.string.backup_recovery_required
-                                        error is io.zer0.muse.backup.SnapshotRolledBack -> R.string.settings_backup_restore_auto_failed
-                                        error is io.zer0.muse.backup.BackupService.SnapshotVersionTooNewException -> R.string.backup_snapshot_too_new
-                                        error is io.zer0.muse.backup.BackupService.SnapshotVersionUnsupportedException -> R.string.backup_snapshot_unsupported
-                                        error is io.zer0.muse.backup.BackupService.SnapshotCorruptException -> R.string.backup_snapshot_corrupt
-                                        else -> R.string.backup_snapshot_unavailable
-                                    }
-                                    MuseToast.show(resources.getString(message))
-                                }
-                        } finally {
-                            autoRestoring = false
-                            localBackupDialogVisible = false
-                        }
+                                receipt = resources.getString(message)
+                            }
                     }
                 }
             },
@@ -719,37 +708,30 @@ internal fun BackupSection(
             onDismiss = { pendingImportUri = null },
             onRestore = { prepared, chosenMode ->
                 pendingImportUri = null
-                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        importing = true
-                        localBackupDialogVisible = true
-                        resultOf { backupService.importPrepared(context, prepared, chosenMode) }
-                            .onSuccess { (sessions, messages) ->
-                                val messageRes = if (chosenMode.mode == BackupImportMode.MERGE) {
-                                    R.string.settings_backup_merge_success
-                                } else {
-                                    R.string.settings_backup_import_success
-                                }
-                                val restored = backupService.lastImportSummary
-                                if (chosenMode.selective != null) {
-                                    MuseToast.show(scopedBackupReceipt(resources, restored))
-                                } else {
-                                    MuseToast.show(resources.getString(messageRes, sessions, messages))
-                                }
-                                importSummary = restored
+                openRun = operations.start(BackupAction.IMPORT, prepared = prepared) {
+                    resultOf { backupService.importPrepared(context.applicationContext, prepared, chosenMode) }
+                        .onSuccess { (sessions, messages) ->
+                            val messageRes = if (chosenMode.mode == BackupImportMode.MERGE) {
+                                R.string.settings_backup_merge_success
+                            } else {
+                                R.string.settings_backup_import_success
                             }
-                            .onError { _, error ->
-                                importErrorMessage = if (error is io.zer0.muse.backup.BackupRestoreChanged) {
-                                    resources.getString(R.string.ui107_backup_restore_changed)
-                                } else {
-                                    friendlyImportError(error?.message, resources)
-                                }
+                            val restored = backupService.lastImportSummary
+                            receipt = if (chosenMode.selective != null) {
+                                scopedBackupReceipt(resources, restored)
+                            } else {
+                                resources.getString(messageRes, sessions, messages)
                             }
-                    } finally {
-                        prepared.close()
-                        importing = false
-                        localBackupDialogVisible = false
-                    }
+                            importSummary = restored
+                        }
+                        .onError { _, error ->
+                            importErrorMessage = if (error is io.zer0.muse.backup.BackupRestoreChanged) {
+                                resources.getString(R.string.ui107_backup_restore_changed)
+                            } else {
+                                friendlyImportError(error?.message, resources)
+                            }
+                            receipt = importErrorMessage
+                        }
                 }
             },
         )
@@ -869,35 +851,53 @@ internal fun BackupSection(
     }
 
     // 导出/导入进行中:进度对话框
-    if (localBackupDialogVisible) {
-        MuseDialog(
-            // 返回只关闭进度展示，导出/导入任务继续运行。
-            onDismissRequest = { localBackupDialogVisible = false },
-            title = stringResource(
-                when {
-                    exporting || creatingSnapshot -> R.string.settings_backup_exporting
-                    autoRestoring -> R.string.settings_backup_restoring
-                    else -> R.string.settings_backup_importing
-                },
-            ),
-            content = {
-                val message = if (exporting || creatingSnapshot) {
-                    R.string.settings_backup_exporting_data
-                } else {
-                    R.string.settings_backup_importing_data
-                }
-                val feedback = rememberSettingsFeedback(message, onFirstDisplay = true)
-                SettingsProgressStatus(
-                    stringResource(message),
-                    modifier = Modifier.settingsFeedback(feedback, MaterialTheme.colorScheme.primary),
-                )
-            },
-            onConfirm = null,
-            dismissText = null,
-        )
+    if (operation != null && openRun == operation.id) {
+        BackupRunDialog(operation, operations, destination) { openRun = null }
     }
 
     // 云备份配置编辑已收敛到独立「云备份」页(CloudBackupPage),此处不再内嵌字段表单与快捷操作
+}
+
+@Composable
+internal fun BackupRunDialog(
+    run: BackupRun,
+    operations: BackupOperations,
+    currentDestination: String? = null,
+    collapse: () -> Unit,
+) {
+    val phase = run.phaseText(currentDestination)
+    MuseDialog(
+        onDismissRequest = collapse,
+        title = stringResource(R.string.motion_backup_progress),
+        content = {
+            val feedback = rememberSettingsFeedback(phase, onFirstDisplay = true)
+            SettingsProgressStatus(
+                phase,
+                modifier = Modifier.settingsFeedback(feedback, MaterialTheme.colorScheme.primary),
+            )
+        },
+        confirmText = stringResource(R.string.common_cancel),
+        onConfirm = if (run.checking) ({ operations.cancelCheck(run.id) }) else null,
+        dismissText = stringResource(R.string.action_collapse),
+        onDismiss = collapse,
+    )
+}
+
+@Composable
+internal fun CardGroupScope.backupOperationStatus(phase: String?, receipt: String?, reopen: () -> Unit) {
+    val status = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+    if (phase != null) {
+        navigationItem(
+            key = "backup_progress",
+            title = phase,
+            modifier = status,
+            onClick = reopen,
+        )
+    } else if (receipt != null) {
+        content(key = "backup_receipt") {
+            Text(receipt, modifier = status.padding(MusePaddings.cardInner), style = MaterialTheme.typography.bodySmall)
+        }
+    }
 }
 
 /**

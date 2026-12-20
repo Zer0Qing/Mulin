@@ -460,7 +460,7 @@ private fun PaletteResultList(
                             CommandRow(
                                 icon = MuseIcons.search,
                                 label = displaySessionTitle(message.sessionTitle, untitledSessionTitle),
-                                detail = message.contentSnippet,
+                                detail = io.zer0.muse.transformer.InternalMarkupSanitizer.plainTextPreview(message.contentSnippet),
                                 selected = selectedIndex == visibleCommands.size + sessionResults.size + index,
                                 onClick = { onSelect(visibleCommands.size + sessionResults.size + index) },
                             )

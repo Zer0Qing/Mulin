@@ -193,10 +193,10 @@ object MuseDrawerSizes {
 
 /** 3-Tab 经典首页底部悬浮胶囊栏几何令牌。 */
 object MuseBottomDockSizes {
-    val dockHeight = 48.dp
-    val innerPadding = 5.dp
+    val dockHeight = 56.dp
+    val innerPadding = 0.dp
     val fabWidth = 72.dp
-    val fabHeight = 42.dp
+    val fabHeight = 48.dp
     val maxWidth = 392.dp
     val bottomOffset = 14.dp
 }

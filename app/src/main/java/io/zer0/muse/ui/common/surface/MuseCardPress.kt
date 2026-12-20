@@ -6,6 +6,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -17,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -27,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseCornerRadius
 import io.zer0.muse.ui.theme.MuseElevation
+import io.zer0.muse.ui.theme.MuseGlowTokens
 import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MuseSpringTier
@@ -78,37 +81,22 @@ fun MuseCardPress(
     val isPressed by interactionSource.collectIsPressedAsState()
     val haptic = LocalHapticFeedback.current
 
-    // 按压颜色渐变: 两种主题都只做轻微提亮,避免白色横条和强烈闪烁。
-    val isLight = MaterialTheme.colorScheme.surface.luminance() > 0.5f
-    val pressedColor = if (isLight) {
-        containerColor.copy(
-            red = (containerColor.red + (1f - containerColor.red) * 0.18f).coerceAtMost(1f),
-            green = (containerColor.green + (1f - containerColor.green) * 0.18f).coerceAtMost(1f),
-            blue = (containerColor.blue + (1f - containerColor.blue) * 0.18f).coerceAtMost(1f),
-        )
-    } else {
-        containerColor.copy(
-            red = (containerColor.red + (1f - containerColor.red) * 0.18f).coerceAtMost(1f),
-            green = (containerColor.green + (1f - containerColor.green) * 0.18f).coerceAtMost(1f),
-            blue = (containerColor.blue + (1f - containerColor.blue) * 0.18f).coerceAtMost(1f),
-        )
-    }
-
+    val focused by interactionSource.collectIsFocusedAsState()
+    val dark = containerColor.luminance() < 0.5f
+    val pressedColor = lerp(
+        containerColor,
+        (if (dark) Color.White else Color.Black).copy(alpha = containerColor.alpha),
+        MuseGlowTokens.forTheme(dark).peakAlpha,
+    )
+    val highlighted = enabled && (isPressed || focused)
     val animatedColor by animateColorAsState(
-        targetValue = if (isPressed) pressedColor else containerColor,
-        animationSpec = MuseMotion.tween(
-            durationMillis = MuseAnimation.TACTILE_MS + 20, // 220ms, 比图标按钮稍慢
-            easing = MuseAnimation.EaseOutCubic,
-        ),
+        targetValue = if (highlighted) pressedColor else containerColor,
+        animationSpec = MuseMotion.tween(if (highlighted) 0 else MuseAnimation.FAST_MS),
         label = "card_press_color",
     )
 
-    // v1.0.23: 按压缩放改为 spring 弹簧曲线,增强弹性反馈。
-    // 原 tween 线性曲线过渡生硬,spring 中等阻尼 + 中低刚度让卡片按下与回弹
-    // 自带轻微过冲,模拟指尖按压软质的物理感,与暖调质感呼应。
-    // 颜色渐变保留 MuseMotion.tween(触觉色彩变化不需要弹性,线性更稳)。
     val animatedScale by animateFloatAsState(
-        targetValue = if (isPressed && enableScale) 0.98f else 1f,
+        targetValue = if (enabled && isPressed && enableScale && !MuseMotion.isReducedMotion()) 0.98f else 1f,
         animationSpec = MuseMotion.spring(MuseSpringTier.BOUNCY),
         label = "card_press_scale",
     )
@@ -150,7 +138,7 @@ fun MuseCardPress(
             .scale(animatedScale)
             .then(pressModifier),
         shape = shape,
-        color = animatedColor,
+        color = if (enabled) animatedColor else containerColor,
         shadowElevation = elevation,
     ) {
         content()

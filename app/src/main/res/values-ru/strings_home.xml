@@ -360,4 +360,5 @@
     <string name="reminder_notified">Уведомление отправлено</string>
     <string name="reminder_already_recorded">Напоминание уже записано (%1$s, %2$s)</string>
     <string name="reminder_notification_settings">Настройки уведомлений</string>
+    <string name="briefing_feed_checked">Проверка новых историй завершена</string>
 </resources>

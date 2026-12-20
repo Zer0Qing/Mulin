@@ -211,7 +211,10 @@ internal fun MuseToolSheet(
 private fun ToolPill(entry: ToolEntry, featured: Boolean, modifier: Modifier = Modifier, stacked: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val shape = MuseShapes.pill
-    val showLevel = featured && entry.titleRes == R.string.chat_deep_thinking_cd && entry.isActive
+    val showLevel = featured && (
+        (entry.titleRes == R.string.chat_deep_thinking_cd && entry.isActive) ||
+            entry.titleRes == R.string.chat_web_search_cd
+        )
     val label = when (entry.titleRes) {
         R.string.chat_tool_knowledge -> stringResource(R.string.home_drawer_hub_knowledge)
         R.string.chat_tool_draw_mode -> stringResource(R.string.native_chat_draw)

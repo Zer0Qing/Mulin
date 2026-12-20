@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
@@ -36,7 +37,7 @@ import io.zer0.muse.ui.theme.MuseSpacing
 import org.koin.compose.koinInject
 
 @Composable
-fun UserProfileEditPage(onBack: () -> Unit) {
+fun UserProfileEditPage(onBack: () -> Unit, onOpenMemorySettings: () -> Unit) {
     val settings: SettingsRepository = koinInject()
     val draft = viewModel { UserProfileEditDraft(settings.userProfileEditorFlow, settings::updateUserProfileForEditor) }
     val profile = draft.profile
@@ -61,6 +62,7 @@ fun UserProfileEditPage(onBack: () -> Unit) {
             return@SettingsFormScaffold
         }
         item(key = "ui106_graph_profile_preview") {
+            val preferences by settings.chatPreferencesFlow.collectAsStateWithLifecycle(initialValue = null)
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                 CardGroup {
                     navigationItem(
@@ -69,9 +71,22 @@ fun UserProfileEditPage(onBack: () -> Unit) {
                         enabled = !saving,
                         onClick = { showPreview = true },
                     )
+                    navigationItem(
+                        key = "profile_memory_settings",
+                        title = stringResource(R.string.settings_memory_page_title),
+                        icon = MuseIcons.brain,
+                        enabled = !saving,
+                        onClick = onOpenMemorySettings,
+                    )
                 }
                 Text(
-                    text = stringResource(R.string.ui106_graph_profile_model_use),
+                    text = listOfNotNull(
+                        preferences?.let {
+                            stringResource(if (it.aboutYouProfileEnabled) R.string.settings_nav_profile_on else R.string.settings_nav_profile_off)
+                        },
+                        stringResource(R.string.ui106_graph_profile_model_use),
+                        stringResource(R.string.settings_profile_template_scope),
+                    ).joinToString("\n"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = MuseSpacing.sm),

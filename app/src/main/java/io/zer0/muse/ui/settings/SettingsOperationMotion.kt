@@ -1,6 +1,10 @@
 package io.zer0.muse.ui.settings
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,17 +18,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import io.zer0.muse.ui.common.state.MuseProgressDefaults
+import io.zer0.muse.ui.navigation.MuseTransitions
+import io.zer0.muse.ui.onboarding.TransitionInputLayer
 import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseAnimation
@@ -110,5 +118,31 @@ internal fun SettingsProgressStatus(
     ) {
         Text(message, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         SettingsDownloadProgress(progress = null)
+    }
+}
+
+/** 只用于没有独立导航目的地的设置子页。 */
+@Composable
+internal fun <T : Any> SettingsSubPageTransition(destination: T, overview: T, content: @Composable (T) -> Unit) {
+    val direction = LocalLayoutDirection.current
+    val reduced = MuseMotion.isReducedMotion()
+    val pages = rememberSaveableStateHolder()
+    AnimatedContent(
+        targetState = destination,
+        transitionSpec = {
+            val transform = when {
+                reduced -> EnterTransition.None togetherWith ExitTransition.None
+                targetState == overview -> MuseTransitions.horizontalPopEnter(direction) togetherWith
+                    MuseTransitions.horizontalPushPopExit(direction)
+                else -> MuseTransitions.horizontalPushEnter(direction) togetherWith
+                    MuseTransitions.horizontalPushExit(direction)
+            }
+            transform.using(null)
+        },
+        label = "settingsSubPage",
+    ) { page ->
+        TransitionInputLayer(active = page == destination, restoreFocus = true) {
+            pages.SaveableStateProvider(page) { content(page) }
+        }
     }
 }

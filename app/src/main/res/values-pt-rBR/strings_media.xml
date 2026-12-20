@@ -7,7 +7,7 @@
     <string name="cover_empty_title">Ainda não há capas</string>
     <string name="cover_generate">Gerar capa</string>
     <string name="cover_generate_failed">Falha ao gerar a capa: %1$s</string>
-    <string name="cover_generate_no_provider">Nenhum modelo de imagem configurado. Configure um em Ajustes → Modelos e serviços e tente novamente.</string>
+    <string name="cover_generate_no_provider">Nenhum modelo de imagem configurado. Configure um em “Configurações → Provedores e modelos” e tente novamente.</string>
     <string name="cover_generating">Gerando capa…</string>
     <string name="cover_import">Importar capa</string>
     <string name="cover_import_failed">Falha ao importar a capa: %1$s</string>
@@ -78,4 +78,6 @@
     <string name="media_studio_task_http_status">Código de status HTTP %1$d</string>
     <string name="media_studio_task_image_download_incomplete">Ainda há imagens para baixar</string>
     <string name="media_studio_task_result_unconfirmed">Resultado da geração não confirmado</string>
+    <string name="image_preview_enlarge">Ampliar imagem</string>
+    <string name="image_preview_reset_zoom">Restaurar zoom da imagem</string>
 </resources>

@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.chat
 
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,6 +68,19 @@ internal fun ConversationModelPicker(
         selection = selectionWithActual,
         onDismiss = onDismiss,
         sessionScope = true,
+        header = {
+            val assistant = state.currentAssistant
+            val source = conversationModelSource(
+                sessionOverride = selection.hasSessionOverride,
+                assistantProvider = assistant?.providerId,
+                assistantModel = assistant?.modelId,
+            )
+            Text(
+                text = stringResource(source),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
         hasDraftImages = state.pendingImages.isNotEmpty(),
         refresh = Ui106ModelRefresh(
             providerId = browsingProviderId ?: selection.current?.providerId ?: state.activeProviderId,
@@ -106,4 +121,12 @@ internal fun ConversationModelPicker(
             onOpenProviders = navigation?.openModelProviders,
         ),
     )
+}
+
+/** 会话和默认设置即使选中同一个模型，仍应按实际绑定显示来源。 */
+@androidx.annotation.StringRes
+internal fun conversationModelSource(sessionOverride: Boolean, assistantProvider: String?, assistantModel: String?): Int = when {
+    sessionOverride -> R.string.settings141_chat_model_session
+    !assistantProvider.isNullOrBlank() || !assistantModel.isNullOrBlank() -> R.string.settings141_chat_model_assistant
+    else -> R.string.settings141_chat_model_default
 }

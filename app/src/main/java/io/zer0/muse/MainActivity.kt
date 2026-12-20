@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,6 +37,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
@@ -48,7 +48,6 @@ import io.zer0.muse.ui.navigation.rememberConversationNavigation
 import io.zer0.common.Logger
 import io.zer0.muse.crash.MuseCrashHandler
 import io.zer0.muse.data.AppearanceSettingsStore
-import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantCardImportBridge
 import io.zer0.muse.data.session.MuseDb
@@ -101,7 +100,6 @@ import io.zer0.muse.ui.navigation.assistantNavGraph
 import io.zer0.muse.ui.navigation.chatNavGraph
 import io.zer0.muse.ui.navigation.settingsNavGraph
 import io.zer0.muse.ui.navigation.toolsNavGraph
-import io.zer0.muse.ui.onboarding.OnboardingScreen
 import io.zer0.muse.ui.onboarding.OnboardingTransition
 import io.zer0.muse.ui.quicknotes.QuickCaptureEdgeOverlay
 import io.zer0.muse.ui.quicknotes.QuickCaptureOverlayService
@@ -109,11 +107,12 @@ import io.zer0.muse.ui.quicknotes.QuickNotesViewModel
 import io.zer0.muse.ui.runtime.RuntimeStartupUpdate
 import io.zer0.muse.ui.screen.MuseRoutes
 import io.zer0.muse.ui.screen.SkillLinkReview
-import io.zer0.muse.ui.settings.CloudBackupPage
 import io.zer0.muse.ui.settings.SafeModeScreen
-import io.zer0.muse.ui.settings.SettingsDataPage
 import io.zer0.muse.ui.speech.rememberShortcutVoiceInput
+import io.zer0.muse.ui.startup.InitialSettings
 import io.zer0.muse.ui.startup.MigrationProgressOverlay
+import io.zer0.muse.ui.startup.SetupNavigation
+import io.zer0.muse.ui.startup.readInitialSettings
 import io.zer0.muse.ui.startup.migrationFailureHint
 import io.zer0.muse.ui.theme.MuseTheme
 import io.zer0.muse.ui.theme.rememberAppFontFamily
@@ -167,6 +166,7 @@ class MainActivity : ComponentActivity() {
             requests.onExternalLaunch()
         }
         if (handleLiveCallIntent(intent)) return
+        if (handleAppUpdateIntent(intent)) return
         val handler = shareIntentHandler
         requests.enqueue { immediate ?: handler.handle(intent) }
     }
@@ -414,6 +414,32 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
+    private fun handleAppUpdateIntent(intent: Intent?): Boolean {
+        if (intent?.getBooleanExtra(io.zer0.muse.update.AppUpdateDownloadService.EXTRA_OPEN_APP_UPDATE, false) != true) {
+            return false
+        }
+        intent.removeExtra(io.zer0.muse.update.AppUpdateDownloadService.EXTRA_OPEN_APP_UPDATE)
+        val koin = GlobalContext.getOrNull() ?: return true
+        val manager = koin.getOrNull<io.zer0.muse.update.AppUpdateManager>() ?: return true
+        val stateRelease = when (val st = manager.state.value) {
+            is io.zer0.muse.update.AppUpdateDownloadState.Downloading -> st.release
+            is io.zer0.muse.update.AppUpdateDownloadState.Verifying -> st.release
+            is io.zer0.muse.update.AppUpdateDownloadState.ReadyToInstall -> st.release
+            is io.zer0.muse.update.AppUpdateDownloadState.Failed -> st.release
+            io.zer0.muse.update.AppUpdateDownloadState.Idle -> null
+        }
+        if (stateRelease != null) {
+            manager.requestOpenDialog(stateRelease)
+        } else {
+            lifecycleScope.launch {
+                val settings = koin.getOrNull<SettingsRepository>() ?: return@launch
+                val raw = settings.latestReleaseInfoFlow.first()
+                io.zer0.muse.ui.screen.parseReleaseInfo(raw)?.let(manager::requestOpenDialog)
+            }
+        }
+        return true
+    }
+
     /** Phase 8.10: 处理 onNewIntent(应用已在后台,新分享/Deep Link 到达)。 */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -511,27 +537,14 @@ private fun MuseNavGraph(requests: LaunchRequests) {
 
     val launchShortcutVoiceInput = rememberShortcutVoiceInput(sharedViewModel)
 
-    // v1.7: Provider 列表(原用于判断首次引导,v1.131 引导已移除,保留用于其他用途)
-    val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val chatPreferences by settings.chatPreferencesFlow.collectAsStateWithLifecycle(
-        initialValue = ChatPreferences(),
-    )
-
-    // H2: settings 加载门控 — 等 providersFlow 首次 emit 后再组合 NavHost,
-    // 避免首帧空列表导致 NavHost 用错误状态组合。NavHost 仅在首次组合读取 startDestination
-    var providersLoaded by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        settings.providersFlow.first()
-        providersLoaded = true
-    }
-    val onboardingShown: Boolean? by settings.onboardingShownFlow.collectAsStateWithLifecycle(initialValue = null)
-    val settingsReady = providersLoaded && onboardingShown != null
+    var initial by remember(settings) { mutableStateOf<InitialSettings>(InitialSettings.Loading) }
+    var attempt by remember(settings) { mutableStateOf(0) }
+    LaunchedEffect(settings, attempt) { initial = readInitialSettings(settings) }
+    val ready = initial as? InitialSettings.Ready
+    val settingsReady = ready != null
     var enteredOnboarding by rememberSaveable { mutableStateOf(false) }
     var onboardingCompleted by rememberSaveable { mutableStateOf(false) }
-    var onboardingRestoreOpen by rememberSaveable { mutableStateOf(false) }
-    var onboardingCloudBackup by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    // Wait for the saved flag before mounting Home or consuming any pending launch intent.
-    val showOnboarding = settingsReady && onboardingShown == false && !onboardingCompleted
+    val showOnboarding = ready?.onboardingShown == false && !onboardingCompleted
     LaunchedEffect(navController, settingsReady, showOnboarding) {
         if (!settingsReady || showOnboarding) return@LaunchedEffect
         io.zer0.muse.ui.plugin.ToolPkgSettingsApproval.mcpSettingsRequests.collect { activity ->
@@ -625,30 +638,26 @@ private fun MuseNavGraph(requests: LaunchRequests) {
                 }
             }
 
-            // v1.27: 不再依赖登录态重建 NavHost,直接使用固定导航图
-            // H2: settings 加载完成后再组合 NavHost,确保 startDestination 用真实 providers/onboardingShown
-            if (settingsReady) {
+            if (!settingsReady) {
+                if (initial == InitialSettings.Failed) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                        io.zer0.muse.ui.common.state.MuseErrorStateBox(
+                            message = stringResource(R.string.common_load_failed),
+                            onRetry = {
+                                if (initial == InitialSettings.Failed) {
+                                    initial = InitialSettings.Loading
+                                    attempt++
+                                }
+                            },
+                        )
+                    }
+                } else {
+                    MigrationProgressOverlay(onRetry = null)
+                }
+            } else {
                 OnboardingTransition(showOnboarding, label = "onboarding-completion") { setupVisible, _ ->
-                    // 开机引导页:首次启动且未完成引导时,全屏覆盖显示引导
                     if (setupVisible) {
-                        val cloudSecrets = onboardingCloudBackup
-                        when {
-                            cloudSecrets != null -> {
-                                BackHandler { onboardingCloudBackup = null }
-                                CloudBackupPage(includeSecrets = cloudSecrets, onBack = { onboardingCloudBackup = null })
-                            }
-                            onboardingRestoreOpen -> {
-                                BackHandler { onboardingRestoreOpen = false }
-                                SettingsDataPage(
-                                    onBack = { onboardingRestoreOpen = false },
-                                    onOpenCloudBackup = { onboardingCloudBackup = it },
-                                )
-                            }
-                            else -> OnboardingScreen(
-                                onComplete = { onboardingCompleted = true },
-                                onRestoreBackup = { onboardingRestoreOpen = true },
-                            )
-                        }
+                        SetupNavigation(onComplete = { onboardingCompleted = true })
                     } else {
                         fun taskDestinationAvailable(): Boolean = navController.currentDestination?.let {
                             it.hasRoute<HomeRoute>() || it.hasRoute<ChatDetailRoute>()
@@ -1143,7 +1152,7 @@ private fun MuseNavGraph(requests: LaunchRequests) {
                 }
             }
 
-            if (showRuntimeUpgradeNotice && !deferStartupPrompts) {
+            if (settingsReady && !showOnboarding && showRuntimeUpgradeNotice && !deferStartupPrompts) {
                 io.zer0.muse.ui.common.feedback.MuseDialog(
                     onDismissRequest = {
                         runtimeNoticePrefs.edit().putBoolean(RUNTIME_NOTICE_KEY, true).apply()

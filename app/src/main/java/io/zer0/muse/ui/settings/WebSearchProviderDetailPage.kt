@@ -3,6 +3,7 @@ package io.zer0.muse.ui.settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
@@ -48,6 +49,7 @@ fun SettingsWebSearchProviderDetailPage(providerKey: String, onBack: () -> Unit)
             CardGroup {
                 switchItem(
                     key = "provider_set_current",
+                    modifier = if (isAuto) Modifier.settingsSearchTarget(SettingsSearchFocus.AutoService) else Modifier,
                     title = stringResource(R.string.settings_web_search_provider_set_current),
                     checked = isCurrent,
                     onCheckedChange = { checked ->

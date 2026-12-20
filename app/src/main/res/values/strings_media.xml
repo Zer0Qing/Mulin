@@ -7,7 +7,7 @@
     <string name="cover_empty_title">还没有封面</string>
     <string name="cover_generate">生成封面</string>
     <string name="cover_generate_failed">封面生成失败： %1$s</string>
-    <string name="cover_generate_no_provider">还没配置绘图模型，请到「设置 → 模型供应商」中配置后重试</string>
+    <string name="cover_generate_no_provider">还没配置绘图模型，请到「设置 → 供应商与模型」中配置后重试</string>
     <string name="cover_generating">正在生成封面…</string>
     <string name="cover_import">导入封面</string>
     <string name="cover_import_failed">封面导入失败： %1$s</string>
@@ -198,4 +198,6 @@
     <string name="media_studio_task_http_status">HTTP 状态码 %1$d</string>
     <string name="media_studio_task_image_download_incomplete">图片尚未全部下载</string>
     <string name="media_studio_task_result_unconfirmed">生成结果待查询</string>
+    <string name="image_preview_enlarge">放大图片</string>
+    <string name="image_preview_reset_zoom">还原图片大小</string>
 </resources>

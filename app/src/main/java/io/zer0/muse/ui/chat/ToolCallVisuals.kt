@@ -309,7 +309,7 @@ internal object ToolCallVisuals {
 
     // ── 目标对象(从参数或结果里抠出关键词) ───────────────────────────────
 
-    private fun targetFor(toolName: String, arguments: String, result: String): String {
+    internal fun targetFor(toolName: String, arguments: String, result: String): String {
         val args = parseArgs(arguments)
         val raw: String? = when (toolName) {
             "web_search" -> argString(args, "query")

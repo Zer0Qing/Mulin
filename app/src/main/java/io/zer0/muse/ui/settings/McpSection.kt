@@ -909,15 +909,15 @@ private fun McpServerAction(textRes: Int, onDismiss: () -> Unit, onClick: () -> 
 private fun McpDeleteServerDialog(serverName: String, onDismiss: () -> Unit, onDelete: () -> Unit) {
     MuseDialog(
         onDismissRequest = onDismiss,
-        title = stringResource(R.string.common_delete),
+        title = stringResource(R.string.settings141_scope_delete_mcp),
         content = {
             Text(
-                text = stringResource(R.string.provider_plugins_delete_confirm_named, serverName),
+                text = stringResource(R.string.settings141_scope_delete_mcp_effect, serverName),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         },
-        confirmText = stringResource(R.string.common_delete),
+        confirmText = stringResource(R.string.settings141_scope_delete_mcp),
         destructive = true,
         onConfirm = onDelete,
         dismissText = stringResource(R.string.common_cancel),
@@ -1435,7 +1435,11 @@ private fun McpServerAddDialogContent(
 ) {
     MuseDialog(
         onDismissRequest = { if (!state.saving) host.onDismiss() },
-        title = stringResource(if (existing == null) R.string.settings_mcp_add_action else R.string.mcp_edit_server),
+        title = if (existing == null) {
+            stringResource(R.string.settings_mcp_add_action)
+        } else {
+            stringResource(R.string.settings141_scope_edit_mcp, existing.name.ifBlank { existing.id })
+        },
         properties = DialogProperties(
             securePolicy = SecureFlagPolicy.SecureOn,
             decorFitsSystemWindows = false,

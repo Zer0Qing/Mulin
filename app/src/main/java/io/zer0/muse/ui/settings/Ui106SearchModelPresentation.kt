@@ -41,7 +41,7 @@ internal fun Ui106SearchModelFootnote(text: String) {
 
 @Composable
 internal fun ui106SearchProviderLabel(key: String): String =
-    if (key == "Auto") stringResource(R.string.settings_web_search_mode_auto) else key
+    if (key == "Auto") stringResource(R.string.settings_search_auto_provider) else key
 
 internal fun WebSearchConfig.ui106SearchOrder(): List<String> =
     WebSearchOrderState.displayedOrder(

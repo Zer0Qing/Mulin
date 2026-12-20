@@ -75,7 +75,9 @@ internal fun shouldShowComposerSendTarget(
     workspaceRevoked: Boolean,
     firstUse: Boolean,
     auxiliaryPending: Boolean = false,
+    showDisclosure: Boolean = true,
 ): Boolean {
+    if (!showDisclosure && !missingModel && !workspaceRevoked) return false
     if (firstUse || missingModel || workspaceRevoked || auxiliaryPending) return true
     if (actual is LastAssistantModelResolution.Unknown) return true
     return actual is LastAssistantModelResolution.Resolved && nextModel != null && actual.reference != nextModel
@@ -94,6 +96,7 @@ internal fun ComposerNextSendDisclosure(
     onOpenProviderSettings: () -> Unit,
     onOpenWorkspace: () -> Unit,
     privateAttachmentSelected: Boolean = false,
+    showDisclosure: Boolean = true,
 ) {
     val settings: SettingsRepository = koinInject()
     val visionSelection by settings.visionSelectionFlow.collectAsStateWithLifecycle(initialValue = null)
@@ -107,6 +110,7 @@ internal fun ComposerNextSendDisclosure(
     if (!shouldShowComposerSendTarget(
             nextModel, actual, missingModel, workspaceRevoked, firstUse,
             auxiliaryPending = hasPendingImages && !mainSupportsVision,
+            showDisclosure = showDisclosure,
         )
     ) return
     val visionModelLabel = visionSelection?.let { (providerId, modelId) ->

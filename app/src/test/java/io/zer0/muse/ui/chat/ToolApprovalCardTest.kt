@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.chat
 
+import androidx.compose.ui.test.assertIsNotEnabled
 import android.content.Context
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -43,6 +44,25 @@ class ToolApprovalCardTest {
     val composeTestRule = createComposeRule()
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
+
+    @Test
+    fun expiredForegroundApprovalNeverOffersAnAction() {
+        composeTestRule.setContent {
+            MaterialTheme {
+                AgentForegroundMcpApprovalCard(
+                    request = AgentBotUiState.ForegroundMcpApproval(
+                        "expired", null, "clipboard_read", "", "{}",
+                        deadlineUptimeMs = System.nanoTime() / 1_000_000L - 1L,
+                    ),
+                    onApprove = { error("Expired approval") },
+                    onDeny = { error("Expired denial") },
+                )
+            }
+        }
+        composeTestRule.onNodeWithText(context.getString(R.string.agent_history_approval_expired)).assertExists()
+        composeTestRule.onNodeWithText(context.getString(R.string.agent_mcp_approval_allow_once)).assertIsNotEnabled()
+        composeTestRule.onNodeWithText(context.getString(R.string.agent_mcp_approval_reject)).assertIsNotEnabled()
+    }
 
     @Test
     fun replacingAnIdenticalRequestDoesNotInheritDenyConfirmation() {
@@ -106,6 +126,8 @@ class ToolApprovalCardTest {
             }
         }
         composeTestRule.onNodeWithText(context.getString(R.string.action_more)).performClick()
+        val tool = ToolCallVisuals.labelFor("web_search", context.resources)
+        composeTestRule.onNodeWithText(context.getString(R.string.settings141_chat_tool_scope, tool)).assertExists()
         ShadowSystemClock.advanceBy(Duration.ofMillis(350))
         composeTestRule.onNodeWithText(context.getString(R.string.tool_approval_always_approve)).performClick()
         composeTestRule.waitForIdle()

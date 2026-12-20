@@ -2,8 +2,9 @@ package io.zer0.muse.ui.account
 
 import io.zer0.muse.R
 
-/** 账户相关操作的安全边界：清缓存、退出登录与注销账号必须分开确认，互不代替。 */
+/** 账户相关操作的安全边界：管理缓存只导航，退出登录和账号注销各自确认。 */
 internal enum class AccountSafetyAction(val titleRes: Int, val messageRes: Int, val confirmRes: Int) {
+    // Saved account screens from previous versions may still contain this enum value.
     ClearCache(
         R.string.finish_n_account_clear_cache,
         R.string.finish_n_account_clear_cache_confirm,

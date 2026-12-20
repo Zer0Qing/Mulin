@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,6 +71,7 @@ internal fun ActiveProcessBar(
             // 上下只留 2dp：多条扁条同时出现时，间距由列表统一给，
             // 每条各自撑开会在两条之间留出一条明显空档。
             .padding(horizontal = MusePaddings.screen, vertical = 2.dp)
+            .clip(MuseShapes.medium)
             .clickable(onClick = onExpand),
     ) {
         Row(
@@ -79,7 +81,7 @@ internal fun ActiveProcessBar(
         ) {
             MuseInkGlyph(
                 modifier = Modifier.size(MuseIconSizes.iconSmall),
-                animate = true,
+                animate = !io.zer0.muse.ui.theme.MuseMotion.isReducedMotion(),
             )
             Text(
                 text = statusText,

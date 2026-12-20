@@ -71,7 +71,7 @@ internal fun PinnedMessageBanner(content: String, onDismiss: () -> Unit) {
                 modifier = Modifier.size(MuseIconSizes.iconSmall),
             )
             Text(
-                text = content.replace('\n', ' ').trim(),
+                text = io.zer0.muse.transformer.InternalMarkupSanitizer.plainTextPreview(content),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

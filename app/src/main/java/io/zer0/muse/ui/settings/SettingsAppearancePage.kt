@@ -11,9 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -21,8 +19,6 @@ import io.zer0.muse.R
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.HomeLayoutMode
 import io.zer0.muse.data.SettingsRepository
-import io.zer0.muse.data.ThemeScheduleConfig
-import io.zer0.muse.ui.theme.BaseThemeMode
 import io.zer0.muse.ui.theme.BubbleSkinLibrary
 import io.zer0.muse.ui.theme.BubbleSkinStore
 import io.zer0.muse.ui.theme.LocalIsDarkTheme
@@ -31,7 +27,6 @@ import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MuseSettingsSizes
 import io.zer0.muse.ui.theme.PluginSkinSource
 import io.zer0.muse.ui.theme.ThemeAutoPolicy
-import io.zer0.muse.ui.theme.ThemeSettingsSnapshot
 import org.koin.compose.koinInject
 
 internal const val SETTINGS_APPEARANCE_TAG = "settings-appearance"
@@ -39,14 +34,11 @@ internal const val SETTINGS_APPEARANCE_TAG = "settings-appearance"
 @Composable
 internal fun SettingsAppearancePage(onBack: () -> Unit, onOpenSection: (AppearanceSection) -> Unit) {
     var showPet by rememberSaveable { mutableStateOf(false) }
-    val pageState = rememberSaveableStateHolder()
     BackHandler(enabled = showPet) { showPet = false }
-    if (showPet) {
-        pageState.SaveableStateProvider("appearance-pet") {
+    SettingsSubPageTransition(showPet, overview = false) { pet ->
+        if (pet) {
             DesktopPetPage(section = null, onBack = { showPet = false })
-        }
-    } else {
-        pageState.SaveableStateProvider("appearance-overview") {
+        } else {
             Ui106AppearanceOverview(onBack, onOpenSection, onOpenPet = { showPet = true })
         }
     }
@@ -101,9 +93,12 @@ private fun StartupSettings(settings: SettingsRepository) {
 
 @Composable
 private fun DisplaySettings(settings: SettingsRepository, onOpenMaterials: () -> Unit) {
-    val theme by settings.appearance.themeSettingsFlow.collectAsStateWithLifecycle(
-        initialValue = ThemeSettingsSnapshot(BaseThemeMode.SYSTEM, ThemeScheduleConfig()),
-    )
+    val load = rememberSettingsLoad()
+    val theme = load.observe(settings.appearance.themeSettingsFlow)
+    if (theme == null || load.failed) {
+        load.Pending()
+        return
+    }
     val highContrast by settings.highContrastFlow.collectAsStateWithLifecycle(initialValue = false)
     val savedPrefs by settings.chatPreferencesFlow.collectAsStateWithLifecycle(initialValue = null)
     AppearanceSettingsColumn {
@@ -122,31 +117,33 @@ private fun DisplaySettings(settings: SettingsRepository, onOpenMaterials: () ->
             isDark = LocalIsDarkTheme.current,
             highContrast = highContrast,
         )
-        PageDisplaySection(settings.appearance.pageDisplay)
     }
 }
 
 @Composable
 private fun ConversationAppearanceSettings(settings: SettingsRepository) {
-    val savedPrefs by settings.chatPreferencesFlow.collectAsStateWithLifecycle(initialValue = null)
-    val prefs = savedPrefs ?: ChatPreferences()
+    val load = rememberSettingsLoad()
+    val prefs = load.observe(settings.chatPreferencesFlow)
+    if (prefs == null) {
+        load.Pending()
+        return
+    }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val dark = LocalIsDarkTheme.current
     val pluginSkinSource: PluginSkinSource = koinInject()
     val store = remember(context, pluginSkinSource) { BubbleSkinStore(context, pluginSkinSource) }
     val library by store.libraryFlow.collectAsStateWithLifecycle(initialValue = BubbleSkinLibrary())
-    val wallpaper by settings.chatBackgroundFlow.collectAsStateWithLifecycle(initialValue = null)
-    val darkWallpaper by settings.chatBackgroundDarkFlow.collectAsStateWithLifecycle(initialValue = null)
-    val gradient by settings.chatGradientFlow.collectAsStateWithLifecycle(initialValue = null)
-    val effectiveWallpaper = darkWallpaper?.takeIf { dark && it.isNotBlank() } ?: wallpaper?.takeIf(String::isNotBlank)
+    val backgrounds = rememberChatBackgrounds(settings)
+    val effectiveWallpaper = backgrounds?.dark?.takeIf { dark && it.isNotBlank() }
+        ?: backgrounds?.light?.takeIf(String::isNotBlank)
     CompositionLocalProvider(
-        LocalBubblePreviewEnvironment provides BubblePreviewEnvironment(library.selectedSkin, effectiveWallpaper, gradient),
+        LocalBubblePreviewEnvironment provides BubblePreviewEnvironment(library.selectedSkin, effectiveWallpaper, backgrounds?.gradient),
     ) {
         AppearanceSettingsColumn {
-            BubbleStyleSection(settings, savedPrefs)
+            BubbleStyleSection(settings, prefs)
             ChatTypographySection(prefs, scope, settings::updateChatPreferences)
-            ChatBackgroundSection(settings = settings, scope = scope)
+            ChatBackgroundSection(settings, scope, backgrounds, prefs.translucentMoodBackground)
             BubbleSkinSection(chatPrefs = prefs, defaultDark = dark, store = store, library = library)
         }
     }

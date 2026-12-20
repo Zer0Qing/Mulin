@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -30,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -246,12 +246,11 @@ internal fun ChannelSetupWizardSheet(
             qqEnvironment = if (qqSandbox) QqEnvironment.SANDBOX else QqEnvironment.PRODUCTION,
 
         )
-        val result = manager.connectNew(cfg)
+        val result = manager.connectNew(cfg).finishChannelCommit(targetPlatform, onRestartReceiver)
         bindingOk = result.ok
         if (result.ok) {
             accountVerified = true
             savedChannel = manager.channels.value.firstOrNull { it.id == cfg.id }
-            onRestartReceiver(targetPlatform)
         } else {
             bindingFailure = result.errorDetail.takeUnless {
                 it.isBlank() || it == applicationResources.getString(R.string.channel_binding_rejected) ||
@@ -392,8 +391,9 @@ internal fun ChannelSetupWizardSheet(
 
 @Composable
 private fun WizardStepContent(state: WizardStepState, actions: WizardStepActions) {
-    AnimatedContent(targetState = state.currentStep, label = "channel_wizard_step") { currentStep ->
-        when (currentStep) {
+    // 步骤持有凭据和提交动作，切步时同时撤掉上一组输入与无障碍节点。
+    key(state.currentStep) {
+        when (state.currentStep) {
             1 -> WizardPlatformList(
                 selected = state.selectedPlatform,
                 onPick = actions.onPickPlatform,

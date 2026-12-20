@@ -19,11 +19,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -174,20 +175,8 @@ fun ToolApprovalCard(
     riskLevel: io.zer0.muse.tools.ToolRiskLevel? = null,
     decisionState: ToolApprovalCardState = ToolApprovalCardState.PENDING,
     onOpenTask: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null,
 ) {
-    if (delegation != null) {
-        io.zer0.muse.ui.taskcard.DelegationReceiptsCard(
-            receipts = listOf(delegation),
-            modifier = modifier,
-            onApprove = onApprove,
-            onReject = { onDeny("") },
-        )
-        return
-    }
-    if (pluginInstallPreview != null) {
-        PluginInstallApprovalCard(pluginInstallPreview, onApprove, { onDeny("") }, modifier)
-        return
-    }
     val identity = requestKey ?: "$toolName\u0000$argumentsPreview"
     var showDenyReason by remember(identity) { mutableStateOf(false) }
     var denyReason by remember(identity) { mutableStateOf("") }
@@ -208,7 +197,7 @@ fun ToolApprovalCard(
     var localSeconds by remember(identity, toolName, countdownSeconds) {
         mutableStateOf(countdownSeconds.coerceAtLeast(0))
     }
-    val remainingSeconds = secondsLeft?.collectAsState()?.value ?: localSeconds
+    val remainingSeconds = secondsLeft?.collectAsStateWithLifecycle()?.value ?: localSeconds
     LaunchedEffect(identity, toolName, countdownSeconds, countdownPaused, secondsLeft, terminalState) {
         while (!terminalState && secondsLeft == null && localSeconds > 0) {
             if (countdownPaused) {
@@ -227,9 +216,33 @@ fun ToolApprovalCard(
     val showActions = !locallyExpired && !saving && !terminalState
 
     fun submit(block: () -> Unit) {
-        if (submitted || !showActions) return
+        if (submitted || !showActions || (secondsLeft?.value ?: localSeconds) <= 0) return
         submitted = true
         block()
+    }
+
+    if (showActions && delegation != null) {
+        io.zer0.muse.ui.taskcard.DelegationReceiptsCard(
+            receipts = listOf(delegation),
+            modifier = modifier,
+            onApprove = { submit(onApprove) },
+            onReject = { submit { onDeny("") } },
+            secondsLeft = secondsLeft,
+            countdownPaused = countdownPaused,
+        )
+        return
+    }
+    if (!terminalState && pluginInstallPreview != null) {
+        PluginInstallApprovalCard(
+            preview = pluginInstallPreview,
+            onApprove = { submit(onApprove) },
+            onDeny = { submit { onDeny("") } },
+            modifier = modifier,
+            secondsLeft = secondsLeft,
+            countdownPaused = countdownPaused,
+            actionsEnabled = showActions,
+        )
+        return
     }
 
     val context = LocalContext.current
@@ -337,6 +350,15 @@ fun ToolApprovalCard(
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     )
+                } else if (onDismiss != null) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = MuseIcons.x,
+                            contentDescription = stringResource(R.string.common_close),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MuseIconSizes.iconSmall),
+                        )
+                    }
                 }
             }
 
@@ -593,7 +615,7 @@ fun ToolApprovalCard(
                         fillWidth = false,
                         labelMaxLines = 2,
                     )
-                    if (!memoryApproval) {
+                    if (!memoryApproval && !appUiApproval) {
                         MuseCapsuleButton(
                             text = stringResource(R.string.action_more),
                             onClick = { showMoreOptions = !showMoreOptions },
@@ -624,6 +646,11 @@ fun ToolApprovalCard(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     MuseDivider(startIndent = MuseElevation.none)
+                    Text(
+                        text = stringResource(R.string.settings141_chat_tool_scope, displayName),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
 
                     androidx.compose.foundation.layout.FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
@@ -798,30 +825,38 @@ fun PendingApprovalsSummary(
             }
         }
         if (expanded) {
-            approvals.forEach { approval ->
-                androidx.compose.runtime.key(approval.requestId) {
-                    ToolApprovalCard(
-                        toolName = approval.toolName,
-                        secondsLeft = approval.secondsLeft,
-                        argumentsPreview = approval.argumentsPreview,
-                        argumentsFull = approval.argumentsFull,
-                        requestKey = approval.requestId,
-                        onApprove = { onApprove(approval) },
-                        onDeny = { reason -> onDeny(approval, reason) },
-                        onPersistPolicy = { policy -> onPersistPolicy(approval, policy) },
-                        onAllowThisSession = { onAllowThisSession(approval) },
-                        referenceImageOverride = approval.referenceImageOverride,
-                        onReferenceImageChange = { dataUri -> onReferenceImageChange(approval, dataUri) },
-                        countdownPaused = countdownPaused,
-                        pluginInstallPreview = approval.pluginInstallPreview,
-                        delegation = approval.delegation,
-                        targetAssistant = targetAssistant,
-                        taskLabel = taskLabel,
-                        deviceLabel = deviceLabel,
-                        scopeText = scopeText,
-                        external = external,
-                        onOpenTask = onOpenTask?.let { open -> { open(approval) } },
-                    )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                approvals.forEach { approval ->
+                    androidx.compose.runtime.key(approval.requestId) {
+                        ToolApprovalCard(
+                            toolName = approval.toolName,
+                            secondsLeft = approval.secondsLeft,
+                            argumentsPreview = approval.argumentsPreview,
+                            argumentsFull = approval.argumentsFull,
+                            requestKey = approval.requestId,
+                            onApprove = { onApprove(approval) },
+                            onDeny = { reason -> onDeny(approval, reason) },
+                            onPersistPolicy = { policy -> onPersistPolicy(approval, policy) },
+                            onAllowThisSession = { onAllowThisSession(approval) },
+                            referenceImageOverride = approval.referenceImageOverride,
+                            onReferenceImageChange = { dataUri -> onReferenceImageChange(approval, dataUri) },
+                            countdownPaused = countdownPaused,
+                            pluginInstallPreview = approval.pluginInstallPreview,
+                            delegation = approval.delegation,
+                            targetAssistant = targetAssistant,
+                            taskLabel = taskLabel,
+                            deviceLabel = deviceLabel,
+                            scopeText = scopeText,
+                            external = external,
+                            onOpenTask = onOpenTask?.let { open -> { open(approval) } },
+                        )
+                    }
                 }
             }
         }
@@ -992,8 +1027,10 @@ private fun ApprovalArgumentsToggle(label: String, expanded: Boolean, highlighte
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 36.dp)
+            .clip(MuseShapes.small)
             .clickable(onClick = onClick)
-            .padding(vertical = 2.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {

@@ -1,5 +1,8 @@
 package io.zer0.muse.ui.settings
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -90,7 +93,9 @@ import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.util.launchSafely
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import androidx.compose.foundation.lazy.items as lazyItems
 
@@ -217,6 +222,8 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
 
     // 导入预览：文档/PDF 先解析成草稿，勾过再入库（表情包重做 P3）
     var reviewDraft by remember { mutableStateOf<StickerDraft?>(null) }
+    var pendingFile by remember { mutableStateOf<StickerFilePreview?>(null) }
+    var pendingGallery by remember { mutableStateOf<List<Uri>>(emptyList()) }
     val importLauncher =
         rememberLauncherForActivityResult(
             contract = ActivityResultContracts.OpenDocument(),
@@ -238,55 +245,96 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
                         return@launch
                     }
                 }
-                stickerRepo.importUri(uri) { phase, done, total ->
-                    stickerImportProgress =
-                        if (total != null && total > 0) {
-                            (done.toFloat() / total).coerceIn(0f, 1f)
-                        } else {
-                            null
-                        }
-                    stickerImportText =
-                        if (total != null && total > 0) {
-                            "$phase $done/$total"
-                        } else {
-                            localizedResources.getString(R.string.settings_sticker_import_progress, phase, done)
-                        }
-                }
-                    .onSuccess { count ->
-                        MuseToast.show(localizedResources.getString(R.string.settings_sticker_imported, count))
-                        refreshTrigger++
-                    }
-                    .onError { msg, _ ->
-                        MuseToast.show(localizedResources.getString(R.string.settings_sticker_import_failed, msg), 3500)
-                    }
+                pendingFile = stickerFilePreview(context, uri)
                 importingSticker = false
                 stickerImportProgress = null
             }
         }
 
-    // 从相册一次选多张（表情包重做 P4）：以前只能"导入压缩包"或"导入单张"，
-    // 手机里现成的图要一张张选 —— 那不是人会用这个功能的方式。
     val galleryLauncher =
         rememberLauncherForActivityResult(
             contract = ActivityResultContracts.OpenMultipleDocuments(),
         ) { uris ->
             if (uris.isNullOrEmpty() || importingFromGallery || importingSticker) return@rememberLauncherForActivityResult
-            importingFromGallery = true
-            scope.launch {
-                try {
-                    stickerRepo.importImages(uris, selectedCategory.ifBlank { null })
-                        .onSuccess { count ->
-                            MuseToast.show(localizedResources.getString(R.string.settings_sticker_imported, count))
-                            refreshTrigger++
-                        }
-                        .onError { msg, _ ->
-                            MuseToast.show(localizedResources.getString(R.string.settings_sticker_import_failed, msg), 3500)
-                        }
-                } finally {
-                    importingFromGallery = false
-                }
-            }
+            pendingGallery = uris
         }
+
+    pendingFile?.let { file ->
+        StickerSelectionReview(
+            title = stringResource(R.string.settings_sticker_upload),
+            summary = file.name ?: stringResource(R.string.settings141_chat_sticker_file),
+            images = if (file.image) listOf(file.uri) else emptyList(),
+            onClose = { pendingFile = null },
+            onImport = {
+                if (pendingFile == file) {
+                    pendingFile = null
+                    importingSticker = true
+                    scope.launch {
+                        val uri = file.uri
+                        try {
+                            stickerRepo.importUri(uri) { phase, done, total ->
+                                stickerImportProgress =
+                                    if (total != null && total > 0) {
+                                        (done.toFloat() / total).coerceIn(0f, 1f)
+                                    } else {
+                                        null
+                                    }
+                                stickerImportText =
+                                    if (total != null && total > 0) {
+                                        "$phase $done/$total"
+                                    } else {
+                                        localizedResources.getString(R.string.settings_sticker_import_progress, phase, done)
+                                    }
+                            }
+                                .onSuccess { count ->
+                                    MuseToast.show(localizedResources.getString(R.string.settings_sticker_imported, count))
+                                    refreshTrigger++
+                                }
+                                .onError { msg, _ ->
+                                    MuseToast.show(localizedResources.getString(R.string.settings_sticker_import_failed, msg), 3500)
+                                }
+                        } finally {
+                            importingSticker = false
+                            stickerImportProgress = null
+                        }
+                    }
+                }
+            },
+        )
+    }
+    if (pendingGallery.isNotEmpty()) {
+        val images = pendingGallery
+        val category = selectedCategory.ifBlank { null }
+        StickerSelectionReview(
+            title = stringResource(R.string.settings_sticker_review_title, images.size),
+            summary = stringResource(
+                R.string.settings141_chat_sticker_pack,
+                stickerCategoryDisplay(category ?: STICKER_DEFAULT_CATEGORY, stringResource(R.string.sticker_category_default)),
+            ),
+            images = images,
+            onClose = { pendingGallery = emptyList() },
+            onImport = {
+                if (pendingGallery.isNotEmpty()) {
+                    pendingGallery = emptyList()
+                    importingFromGallery = true
+                    scope.launch {
+                        try {
+                            stickerRepo.importImages(images, category)
+                                .onSuccess { count ->
+                                    MuseToast.show(localizedResources.getString(R.string.settings_sticker_imported, count))
+                                    refreshTrigger++
+                                }
+                                .onError { msg, _ ->
+                                    MuseToast.show(localizedResources.getString(R.string.settings_sticker_import_failed, msg), 3500)
+                                }
+                        } finally {
+                            importingFromGallery = false
+                        }
+                    }
+                }
+            },
+        )
+    }
 
     var libraryMenuOpen by remember { mutableStateOf(false) }
     val importBusy = importingSticker || importingFromGallery
@@ -315,6 +363,13 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
                     STICKER_FREQ_NORMAL to R.string.settings_sticker_freq_normal,
                     STICKER_FREQ_FREQUENT to R.string.settings_sticker_freq_frequent,
                 )
+                if (!stickerEnabled) {
+                    Ui106SearchModelNote(
+                        stringResource(R.string.settings141_chat_sticker_frequency),
+                        modifier = Modifier.padding(MusePaddings.cardInner),
+                        announce = true,
+                    )
+                }
                 SettingsSegmentedRow(
                     icon = MuseIcons.sliders,
                     title = stringResource(R.string.settings_sticker_frequency),
@@ -374,7 +429,7 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
                     ) {
                         MuseActionSheetRow(
                             icon = MuseIcons.trash,
-                            text = stringResource(R.string.settings_common_clear_all),
+                            text = stringResource(R.string.settings141_chat_sticker_clear),
                             contentColor = MaterialTheme.colorScheme.error,
                             onClick = {
                                 libraryMenuOpen = false
@@ -701,7 +756,7 @@ internal fun StickerLibrarySection(settings: SettingsRepository, scope: Coroutin
             onDismissRequest = { showClearAllConfirm = false },
             title = stringResource(R.string.settings_sticker_clear_all_title),
             content = { Text(stringResource(R.string.settings_sticker_clear_all_confirm_content)) },
-            confirmText = stringResource(R.string.common_clear),
+            confirmText = stringResource(R.string.settings141_chat_sticker_clear),
             onConfirm = {
                 scope.launch {
                     showClearAllConfirm = false
@@ -1019,6 +1074,60 @@ internal fun StickerReviewDialog(
         onDismiss = {
             stickerRepo.cancelDraft(draft.id)
             onDraftChange(null)
+        },
+    )
+}
+
+private data class StickerFilePreview(val uri: Uri, val name: String?, val image: Boolean)
+
+private suspend fun stickerFilePreview(context: Context, uri: Uri): StickerFilePreview = withContext(Dispatchers.IO) {
+    val resolver = context.contentResolver
+    try {
+        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (index >= 0 && cursor.moveToFirst()) cursor.getString(index)?.takeIf(String::isNotBlank) else null
+        }
+        StickerFilePreview(uri, name, resolver.getType(uri)?.startsWith("image/") == true)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: RuntimeException) {
+        // Some document providers cannot supply metadata. Keep import available after explicit confirmation.
+        Logger.w("StickerLibrary", "File metadata unavailable")
+        StickerFilePreview(uri, name = null, image = false)
+    }
+}
+
+@Composable
+internal fun StickerSelectionReview(
+    title: String,
+    summary: String,
+    images: List<Uri>,
+    onClose: () -> Unit,
+    onImport: () -> Unit,
+) {
+    MuseDialog(
+        title = title,
+        onDismissRequest = onClose,
+        dismissText = stringResource(R.string.common_cancel),
+        onDismiss = onClose,
+        confirmText = stringResource(R.string.import_review_import),
+        onConfirm = onImport,
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                Text(summary)
+                if (images.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                        lazyItems(images) { uri ->
+                            AsyncImage(
+                                model = uri,
+                                contentDescription = null,
+                                modifier = Modifier.size(MuseStickerSizes.thumbnail),
+                                contentScale = ContentScale.Fit,
+                            )
+                        }
+                    }
+                }
+            }
         },
     )
 }

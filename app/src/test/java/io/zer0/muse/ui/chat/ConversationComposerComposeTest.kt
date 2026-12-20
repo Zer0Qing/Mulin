@@ -450,6 +450,7 @@ class ConversationComposerComposeTest {
         val camera = compose.onNodeWithText(label(R.string.chat_tool_camera)).assertIsDisplayed().assert(mediaAction)
         compose.onNodeWithText(label(R.string.native_chat_gallery)).assert(mediaAction)
         val search = compose.onNodeWithText(label(R.string.chat_web_search_cd)).assertIsDisplayed()
+        search.assert(hasText(label(R.string.settings141_chat_global)))
         val thinking = compose.onNodeWithText(label(R.string.chat_deep_thinking_cd), substring = true).assertIsDisplayed()
         val attachment = compose.onNodeWithText(label(R.string.chat_tool_attachment)).assertIsDisplayed()
         assertTrue(camera.fetchSemanticsNode().boundsInRoot.bottom <= search.fetchSemanticsNode().boundsInRoot.top)

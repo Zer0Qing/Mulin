@@ -20,7 +20,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -288,11 +287,17 @@ internal fun Ui106LibraryDocumentRow(
     resultLocation: String?,
     snippet: String?,
     onOpen: (File?) -> Unit,
-    onDelete: () -> Unit,
+    deletionScope: KnowledgeDocumentLoad,
+    captureDelete: () -> ConfirmedDocumentDeletion?,
+    onDelete: (ConfirmedDocumentDeletion, onResult: (String?) -> Unit) -> Unit,
     onStatus: (() -> Unit)? = null,
 ) {
     val cover = rememberKnowledgeCover(document, sharedCover).file
-    var confirmingDelete by rememberSaveable { mutableStateOf(false) }
+    var confirmation by remember(document, deletionScope, deletionScope.request) {
+        mutableStateOf<ConfirmedDocumentDeletion?>(null)
+    }
+    val deleting = PendingDocumentDeletes.busy(document.id)
+    var deleteError by remember(confirmation) { mutableStateOf<String?>(null) }
     val subdued = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         Modifier.fillMaxWidth().clip(MuseShapes.medium).background(MaterialTheme.colorScheme.surface)
@@ -336,22 +341,35 @@ internal fun Ui106LibraryDocumentRow(
             }
             MuseTactileButton(
                 icon = MuseIcons.trash,
-                onClick = { confirmingDelete = true },
+                enabled = !deleting && deletionScope.writable(deletionScope.request),
+                onClick = { confirmation = captureDelete() },
                 contentDescription = stringResource(R.string.common_delete),
                 iconSize = MuseIconSizes.iconMedium,
                 tint = subdued,
             )
         }
     }
-    if (confirmingDelete) {
+    confirmation?.let { confirmed ->
         ConfirmDeleteDialog(
             title = stringResource(R.string.knowledge_delete_doc),
             itemName = document.title,
+            deleting = deleting,
+            errorMessage = deleteError,
             onConfirm = {
-                confirmingDelete = false
-                onDelete()
+                if (!deleting) {
+                    deleteError = null
+                    onDelete(confirmed) { reason ->
+                        deleteError = reason
+                        if (reason == null) confirmation = null
+                    }
+                }
             },
-            onDismiss = { confirmingDelete = false },
+            onDismiss = {
+                if (!deleting) {
+                    confirmation = null
+                    deleteError = null
+                }
+            },
         )
     }
 }

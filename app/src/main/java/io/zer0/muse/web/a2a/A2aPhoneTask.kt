@@ -2,7 +2,7 @@ package io.zer0.muse.web.a2a
 
 import kotlinx.serialization.Serializable
 
-internal const val PHONE_TASK_EXTENSION = "https://museai.ltd/a2a/extensions/phone-tasks/v1"
+internal const val PHONE_TASK_EXTENSION = "https://getmulin.com/a2a/extensions/phone-tasks/v1"
 internal const val PHONE_TASK_ID_PREFIX = "phone-"
 
 @Serializable

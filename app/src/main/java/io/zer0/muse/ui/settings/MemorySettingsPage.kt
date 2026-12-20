@@ -33,15 +33,13 @@ import org.koin.compose.koinInject
 fun MemorySettingsPage(onBack: () -> Unit, onOpenMemorySpace: () -> Unit = {}) {
     val settings: SettingsRepository = koinInject()
     val memoryConfig by settings.memoryConfigFlow.collectAsStateWithLifecycle(initialValue = null)
-    val memoryEnabled by settings.memoryEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
+    val memoryEnabled by settings.memoryEnabledFlow.collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
     val persist = rememberSettingWrite()
     val experienceEnabled by settings.experienceEnabledFlow.collectAsStateWithLifecycle(initialValue = false)
     val floorLimiterEnabled by settings.floorLimiterEnabledFlow.collectAsStateWithLifecycle(initialValue = false)
     val floorLimit by settings.floorLimitFlow.collectAsStateWithLifecycle(initialValue = 16)
-    val chatPreferences by settings.chatPreferencesFlow.collectAsStateWithLifecycle(
-        initialValue = io.zer0.muse.data.ChatPreferences(),
-    )
+    val chatPreferences by settings.chatPreferencesFlow.collectAsStateWithLifecycle(initialValue = null)
     // 执行前列明影响：原文保留、摘要/索引/整理停写、远端与备份不受影响。
     val pauseImpactText = stringResource(R.string.audit07_pause_impact_scope)
 
@@ -61,13 +59,14 @@ fun MemorySettingsPage(onBack: () -> Unit, onOpenMemorySpace: () -> Unit = {}) {
     SettingsSubPageScaffold(title = stringResource(R.string.settings_memory_page_title), onBack = onBack) {
         item(key = "memory_system_group") {
             CardGroup(
-                modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.MemoryEnabled),
                 title = { Text(stringResource(R.string.settings_memory_system_section)) },
             ) {
                 switchItem(
                     key = "memory_enable",
+                    modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.MemoryEnabled, ready = memoryEnabled != null),
                     title = stringResource(R.string.settings_assistant_memory_enable),
-                    checked = memoryEnabled,
+                    checked = memoryEnabled == true,
+                    enabled = memoryEnabled != null,
                     subtitle = pauseImpactText,
                     onCheckedChange = { enabled -> persist { settings.saveMemoryEnabled(enabled) } },
                     leadingContent = {
@@ -82,7 +81,8 @@ fun MemorySettingsPage(onBack: () -> Unit, onOpenMemorySpace: () -> Unit = {}) {
                 switchItem(
                     key = "memory_about_you_profile",
                     title = stringResource(R.string.settings_memory_about_you_title),
-                    checked = chatPreferences.aboutYouProfileEnabled,
+                    checked = chatPreferences?.aboutYouProfileEnabled == true,
+                    enabled = chatPreferences != null,
                     onCheckedChange = { enabled ->
                         scope.launch {
                             settings.updateChatPreferences { prefs ->

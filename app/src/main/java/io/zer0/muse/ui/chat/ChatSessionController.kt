@@ -1073,6 +1073,22 @@ internal class ChatSessionController(
         sessionRepository.getSearchConversation(sessionId, messageId)
     }
 
+    // 日报追问只可预填空编辑器。解析和提交前都核目标，避免先切换再拒绝。
+    internal suspend fun switchToBriefingSession(sessionId: String, authorized: suspend () -> Boolean): Int? {
+        if (accessor.snapshot.isSwitchingSession || !accessor.snapshot.canAcceptBriefingDraft()) return null
+        return awaitReadySession { ready ->
+            startSessionSwitch(sessionId, onReady = ready, requireEmptyComposer = true) {
+                if (!authorized()) return@startSessionSwitch null
+                val target = sessionRepository.getSearchConversation(sessionId) ?: return@startSessionSwitch null
+                if (target.isAgentSession) return@startSessionSwitch null
+                val saved = ChatInputDraft.decode(target.inputDraft)
+                target.takeIf {
+                    !saved.hasContent && saved.text.isEmpty() && !sessionDeps.chatGenerationManager.isStreaming(sessionId)
+                }
+            }
+        }
+    }
+
     internal suspend fun switchToProactiveSession(
         sessionId: String,
         assistantId: String,
@@ -1130,6 +1146,7 @@ internal class ChatSessionController(
         modeChange: Boolean = false,
         expectedAssistantId: String? = null,
         recordProactiveOpen: Boolean = true,
+        requireEmptyComposer: Boolean = false,
         resolveTarget: (suspend () -> SessionEntity?)? = null,
     ): Job {
         val source = accessor.snapshot
@@ -1166,6 +1183,7 @@ internal class ChatSessionController(
             if (!canCommitSessionSwitch(token, generation, resolveTarget)) {
                 return@loadAfterSavingDraft
             }
+            if (requireEmptyComposer && !composer.isVacantForBriefing()) return@loadAfterSavingDraft
             val (messages, older) = transcript.page
 
             if (!source.isAgentMode && origin != null && origin != sessionId && sessionDeps.stateStore.messages.value.isNotEmpty() &&
@@ -1277,6 +1295,9 @@ internal class ChatSessionController(
         return OpenedTranscript(completed, completedPlans)
     }
 
+    private fun RestoredComposer.isVacantForBriefing(): Boolean =
+        !draft.hasContent && draft.text.isEmpty() && images.isEmpty() && accessor.snapshot.canAcceptBriefingDraft()
+
     private suspend fun restoreSessionWork(sessionId: String, token: Int) {
         if (switchGuard.isStale(token)) return
         sessionDeps.restorePendingApprovalsForSession(sessionId)
@@ -1377,3 +1398,7 @@ internal suspend fun requiredShortcutAssistant(
     val id = requestedId ?: readDefaultId().ifBlank { AssistantRepository.BUILT_IN_ASSISTANT_ID }
     return findById(id)
 }
+
+internal fun ChatUiState.canAcceptBriefingDraft(): Boolean =
+    !hasDraft && input.isEmpty() && inputHistoryDraft == null && pendingDocuments.isEmpty() && pendingImages.isEmpty() &&
+        replyingTo == null && replyQuoteOverride == null && !isStreaming

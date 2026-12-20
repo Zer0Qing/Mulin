@@ -20,10 +20,17 @@ internal fun ConversationReplyProcess(
     translucentBackground: Boolean,
     modifier: Modifier = Modifier,
     selfDescribingOperations: Set<String> = emptySet(),
-    operationDetails: @Composable (ReplyOperation) -> Unit = {},
+    operationDetails: @Composable (ReplyOperation, ReplyOperationDisclosure) -> Boolean = { _, _ -> false },
     nativeDetails: @Composable () -> Unit = {},
+    expansion: ReplyProcessExpansion? = null,
+    onExpansionChange: ((ReplyProcessExpansion) -> Unit)? = null,
+    stateKey: String? = null,
+    defaultExpandedOperationIds: Set<String> = emptySet(),
 ) {
     if (process.entries.isEmpty()) return
+    val internalExpansion = rememberReplyProcessExpansionState(if (expansion == null) stateKey else null)
+    val currentExpansion = expansion ?: internalExpansion.expansion
+    val updateExpansion: (ReplyProcessExpansion) -> Unit = onExpansionChange ?: internalExpansion::update
     if (combineThinkingAndOperations) {
         ReplyProcessPanel(
             process = process,
@@ -34,6 +41,10 @@ internal fun ConversationReplyProcess(
             selfDescribingOperations = selfDescribingOperations,
             operationDetails = operationDetails,
             nativeDetails = nativeDetails,
+            expansion = currentExpansion,
+            onExpansionChange = updateExpansion,
+            stateKey = stateKey,
+            defaultExpandedOperationIds = defaultExpandedOperationIds,
         )
         return
     }
@@ -45,13 +56,16 @@ internal fun ConversationReplyProcess(
     val operations = remember(process) {
         process.copy(entries = process.entries.filterIsInstance<ReplyProcessEntry.Operation>())
     }
-    var operationsExpanded by rememberSaveable { mutableStateOf(false) }
+    var operationsExpanded by rememberSaveable(stateKey) { mutableStateOf(false) }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
         ReplyProcessPanel(
             process = reasoning,
             expanded = expanded,
             onToggle = onToggle,
             translucentBackground = translucentBackground,
+            expansion = currentExpansion,
+            onExpansionChange = updateExpansion,
+            stateKey = stateKey,
         )
         ReplyProcessPanel(
             process = operations,
@@ -61,6 +75,10 @@ internal fun ConversationReplyProcess(
             selfDescribingOperations = selfDescribingOperations,
             operationDetails = operationDetails,
             nativeDetails = nativeDetails,
+            expansion = currentExpansion,
+            onExpansionChange = updateExpansion,
+            stateKey = stateKey,
+            defaultExpandedOperationIds = defaultExpandedOperationIds,
         )
     }
 }

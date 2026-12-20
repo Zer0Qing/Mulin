@@ -39,6 +39,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -376,7 +379,7 @@ fun MemoryScreen(
                     title = if (selectionMode) {
                         stringResource(R.string.memory_selection_count, selectedFactKeys.size)
                     } else {
-                        stringResource(R.string.memory_screen_title)
+                        stringResource(R.string.settings_screen_memory_notification)
                     },
                     onBack = ::handleBack,
                     largeTitle = false,
@@ -553,6 +556,8 @@ fun MemoryScreen(
                                     memorySearchOrFilteredList(
                                         items = state.searchResults.takeIf { state.query == query }.orEmpty(),
                                         isLoading = state.isLoading || state.isSearching || state.query != query,
+                                        failed = state.query == query && state.searchFailed,
+                                        onRetry = { viewModel.search(query) },
                                         scopes = scopes,
                                         spaces = spaces,
                                         emptyText = emptySearchText,
@@ -1156,14 +1161,29 @@ fun MemoryScreen(
     }
 
     pendingBulkDelete?.let { targets ->
+        var deleting by remember(selectedScope, selectedSpace) { mutableStateOf(false) }
+        var failed by remember(selectedScope, selectedSpace) { mutableStateOf(false) }
         MemoryBulkDeleteDialog(
             count = targets.size,
+            deleting = deleting,
+            failed = failed,
             onConfirm = {
-                pendingBulkDelete = null
-                viewModel.deleteFacts(targets)
-                exitSelection()
+                if (!deleting) {
+                    deleting = true
+                    failed = false
+                    viewModel.deleteFacts(targets) { remaining ->
+                        deleting = false
+                        failed = remaining.isNotEmpty()
+                        pendingBulkDelete = remaining.takeIf { failed }
+                        if (failed) {
+                            selectedFactKeys.retainAll(remaining.map(::factKeyOf).toSet())
+                        } else {
+                            exitSelection()
+                        }
+                    }
+                }
             },
-            onDismiss = { pendingBulkDelete = null },
+            onDismiss = { if (!deleting) pendingBulkDelete = null },
         )
     }
 
@@ -1285,6 +1305,8 @@ private fun filterByCategory(items: List<MemoryItem>, category: String?): List<M
 }
 
 private fun LazyListScope.memorySearchOrFilteredList(
+    failed: Boolean,
+    onRetry: () -> Unit,
     items: List<MemoryItem>,
     isLoading: Boolean,
     scopes: List<ScopeOption>,
@@ -1302,6 +1324,16 @@ private fun LazyListScope.memorySearchOrFilteredList(
     onLongPress: (MemoryItem) -> Unit,
     onToggleSelect: (MemoryItem) -> Unit,
 ) {
+    if (failed) {
+        item(key = "search_failure") {
+            MuseErrorStateBox(
+                message = stringResource(R.string.common_load_failed),
+                onRetry = onRetry,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        return
+    }
     if (isLoading) {
         item(key = "search_loading") {
             Box(Modifier.fillMaxWidth().heightIn(min = 240.dp), contentAlignment = Alignment.Center) {
@@ -1533,7 +1565,7 @@ private fun LazyListScope.groupChatMemoryItems(
     item(key = "group_chat_memory_clear") {
         Ui106MemoryPanel(modifier = Modifier.padding(horizontal = MusePaddings.screen)) {
             Ui106MemoryRow(
-                title = stringResource(R.string.memory_group_chat_clear_all),
+                title = stringResource(R.string.memory_group_chat_clear_confirm_title),
                 icon = MuseIcons.trash,
                 destructive = true,
                 onClick = onClearAll,

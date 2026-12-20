@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.chat
 
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -335,7 +337,7 @@ private fun VoiceBubbleBarRow(
 
         VoiceWaveform(
             progress = progress,
-            seed = voiceUri.hashCode(),
+            voiceUri = voiceUri,
             activeColor = waveActive,
             inactiveColor = waveInactive,
             onSeek = if (durationMs > 0L) onSeekFraction else null,
@@ -652,32 +654,47 @@ private fun voiceBarShape(isFromUser: Boolean): RoundedCornerShape = if (isFromU
 @Composable
 private fun VoiceWaveform(
     progress: Float,
-    seed: Int,
+    voiceUri: String,
     activeColor: Color,
     inactiveColor: Color,
     onSeek: ((Float) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    val peaks = remember(seed) { wavePeaks(seed, VOICE_WAVE_BAR_COUNT) }
-    val clamped = progress.coerceIn(0f, 1f)
+    val peaks = remember(voiceUri) { wavePeaks(voiceUri.hashCode(), VOICE_WAVE_BAR_COUNT) }
+    var preview by remember(voiceUri) { mutableStateOf<Float?>(null) }
+    val latestSeek by rememberUpdatedState(onSeek)
+    val clamped = (preview ?: progress).coerceIn(0f, 1f)
     val seekDescription = stringResource(R.string.chat_voice_seek_cd)
     val dragMod = if (onSeek != null) {
         modifier
             .height(VOICE_WAVE_TOUCH_HEIGHT)
-            .pointerInput(onSeek) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        onSeek((offset.x / size.width.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f))
-                    },
-                ) { change, _ ->
-                    change.consume()
-                    val w = size.width.coerceAtLeast(1)
-                    onSeek((change.position.x / w.toFloat()).coerceIn(0f, 1f))
+            .pointerInput(voiceUri) {
+                fun fraction(x: Float) = (x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                try {
+                    detectHorizontalDragGestures(
+                        onDragStart = { preview = fraction(it.x) },
+                        onDragCancel = { preview = null },
+                        onDragEnd = {
+                            val target = preview
+                            preview = null
+                            if (target != null) latestSeek?.invoke(target)
+                        },
+                    ) { change, _ ->
+                        change.consume()
+                        preview = fraction(change.position.x)
+                    }
+                } finally {
+                    preview = null
                 }
             }
             .semantics {
                 progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f)
                 contentDescription = seekDescription
+                setProgress { target ->
+                    if (!target.isFinite()) return@setProgress false
+                    onSeek(target.coerceIn(0f, 1f))
+                    true
+                }
             }
     } else {
         modifier.height(VOICE_WAVE_TOUCH_HEIGHT)

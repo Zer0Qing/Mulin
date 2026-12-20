@@ -431,7 +431,7 @@ internal fun AgentWorkbenchSheet(
                                 navigationItem(stringResource(R.string.mu316_planctl_view_tasks), onOpenPlanTasks, icon = MuseIcons.activity)
                             }
                             if (onOpenAgentInbox != null) {
-                                navigationItem(stringResource(R.string.agent_dm_title), {
+                                navigationItem(stringResource(R.string.settings141_scope_dm), {
                                     onDismiss()
                                     onOpenAgentInbox()
                                 }, icon = MuseIcons.messages)
@@ -644,6 +644,11 @@ private fun WorkbenchModelRoutingSection(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
         SectionLabel(text = stringResource(R.string.agent_hub_model_routing_title))
+        Text(
+            text = stringResource(R.string.settings141_scope_local_routes),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Column {
             AgentModelRouteRow(
                 role = AgentModelRouter.Role.FOREGROUND,
@@ -1507,7 +1512,7 @@ private fun WorkbenchSquadTab(
                 }
                 onOpenAgentInbox?.let { open ->
                     MuseCapsuleButton(
-                        text = stringResource(R.string.agent_dm_title),
+                        text = stringResource(R.string.settings141_scope_dm),
                         onClick = open,
                         modifier = Modifier.weight(1f),
                         variant = IosCapsuleButtonVariant.Secondary,

@@ -184,7 +184,7 @@
     <string name="chat_list_delete_session_confirm">この操作は元に戻せません。「%1$s」とすべてのメッセージを削除しますか？</string>
     <string name="chat_list_delete_session_title">チャットの削除</string>
     <string name="chat_list_deleted_toast">削除されました</string>
-    <string name="chat_list_empty_archived">アーカイブされたタスクはまだありません</string>
+    <string name="chat_list_empty_archived">アーカイブした会話はまだありません</string>
     <string name="chat_list_filter_archived">アーカイブ済み</string>
     <string name="chat_list_folder_name_placeholder">フォルダ名</string>
     <string name="chat_list_knowledge_count">%1$d ドキュメント</string>
@@ -1006,4 +1006,13 @@
     <string name="favorite_retained">保存された原本</string>
     <string name="favorite_retained_empty">お気に入りを解除した原本はありません</string>
     <string name="favorite_legacy_copy">ミニスマホで保存した原本です。元の会話は利用できません。</string>
+    <string name="chat_motion_interject_wait">前の返信を終了しています…</string>
+    <string name="chat_motion_interject_changed">下書きが変更されたため、送信しませんでした。</string>
+    <string name="chat_motion_interject_failed">前の返信を保存できず、新しいメッセージを送信しませんでした。</string>
+    <string name="chat_motion_stop_check">タスクを確認しています…</string>
+    <string name="chat_motion_stop_failed">タスクを確認できませんでした。返信は続いています。もう一度お試しください。</string>
+    <string name="chat_motion_stop_task">バックグラウンドタスクに移行しました。タスクで確認できます。</string>
+    <string name="chat_motion_handoff_check">引き継ぎ情報を確認しています…</string>
+    <string name="chat_motion_handoff_return">会話に戻っています…</string>
+    <string name="chat_motion_group_errors">通知 %1$d 件 · %2$s</string>
 </resources>

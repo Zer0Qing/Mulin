@@ -30,13 +30,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.common.ProcessWriteGate
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.proactive.ReminderSender
 import io.zer0.muse.data.ProactiveMessageConfig
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AgentDirectiveStore
@@ -58,7 +62,6 @@ import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AssistantAvatar
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.theme.MuseAnimation
@@ -91,26 +94,27 @@ fun AgentSettingsPage(
     onOpenAgentDm: () -> Unit = {},
     /** v2.6.7 fix (AUDIT F9): 用户偏好管理页入口。 */
     onOpenPreferences: () -> Unit = {},
-    /** 跳转「给它的约定与规矩」页。 */
-    onOpenDirectives: () -> Unit = {},
+    onOpenDirectives: (String?) -> Unit = {},
+    onOpenProactive: (() -> Unit)? = null,
     /** 跳转「常驻后台与保活」设置页。 */
     onOpenKeepAlive: () -> Unit = {},
     onOpenMiniPhone: (() -> Unit)? = null,
     /** 独立主动消息页复用同一套配置组件时隐藏 Agent/协作区。 */
     proactiveOnly: Boolean = false,
-    showProactiveSettings: Boolean = true,
     onOpenUserInbox: (() -> Unit)? = null,
 ) {
     val settings: SettingsRepository = koinInject()
     val assistantRepository: AssistantRepository = koinInject()
     val assistants by assistantRepository.observeAll.collectAsStateWithLifecycle(initialValue = null)
-    val proactiveConfig by settings.proactiveMessageConfigFlow.collectAsStateWithLifecycle(
-        initialValue = ProactiveMessageConfig(),
-    )
+    val configSnapshot by settings.proactiveMessageConfigFlow.collectAsStateWithLifecycle(initialValue = null)
+    val proactiveConfig = configSnapshot ?: ProactiveMessageConfig()
+    val executionDetails by settings.showBotExecutionDetailsFlow.collectAsStateWithLifecycle(initialValue = null)
     // v1.0.72: 每日总结推送开关
-    val dailySummaryEnabled by settings.dailySummaryEnabledFlow.collectAsStateWithLifecycle(initialValue = false)
+    val dailySnapshot by settings.dailySummaryEnabledFlow.collectAsStateWithLifecycle(initialValue = null)
+    val dailySummaryEnabled = dailySnapshot == true
     // v1.xxx: 每日总结时段(24 小时制整点小时)
-    val dailySummarySlots by settings.dailySummarySlotsFlow.collectAsStateWithLifecycle(initialValue = listOf(0, 9, 12, 21))
+    val slotLoad = rememberSettingsLoad()
+    val dailySummarySlots = slotLoad.observe(settings.dailySummarySlotsFlow)
     // v1.xxx: AI 朋友圈每日条数(0 = 关闭)
     val dailyMomentCount by settings.dailyMomentCountFlow.collectAsStateWithLifecycle(initialValue = 2)
     // v2.6.7（P0-1）: 朋友圈内容模式（决定动态/评论/日记的生成视角）
@@ -121,9 +125,8 @@ fun AgentSettingsPage(
     val multiAgentConfig by settings.multiAgentConfigFlow.collectAsStateWithLifecycle(
         initialValue = io.zer0.muse.data.MultiAgentConfig(),
     )
-    val chatPrefs by settings.chatPreferencesFlow.collectAsStateWithLifecycle(
-        initialValue = io.zer0.muse.data.ChatPreferences(),
-    )
+    val chatSnapshot by settings.chatPreferencesFlow.collectAsStateWithLifecycle(initialValue = null)
+    val chatPrefs = chatSnapshot ?: io.zer0.muse.data.ChatPreferences()
     val updateModelName = rememberReplyModelNameUpdate { visible ->
         settings.updateChatPreferences { it.copy(agentShowModelName = visible) }
     }
@@ -144,9 +147,34 @@ fun AgentSettingsPage(
     val notificationManager: io.zer0.muse.notification.MuseNotificationManager = koinInject()
     val deliveryStore = remember(context) { AgentDirectiveStore.of(context) }
     val delivery by deliveryStore.delivery.collectAsStateWithLifecycle()
-    val notificationAssistantId = proactiveConfig.agentId.ifBlank { "default" }
+    val notificationAssistantId = AgentDirectivesUiState.reminderOwner(proactiveConfig.agentId)
+    val sender = assistants?.firstOrNull { it.id == notificationAssistantId && it.enabled }
+    val senderName = when {
+        assistants == null || configSnapshot == null -> stringResource(R.string.settings_agent_loading)
+        sender == null -> stringResource(R.string.settings141_scope_reselect)
+        else -> sender.name.ifBlank { stringResource(R.string.settings_agent_unnamed_assistant) }
+    }
+    val pageGeneration = rememberSaveable { ProcessWriteGate.generation }
+    val senderRef = sender?.let { ReminderSender(it.id, it.createdAt, pageGeneration) }
     val assistantNotifications = delivery.notificationsFor(notificationAssistantId)
     val deliveryError = stringResource(R.string.common_save_failed)
+    suspend fun saveReminder(
+        requireOwner: AssistantEntity? = null,
+        change: (ProactiveMessageConfig) -> ProactiveMessageConfig,
+    ): Boolean {
+        if (configSnapshot == null) return false
+        return resultOf {
+            if (requireOwner != null) {
+                val owner = ReminderSender(requireOwner.id, requireOwner.createdAt, pageGeneration)
+                check(owner.matches(assistantRepository.getById(requireOwner.id)))
+            }
+            settings.updateReminder(proactiveConfig.agentId, pageGeneration, change)
+        }.onError { _, error ->
+            Logger.w("AgentSettings", "Could not save this reminder change", error)
+            MuseToast.show(deliveryError)
+        }.isSuccess
+    }
+
     var choosingDelivery by rememberSaveable { mutableStateOf(false) }
     var changingDelivery by remember { mutableStateOf(false) }
     fun changeDelivery(transform: (io.zer0.muse.data.assistant.ProactiveDeliverySettings) -> io.zer0.muse.data.assistant.ProactiveDeliverySettings) {
@@ -163,7 +191,7 @@ fun AgentSettingsPage(
     val outcomes: io.zer0.muse.data.proactive.ProactiveOutcomeRepository = koinInject()
     val sessions: io.zer0.muse.data.session.SessionRepository = koinInject()
     val inbox: io.zer0.muse.data.agentdm.AgentDmRepository = koinInject()
-    var showLedger by remember(proactiveConfig.agentId) { mutableStateOf(false) }
+    var showLedger by remember(proactiveConfig.agentId, senderRef) { mutableStateOf(false) }
     var testResultDetail by remember { mutableStateOf<String?>(null) }
     var showIntervalPicker by remember { mutableStateOf(false) }
     var showProbabilityPicker by remember { mutableStateOf(false) }
@@ -202,7 +230,7 @@ fun AgentSettingsPage(
     val addedToast = stringResource(R.string.proactive_ledger_added_toast)
     suspend fun readLedger(assistantId: String, includeDeliveries: Boolean): ProactiveLedgerSnapshot {
         val now = System.currentTimeMillis()
-        val relation = proactiveRelations.getOrCreate(assistantId, now)
+        val relation = proactiveRelations.preview(assistantId, now)
         val thoughts = proactiveThoughts.getOpen(assistantId)
         val history = proactiveThoughts.getRecentByAssistant(assistantId, 40)
             .filter { it.status != ThoughtStatus.OPEN.name }
@@ -237,12 +265,16 @@ fun AgentSettingsPage(
         return ProactiveLedgerSnapshot(relation, thoughts, history, deliveries, blocker)
     }
 
-    val ledger = rememberProactiveLedgerRead(
-        selectedAssistantId = proactiveConfig.agentId,
-        showLedger = showLedger,
-        proactiveEnabled = proactiveConfig.enabled,
-        read = ::readLedger,
-    )
+    val ledger = if (proactiveOnly && configSnapshot != null && sender != null) {
+        rememberProactiveLedgerRead(
+            selectedAssistantId = sender.id,
+            showLedger = showLedger,
+            proactiveEnabled = proactiveConfig.enabled,
+            read = ::readLedger,
+        )
+    } else {
+        ProactiveLedgerRead(ProactiveLedgerSnapshot(), loading = false, failed = false, reload = {})
+    }
     val ledgerRelation = ledger.snapshot.relation
     val ledgerThoughts = ledger.snapshot.thoughts
     var notificationBlocker by remember(notificationManager) {
@@ -292,7 +324,7 @@ fun AgentSettingsPage(
         )
     }
 
-    if (showLedger) {
+    if (showLedger && senderRef != null) {
         val now = System.currentTimeMillis()
         val relation = ledgerRelation
         ProactiveLedgerSheet(
@@ -313,30 +345,38 @@ fun AgentSettingsPage(
             onRetry = ledger.reload,
             onIntensityChange = { level ->
                 scope.launch {
-                    val assistantId = proactiveConfig.agentId.takeIf { it.isNotBlank() } ?: "default"
+                    val assistantId = notificationAssistantId
+                    if (!senderRef.matches(assistantRepository.getById(assistantId))) return@launch
+                    proactiveRelations.getOrCreate(assistantId, System.currentTimeMillis())
                     proactiveRelations.setIntensity(assistantId, level)
                     ledger.reload()
                 }
             },
             onResetIntensity = {
                 scope.launch {
-                    val assistantId = proactiveConfig.agentId.takeIf { it.isNotBlank() } ?: "default"
+                    val assistantId = notificationAssistantId
                     val today =
                         java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE)
+                    if (!senderRef.matches(assistantRepository.getById(assistantId))) return@launch
+                    proactiveRelations.getOrCreate(assistantId, System.currentTimeMillis())
                     proactiveRelations.resetIntensity(assistantId, today)
                     ledger.reload()
                 }
             },
             onCooldown = {
                 scope.launch {
-                    val assistantId = proactiveConfig.agentId.takeIf { it.isNotBlank() } ?: "default"
+                    val assistantId = notificationAssistantId
+                    if (!senderRef.matches(assistantRepository.getById(assistantId))) return@launch
+                    proactiveRelations.getOrCreate(assistantId, System.currentTimeMillis())
                     proactiveRelations.startCooldown(assistantId, System.currentTimeMillis())
                     ledger.reload()
                 }
             },
             onClearCooldown = {
                 scope.launch {
-                    val assistantId = proactiveConfig.agentId.takeIf { it.isNotBlank() } ?: "default"
+                    val assistantId = notificationAssistantId
+                    if (!senderRef.matches(assistantRepository.getById(assistantId))) return@launch
+                    proactiveRelations.getOrCreate(assistantId, System.currentTimeMillis())
                     proactiveRelations.clearCooldown(assistantId)
                     ledger.reload()
                 }
@@ -366,7 +406,7 @@ fun AgentSettingsPage(
             },
             onAddThought = { seed, kind, triggerAt ->
                 scope.launch {
-                    val assistantId = proactiveConfig.agentId.takeIf { it.isNotBlank() } ?: "default"
+                    val assistantId = notificationAssistantId
                     val nowAdd = System.currentTimeMillis()
                     val defaultExpiry = nowAdd + 14L * 86_400_000L
                     val expiresAt = if (triggerAt != null) {
@@ -409,18 +449,87 @@ fun AgentSettingsPage(
         title = if (proactiveOnly) {
             stringResource(R.string.ux89_settings_proactive_reminders)
         } else {
-            stringResource(R.string.ux89_settings_assistant_chat)
+            stringResource(SettingsDirectory.title(SettingsEntryId.AGENT))
         },
         onBack = onBack,
     ) {
         if (!proactiveOnly) {
+            item(key = "agent_display_group") {
+                CardGroup(title = { Text(stringResource(R.string.settings141_scope_agent_display)) }) {
+                    switchItem(
+                        key = "agent_show_mood",
+                        title = stringResource(R.string.settings_agent_show_mood_title),
+                        checked = chatPrefs.agentShowMood,
+                        enabled = chatSnapshot != null,
+                        onCheckedChange = { visible ->
+                            scope.launch { settings.updateChatPreferences { it.copy(agentShowMood = visible) } }
+                        },
+                    )
+                    switchItem(
+                        key = "agent_show_thinking",
+                        modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.AgentThinking, ready = chatSnapshot != null),
+                        title = stringResource(R.string.bot98_think_show_summary),
+                        checked = chatPrefs.agentShowThinking,
+                        enabled = chatSnapshot != null,
+                        subtitle = if (!chatPrefs.showProcess) stringResource(R.string.settings141_scope_requires_process) else null,
+                        onCheckedChange = { visible ->
+                            scope.launch { settings.updateChatPreferences { it.withAgentThinkingVisibility(visible) } }
+                        },
+                    )
+                    switchItem(
+                        key = "bot_plan_visible",
+                        title = stringResource(R.string.mu316_planctl_show),
+                        checked = chatPrefs.botPlanVisible,
+                        enabled = chatSnapshot != null,
+                        onCheckedChange = { visible ->
+                            scope.launch {
+                                resultOf { settings.updateChatPreferences { it.copy(botPlanVisible = visible) } }
+                                    .onError { _, error ->
+                                        Logger.w("AgentSettingsPage", "Could not update plan visibility", error)
+                                        MuseToast.show(localizedResources.getString(R.string.common_save_failed))
+                                    }
+                            }
+                        },
+                    )
+                    switchItem(
+                        key = "agent_show_model_name",
+                        modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.AgentModel, ready = chatSnapshot != null),
+                        title = stringResource(R.string.agent_show_model_name),
+                        titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
+                        checked = chatPrefs.agentShowModelName,
+                        enabled = chatSnapshot != null,
+                        onCheckedChange = updateModelName,
+                    )
+                    continuation(key = "agent_show_model_name_preview") {
+                        SettingsModelNamePreview(prefs = chatPrefs, assistantChat = true)
+                    }
+                    switchItem(
+                        key = "agent_execution_details",
+                        modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Details, ready = executionDetails != null && chatSnapshot != null),
+                        title = stringResource(SettingsDirectory.title(SettingsEntryId.BOT_EXECUTION_DETAILS)),
+                        subtitle = if (!chatPrefs.showProcess) stringResource(R.string.settings141_scope_requires_process) else null,
+                        checked = executionDetails == true,
+                        enabled = executionDetails != null && chatSnapshot != null,
+                        onCheckedChange = { visible ->
+                            scope.launch {
+                                resultOf { settings.saveShowBotExecutionDetails(visible) }
+                                    .onError { _, error ->
+                                        Logger.w("AgentSettingsPage", "Could not update execution details", error)
+                                        MuseToast.show(localizedResources.getString(R.string.common_save_failed))
+                                    }
+                            }
+                        },
+                    )
+                }
+            }
+
             item(key = "agent_default_group") {
-                CardGroup(title = { Text(stringResource(R.string.settings_agent_section_assistant)) }) {
+                CardGroup(title = { Text(stringResource(R.string.settings141_scope_preferences)) }) {
                     navigationItem(
                         key = "agent_directives",
-                        title = stringResource(R.string.proactive_directives_entry),
+                        title = stringResource(SettingsDirectory.title(SettingsEntryId.AGENT_DIRECTIVES)),
                         icon = MuseIcons.shield,
-                        onClick = onOpenDirectives,
+                        onClick = { onOpenDirectives(null) },
                     )
                     navigationItem(
                         key = "user_preferences",
@@ -438,62 +547,17 @@ fun AgentSettingsPage(
                 }
             }
 
-            item(key = "agent_display_group") {
-                CardGroup(title = { Text(stringResource(R.string.settings_agent_display_section)) }) {
-                    switchItem(
-                        key = "agent_show_mood",
-                        title = stringResource(R.string.settings_agent_show_mood_title),
-                        checked = chatPrefs.agentShowMood,
-                        onCheckedChange = { visible ->
-                            scope.launch { settings.updateChatPreferences { it.copy(agentShowMood = visible) } }
-                        },
-                    )
-                    switchItem(
-                        key = "agent_show_thinking",
-                        title = stringResource(R.string.bot98_think_show_summary),
-                        checked = chatPrefs.agentShowThinking,
-                        onCheckedChange = { visible ->
-                            scope.launch { settings.updateChatPreferences { it.withAgentThinkingVisibility(visible) } }
-                        },
-                    )
-                    switchItem(
-                        key = "bot_plan_visible",
-                        title = stringResource(R.string.mu316_planctl_show),
-                        checked = chatPrefs.botPlanVisible,
-                        onCheckedChange = { visible ->
-                            scope.launch {
-                                resultOf { settings.updateChatPreferences { it.copy(botPlanVisible = visible) } }
-                                    .onError { _, error ->
-                                        Logger.w("AgentSettingsPage", "Could not update plan visibility", error)
-                                        MuseToast.show(localizedResources.getString(R.string.common_save_failed))
-                                    }
-                            }
-                        },
-                    )
-                    switchItem(
-                        key = "agent_show_model_name",
-                        title = stringResource(R.string.agent_show_model_name),
-                        titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
-                        checked = chatPrefs.agentShowModelName,
-                        onCheckedChange = updateModelName,
-                    )
-                    continuation(key = "agent_show_model_name_preview") {
-                        SettingsModelNamePreview(prefs = chatPrefs, assistantChat = true)
-                    }
-                }
-            }
-
             item(key = "agent_collab_group") {
                 val collabSub = if (multiAgentConfig.enabled) {
                     stringResource(R.string.settings_agent_multi_agent_enabled, multiAgentConfig.teams.size)
                 } else {
                     stringResource(R.string.common_state_disabled)
                 }
-                CardGroup(title = { Text(stringResource(R.string.settings_agent_multi_agent_section)) }) {
+                CardGroup(title = { Text(stringResource(R.string.settings141_scope_collaboration)) }) {
                     navigationItem(
                         key = "collab_team",
                         title = stringResource(R.string.settings_agent_collab_team),
-                        subtitle = collabSub,
+                        value = collabSub,
                         leadingContent = {
                             Icon(
                                 MuseIcons.users,
@@ -506,7 +570,7 @@ fun AgentSettingsPage(
                     )
                     navigationItem(
                         key = "agent_dm",
-                        title = stringResource(R.string.agent_dm_title),
+                        title = stringResource(R.string.settings141_scope_dm),
                         leadingContent = {
                             Icon(
                                 MuseIcons.mail,
@@ -529,8 +593,85 @@ fun AgentSettingsPage(
             }
         }
 
-        if (showProactiveSettings) {
+        if (configSnapshot == null) {
+            item(key = "proactive_loading") { MuseSpinner() }
+        } else {
             item(key = "proactive_core_group") {
+                val quietSub = if (allowedWindowIsEmpty) {
+                    stringResource(R.string.ux89_settings_reminders_all_day_quiet)
+                } else {
+                    quietHoursLabel
+                }
+                CardGroup {
+                    switchItem(
+                        key = "proactive_enabled",
+                        modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.ProactiveEnabled, ready = assistants != null),
+                        enabled = proactiveConfig.enabled || sender != null,
+                        titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
+                        title = stringResource(R.string.ux89_settings_allow_proactive_reminders),
+                        checked = proactiveConfig.enabled,
+                        onCheckedChange = { v ->
+                            scope.launch {
+                                if (v && sender == null) return@launch
+                                val saved = saveReminder(requireOwner = sender.takeIf { v }) { it.copy(enabled = v) }
+                                if (v && saved) proactiveScheduler.refreshWakeUpForOpenThoughts()
+                            }
+                        },
+                        leadingContent = {
+                            Icon(
+                                MuseIcons.bell,
+                                null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(MuseIconSizes.iconMedium),
+                            )
+                        },
+                    )
+                    if (proactiveOnly) {
+                        navigationItem(
+                            key = "proactive_sender",
+                            wrapValue = true,
+                            title = stringResource(R.string.ux89_settings_reminder_sender),
+                            subtitle = senderName,
+                            leadingContent = {
+                                Icon(
+                                    MuseIcons.user,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(MuseIconSizes.iconMedium),
+                                )
+                            },
+                            onClick = { showAssistantPicker = true },
+                        )
+                        if (proactiveConfig.enabled) {
+                            navigationItem(
+                                key = "proactive_quiet_hours",
+                                title = stringResource(R.string.settings_agent_quiet_hours_title),
+                                value = quietSub,
+                                leadingContent = {
+                                    Icon(
+                                        MuseIcons.moon,
+                                        null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(MuseIconSizes.iconMedium),
+                                    )
+                                },
+                                onClick = { showQuietHoursPicker = true },
+                            )
+                        }
+                    } else if (onOpenProactive != null) {
+                        navigationItem(
+                            key = "proactive_details",
+                            title = stringResource(R.string.ux89_settings_proactive_reminders),
+                            subtitle = stringResource(R.string.settings141_scope_sender, senderName),
+                            onClick = onOpenProactive,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (proactiveOnly && configSnapshot != null) {
+            item(key = "proactive_delivery_group") {
                 val ledgerSub = if (ledgerThoughts.isEmpty()) {
                     stringResource(R.string.settings_proactive_v2_empty)
                 } else {
@@ -548,77 +689,22 @@ fun AgentSettingsPage(
                         io.zer0.muse.data.proactive.ProactiveIntensity.CLINGY -> R.string.proactive_intensity_clingy
                     },
                 )
-                val quietSub = if (allowedWindowIsEmpty) {
-                    stringResource(R.string.ux89_settings_reminders_all_day_quiet)
-                } else {
-                    quietHoursLabel
-                }
-                val senderAgent = assistants?.find { it.id == proactiveConfig.agentId }
-                    ?: assistants?.firstOrNull { it.id == "default" }
-                    ?: assistants?.firstOrNull()
-                val senderName = senderAgent?.name ?: stringResource(R.string.settings_agent_default_assistant_fallback)
-                CardGroup(modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.ProactiveEnabled)) {
-                    switchItem(
-                        key = "proactive_enabled",
-                        title = stringResource(R.string.ux89_settings_allow_proactive_reminders),
-                        checked = proactiveConfig.enabled,
-                        onCheckedChange = { v ->
-                            scope.launch {
-                                settings.saveProactiveMessageConfig(proactiveConfig.copy(enabled = v))
-                                if (v) proactiveScheduler.refreshWakeUpForOpenThoughts()
-                            }
-                        },
-                        leadingContent = {
-                            Icon(
-                                MuseIcons.bell,
-                                null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(MuseIconSizes.iconMedium),
-                            )
-                        },
-                    )
-                    navigationItem(
-                        key = "proactive_sender",
-                        title = stringResource(R.string.ux89_settings_reminder_sender),
-                        value = senderName,
-                        leadingContent = {
-                            Icon(
-                                MuseIcons.user,
-                                null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(MuseIconSizes.iconMedium),
-                            )
-                        },
-                        onClick = { showAssistantPicker = true },
-                    )
-                    if (proactiveConfig.enabled) {
-                        navigationItem(
-                            key = "proactive_quiet_hours",
-                            title = stringResource(R.string.settings_agent_quiet_hours_title),
-                            subtitle = quietSub,
-                            leadingContent = {
-                                Icon(
-                                    MuseIcons.moon,
-                                    null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(MuseIconSizes.iconMedium),
-                                )
-                            },
-                            onClick = { showQuietHoursPicker = true },
-                        )
-                    }
+                CardGroup {
                     navigationItem(
                         key = "proactive_delivery",
                         title = stringResource(R.string.ui107_rolebook_delivery_channel),
+                        subtitle = stringResource(R.string.settings141_scope_delivery_shared),
+                        wrapValue = true,
                         value = stringResource(delivery.channel.labelRes()),
                         enabled = !changingDelivery,
                         onClick = { choosingDelivery = true },
                     )
                     switchItem(
                         key = "proactive_delivery_notifications",
+                        subtitle = senderName,
                         title = stringResource(R.string.ui107_rolebook_delivery_notifications),
                         checked = assistantNotifications,
-                        enabled = !changingDelivery,
+                        enabled = !changingDelivery && sender != null,
                         onCheckedChange = { value ->
                             val id = notificationAssistantId
                             changeDelivery { it.copy(notificationsByAssistant = it.notificationsByAssistant + (id to value)) }
@@ -633,8 +719,8 @@ fun AgentSettingsPage(
                     }
                     navigationItem(
                         key = "proactive_ledger",
+                        enabled = sender != null,
                         title = stringResource(R.string.settings_proactive_v2_ledger),
-                        subtitle = ledgerSub,
                         value = intensityLabel,
                         leadingContent = {
                             Icon(
@@ -646,21 +732,20 @@ fun AgentSettingsPage(
                         },
                         onClick = { showLedger = true },
                     )
-                    if (proactiveOnly) {
-                        navigationItem(
-                            key = "proactive_directives",
-                            title = stringResource(R.string.proactive_directives_entry),
-                            leadingContent = {
-                                Icon(
-                                    MuseIcons.shield,
-                                    null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(MuseIconSizes.iconMedium),
-                                )
-                            },
-                            onClick = onOpenDirectives,
-                        )
+                    continuation(key = "ledger_status") {
+                        Ui106SearchModelFootnote(ledgerSub)
                     }
+                    navigationItem(
+                        key = "proactive_directives",
+                        title = stringResource(SettingsDirectory.title(SettingsEntryId.AGENT_DIRECTIVES)),
+                        value = senderName,
+                        wrapValue = true,
+                        icon = MuseIcons.shield,
+                        enabled = assistants != null,
+                        onClick = {
+                            if (sender == null) onOpenDirectives(null) else onOpenDirectives(sender.id)
+                        },
+                    )
                 }
             }
 
@@ -675,6 +760,7 @@ fun AgentSettingsPage(
                         proactiveConfig.allowedHourEnd,
                     )
                 val statusText = when {
+                    sender == null -> senderName
                     !proactiveConfig.enabled -> stringResource(R.string.proactive_status_paused_master)
                     !scheduleWorkEnabled -> stringResource(R.string.proactive_status_paused_bg)
                     blocker != null -> stringResource(R.string.proactive_status_blocked_notif, blocker)
@@ -682,7 +768,7 @@ fun AgentSettingsPage(
                     inQuiet -> stringResource(R.string.proactive_status_quiet)
                     else -> stringResource(R.string.proactive_status_ok)
                 }
-                val isHealthy = proactiveConfig.enabled && scheduleWorkEnabled && blocker == null && !inCooldown && !inQuiet
+                val isHealthy = sender != null && proactiveConfig.enabled && scheduleWorkEnabled && blocker == null && !inCooldown && !inQuiet
                 val relationNow = ledgerRelation
                 val budgetStr = when {
                     relationNow == null -> "--"
@@ -781,6 +867,13 @@ fun AgentSettingsPage(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            if (sender != null) {
+                                Text(
+                                    text = stringResource(R.string.settings_reminder_test_effect, senderName),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             io.zer0.muse.ui.common.form.MuseCapsuleButton(
                                 text = if (testSending) {
                                     stringResource(R.string.settings_agent_test_generating)
@@ -788,13 +881,14 @@ fun AgentSettingsPage(
                                     stringResource(R.string.proactive_status_test_now)
                                 },
                                 onClick = {
-                                    if (!testSending) {
+                                    if (!testSending && senderRef != null) {
                                         testSending = true
                                         scope.launch {
                                             try {
                                                 val result = proactiveScheduler.runCycle(
                                                     io.zer0.muse.proactive.ProactiveScheduler.TRIGGER_MANUAL,
                                                     force = true,
+                                                    expectedSender = senderRef,
                                                 )
                                                 testResultDetail = if (result.alreadyRunning) {
                                                     testAlreadyRunningText
@@ -810,7 +904,7 @@ fun AgentSettingsPage(
                                         }
                                     }
                                 },
-                                enabled = !testSending,
+                                enabled = !testSending && sender != null,
                                 loading = testSending,
                                 size = io.zer0.muse.ui.theme.MuseButtonSize.Compact,
                                 fillWidth = false,
@@ -859,9 +953,7 @@ fun AgentSettingsPage(
                             checked = proactiveConfig.sendTimingScoringEnabled,
                             onCheckedChange = { v ->
                                 scope.launch {
-                                    settings.saveProactiveMessageConfig(
-                                        proactiveConfig.copy(sendTimingScoringEnabled = v),
-                                    )
+                                    saveReminder { it.copy(sendTimingScoringEnabled = v) }
                                 }
                             },
                             leadingContent = {
@@ -878,12 +970,7 @@ fun AgentSettingsPage(
             }
 
             item(key = "proactive_content_group") {
-                val slotsText = dailySummarySlots.joinToString(" ") { String.format(Locale.getDefault(), "%02d:00", it) }
-                val momentCountSub = if (dailyMomentCount > 0) {
-                    stringResource(R.string.settings_agent_moment_count_per_day, dailyMomentCount)
-                } else {
-                    stringResource(R.string.settings_agent_moment_count_off)
-                }
+                val slotsText = dailySummarySlots?.joinToString(" ") { String.format(Locale.getDefault(), "%02d:00", it) }
                 val momentModeSub = when (momentContentMode) {
                     io.zer0.muse.data.moment.MomentContentMode.REAL -> stringResource(R.string.settings_moment_content_mode_real)
                     io.zer0.muse.data.moment.MomentContentMode.CHARACTER -> stringResource(
@@ -893,6 +980,9 @@ fun AgentSettingsPage(
                 CardGroup(title = { Text(stringResource(R.string.settings_agent_content_title)) }) {
                     switchItem(
                         key = "daily_summary_toggle",
+                        modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.BriefingNotifications, ready = dailySnapshot != null),
+                        titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
+                        enabled = dailySnapshot != null,
                         title = stringResource(R.string.daily_briefing_notifications),
                         checked = dailySummaryEnabled,
                         onCheckedChange = { v -> scope.launch { settings.saveDailySummaryEnabled(v) } },
@@ -907,8 +997,14 @@ fun AgentSettingsPage(
                     )
                     navigationItem(
                         key = "daily_summary_slots",
+                        modifier = if (dailySummarySlots == null) {
+                            Modifier.semantics(mergeDescendants = true) { disabled() }
+                        } else {
+                            Modifier
+                        },
+                        enabled = dailySummarySlots != null,
                         title = stringResource(R.string.daily_briefing_times),
-                        subtitle = slotsText,
+                        value = slotsText,
                         leadingContent = {
                             Icon(
                                 MuseIcons.clock,
@@ -919,11 +1015,13 @@ fun AgentSettingsPage(
                         },
                         onClick = { showSlotsDialog = true },
                     )
+                    if (dailySummarySlots == null) {
+                        continuation(key = "daily_slots_loading") { slotLoad.Pending() }
+                    }
                     if (proactiveConfig.enabled && io.zer0.muse.feature.FeatureFlags.MOMENTS) {
                         switchItem(
                             key = "moment_toggle",
                             title = stringResource(R.string.settings_agent_content_moment),
-                            subtitle = momentCountSub,
                             checked = dailyMomentCount > 0,
                             onCheckedChange = { v -> scope.launch { settings.saveDailyMomentCount(if (v) 2 else 0) } },
                             leadingContent = {
@@ -1003,7 +1101,7 @@ fun AgentSettingsPage(
                                 checked = proactiveConfig.agentSessionEnabled,
                                 onCheckedChange = { v ->
                                     scope.launch {
-                                        settings.saveProactiveMessageConfig(proactiveConfig.copy(agentSessionEnabled = v))
+                                        saveReminder { it.copy(agentSessionEnabled = v) }
                                     }
                                 },
                                 leadingContent = {
@@ -1021,7 +1119,7 @@ fun AgentSettingsPage(
                                 checked = proactiveConfig.allowPlainChatSession,
                                 onCheckedChange = { v ->
                                     scope.launch {
-                                        settings.saveProactiveMessageConfig(proactiveConfig.copy(allowPlainChatSession = v))
+                                        saveReminder { it.copy(allowPlainChatSession = v) }
                                     }
                                 },
                                 leadingContent = {
@@ -1075,68 +1173,35 @@ fun AgentSettingsPage(
                                 },
                                 onClick = { showOffsetPicker = true },
                             )
-                            actionItem(
-                                key = "adv_test_send",
-                                title = if (testSending) {
-                                    stringResource(R.string.settings_agent_test_generating)
-                                } else {
-                                    stringResource(R.string.settings_agent_test_message)
-                                },
-                                loading = testSending,
-                                enabled = !testSending,
-                                onClick = {
-                                    testSending = true
-                                    scope.launch {
-                                        try {
-                                            val result = proactiveScheduler.runCycle(
-                                                io.zer0.muse.proactive.ProactiveScheduler.TRIGGER_MANUAL,
-                                                force = true,
-                                            )
-                                            MuseToast.show(
-                                                if (result.alreadyRunning) testAlreadyRunningText else result.detail,
-                                                3500,
-                                            )
-                                        } catch (e: Exception) {
-                                            if (e is kotlin.coroutines.cancellation.CancellationException) throw e
-                                            Logger.w("AgentSettingsPage", "测试主动消息失败: ${e.message}")
-                                            MuseToast.show(
-                                                localizedResources.getString(R.string.settings_agent_test_failed, e.message),
-                                            )
-                                        } finally {
-                                            testSending = false
-                                        }
-                                    }
-                                },
-                            )
                         }
                     }
                 }
             }
-
-            item(key = "proactive_background_group") {
-                CardGroup(title = { Text(stringResource(R.string.settings_agent_group_background)) }) {
-                    navigationItem(
-                        key = "proactive_keep_alive_nav",
-                        title = stringResource(R.string.settings_keep_alive_title),
-                        leadingContent = {
-                            Icon(
-                                MuseIcons.battery,
-                                null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(MuseIconSizes.iconMedium),
-                            )
-                        },
-                        onClick = onOpenKeepAlive,
-                    )
-                }
+        }
+        item(key = "proactive_background_group") {
+            CardGroup(title = { Text(stringResource(R.string.settings_agent_group_background)) }) {
+                navigationItem(
+                    key = "proactive_keep_alive_nav",
+                    title = stringResource(R.string.ui106_permissions_background),
+                    leadingContent = {
+                        Icon(
+                            MuseIcons.battery,
+                            null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MuseIconSizes.iconMedium),
+                        )
+                    },
+                    onClick = onOpenKeepAlive,
+                )
             }
         }
     }
 
     // ── v1.xxx: 每日总结时段选择弹窗(整点 chip 多选,替代此前裸文本逗号输入;仍以逗号分隔小时存储)──
-    if (showSlotsDialog) {
+    val loadedSlots = dailySummarySlots
+    if (showSlotsDialog && loadedSlots != null) {
         // 仅保留合法 0-23 的初始值;用 remember(非 saveable)保存 Set,避免非 Bundle 类型在进程重建时崩溃
-        var selectedSlots by remember { mutableStateOf(dailySummarySlots.filter { it in 0..23 }.toSet()) }
+        var selectedSlots by remember { mutableStateOf(loadedSlots.filter { it in 0..23 }.toSet()) }
         // 按自然时段分组展示 0-23 全部整点,聚焦常见时段
         val slotGroups = listOf(
             stringResource(R.string.settings_agent_daily_summary_slots_group_early) to listOf(0, 1, 2, 3, 4, 5),
@@ -1428,13 +1493,13 @@ fun AgentSettingsPage(
                 // 直接写回免打扰语义;换算交给 QuietHoursWindow,不再在这里手写取反。
                 val allowed = QuietHoursWindow.QuietHours(s, e).toAllowed()
                 scope.launch {
-                    settings.saveProactiveMessageConfig(
-                        proactiveConfig.copy(
+                    saveReminder {
+                        it.copy(
                             allowedHourStart = allowed.startHour,
                             allowedHourEnd = allowed.endHour,
                             allDayAllowed = allDay,
-                        ),
-                    )
+                        )
+                    }
                 }
                 showQuietHoursPicker = false
             },
@@ -1447,7 +1512,7 @@ fun AgentSettingsPage(
     if (showAssistantPicker) {
         MuseDialog(
             onDismissRequest = { showAssistantPicker = false },
-            title = stringResource(R.string.settings_agent_select_assistant_title),
+            title = stringResource(R.string.settings_reminder_pick_sender),
             content = {
                 Column {
                     // v1.74: 局部变量捕获避免 !!(委托属性无法 smart-cast)
@@ -1474,16 +1539,13 @@ fun AgentSettingsPage(
                         }
                         else -> {
                             assistantList.forEach { assistant ->
-                                val selected = assistant.id == proactiveConfig.agentId ||
-                                    (proactiveConfig.agentId.isBlank() && assistant.id == "default")
+                                val selected = assistant.id == notificationAssistantId
                                 AgentPickerRow(
                                     assistant = assistant,
                                     selected = selected,
                                     onClick = {
                                         scope.launch {
-                                            settings.saveProactiveMessageConfig(
-                                                proactiveConfig.copy(agentId = assistant.id),
-                                            )
+                                            saveReminder(requireOwner = assistant) { it.copy(agentId = assistant.id) }
                                         }
                                         showAssistantPicker = false
                                     },
@@ -1554,9 +1616,7 @@ fun AgentSettingsPage(
             confirmText = stringResource(R.string.common_save),
             onConfirm = {
                 scope.launch {
-                    settings.saveProactiveMessageConfig(
-                        proactiveConfig.copy(intervalMinutes = minutes, sendProbability = probability),
-                    )
+                    saveReminder { it.copy(intervalMinutes = minutes, sendProbability = probability) }
                 }
                 showIntervalPicker = false
             },
@@ -1598,9 +1658,7 @@ fun AgentSettingsPage(
             confirmText = stringResource(R.string.common_save),
             onConfirm = {
                 scope.launch {
-                    settings.saveProactiveMessageConfig(
-                        proactiveConfig.copy(sendProbability = pct),
-                    )
+                    saveReminder { it.copy(sendProbability = pct) }
                 }
                 showProbabilityPicker = false
             },
@@ -1666,9 +1724,7 @@ fun AgentSettingsPage(
             confirmText = stringResource(R.string.common_save),
             onConfirm = {
                 scope.launch {
-                    settings.saveProactiveMessageConfig(
-                        proactiveConfig.copy(randomOffsetMinutes = alignedMinutes),
-                    )
+                    saveReminder { it.copy(randomOffsetMinutes = alignedMinutes) }
                 }
                 showOffsetPicker = false
             },
@@ -1712,9 +1768,7 @@ fun AgentSettingsPage(
             confirmText = stringResource(R.string.common_save),
             onConfirm = {
                 scope.launch {
-                    settings.saveProactiveMessageConfig(
-                        proactiveConfig.copy(dailyGuaranteeHours = hours),
-                    )
+                    saveReminder { it.copy(dailyGuaranteeHours = hours) }
                 }
                 showGuaranteePicker = false
             },
@@ -1777,7 +1831,7 @@ fun AgentSettingsPage(
             confirmText = stringResource(R.string.common_save),
             onConfirm = {
                 scope.launch {
-                    settings.saveProactiveMessageConfig(proactiveConfig.copy(temperature = alignedValue))
+                    saveReminder { it.copy(temperature = alignedValue) }
                 }
                 showTemperaturePicker = false
             },
@@ -1791,7 +1845,7 @@ fun AgentSettingsPage(
 @Composable
 fun ProactiveMessageSettingsPage(
     onBack: () -> Unit,
-    onOpenDirectives: () -> Unit = {},
+    onOpenDirectives: (String?) -> Unit,
     onOpenKeepAlive: () -> Unit = {},
     onOpenUserInbox: (() -> Unit)? = null,
 ) {
@@ -1801,7 +1855,6 @@ fun ProactiveMessageSettingsPage(
         onOpenDirectives = onOpenDirectives,
         onOpenKeepAlive = onOpenKeepAlive,
         proactiveOnly = true,
-        showProactiveSettings = true,
         onOpenUserInbox = onOpenUserInbox,
     )
 }
@@ -1812,7 +1865,7 @@ private fun AgentPickerRow(assistant: AssistantEntity, selected: Boolean, onClic
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(enabled = assistant.enabled, onClick = onClick)
             .padding(MusePaddings.cardInner),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1829,7 +1882,9 @@ private fun AgentPickerRow(assistant: AssistantEntity, selected: Boolean, onClic
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
-        if (selected) {
+        if (!assistant.enabled) {
+            Text(stringResource(R.string.common_state_disabled), style = MaterialTheme.typography.bodySmall)
+        } else if (selected) {
             Icon(MuseIcons.check, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
         }
     }

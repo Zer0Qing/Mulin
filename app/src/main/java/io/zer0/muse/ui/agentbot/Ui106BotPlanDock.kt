@@ -507,6 +507,17 @@ private fun Ui106BotPlanSummary(
                     )
                 }
                 Ui106BotPlanSegments(item.steps)
+                if (item.steps.size > MAX_SEGMENTED_PLAN_STEPS) {
+                    item.steps.firstOrNull { it in activePlanStepStates }?.let { step ->
+                        Text(
+                            text = stringResource(step.labelRes),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
             Icon(
                 MuseIcons.chevronUp,
@@ -566,7 +577,7 @@ private fun Ui106BotPlanSegments(states: List<ProgressStepState>) {
     val reducedMotion = MuseMotion.isReducedMotion()
     val spec = MuseMotion.tween<Float>(MuseAnimation.FAST_MS, MuseAnimation.EaseOutCubic)
     if (states.size > MAX_SEGMENTED_PLAN_STEPS) {
-        val rawFraction = states.sumOf { planSegmentFill(it).toDouble() }.toFloat() / states.size
+        val rawFraction = states.count { it == ProgressStepState.DONE }.toFloat() / states.size
         val animated = animateFloatAsState(rawFraction.coerceIn(0f, 1f), spec, label = "Plan smooth progress")
         Canvas(Modifier.fillMaxWidth().height(MuseSpacing.xs)) {
             val radius = CornerRadius(size.height / 2f)
