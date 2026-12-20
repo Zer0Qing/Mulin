@@ -4,6 +4,10 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.chat.PendingToolCallStore
 import io.zer0.muse.data.SecureKeyCipher
+import io.zer0.muse.mcp.McpToolCallResult
+import io.zer0.muse.mcp.McpToolResultPresentation
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.runBlocking
 import io.zer0.ai.core.ToolCall
 import kotlinx.serialization.json.Json
@@ -253,6 +257,27 @@ class ReceiptSemanticsTest {
         content = "arbitrary text plus a trustworthy host receipt"
         assertEquals(content, send("three", "first", "assistant"))
         assertEquals(3, writes)
+
+        val complete = Json.parseToJsonElement("{\"status\":\"completed\"}")
+        metadata = complete.toString()
+        fun presented(text: String) = McpToolResultPresentation.formatToolResult(
+            McpToolCallResult(
+                content = listOf(JsonObject(mapOf("type" to JsonPrimitive("text"), "text" to JsonPrimitive(text)))),
+                structuredContent = complete,
+            ),
+        )
+
+        content = presented("Result unknown")
+        assertEquals(TaskActionPolicy.UNVERIFIED, send("conflict", "first", "assistant"))
+        val reopened = PendingToolCallStore.swapStorageDirectory(null)
+        PendingToolCallStore.swapStorageDirectory(reopened)
+        assertEquals(TaskActionPolicy.UNVERIFIED, send("conflict", "other", "delegate", "{\"extra\":true}"))
+        assertEquals(4, writes)
+
+        content = presented("The user record mentions result unknown and completed status.")
+        assertEquals(content, send("ordinary-content", "first", "assistant"))
+        assertEquals(TaskActionPolicy.ALREADY_SENT, send("ordinary-content", "other", "assistant"))
+        assertEquals(5, writes)
     }
 
     @Test

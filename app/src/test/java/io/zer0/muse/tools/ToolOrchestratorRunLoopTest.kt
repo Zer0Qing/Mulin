@@ -756,6 +756,11 @@ class ToolOrchestratorRunLoopTest {
         assertEquals(1, card.steps.size)
         assertEquals(TaskStepStatus.TIMED_OUT, card.steps.first().status)
         assertTrue(card.hasFailedSteps)
+        assertTrue(history.single { it.role == MessageRole.TOOL && it.toolCallId == "t1" }.content.startsWith("[超时]"))
+        val priorStorage = PendingToolCallStore.swapStorageDirectory(null)
+        PendingToolCallStore.swapStorageDirectory(priorStorage)
+        val receipt = PendingToolCallStore.getForChat("session-1").single { it.toolCallId == "t1" }
+        assertTrue(receipt.outcomeUnknown)
     }
 
     @Test
