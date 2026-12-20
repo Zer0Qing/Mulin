@@ -1036,4 +1036,10 @@
     <string name="task_inquiry_confirmed">Подтверждение получено. Итог ещё не проверен.</string>
     <string name="task_inquiry_ended">Операция завершилась без подтверждения.</string>
     <string name="task_inquiry_notification">Не удалось отправить системное уведомление. Проверьте ожидающие действия здесь.</string>
+
+    <string name="chat_restart_continue">Наш разговор прервался. Напишите «продолжай», и я продолжу с того же места.</string>
+    <string name="chat_restart_verify_result">Я не могу подтвердить, выполнено ли последнее действие. Проверьте результат и скажите, как действовать дальше.</string>
+    <string name="chat_restart_needs_approval">Последнее действие требует подтверждения. Скажите, как вы хотите продолжить.</string>
+    <string name="chat_restart_wrong_space">Вернитесь в пространство, где начался этот разговор.</string>
+    <string name="chat_restart_missing_scope">Я не могу подтвердить исходное пространство. Скажите, что нужно продолжить.</string>
 </resources>

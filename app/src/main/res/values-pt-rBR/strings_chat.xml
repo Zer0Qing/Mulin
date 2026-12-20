@@ -1030,4 +1030,10 @@
     <string name="task_inquiry_confirmed">Confirmação recebida. O resultado final ainda não foi verificado.</string>
     <string name="task_inquiry_ended">A operação terminou sem confirmação.</string>
     <string name="task_inquiry_notification">Falha na notificação do sistema. Confira as pendências aqui.</string>
+
+    <string name="chat_restart_continue">A conversa foi interrompida. Envie “continue” para eu retomar de onde paramos.</string>
+    <string name="chat_restart_verify_result">Não consigo confirmar se a última ação foi concluída. Confira o resultado e me diga como prosseguir.</string>
+    <string name="chat_restart_needs_approval">A última ação ainda precisa de confirmação. Me diga como quer prosseguir.</string>
+    <string name="chat_restart_wrong_space">Volte ao espaço onde esta conversa começou.</string>
+    <string name="chat_restart_missing_scope">Não consigo confirmar o espaço original. Me diga o que você quer retomar.</string>
 </resources>

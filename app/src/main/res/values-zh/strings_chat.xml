@@ -16,4 +16,10 @@
     <string name="task_inquiry_confirmed">已收到你的确认，最终结果还需核实。</string>
     <string name="task_inquiry_ended">这次操作已结束，未收到完成确认。</string>
     <string name="task_inquiry_notification">系统通知未能发出。请在这里查看待处理事项。</string>
+
+    <string name="chat_restart_continue">刚才的对话中断了。发送“继续”，我会接着处理。</string>
+    <string name="chat_restart_verify_result">我无法确认刚才的操作是否完成。请先核实结果，再告诉我接下来怎么做。</string>
+    <string name="chat_restart_needs_approval">刚才的操作仍需确认。请告诉我你想怎样处理。</string>
+    <string name="chat_restart_wrong_space">请切回开始这次对话时使用的空间。</string>
+    <string name="chat_restart_missing_scope">我无法确认这次对话原来的空间。请重新说明你想接着处理什么。</string>
 </resources>

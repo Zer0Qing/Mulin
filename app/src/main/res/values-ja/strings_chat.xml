@@ -1027,4 +1027,10 @@
     <string name="task_inquiry_confirmed">確認を受け取りました。最終結果は未確認です。</string>
     <string name="task_inquiry_ended">確認がないまま操作が終了しました。</string>
     <string name="task_inquiry_notification">システム通知を送れませんでした。保留中の項目をここでご確認ください。</string>
+
+    <string name="chat_restart_continue">先ほどの会話が中断されました。「続けて」と送ると、続きから進めます。</string>
+    <string name="chat_restart_verify_result">直前の操作が完了したか確認できません。結果を確認してから、次にどうするか教えてください。</string>
+    <string name="chat_restart_needs_approval">直前の操作には確認が必要です。どう進めるか教えてください。</string>
+    <string name="chat_restart_wrong_space">この会話を始めたスペースに戻ってください。</string>
+    <string name="chat_restart_missing_scope">元のスペースを確認できません。何を続けたいか教えてください。</string>
 </resources>

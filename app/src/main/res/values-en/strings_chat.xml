@@ -1410,4 +1410,10 @@
     <string name="task_inquiry_confirmed">Your confirmation was received. The final result is unverified.</string>
     <string name="task_inquiry_ended">The action ended without confirmation.</string>
     <string name="task_inquiry_notification">The system notification failed. Check pending items here.</string>
+
+    <string name="chat_restart_continue">Our conversation was interrupted. Send “continue” and I’ll pick up where we left off.</string>
+    <string name="chat_restart_verify_result">I can’t confirm whether the last action went through. Check the result, then tell me how to proceed.</string>
+    <string name="chat_restart_needs_approval">The last action still needs your confirmation. Tell me how you’d like to proceed.</string>
+    <string name="chat_restart_wrong_space">Switch back to the space where this conversation started.</string>
+    <string name="chat_restart_missing_scope">I can’t verify the original space. Tell me what you’d like to pick up.</string>
 </resources>

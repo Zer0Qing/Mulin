@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="chat_restart_continue">剛才的對話中斷了。傳送「繼續」，我會接著處理。</string>
-    <string name="chat_restart_verify_result">我無法確認剛才的操作是否完成。請先核實結果，再告訴我接下來怎麼做。</string>
-    <string name="chat_restart_needs_approval">剛才的操作仍需確認。請告訴我你想怎樣處理。</string>
-    <string name="chat_restart_wrong_space">請切回開始這次對話時使用的空間。</string>
-    <string name="chat_restart_missing_scope">我無法確認這次對話原本的空間。請重新說明你想接著處理什麼。</string>
-</resources>
