@@ -189,7 +189,8 @@ object ToolCategories {
             "channel_reply",
             "list_stickers",
             "send_sticker",
-        )
+            "mcp_login",
+        ) + MemoryActions.names
 
     /** 全局权限页管理(高风险执行/浏览器/工作区/UI 自动化)。 */
     val GLOBAL: Set<String> =

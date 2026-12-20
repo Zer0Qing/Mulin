@@ -151,7 +151,7 @@ class ToolOrchestrator(
      */
     private fun screenshotOf(toolResult: String, isSuccess: Boolean): ScreenshotPayload? = ToolScreenshotPayload.of(toolResult, isSuccess)
 
-    enum class ToolExecStatus { SUCCESS, FAILED, DENIED, BUDGET_BLOCKED, INTERRUPTED, APPROVAL_PENDING, TIMED_OUT, CANCELLED }
+    enum class ToolExecStatus { SUCCESS, FAILED, DENIED, BUDGET_BLOCKED, INTERRUPTED, APPROVAL_PENDING, TIMED_OUT, CANCELLED, UNKNOWN }
 
     /**
      * Phase 3: 工具执行终态 → 任务卡步骤状态映射。
@@ -161,7 +161,7 @@ class ToolOrchestrator(
      */
     private fun ToolExecStatus.toTaskStepStatus(): TaskStepStatus = when (this) {
         ToolExecStatus.SUCCESS -> TaskStepStatus.SUCCESS
-        ToolExecStatus.FAILED -> TaskStepStatus.FAILED
+        ToolExecStatus.FAILED, ToolExecStatus.UNKNOWN -> TaskStepStatus.FAILED
         // 用户主动拒绝不是失败:工具没跑、也没报错,与「取消」同档更贴实际。
         ToolExecStatus.DENIED -> TaskStepStatus.CANCELLED
         ToolExecStatus.BUDGET_BLOCKED -> TaskStepStatus.BUDGET_BLOCKED
@@ -170,6 +170,9 @@ class ToolOrchestrator(
         ToolExecStatus.TIMED_OUT -> TaskStepStatus.TIMED_OUT
         ToolExecStatus.APPROVAL_PENDING -> TaskStepStatus.RUNNING
     }
+
+    private val ToolExecStatus.outcomeUnknown: Boolean
+        get() = this == ToolExecStatus.TIMED_OUT || this == ToolExecStatus.UNKNOWN || this == ToolExecStatus.CANCELLED
 
     private data class ToolExecResult(
         val idx: Int,
@@ -245,6 +248,7 @@ class ToolOrchestrator(
         var currentAssistantId = params.initialAssistantId
         var firstTokenTime = 0L
         val citationUrls = mutableListOf<String>()
+        val memoryReceipts = MemoryReceipts(context)
         val toolRounds = mutableListOf<ToolRoundEntity>()
         var forceFinalResponse = false
         var nativeFallbackUsed = false
@@ -427,7 +431,7 @@ class ToolOrchestrator(
                     }
 
                     val assistantToolMsg = outcome.assistantMessage
-                    val rawToolCallList = assistantToolMsg.toolCalls ?: emptyList()
+                    val rawToolCallList = assistantToolMsg.toolCalls.orEmpty().map(ToolDataPrivacy::forDispatch)
                     val truncatedArgsRound = outcome.toolCallsTruncated
                     val sanitizedCalls =
                         if (truncatedArgsRound) {
@@ -458,7 +462,7 @@ class ToolOrchestrator(
                                 !call.questionMessageId.isNullOrBlank() && call.questionMessageId != questionId
                         }.mapTo(usedCallIds) { it.toolCallId }
                     }
-                    val toolCallList = uniqueToolCalls(sanitizedCalls, round, usedCallIds)
+                    val toolCallList = uniqueToolCalls(sanitizedCalls, round, usedCallIds).map(ToolDataPrivacy::forDispatch)
                     if (rawToolCallList.size != toolCallList.size) {
                         Logger.w(
                             TAG,
@@ -684,7 +688,7 @@ class ToolOrchestrator(
                                                     ToolDataPrivacy.safeResultForPersistence(tc.name, result.finalToolResult)
                                                 },
                                                 generationId = executionIdentity.generationId,
-                                                outcomeUnknown = result.status == ToolExecStatus.TIMED_OUT,
+                                                outcomeUnknown = result.status.outcomeUnknown,
                                             )
                                         }.onError { _, error -> Logger.w(TAG, "保存工具回执失败", error) }
                                     }
@@ -857,6 +861,7 @@ class ToolOrchestrator(
                     var reasoningArchived = false
                     for (result in execResults) {
                         val (idx, tc, finalToolResult, isSuccess, displayResult) = result
+                        memoryReceipts.record(tc.name, finalToolResult, isSuccess)
                         val showToolReceipt = tc.id !in productHelpCallIds &&
                             (tc.name !in silentToolNames || tc.name == "send_sticker")
                         if (showToolReceipt && isSuccess && (tc.name == "show_card" || tc.name == "render_data")) {
@@ -1294,7 +1299,10 @@ class ToolOrchestrator(
                     message = terminationDetail ?: effectiveReason.name,
                 )
             },
-            finalAssistantMessage = finalAssistantMessage,
+            finalAssistantMessage = finalAssistantMessage?.let { message ->
+                val text = memoryReceipts.finish(params.toolExecutionContext?.memoryUserText, message.content)
+                if (text == message.content) message else message.copy(content = text)
+            },
             toolRounds = toolRounds.toList(),
             terminationReason = effectiveReason,
         )
@@ -1554,13 +1562,15 @@ class ToolOrchestrator(
                         }.onError { _, cause -> Logger.w(TAG, "Unable to persist retry receipt", cause) }.isSuccess
                         if (saved) {
                             resultOf {
-                                if (durable) {
+                                if (durable && !receipt.status.outcomeUnknown) {
                                     PendingToolCallStore.clearResolved(session, setOf(tc.id))
                                 } else {
                                     PendingToolCallStore.recordResult(
                                         session,
                                         tc.id,
                                         ToolDataPrivacy.safeResultForPersistence(tc.name, receipt.finalToolResult),
+                                        generationId = identity.generationId,
+                                        outcomeUnknown = receipt.status.outcomeUnknown,
                                     )
                                 }
                             }.onError { _, cause -> Logger.w(TAG, "Unable to settle retry checkpoint", cause) }
@@ -1630,6 +1640,7 @@ class ToolOrchestrator(
             )
         }
         val snapshot = params.routeSnapshot
+        val freshMcp = snapshot?.registrations?.get(tc.name)?.definition?.mcpOrigin?.requiresFreshApproval == true
         if (!host.wasToolOffered(tc.name) ||
             (snapshot != null && !toolRegistry.currentSnapshotRoute(snapshot, tc.name, params.toolExecutionContext))
         ) {
@@ -1725,12 +1736,20 @@ class ToolOrchestrator(
             // 原来预检在审批之后：注定失败的调用也会先弹一次审批，用户点了「允许」再被告知执行不了。
             val screenTool = io.zer0.muse.automation.core.isScreenAutomationTool(tc.name)
             val screenEnabled = !screenTool || host.automationEnabled()
-            val preflight = ToolChannelPreflight.checkPreflightable(
+            val notificationBlock = if (tc.name == "notify" && snapshot?.routeFor(tc.name) !is ToolRouteSnapshot.Route.Skill) {
+                NotifyTool.preflight(paramsMap["priority"]?.toString(), toolRegistry.toolAlertAvailable)
+            } else {
+                null
+            }
+            val preflight = notificationBlock ?: ToolChannelPreflight.checkPreflightable(
                 tc.name,
                 if (screenTool && screenEnabled) host.availableDeviceChannels() else null,
                 screenEnabled,
             )
             if (preflight is ToolChannelPreflight.Result.Blocked) {
+                if (tc.name == "notify" && NotifyTool.needsTaskFollowUp(preflight.message)) {
+                    currentCoroutineContext()[MissedTaskNotification]?.record?.invoke(params.sessionId)
+                }
                 Logger.w(TAG, "预检拦截 ${tc.name}: ${preflight.message.take(60)}")
                 withTurnLock(stateLock) {
                     taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { s ->
@@ -1758,13 +1777,24 @@ class ToolOrchestrator(
                 params.sessionId.takeIf(String::isNotBlank)?.let(browserManagerRegistry::getForSession)
             } else null
             val approvalOrigin = approvalBrowser?.let(BrowserAutomationTool::currentPageOrigin)
+            val action = TaskAction(tc, approvalContext, snapshot, approvalOrigin.orEmpty())
             val resolvedApproval =
                 withTurnLock(approvalLock) {
+                    action.refusal()?.let { return@withTurnLock ToolApprovalState.Denied(it, source = DenySource.POLICY) }
                     val blocked = toolRegistry.screenAutomationBlock(tc.name)
                     val browserOriginDenied = if (BrowserAutomationTool.requiresPerCallApproval(tc.name) && approvalOrigin == null) {
                         ToolApprovalState.Denied("当前页面域名未知，无法确认在哪个站点操作", source = DenySource.POLICY)
                     } else null
+                    val memoryBlock = MemoryActions.blocked(tc.name, approvalContext?.memoryUserText)
                     val specialOutcome: SettingsProposalOutcome? = when {
+                        ToolDataPrivacy.rejectsArguments(tc.name, tc.arguments) ->
+                            SettingsProposalOutcome.Denied("Invalid or protected arguments.")
+                        memoryBlock != null -> SettingsProposalOutcome.Denied(memoryBlock)
+                        tc.name in MemoryActions.confirm -> toolRegistry.memoryFacts?.preview(
+                            tc.name,
+                            toolRegistry.parseArgumentsLenient(tc.arguments).mapValues { toolRegistry.jsonArgValue(it.value) },
+                            approvalContext,
+                        ) ?: SettingsProposalOutcome.Denied("Memory unavailable.")
                         appUiWrite -> appUiChange?.let {
                             AppUiVisibilityTool.registeredApprovalPreview(it, tc.id, approvalContext)
                         }
@@ -1819,6 +1849,16 @@ class ToolOrchestrator(
                     }
                 }
             val approvalState = when {
+                freshMcp && resolvedApproval.isExecutable &&
+                    (
+                        !userApprovalRequested || resolvedApproval !is ToolApprovalState.Approved ||
+                            resolvedApproval.argOverrides.isNotEmpty()
+                        ) ->
+                    ToolApprovalState.Denied("Fresh MCP confirmation required.", source = DenySource.POLICY)
+                action.needsApproval && resolvedApproval !is ToolApprovalState.Denied &&
+                    resolvedApproval !is ToolApprovalState.Answered &&
+                    (!userApprovalRequested || resolvedApproval !is ToolApprovalState.Approved || resolvedApproval.argOverrides.isNotEmpty()) ->
+                    ToolApprovalState.Denied(TaskActionPolicy.STALE, source = DenySource.POLICY)
                 resolvedApproval == ToolApprovalState.Pending ->
                     ToolApprovalState.Denied("Approval is still pending", source = DenySource.SYSTEM)
                 retryCurrent != null && resolvedApproval !is ToolApprovalState.Denied &&
@@ -1839,6 +1879,7 @@ class ToolOrchestrator(
             }
 
             if (approvalState is ToolApprovalState.Denied) {
+                TaskActionPolicy.notice(approvalState.reason)?.let { host.onToolLoopError(ChatErrorType.TOOL_ERROR, it, false) }
                 val deniedResult = kotlinx.serialization.json.buildJsonObject {
                     put("error", kotlinx.serialization.json.JsonPrimitive(denialErrorLabel(approvalState.source)))
                     put("reason", kotlinx.serialization.json.JsonPrimitive(approvalState.reason))
@@ -1874,7 +1915,7 @@ class ToolOrchestrator(
                     tc,
                     deniedResult,
                     false,
-                    status = ToolExecStatus.DENIED,
+                    status = if (approvalState.reason == TaskActionPolicy.UNVERIFIED) ToolExecStatus.UNKNOWN else ToolExecStatus.DENIED,
                     delegation = delegated?.copy(state = denial),
                 )
             }
@@ -2008,6 +2049,17 @@ class ToolOrchestrator(
                 if (!host.mayDispatchDeviceTool(tc.name, args, approvalState)) return false
                 return retryCurrent?.invoke() != false
             }
+            suspend fun dispatchAction(abandoned: () -> Boolean, execute: suspend () -> String): String =
+                action.dispatch(
+                    tc.copy(arguments = effectiveArguments), executionContext,
+                    approved = userApprovalRequested && approvalState is ToolApprovalState.Approved,
+                    current = {
+                        permitted() && !abandoned() &&
+                            (!action.needsApproval || retryCurrent != null || approvalContext?.toolPkgSourceCurrent?.invoke() != false) &&
+                            (approvalBrowser == null || BrowserAutomationTool.currentPageOrigin(approvalBrowser) == approvalOrigin)
+                    },
+                    execute = execute,
+                )
             val executionStartedAt = System.currentTimeMillis()
             val traceDispatchAt = java.util.concurrent.atomic.AtomicReference<Long?>(null)
             fun recordDispatch() {
@@ -2028,25 +2080,26 @@ class ToolOrchestrator(
                 } else if (route is ToolRouteSnapshot.Route.Skill || (route == null && skill != null)) {
                     val skillToExecute = (route as? ToolRouteSnapshot.Route.Skill)?.skill ?: requireNotNull(skill)
                     withTimeoutOrNull(effectiveToolTimeoutMs) {
-                        if (!permitted()) return@withTimeoutOrNull "Error: " + context.getString(R.string.tools_retry_context_changed)
-                        recordDispatch()
-                        val capture = DelegationCallObserver { observedDelegation = it }
-                        kotlinx.coroutines.withContext(capture + dispatchContext) {
-                            skillExecutor.execute(
-                                skill = skillToExecute,
-                                argumentsJson = effectiveArguments,
-                                onProgress = { msg ->
-                                    // Phase 3: onProgress 仅 skill 执行分支可达,而 skill 路由的工具不会进入
-                                    // 只读并发轮(shouldExecuteRoundInParallel 排除 skill),此处无需加锁。
-                                    taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { s ->
-                                        s.copy(progressText = msg)
-                                    }
-                                },
-                                turnKey = params.searchTurnKey(),
-                                sessionId = params.sessionId,
-                                executionContext = executionContext,
-                                onKnowledgeUserResult = { knowledgeUserResult = it },
-                            )
+                        dispatchAction({ false }) {
+                            recordDispatch()
+                            val capture = DelegationCallObserver { observedDelegation = it }
+                            kotlinx.coroutines.withContext(capture + dispatchContext) {
+                                skillExecutor.execute(
+                                    skill = skillToExecute,
+                                    argumentsJson = effectiveArguments,
+                                    onProgress = { msg ->
+                                        // Phase 3: onProgress 仅 skill 执行分支可达,而 skill 路由的工具不会进入
+                                        // 只读并发轮(shouldExecuteRoundInParallel 排除 skill),此处无需加锁。
+                                        taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { s ->
+                                            s.copy(progressText = msg)
+                                        }
+                                    },
+                                    turnKey = params.searchTurnKey(),
+                                    sessionId = params.sessionId,
+                                    executionContext = executionContext,
+                                    onKnowledgeUserResult = { knowledgeUserResult = it },
+                                )
+                            }
                         }
                     }
                 } else {
@@ -2055,99 +2108,115 @@ class ToolOrchestrator(
                         // 阻塞型工具在专用线程执行;顶层 suspend 的 executeFromJson 用 runBlocking
                         // 桥接为阻塞调用(与工具内部 runBlocking 同线程,中断可传递),超时可被真正中断
                         kotlinx.coroutines.runBlocking(dispatchContext) {
-                            if (gate.isAbandoned || !permitted()) {
-                                return@runBlocking "Error: " + context.getString(R.string.tools_retry_context_changed)
-                            }
-                            recordDispatch()
-                            if (tc.name in BROWSER_TOOL_NAMES) {
-                                val sessionBm = browserManagerRegistry.getForSession(params.sessionId)
-                                val argsMap = toolRegistry.parseArgumentsLenient(subagentSessionFix)
-                                    .mapValues { (_, value) -> toolRegistry.jsonArgValue(value) }
-                                BrowserAutomationTool.executeFromArgs(
-                                    tc.name,
-                                    argsMap,
-                                    sessionBm,
-                                    userApproved = (approvalState is ToolApprovalState.Approved || approvalState is ToolApprovalState.Auto) &&
-                                        sessionBm === approvalBrowser,
-                                    approvedOrigin = approvalOrigin,
-                                    observation = observation,
-                                )
-                            } else {
-                                val approved = approvalState as? ToolApprovalState.Approved
-                                val approvedPlugin = approved?.pluginInstall
-                                val baseContext = executionContext ?: if (
-                                    tc.name == "show_card" || tc.name == "update_card_data" || approvedPlugin != null ||
-                                    tc.name in reminderContextTools || io.zer0.muse.automation.core.isScreenAutomationTool(tc.name)
-                                ) {
-                                    ToolExecutionContext(scope = "chat", spaceId = "", sessionId = params.sessionId)
-                                } else {
-                                    null
-                                }
-                                if (baseContext != null) {
-                                    val effectiveMessageId =
-                                        when (tc.name) {
-                                            "show_card" -> displayMessageId.toString()
-                                            "update_card_data" -> lastShownCardId ?: baseContext.messageId
-                                            else -> baseContext.messageId
-                                        }
-                                    // 进度回调是**每次调用**的上下文（要绑 taskCardId + idx），
-                                    // 宿主只能给出会话级字段，所以在这里 copy 一份补上。
-                                    // 与 skill 分支写的是同一块 progressText，用户看到的是同一个入口。
-                                    val callContext = baseContext.copy(
-                                        messageId = effectiveMessageId,
-                                        sessionId = if (tc.name in reminderContextTools) baseContext.sessionId ?: params.sessionId else baseContext.sessionId,
-                                        toolCallId = if (tc.name in reminderContextTools) tc.id else baseContext.toolCallId,
-                                        approvedPluginInstall = approvedPlugin,
-                                        autonomousAccessibility = approved?.autonomousAccessibility,
-                                        settingsChangeApproval = settingsPreview?.approval.takeIf {
-                                            userApprovalRequested && approved != null
-                                        },
-                                        appUiVisibility = when (tc.name) {
-                                            AppUiVisibilityTool.NAME -> appUi?.let { access ->
-                                                AppUiVisibilityAccess(access.current, appUiChange.takeIf { userApprovalRequested && approved != null })
-                                            }
-                                            FindToolsTool.TOOL_NAME -> appUi
-                                            else -> null
-                                        },
-                                        mayExecute = {
-                                            !gate.isAbandoned && baseContext.mayExecute?.invoke() != false &&
-                                                (retryCurrent == null || permitted()) &&
-                                                (settingsPreview == null || baseContext.toolPkgSourceCurrent?.invoke() != false) &&
-                                                (
-                                                    (!io.zer0.muse.automation.core.isScreenAutomationTool(tc.name) &&
-                                                        !appUiCall && settingsPreview == null) ||
-                                                        host.mayDispatchDeviceTool(tc.name, paramsMap, approvalState)
-                                                    )
-                                        },
-                                        onProgress = { msg ->
-                                            if (!gate.isAbandoned) {
-                                                taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { step ->
-                                                    if (gate.isAbandoned) step else step.copy(progressText = msg)
-                                                }
-                                            }
-                                        },
+                            dispatchAction({ gate.isAbandoned }) {
+                                recordDispatch()
+                                if (tc.name in BROWSER_TOOL_NAMES) {
+                                    val sessionBm = browserManagerRegistry.getForSession(params.sessionId)
+                                    val argsMap = toolRegistry.parseArgumentsLenient(subagentSessionFix)
+                                        .mapValues { (_, value) -> toolRegistry.jsonArgValue(value) }
+                                    BrowserAutomationTool.executeFromArgs(
+                                        tc.name,
+                                        argsMap,
+                                        sessionBm,
+                                        userApproved = (approvalState is ToolApprovalState.Approved || approvalState is ToolApprovalState.Auto) &&
+                                            sessionBm === approvalBrowser,
+                                        approvedOrigin = approvalOrigin,
+                                        observation = observation,
                                     )
-                                    if (params.routeSnapshot == null) {
-                                        toolRegistry.executeFromJson(tc.name, subagentSessionFix, callContext)
-                                    } else {
-                                        routeGuard.executeFromJson(
-                                            tc.name,
-                                            subagentSessionFix,
-                                            params.routeSnapshot,
-                                            callContext,
-                                        )
-                                    }
                                 } else {
-                                    if (params.routeSnapshot == null) {
-                                        toolRegistry.executeFromJson(tc.name, subagentSessionFix)
+                                    val approved = approvalState as? ToolApprovalState.Approved
+                                    val approvedPlugin = approved?.pluginInstall
+                                    val baseContext = executionContext ?: if (
+                                        tc.name == "show_card" || tc.name == "update_card_data" || approvedPlugin != null ||
+                                        tc.name in reminderContextTools || io.zer0.muse.automation.core.isScreenAutomationTool(tc.name)
+                                    ) {
+                                        ToolExecutionContext(scope = "chat", spaceId = "", sessionId = params.sessionId)
                                     } else {
-                                        routeGuard.executeFromJson(tc.name, subagentSessionFix, params.routeSnapshot)
+                                        null
+                                    }
+                                    if (baseContext != null) {
+                                        val effectiveMessageId =
+                                            when (tc.name) {
+                                                "show_card" -> displayMessageId.toString()
+                                                "update_card_data" -> lastShownCardId ?: baseContext.messageId
+                                                else -> baseContext.messageId
+                                            }
+                                        // 进度回调是**每次调用**的上下文（要绑 taskCardId + idx），
+                                        // 宿主只能给出会话级字段，所以在这里 copy 一份补上。
+                                        // 与 skill 分支写的是同一块 progressText，用户看到的是同一个入口。
+                                        val callContext = baseContext.copy(
+                                            offeredToolNames = host.offeredToolNames(),
+                                            messageId = effectiveMessageId,
+                                            sessionId = if (tc.name in reminderContextTools) baseContext.sessionId ?: params.sessionId else baseContext.sessionId,
+                                            toolCallId = if (tc.name in reminderContextTools || tc.name in MemoryActions.all ||
+                                                tc.name.startsWith("mcp_") || freshMcp
+                                            ) {
+                                                tc.id
+                                            } else {
+                                                baseContext.toolCallId
+                                            },
+                                            approvedPluginInstall = approvedPlugin,
+                                            autonomousAccessibility = approved?.autonomousAccessibility,
+                                            settingsChangeApproval = settingsPreview?.approval.takeIf {
+                                                userApprovalRequested && approved != null
+                                            },
+                                            appUiVisibility = when (tc.name) {
+                                                AppUiVisibilityTool.NAME -> appUi?.let { access ->
+                                                    AppUiVisibilityAccess(access.current, appUiChange.takeIf { userApprovalRequested && approved != null })
+                                                }
+                                                FindToolsTool.TOOL_NAME, ToolStatusTool.TOOL_NAME -> appUi
+                                                else -> null
+                                            },
+                                            mayExecute = {
+                                                !gate.isAbandoned && baseContext.mayExecute?.invoke() != false &&
+                                                    ((retryCurrent == null && !action.needsApproval) || permitted()) &&
+                                                    (!freshMcp || baseContext.toolPkgSourceCurrent?.invoke() == true) &&
+                                                    (settingsPreview == null || baseContext.toolPkgSourceCurrent?.invoke() != false) &&
+                                                    (
+                                                        (
+                                                            !io.zer0.muse.automation.core.isScreenAutomationTool(tc.name) &&
+                                                                !appUiCall && settingsPreview == null && tc.name !in MemoryActions.all && !freshMcp
+                                                            ) ||
+                                                            host.mayDispatchDeviceTool(tc.name, paramsMap, approvalState)
+                                                        ) && (!action.needsApproval || action.authorizationCurrent(executionContext)) && !gate.isAbandoned
+                                            },
+                                            onProgress = { msg ->
+                                                if (!gate.isAbandoned) {
+                                                    taskCardCoordinator.updateTaskCardStepForCall(taskCardId, tc.id, idx) { step ->
+                                                        if (gate.isAbandoned) step else step.copy(progressText = msg)
+                                                    }
+                                                }
+                                            },
+                                        )
+                                        if (params.routeSnapshot == null) {
+                                            toolRegistry.executeFromJson(tc.name, subagentSessionFix, callContext)
+                                        } else {
+                                            routeGuard.executeHostCall(
+                                                tc,
+                                                subagentSessionFix,
+                                                params.routeSnapshot,
+                                                callContext,
+                                                confirmed = userApprovalRequested && approved != null,
+                                            )
+                                        }
+                                    } else {
+                                        if (params.routeSnapshot == null) {
+                                            toolRegistry.executeFromJson(tc.name, subagentSessionFix)
+                                        } else {
+                                            routeGuard.executeFromJson(tc.name, subagentSessionFix, params.routeSnapshot)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (!action.enteredExecutor) throw failure
+                Logger.w(TAG, "Tool dispatch receipt unavailable")
+                TaskActionPolicy.UNVERIFIED
             } finally {
                 // A timed-out blocking handler might still be unwinding on its worker thread.
                 observation?.closeAttempt()
@@ -2161,7 +2230,14 @@ class ToolOrchestrator(
                     ?: "[超时] 工具 ${tc.name} ${effectiveToolTimeoutMs / 1000} 秒未响应，已发出取消请求。请先核实外部操作。"
             // 某些只产生外部副作用的工具可能返回空字符串。无论副作用是否已经成功,
             // 都必须给 UI 和下一轮模型一个明确的终态文本,避免卡片看起来像仍在等待。
-            val toolResult = normalizeToolResult(tc.name, rawToolResult)
+            val notice = TaskActionPolicy.notice(rawToolResult)
+            notice?.let { host.onToolLoopError(ChatErrorType.TOOL_ERROR, it, false) }
+            val toolResult = notice ?: normalizeToolResult(tc.name, rawToolResult)
+            if (tc.name == "notify" && (route == ToolRouteSnapshot.Route.Local || route == null && skill == null) &&
+                NotifyTool.needsTaskFollowUp(rawToolResult)
+            ) {
+                currentCoroutineContext()[MissedTaskNotification]?.record?.invoke(params.sessionId)
+            }
 
             val delegation = observedDelegation?.let { receipt ->
                 receipt.copy(
@@ -2180,11 +2256,12 @@ class ToolOrchestrator(
             if (runtimeMissing) {
                 params.toolExecutionContext?.onRuntimeMissing?.invoke()
             }
-            val effectiveSuccess = isSuccess && !runtimeMissing && !timedOut
+            val effectiveSuccess = notice == null && isSuccess && !runtimeMissing && !timedOut
             // Phase 3: 工具执行终态在任务卡上与 ToolExecStatus 保持一致 —
             // 超时 → TaskStepStatus.TIMED_OUT(不再被 isSuccess=false 折叠成 FAILED)。
             val execStatus =
                 when {
+                    notice == TaskActionPolicy.UNVERIFIED -> ToolExecStatus.UNKNOWN
                     timedOut || delegation?.state == DelegationCallState.TIMED_OUT -> ToolExecStatus.TIMED_OUT
                     delegation?.state == DelegationCallState.CANCELLED -> ToolExecStatus.CANCELLED
                     effectiveSuccess -> ToolExecStatus.SUCCESS
@@ -2212,7 +2289,7 @@ class ToolOrchestrator(
                 }
             }
             val llmResult =
-                if (effectiveSuccess || runtimeMissing || execStatus == ToolExecStatus.CANCELLED) {
+                if (notice != null || effectiveSuccess || runtimeMissing || execStatus == ToolExecStatus.CANCELLED) {
                     baseResult
                 } else {
                     val verdict = ToolFailureClassifier.classify(toolResult, timedOut = execStatus == ToolExecStatus.TIMED_OUT)
@@ -2308,6 +2385,7 @@ class ToolOrchestrator(
      * 只用于展示，不进审批参数，避免改变参数哈希。
      */
     private fun approvalPreview(tc: ToolCall, origin: String?): String {
+        if (tc.name in MemoryActions.all) return ToolDataPrivacy.redactText(tc.arguments)
         return if (!origin.isNullOrBlank()) {
             "当前页面域名：$origin · ${ToolDataPrivacy.safeArgumentsForPreview(tc.name, tc.arguments, 160)}"
         } else {
@@ -2525,7 +2603,7 @@ class ToolOrchestrator(
         if (toolCalls.isEmpty()) return true
         val now = System.currentTimeMillis()
         val pendings =
-            toolCalls.map { tc ->
+            toolCalls.filterNot { ToolDataPrivacy.rejectsArguments(it.name, it.arguments) }.map { tc ->
                 PendingToolCallStore.PendingToolCall(
                     chatId = sessionId,
                     toolCallId = tc.id,

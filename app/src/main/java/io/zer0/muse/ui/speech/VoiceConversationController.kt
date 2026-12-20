@@ -186,6 +186,14 @@ internal class VoiceConversationController(
         if (_state.value != VoiceConversationState.REVIEW || !bridge.isCurrentSession()) return
         val text = _transcript.value.trim()
         if (text.isEmpty()) return
+        if (bridge.handleInquiry(text)) {
+            _transcript.value = ""
+            _rawTranscript.value = ""
+            _polished.value = false
+            _hint.value = null
+            _state.value = VoiceConversationState.IDLE
+            return
+        }
         val reply = bridge.sendVoiceUtterance(text)
         if (reply == null) {
             _hint.value = sendFailedHint

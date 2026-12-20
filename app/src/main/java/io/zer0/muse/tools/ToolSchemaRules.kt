@@ -45,9 +45,9 @@ object ToolSchemaRules {
      * - 未绑定任何 MCP 服务时，`mcp_<server>__<tool>` 一律不下发。
      */
     fun localSelected(name: String, criteria: Criteria): Boolean {
-        if (name == "list_stickers" || name == "send_sticker") return false
-        if (name == "assistant_manage_delete") return false
-        if (ToolConfigStore.UNREADABLE in criteria.deniedToolNames || name in criteria.deniedToolNames) return false
+        if (name == "list_stickers" || name == "send_sticker" || name == "assistant_manage_delete") return false
+        if (name == "mcp_login" && criteria.mcpServerIds.none { it.isNotBlank() }) return false
+        if (criteria.unreadable || name in criteria.deniedToolNames) return false
         if (name == AppUiVisibilityTool.NAME) return criteria.allowsAppUiVisibility
         val selectedByTool =
             criteria.configuredToolIds.isEmpty() || name in criteria.configuredToolIds ||
@@ -66,9 +66,9 @@ object ToolSchemaRules {
      * 否则可用技能版以任意 agent 身份向任意群聊发言，绕过身份绑定防护。
      */
     fun skillSelected(id: String, localToolNames: Set<String>, criteria: Criteria): Boolean {
-        if (ToolConfigStore.UNREADABLE in criteria.deniedToolNames) return false
+        if (criteria.unreadable) return false
         if (id.startsWith(UNRESOLVED_SKILL_PREFIX) || id in localToolNames || id.startsWith("channel_") || id in criteria.deniedToolNames) return false
-        if (id == "list_stickers" || id == "send_sticker") return false
+        if (id == "mcp_login" || id in MemoryActions.all || id == "list_stickers" || id == "send_sticker") return false
         return sessionSkillSelected(id, criteria) &&
             (criteria.configuredSkillIds.isEmpty() || id in criteria.configuredSkillIds)
     }
@@ -106,6 +106,10 @@ object ToolSchemaRules {
         return if (session.isNullOrEmpty()) criteria else criteria.copy(sessionSkillIds = session, skillsDisabledBySession = false)
     }
 
+    // Preserve corruption even when a caller replaces the per-tool denial set for a new round.
+    private val Criteria.unreadable: Boolean
+        get() = ToolConfigStore.UNREADABLE in deniedToolNames || ToolConfigStore.UNREADABLE in configuredToolIds
+
     /** 解析 JSON 字符串数组；异常或空串返回空列表。 */
     fun parseIdList(json: String?): List<String> {
         if (json.isNullOrBlank()) return emptyList()
@@ -113,14 +117,17 @@ object ToolSchemaRules {
     }
 
     /** 根据助手扩展配置与全局禁用表生成统一的工具筛选条件。 */
-    fun criteriaFor(assistant: AssistantEntity?, deniedToolNames: Set<String> = emptySet()): Criteria = Criteria(
-        configuredToolIds = assistant?.let { parseIdList(it.toolIdsJson).toSet() }.orEmpty(),
-        mcpServerIds = assistant?.let { parseIdList(it.mcpServerIdsJson).toSet() }.orEmpty(),
-        configuredSkillIds = assistant?.let { parseIdList(it.skillIdsJson).toSet() }.orEmpty(),
-        deniedToolNames = deniedToolNames,
-        assistantId = assistant?.id,
-        assistantCreatedAt = assistant?.createdAt,
-    )
+    fun criteriaFor(assistant: AssistantEntity?, deniedToolNames: Set<String> = emptySet()): Criteria {
+        val selection = io.zer0.muse.data.assistant.DefaultAssistantTools.parseSelection(assistant?.toolIdsJson)
+        return Criteria(
+            configuredToolIds = selection?.toSet() ?: setOf(ToolConfigStore.UNREADABLE),
+            mcpServerIds = assistant?.let { parseIdList(it.mcpServerIdsJson).toSet() }.orEmpty(),
+            configuredSkillIds = assistant?.let { parseIdList(it.skillIdsJson).toSet() }.orEmpty(),
+            deniedToolNames = if (selection == null) deniedToolNames + ToolConfigStore.UNREADABLE else deniedToolNames,
+            assistantId = assistant?.id,
+            assistantCreatedAt = assistant?.createdAt,
+        )
+    }
 
     private val idListJson = Json { ignoreUnknownKeys = true }
 

@@ -15,13 +15,13 @@ import java.net.URL
  * v1.0.47 P2-2/P2-3/P2-4: 文件与链接工具集(AI 可调用)。
  *
  * 三个工具补全 AI 处理"用户提供的文件/链接"的能力:
- *  1. read_file      — 读取应用可访问目录下的文本文件(下载/文档/工作区/工具输出)
+ *  1. read_file      — 读取可用工作区与工具输出里的文本文件
  *  2. create_download — 将文本内容写入 Download 目录,生成用户可见的下载文件
  *  3. parse_link     — 抓取 URL 页面,提取标题+正文(脱壳广告/导航),返回 Markdown
  *
  * 安全设计:
- *  - read_file 路径白名单:仅允许应用 filesDir / cacheDir / 外部 Download / 工作区 / tool_outputs
- *  - read_file 禁止 ".." 越权,大文件通过字符游标分页读取
+ *  - read_file 路径白名单:仅允许传入的授权工作区根与 filesDir/tool_outputs 真实输出根
+ *  - read_file 禁止 ".." 越权、符号链接与应用私有记录,大文件通过字符游标分页读取
  *  - create_download 仅写入公共 Download 目录(MediaStore.Downloads),文件名 sanitize
  *  - parse_link 仅 HTTP/HTTPS,超时 15s;大响应完整保存并可分段读取
  */
@@ -65,13 +65,13 @@ object FileTools {
             name = NAME_READ_FILE,
             // v1.0.75 fix (工具审查 01): description 与实现对齐 — 实现拒绝绝对路径,
             // 原描述声称"支持绝对路径"导致模型首次调用必失败(用户反馈"反复试错"根因)。
-            description = "读取应用可访问目录下的文本文件(UTF-8)。大文件自动分段,可用 offset_chars/length_chars 续读。" +
-                "仅支持相对路径,支持三种: 工作区相对路径(如 'notes.txt')、" +
-                "工具输出引用(如 'tool_outputs/xxx.json')、应用私有目录相对路径。" +
-                "绝对路径会被拒绝,请勿传 '/storage/emulated/0/...' 形式。",
+            description = "读取当前授权工作区与工具输出里的文本文件(UTF-8)。大文件自动分段,可用 offset_chars/length_chars 续读。" +
+                "仅支持两种相对引用: 工作区相对路径(如 'notes.txt')、" +
+                "工具输出引用(如 'tool_outputs:/xxx.json')。" +
+                "不读取应用私有记录、缓存或公共 Download;绝对路径会被拒绝,请勿传 '/storage/emulated/0/...' 形式。",
             parameters = mapOf(
                 "path" to "文件相对路径。支持:工作区相对路径(如 'notes.txt')、" +
-                    "工具输出引用(如 'tool_outputs/xxx.json')、应用私有目录相对路径。" +
+                    "工具输出引用(如 'tool_outputs:/xxx.json')。" +
                     "绝对路径会被拒绝。",
                 "offset_chars" to "字符起始游标;大文件继续读取时使用上次返回的 offset_chars。",
                 "length_chars" to "单页字符数,最大 ${TOOL_OUTPUT_READ_PAGE_CHARS}。",
@@ -114,7 +114,7 @@ object FileTools {
     /**
      * 执行工具调用。
      *
-     * @param context 应用上下文(读取 filesDir/Download)
+     * @param context 应用上下文(定位 filesDir 下的工具输出根)
      * @param workspaceRoot 工作区根目录(用于解析工作区相对路径)
      */
     suspend fun execute(name: String, args: Map<String, String>, context: Context, workspaceRoot: File): String =
@@ -133,58 +133,30 @@ object FileTools {
         val path = args["path"]?.takeIf { it.isNotBlank() }
             ?: return "[错误] 缺少必填参数 path"
 
-        // 安全:禁止 .. 越权
-        if (path.contains("..")) return "[错误] 路径禁止包含 '..'"
-
-        // 审计修复 (1.2): 拒绝绝对路径 — File(workspaceRoot, absolutePath) 会直接返回
-        // 绝对路径本身(Java 忽略 parent),绕开下方候选目录白名单,可读应用私有任意文件。
-        val rawPath = path.trim()
-        // 工具输出回执用的是挂载形式 `tool_outputs:/x.txt`,这里按相对形式同一口处理
-        val trimmedPath = if (rawPath.startsWith("$TOOL_OUTPUTS_DIR:/")) {
-            TOOL_OUTPUTS_DIR + "/" + rawPath.removePrefix("$TOOL_OUTPUTS_DIR:/")
-        } else {
-            rawPath
-        }
-        val isAbsolute = trimmedPath.startsWith("/") || trimmedPath.startsWith("\\") ||
-            Regex("^[A-Za-z]:[/\\\\]").containsMatchIn(trimmedPath)
-        if (isAbsolute) {
-            return "[错误] 不支持绝对路径,请使用工作区/私有目录相对路径: $path"
-        }
-
-        // 解析候选路径:工作区相对路径 → filesDir → cacheDir → 外部 Download
-        // （工具输出目录就在 filesDir 下，`tool_outputs/x.txt` 由下一条候选命中；
-        //  不再额外拼 `tool_outputs/$path`，那层拼接在路径已带前缀时会变成双前缀，永远撞不上）
-        val candidates = listOf(
-            File(workspaceRoot, trimmedPath),
-            File(context.filesDir, trimmedPath),
-            File(context.cacheDir, trimmedPath),
-            File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), trimmedPath),
-        )
-
-        val target = candidates.firstOrNull { it.exists() && it.isFile }
-            ?: return "[错误] 文件不存在或不是普通文件: $path" +
-                // 用 filesDir 那一支推目录：tool_outputs/ 就挂在它下面。
-                siblingHint(File(context.filesDir, trimmedPath))
-
-        if (!target.canRead()) {
-            // 公共 Download 目录在 Android 10+ 受分区存储限制：文件确实存在，
-            // 但应用没有直接读权限，MediaProvider 会拒绝。这里必须说清是权限问题、
-            // 并给出用户能走的两条路，否则模型只会反复重试同一个路径。
-            val inPublicDownloads = runCatching {
-                target.canonicalPath.startsWith(
-                    android.os.Environment
-                        .getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
-                        .canonicalPath,
-                )
-            }.getOrDefault(false)
-            return if (inPublicDownloads) {
-                "[错误] 系统拒绝了读取公共 Download 目录里的文件（Android 分区存储限制）。" +
-                    "请不要重试同一路径。可选做法：让用户把文件导入知识库，或复制到应用工作区后再读。"
-            } else {
-                "[错误] 文件不可读: ${target.absolutePath}"
+        val trimmedPath = path.trim()
+        return io.zer0.common.resultOf {
+            val resolution = resolveToolRead(
+                trimmedPath,
+                workspaceRoot,
+                context.filesDir,
+                context.cacheDir,
+                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
+            )
+            when (resolution) {
+                is ToolReadResolution.Found -> readTarget(args, resolution.file, trimmedPath)
+                ToolReadResolution.Invalid -> "[错误] 不支持绝对路径、父目录、链接或未知挂载。请用 workspace_mounts 核对授权。"
+                ToolReadResolution.Ambiguous -> "[错误] 多个目录有同名文件。请用 workspace_mounts 核对授权，再用 workspace_read 指定挂载。"
+                ToolReadResolution.Missing ->
+                    "[错误] 文件不存在或不可用。用 workspace_mounts 查看授权目录，" +
+                        "工作区用 workspace_read 传相对路径，工具输出只读，请沿用回执中的 tool_outputs:/文件名。"
             }
-        }
+        }.onError { _, error ->
+            Logger.w("FileTools", "读取失败：${error?.javaClass?.simpleName}")
+        }.getOrNull() ?: "[错误] 读取失败，请检查文件和当前目录授权。"
+    }
 
+    private fun readTarget(args: Map<String, String>, target: File, trimmedPath: String): String {
+        if (!target.canRead()) return "[错误] 系统拒绝了读取，请检查目录授权或导入工作区。"
         val size = target.length()
         val requestedOffset = args["offset_chars"]?.toIntOrNull()?.coerceAtLeast(0)
         val requestedLength = args["length_chars"]?.toIntOrNull()?.coerceAtLeast(0)
@@ -198,9 +170,7 @@ object FileTools {
             )
         }
 
-        return runCatching { target.readText() }
-            .onFailure { Logger.w("FileTools", "read_file 读取失败: ${it.message}", it) }
-            .getOrElse { "[错误] 读取失败: ${it.message}" }
+        return target.readText()
     }
 
     // ============================ create_download ============================
@@ -403,20 +373,4 @@ class FileToolsRegistrar(
             }
         }
     }
-}
-
-/**
- * 读取失败时给一句「这里实际有什么」。
- *
- * 此前只报「不存在或不是普通文件」，模型被指引去 `workspace_list` 列目录 ——
- * 但 `tool_outputs/` 挂在 filesDir 下，不在 workspace 根里，那个动作根本够不着。
- * 直接在同目录列几个真实文件名，比让模型去试一个不存在的动作有用。
- */
-private fun siblingHint(target: File): String {
-    val dir = target.parentFile ?: return ""
-    val names = runCatching {
-        dir.listFiles()?.filter { it.isFile }?.take(5)?.map { it.name }
-    }.getOrNull().orEmpty()
-    if (names.isEmpty()) return ""
-    return "。该目录下现有: " + names.joinToString(", ")
 }

@@ -23,7 +23,26 @@ internal class BackupMergeAttachments(
 
     private val images = BackupImageTransfer(filesDir, packageName)
 
-    fun draft(raw: String): String = images.restore("input_draft", raw, ::publishImage)
+    fun draft(raw: String): String {
+        val mapped = images.restore("input_draft", raw, ::publishImage)
+        if ("workspacePath" !in mapped) return mapped
+        val draft = io.zer0.muse.ui.chat.ChatInputDraft.decode(mapped)
+        val docs = draft.documents.map { doc ->
+            val path = doc.workspacePath ?: return@map doc
+            doc.copy(workspacePath = workspacePath(path))
+        }
+        return if (docs == draft.documents) mapped else draft.copy(documents = docs).encode()
+    }
+
+    private fun workspacePath(path: String): String {
+        val source = "workspace/$path"
+        val rewritten = rewritePath(source)
+        if (rewritten == source) return path
+        val workspace = File(filesDir, "workspace").absoluteFile.toPath().normalize()
+        val target = File(rewritten).absoluteFile.toPath().normalize()
+        check(target.startsWith(workspace)) { "无法安全映射恢复的附件" }
+        return workspace.relativize(target).joinToString("/")
+    }
 
     // 草稿读取只接受直属文件，同一键在消息和草稿之间共用本次唯一映射。
     private fun publishImage(path: String): File? {
@@ -38,7 +57,7 @@ internal class BackupMergeAttachments(
     fun message(source: MessageEntity, isolatedFavorite: Boolean = false): MessageEntity = source.copy(
         imageUrlsJson = rewriteImages("imageUrlsJson", source.imageUrlsJson),
         imageBase64Json = rewriteImages("imageBase64Json", source.imageBase64Json),
-        attachmentsJson = if (isolatedFavorite) rewriteFavoriteAttachments(source.attachmentsJson) else rewriteJson(source.attachmentsJson),
+        attachmentsJson = rewriteAttachments(source.attachmentsJson, isolatedFavorite),
         toolCallInfoJson = source.toolCallInfoJson?.let(::rewriteJson),
         voiceUri = source.voiceUri?.let(::rewritePath),
         videoFileUri = source.videoFileUri?.let(::rewritePath),
@@ -49,18 +68,17 @@ internal class BackupMergeAttachments(
         return if (mapped == raw) rewriteJson(raw) else mapped
     }
 
-    private fun rewriteFavoriteAttachments(encoded: String): String {
+    private fun rewriteAttachments(raw: String, isolatedFavorite: Boolean): String {
+        // Generic path rewriting does not understand paths relative to the workspace.
+        val encoded = if (isolatedFavorite) raw else rewriteJson(raw)
+        if (!isolatedFavorite && "workspacePath" !in encoded) return encoded
         val payload = MessageAttachmentPayload.decode(encoded)
-        val workspace = File(filesDir, "workspace").absoluteFile.toPath().normalize()
-        return payload.copy(attachments = payload.attachments.map { attachment ->
+        val rewrittenAttachments = payload.attachments.map { attachment ->
             val path = attachment.workspacePath ?: return@map attachment
-            val source = "workspace/$path"
-            val rewritten = rewritePath(source)
-            if (rewritten == source) return@map attachment
-            val target = File(rewritten).absoluteFile.toPath().normalize()
-            check(target.startsWith(workspace)) { "无法安全映射恢复的收藏附件" }
-            attachment.copy(workspacePath = workspace.relativize(target).joinToString("/"))
-        }).encode()
+            attachment.copy(workspacePath = workspacePath(path))
+        }
+        if (rewrittenAttachments == payload.attachments) return encoded
+        return payload.copy(attachments = rewrittenAttachments).encode()
     }
 
     fun part(source: MessagePartEntity): MessagePartEntity = source.copy(
@@ -76,7 +94,9 @@ internal class BackupMergeAttachments(
 
     private fun rewriteElement(element: JsonElement): JsonElement = when (element) {
         is JsonArray -> JsonArray(element.map(::rewriteElement))
-        is JsonObject -> JsonObject(element.mapValues { (_, value) -> rewriteElement(value) })
+        is JsonObject -> JsonObject(element.mapValues { (key, value) ->
+            if (key == "workspacePath") value else rewriteElement(value)
+        })
         is JsonPrimitive -> if (element.isString) JsonPrimitive(rewritePath(element.content)) else element
     }
 

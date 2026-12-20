@@ -1,5 +1,6 @@
 package io.zer0.muse.data.agentbot
 
+import io.zer0.common.VerificationPrivacy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -54,7 +55,7 @@ private val demoFields = Collections.unmodifiableList(
     ),
 )
 private val cancelledAction = BotActionAnswer(completed = false)
-private val actionTimeout = 5.minutes
+internal val actionTimeout = 5.minutes
 private val jsonStringOrColon = Regex("\"(?:[^\"\\\\]|\\\\.)*\"|:")
 
 fun parseBotAction(arguments: String, identity: AgentTurnIdentity, requestId: String): BotActionRequest? {
@@ -145,7 +146,7 @@ fun validateBotField(spec: BotActionSpec, text: String): BotFieldError? {
     if (value.isEmpty()) return if (spec.required) BotFieldError.REQUIRED else null
 
     val searchable = Normalizer.normalize(value, Normalizer.Form.NFKC)
-    if (secretAssignment.containsMatchIn(searchable) || labeledCode.containsMatchIn(searchable) ||
+    if (VerificationPrivacy.sensitive(searchable) || secretAssignment.containsMatchIn(searchable) || labeledCode.containsMatchIn(searchable) ||
         credentials.containsMatchIn(searchable)
     ) {
         return BotFieldError.PRIVATE
@@ -260,13 +261,15 @@ class BotActionGate {
     private val seenIds = mutableSetOf<String>()
     private var waiter: Waiter? = null
 
-    suspend fun await(request: BotActionRequest): BotActionAnswer = try {
-        awaitRequest(request)
+    suspend fun await(request: BotActionRequest): BotActionAnswer = await(request) {}
+
+    internal suspend fun await(request: BotActionRequest, timeout: () -> Unit): BotActionAnswer = try {
+        awaitRequest(request, timeout)
     } catch (e: GateCancelled) {
         cancelledAction
     }
 
-    private suspend fun awaitRequest(request: BotActionRequest): BotActionAnswer {
+    private suspend fun awaitRequest(request: BotActionRequest, timeout: () -> Unit): BotActionAnswer {
         // Website provenance is tied to the issued request instance. Form callers can hand in mutable lists.
         val snapshot = if (request.kind == BotActionKind.WEBSITE) {
             request
@@ -280,6 +283,7 @@ class BotActionGate {
                 if (!entry.isLive() || !seenIds.add(snapshot.id) || waiter != null) return@withTimeoutOrNull cancelledAction
                 waiter = entry
             }
+            val privacy = if (snapshot.kind == BotActionKind.WEBSITE) VerificationPrivacy.enter() else null
             try {
                 if (snapshot.kind == BotActionKind.WEBSITE && !BotActionWebsite.stillCurrent(snapshot)) {
                     return@withTimeoutOrNull cancelledAction
@@ -298,6 +302,7 @@ class BotActionGate {
                     answer
                 }
             } finally {
+                privacy?.close()
                 lock.withLock {
                     if (waiter === entry) {
                         waiter = null
@@ -305,7 +310,7 @@ class BotActionGate {
                     }
                 }
             }
-        } ?: cancelledAction
+        } ?: cancelledAction.also { timeout() }
     }
 
     fun resolve(id: String, answer: BotActionAnswer): Boolean {

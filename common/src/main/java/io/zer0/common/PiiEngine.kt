@@ -227,6 +227,7 @@ object PiiEngine {
         Regex("\\[(?:API_KEY|INLINE_SECRET|PRIVATE_KEY|ID_CARD|CREDIT_CARD|SSN|EMAIL|PHONE|IPV4|ADDRESS|NAME|ENGLISH_NAME)_\\d+\\]")
 
     fun scrubMemory(text: String): ScrubResult {
+        if (VerificationPrivacy.containsChallenge(text)) return ScrubResult(VerificationPrivacy.HIDDEN, listOf("challenge"))
         if (text.isEmpty()) return ScrubResult(text, emptyList())
         var current = text
         val detected = mutableListOf<String>()
@@ -240,6 +241,7 @@ object PiiEngine {
         return ScrubResult(current, detected)
     }
     fun maskMemory(text: String): MaskResult {
+        if (VerificationPrivacy.containsChallenge(text)) return MaskResult(VerificationPrivacy.HIDDEN, emptyMap())
         if (text.isEmpty()) return MaskResult(text, emptyMap())
         var current = text
         val map = linkedMapOf<String, String>()
@@ -310,6 +312,7 @@ object PiiEngine {
      * 并保留引号与分隔符；裸值不吃结构分隔符，重复清洗保持幂等。
      */
     fun scrubForLogs(text: String): String {
+        if (VerificationPrivacy.containsChallenge(text)) return VerificationPrivacy.HIDDEN
         if (text.isEmpty()) return text
         var current = scrubPrivateKeyBlocks(text)
         current = current

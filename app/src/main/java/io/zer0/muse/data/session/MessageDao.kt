@@ -84,6 +84,29 @@ data class MessageSearchJoin(
  */
 @Dao
 interface MessageDao {
+    @Query(
+        "UPDATE messages SET reasoningReceiptJson = :receipt WHERE sessionId = :session AND id = :question " +
+            "AND role = 'USER' AND superseded = 0 AND deletedAt IS NULL AND reasoningReceiptJson IS :previous",
+    )
+    suspend fun updateTaskReceipt(session: String, question: String, previous: String?, receipt: String): Int
+
+    @Query(
+        """SELECT m.id AS question, m.reasoningReceiptJson AS receipt, COALESCE(e.sequence, 0) AS revision
+        FROM messages m JOIN sessions s ON s.id = m.sessionId
+        LEFT JOIN bot_events e ON :bot AND e.dedupeKey = 'input:' || m.id AND e.botId = :assistant
+          AND e.originSessionId = m.sessionId AND e.kind = 'UserInputReceived'
+        WHERE m.sessionId = :session AND m.role = 'USER' AND m.superseded = 0 AND m.deletedAt IS NULL
+          AND m.reasoningReceiptJson LIKE '%"taskFollowUp"%'
+          AND s.assistantId = :assistant AND s.deletedAt IS NULL AND s.archived = 0 AND s.external_a2a_session = 0 AND s.isMiniPhone = 0
+          AND (:bot = 0 OR (s.isAgentSession AND EXISTS (
+              SELECT 1 FROM bot_bindings b WHERE b.botId = :assistant AND b.assistantId = :assistant
+              AND b.enabled AND b.canonicalAgentSessionId = :session
+          ) AND e.sequence > COALESCE((SELECT MAX(sequence) FROM bot_events WHERE botId = :assistant
+              AND originSessionId = :session AND kind = 'ContextRestarted'), 0)))""",
+    )
+    fun observeTaskReceipts(session: String, assistant: String, bot: Boolean): Flow<List<TaskReceiptRow>>
+
+
 
     /** 观察指定会话的全部消息(按 seq 单调序列升序)。备份导出用,需全量加载。 */
     @Query(

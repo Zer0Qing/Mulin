@@ -1,4 +1,7 @@
 package io.zer0.muse.ui.chat
+
+import io.zer0.muse.data.session.TaskOrigin
+import io.zer0.muse.tools.MissedTaskNotification
 import io.zer0.ai.core.ChatRequestMode
 import io.zer0.ai.core.ChatStopReason
 import io.zer0.ai.core.ChatStreamEvent
@@ -410,12 +413,16 @@ internal class ChatToolLoopRunner(
         val memoryAuthorization = state.memoryAuthorization
         val memorySourcesCurrent = state.memorySourcesCurrent
         val memoryAllowed = assistant?.id != "default" || assistant.useGlobalMemory
+        val taskLimit = java.util.concurrent.atomic.AtomicBoolean(
+            io.zer0.muse.tools.TaskActionPolicy.hardLimit(inputQuestion?.content.orEmpty()),
+        )
         val toolExecutionContext =
             io.zer0.muse.tools.ToolExecutionContext(
                 scope = assistant?.id?.takeIf { it.isNotBlank() && it != "default" } ?: "main",
                 spaceId = state.spaceId ?: "default",
                 mayUseMemory = {
-                    memoryEnabled && memoryAllowed && memoryAuthorization?.isCurrent() == true && memorySourcesCurrent()
+                    memoryEnabled && memoryAllowed &&
+                        io.zer0.muse.tools.MemoryActions.authorized(memoryAuthorization, assistant, sessionId) && memorySourcesCurrent()
                 },
                 isToolPkgMemoryOriginCurrent = {
                     io.zer0.muse.data.plugin.PluginScheduleVisibility.isVisible() &&
@@ -428,6 +435,10 @@ internal class ChatToolLoopRunner(
                 // v2.x 阶段3:宿主会话 id — find_tools 装载等按会话生效
                 sessionId = state.sessionId,
                 requestUserMessageId = sourceUserMessage?.id?.toString(),
+                taskActionsRestricted = {
+                    taskLimit.get() || selectSteeringMessages(host.accessor.snapshot.sendQueue, sessionId)
+                        .any { io.zer0.muse.tools.TaskActionPolicy.hardLimit(it.text) }
+                },
                 // 卡片的身份是承载它的消息 id。模型拿不到它，只能由宿主注入 ——
                 // 否则 update_card_data 没有任何可靠的 key 可用。
                 messageId = state.assistantId.toString(),
@@ -450,7 +461,7 @@ internal class ChatToolLoopRunner(
                 } else {
                     null
                 },
-                toolPkgSourceCurrent = { ownsGeneration() && host.currentSessionIdForApproval() == sessionId },
+                toolPkgSourceCurrent = { sourceIsCurrent(state.assistantId) },
                 toolPkgSourceModel = effectiveModel,
                 toolPkgAllowedTools = tools.mapTo(mutableSetOf()) { it.name },
             )
@@ -522,6 +533,7 @@ internal class ChatToolLoopRunner(
                 private var offeredTools: Set<String>? = null
 
                 override fun wasToolOffered(name: String): Boolean = offeredTools?.contains(name) != false
+                override fun offeredToolNames(): Set<String>? = offeredTools?.toSet()
 
                 /**
                  * v2.x: 本轮可用的上下文预算 = 窗口 − 预留量，口径与自动压缩触发一致
@@ -574,6 +586,7 @@ internal class ChatToolLoopRunner(
                         return@withContext emptyList()
                     }
                     if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withContext emptyList()
+                    if (saved.any { io.zer0.muse.tools.TaskActionPolicy.hardLimit(it.content) }) taskLimit.set(true)
                     if (state.canUseMemory()) {
                         state.summaryHistory = state.summaryHistory + saved
                     }
@@ -740,7 +753,8 @@ internal class ChatToolLoopRunner(
                                 }
                             else -> configuredMaxTokens
                         }?.let { budget -> configuredMaxTokens?.let { minOf(budget, it) } ?: budget }
-                    val disableTools = ToolExposurePolicy.shouldDisableTools(latestUserText)
+                    val disableTools = roundModel?.supportsToolCalling() == false ||
+                        ToolExposurePolicy.shouldDisableTools(latestUserText)
                     val toolChoice =
                         when {
                             params.forceFinalResponse || disableTools -> "none"
@@ -2026,7 +2040,7 @@ internal class ChatToolLoopRunner(
                                             ?: "call_${System.currentTimeMillis()}_$idx",
                                         name = triple.second ?: "",
                                         arguments = triple.third.toString(),
-                                    )
+                                    ).let(io.zer0.muse.tools.ToolDataPrivacy::forDispatch)
                                 },
                             )
                         } else {
@@ -2403,7 +2417,15 @@ internal class ChatToolLoopRunner(
             )
         }
         val toolLoopResult = try {
-            withContext(runningToolReply) { runToolLoop() }
+            val notification = MissedTaskNotification { source ->
+                if (source == sessionId && replyRequestId != null && !state.briefingContinuation) {
+                    val owner = TaskOrigin(sessionId, assistant?.id ?: "default", state.spaceId.orEmpty(), replyRequestId)
+                    host.sessionRepository.taskNotes.change(owner, state.storageGeneration, currentTurn = ::ownsGeneration) {
+                        it.copy(notificationMissed = true)
+                    }
+                }
+            }
+            withContext(runningToolReply + notification) { runToolLoop() }
         } finally {
             runningToolReply.close()
         }

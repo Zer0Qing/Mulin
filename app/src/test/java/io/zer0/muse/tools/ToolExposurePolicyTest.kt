@@ -14,6 +14,45 @@ class ToolExposurePolicyTest {
         parametersJsonSchema = """{"type":"object","properties":{}}""",
     )
 
+    @Test
+    fun memoryPhrasesSelectVisibleDefinitionsAndPreserveReadOnlyBoundaries() {
+        val definitions = MemoryActions.definitions() + SaveMemoryTool.toolDef()
+        val pool = (MemoryActions.all + "mcp_login").map(::tool) + List(30) { tool("fixture_$it") }
+        val turns = mapOf(
+            "你还记得我什么" to "list_memories",
+            "记住我不吃花生" to "save_memory",
+            "把上次的偏好改成喝茶" to "update_memory",
+            "请列出重复项，先别删" to "find_duplicate_memories",
+            "合并重复记忆" to "merge_memories",
+            "整理记忆" to "organize_memories",
+            "重新编译记忆" to "compile_memories",
+        )
+        for ((phrase, expected) in turns) {
+            val offered = ToolExposurePolicy.filterToolsForRequest(phrase, pool)
+            assertTrue(phrase, offered.any { it.name == expected })
+            assertEquals(expected, FindToolsTool.search(phrase, definitions).first().name)
+            assertTrue(ToolExposurePolicy.shouldRequireTool(phrase, offered))
+            assertFalse(ToolExposurePolicy.shouldRequireTool(phrase, offered.filterNot { it.name == expected }))
+        }
+        for (phrase in listOf("只列不改", "只查不写", "列重复项先别删", "Do not save or change memories")) {
+            val offered = ToolExposurePolicy.filterToolsForRequest(phrase, pool, stickyToolNames = MemoryActions.writes)
+            assertTrue(offered.none { it.name in MemoryActions.writes })
+            assertTrue(MemoryActions.writes.all { MemoryActions.blocked(it, phrase) != null })
+            assertTrue(MemoryActions.skipExtraction(phrase))
+        }
+        assertTrue(ToolExposurePolicy.filterToolsForRequest("登录 MCP", pool).any { it.name == "mcp_login" })
+        assertFalse(ToolExposurePolicy.shouldRequireTool("打开网站", listOf(tool("mcp_login"))))
+        val local = listOf(tool("mcp_login"), tool("mcp_mgmt_list"))
+        assertFalse(ToolExposurePolicy.shouldRequireTool("发送邮件", local))
+        assertTrue(ToolExposurePolicy.shouldRequireTool("发送邮件", local + tool("mcp_demo__send")))
+        for (phrase in listOf("记忆里有哪些内容？不要做任何修改", "仅查看我的记忆，不要修改", "只列不改")) {
+            assertTrue(MemoryActions.readOnly(phrase) && MemoryActions.skipExtraction(phrase))
+        }
+        assertFalse(MemoryActions.readOnly("记住我不吃花生"))
+        assertTrue(MemoryActions.blocked("delete_memory", "把上次的偏好改成喝茶") != null)
+        assertFalse(MemoryActions.skipExtraction("我今天吃了苹果"))
+    }
+
     private val allTools = listOf(
         tool("calculator"),
         tool("echo"),

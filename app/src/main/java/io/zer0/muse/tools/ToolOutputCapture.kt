@@ -1,5 +1,6 @@
 package io.zer0.muse.tools
 
+import io.zer0.common.VerificationPrivacy
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -64,6 +65,9 @@ internal class ToolOutputCapture(
     private var outputFile: File? = null
     private var writer: BufferedWriter? = null
     private var completed = false
+    private var withheld = false
+    private var pending = ""
+    private val generation = VerificationPrivacy.generation
 
     val savedFile: File? get() = outputFile
 
@@ -77,6 +81,21 @@ internal class ToolOutputCapture(
     fun append(text: CharSequence) {
         check(!completed) { "Tool output capture is already complete" }
         if (text.isEmpty()) return
+        if (withheld) return
+        // Hold a suffix until the next chunk so a value preceding its label cannot spill to disk.
+        val combined = pending + text
+        if (generation != VerificationPrivacy.generation || VerificationPrivacy.active || VerificationPrivacy.sensitive(combined)) {
+            withheld = true
+            pending = ""
+            return
+        }
+        var boundary = (combined.length - 192).coerceAtLeast(0)
+        if (boundary > 0 && combined[boundary - 1].isHighSurrogate()) boundary--
+        pending = combined.substring(boundary)
+        if (boundary > 0) appendChecked(combined.substring(0, boundary))
+    }
+
+    private fun appendChecked(text: String) {
         appendPreview(text)
         totalChars += text.length
 
@@ -90,6 +109,14 @@ internal class ToolOutputCapture(
 
     fun finish(header: String, emptyMessage: String): String {
         check(!completed) { "Tool output capture is already complete" }
+        if (withheld || generation != VerificationPrivacy.generation || VerificationPrivacy.active ||
+            VerificationPrivacy.sensitive(header) || VerificationPrivacy.sensitive(emptyMessage)
+        ) {
+            withheld = true
+            close()
+            return VerificationPrivacy.HIDDEN
+        }
+        if (pending.isNotEmpty()) appendChecked(pending)
         completed = true
         writer?.close()
         writer = null
@@ -110,7 +137,7 @@ internal class ToolOutputCapture(
             append("[完整输出已保存到: ").append(file.absolutePath).append("]\n")
             append(
                 "[需要完整内容时用 workspace_read 分段读取: path=$mountPath, " +
-                    "offset_chars=0, length_chars=$TOOL_OUTPUT_READ_PAGE_CHARS；也可用 read_file 读取（path=$TOOL_OUTPUTS_DIR/$fileName）]\n\n",
+                    "offset_chars=0, length_chars=$TOOL_OUTPUT_READ_PAGE_CHARS；也可用 read_file 读取（path=$mountPath）]\n\n",
             )
             append(previewText)
             append("\n\n")
@@ -154,6 +181,10 @@ internal class ToolOutputCapture(
         completed = true
         writer?.close()
         writer = null
+        if (withheld) {
+            outputFile?.let { check(!it.exists() || it.delete()) { "Unable to discard incomplete tool output" } }
+            outputFile = null
+        }
     }
 
     private fun appendPreview(text: CharSequence) {
@@ -220,10 +251,12 @@ internal fun captureTextStream(
         }
     }
     val reference = capture.finish(header = "", emptyMessage = "")
-    return ToolTextStreamCaptureResult(preview.toString(), reference, capture.savedFile, totalChars)
+    val safePreview = if (reference == VerificationPrivacy.HIDDEN) reference else preview.toString()
+    return ToolTextStreamCaptureResult(safePreview, reference, capture.savedFile, totalChars)
 }
 
 internal suspend fun captureLargeToolOutput(context: Context, filePrefix: String, output: String): String {
+    if (VerificationPrivacy.active || VerificationPrivacy.sensitive(output)) return VerificationPrivacy.HIDDEN
     if (output.length <= TOOL_OUTPUT_INLINE_FALLBACK_CHARS) return output
     return try {
         withContext(Dispatchers.IO) {

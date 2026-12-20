@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.data.session.MuseDb
+import io.zer0.muse.tools.MemoryActions
 import io.zer0.muse.tools.SkillExecutor
 import io.zer0.muse.tools.ToolRegistry
 import kotlinx.coroutines.runBlocking
@@ -63,22 +64,25 @@ class AssistantToolSelectionTest {
     fun upgradesAnUntouchedSeedWithoutReactivatingADisabledDefault() = runBlocking {
         // The 2.8.0 seed predates the registration of platform_selfcheck. A current
         // catalog must not be treated as a shipped legacy selection.
-        val shipped = ToolRegistry.BUILT_IN_TOOL_IDS - "platform_selfcheck"
+        val shipped = ToolRegistry.BUILT_IN_TOOL_IDS - MemoryActions.names - "mcp_login" - "note_thought" - "platform_selfcheck"
+        assertEquals("8c45c19cabebdfa023fc28674c107552ecf54ee314ffca083cb5e2b763f08d2d",
+            io.zer0.common.Hashing.sha256Hex(shipped.joinToString("\n")))
+        val expectedCatalog = (shipped + DefaultAssistantTools.defaults).distinct()
         val oldTools = repo.serializeStringList(shipped)
         val chosenSkills = repo.serializeStringList(listOf("saved_skill"))
         repo.upsert(AssistantEntity(id = "default", name = "Renamed", toolIdsJson = oldTools, skillIdsJson = chosenSkills))
         val custom = AssistantEntity(id = "custom", name = "Custom", toolIdsJson = oldTools, enabled = false)
         repo.upsert(custom)
 
-        assertEquals("default", repo.ensureDefaultExists(custom.id, newCatalog))
+        assertEquals("default", repo.ensureDefaultExists(custom.id, expectedCatalog + "unrelated_new_tool"))
         val upgraded = requireNotNull(repo.getById("default"))
-        assertEquals(newCatalog, repo.parseToolIds(upgraded))
+        assertEquals(expectedCatalog, repo.parseToolIds(upgraded))
         assertEquals("Renamed", upgraded.name)
         assertEquals(chosenSkills, upgraded.skillIdsJson)
         assertEquals(custom, repo.getById(custom.id))
 
         assertTrue(repo.updateToolIdsIfCurrent(upgraded.id, upgraded.toolIdsJson, shipped))
-        repo.ensureDefaultExists(custom.id, newCatalog)
+        repo.ensureDefaultExists(custom.id, expectedCatalog + "unrelated_new_tool")
         assertEquals(oldTools, repo.getById(upgraded.id)?.toolIdsJson)
     }
 

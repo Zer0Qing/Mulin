@@ -46,6 +46,7 @@ object FindToolsTool {
     fun search(query: String, tools: List<ToolRegistry.ToolDef>, excludeName: String = TOOL_NAME): List<ToolRegistry.ToolDef> {
         val raw = query.trim().lowercase()
         if (raw.isEmpty()) return emptyList()
+        val preferred = preferredCatalogTool(raw)
         val terms =
             raw.split(Regex("[\\s,，、;；]+"))
                 .filter { it.length >= 2 }
@@ -56,7 +57,7 @@ object FindToolsTool {
             .map { def ->
                 val name = def.name.lowercase()
                 val desc = def.description.lowercase()
-                var score = 0
+                var score = if (name == preferred || name == raw) 100 else 0
                 terms.forEach { term ->
                     if (name.contains(term)) score += 3
                     if (desc.contains(term)) score += 1
@@ -99,6 +100,7 @@ object FindToolsTool {
                 ToolCategory.STANDARD to "standard 常用",
                 ToolCategory.OPTIONAL to "optional 可选",
                 ToolCategory.GLOBAL to "global 高级(需授权/审批)",
+                ToolCategory.LEGACY to "legacy 兼容",
                 null to "extension 扩展(插件/MCP/技能)",
             )
         sections.forEach { (category, label) ->
@@ -170,6 +172,15 @@ object FindToolsTool {
         }
     }
 
+    private fun matchesRequestedAction(def: ToolRegistry.ToolDef, query: String, userText: String): Boolean {
+        if (def.riskLevel == ToolRiskLevel.SAFE) return true
+        val text = "$query $userText".lowercase()
+        if (MemoryActions.readOnly(text) || listOf("只读", "不要发送", "只查看", "read only", "read-only").any { it in text }) {
+            return false
+        }
+        return def.name == query || preferredCatalogTool(query.lowercase()) == def.name
+    }
+
     private fun noMatchHint(query: String, criteria: ToolSchemaRules.Criteria?): String = buildString {
         append("No tools matched \"")
         append(query)
@@ -197,7 +208,8 @@ object FindToolsTool {
         val searchable = catalog.definitions.filter { it.name != AppUiVisibilityTool.NAME || canDiscoverAppUi }
         val status = toolRegistry.permissionStatusProvider?.invoke()
         if (query.isEmpty()) {
-            return fullList(searchable, status = status)
+            return catalog.stages(searchable.mapTo(mutableSetOf()) { it.name }) +
+                "\n下列清单不重复列出 find_tools。就绪和受阻数量见 tool_status。\n" + fullList(searchable, status = status)
         }
         val matches = search(query, searchable)
         if (matches.isEmpty()) {
@@ -205,10 +217,10 @@ object FindToolsTool {
             if (criteria != null && ToolConfigStore.UNREADABLE in criteria.deniedToolNames) {
                 return "Tool policies could not be read. Open Settings → Tools to check the tool policy."
             }
-            val denied = toolRegistry.listTools().filter { it.name in criteria?.deniedToolNames.orEmpty() }
+            val denied = catalog.registered.values.filter { it.name in criteria?.deniedToolNames.orEmpty() }
             search(query, denied).firstOrNull()?.let { return unavailableToolHint(it, criteria) }
             if (!executionContext.isSubagentContext &&
-                search(query, toolRegistry.listTools().filter { it.hiddenFromSchema }).isNotEmpty()
+                search(query, catalog.registered.values.filter { it.hiddenFromSchema }).isNotEmpty()
             ) {
                 return "A matching compatibility tool is unavailable. Try another tool."
             }
@@ -219,20 +231,40 @@ object FindToolsTool {
         }
         val screenEnabled = toolRegistry.isScreenAutomationEnabled()
         val directoryRestricted = toolRegistry.hasDirectoryBinding(executionContext.sessionId)
+        val matchedNames = matches.mapTo(mutableSetOf()) { it.name }
+        val checks = toolRegistry.checkCatalog(catalog, matchedNames, directoryRestricted, executionContext)
+        val permissions = toolRegistry.catalogPermissions?.invoke().orEmpty() + toolRegistry.postChannel()
+        val granted = permissions.filterValues { it }.keys + status?.toRequirementChannels().orEmpty()
         val evaluated = matches.map { def ->
-            def to (io.zer0.muse.workspace.WorkspaceToolScope.refusalForBoundDirectory(def.name, directoryRestricted)
-                ?: authorizationBlock(def.name, status, screenEnabled))
+            val missing = missingRequirementChannels(def.name, granted, permissions.keys)
+            val reason = checks.blocked[def.name] ?: authorizationBlock(def.name, status, screenEnabled)
+                ?: missing.takeIf { it.isNotEmpty() }?.joinToString { "NOT READY: ${it.englishLabel()}" }
+            def to reason
         }
         val ready = evaluated.filter { it.second == null }.map { it.first }
         val blocked = evaluated.filter { it.second != null }
         val loaded = catalog.loadMatches(ready)
+        val verifiedSkills = if (toolRegistry.catalogChecks == null) emptySet() else catalog.skills.keys
+        val preferred = ready.firstOrNull { def ->
+            def.name in loaded && ToolRequirements.isUsable(def.name, granted) &&
+                !checks.needsCheck(def, verifiedSkills, executionContext.executionTarget) &&
+                matchesRequestedAction(def, query, executionContext.memoryUserText.orEmpty())
+        }
         return buildString {
             if (ready.isNotEmpty()) {
                 appendLine("Matched ${ready.size} tool(s) in this directory:")
+                if (preferred != null) appendLine("首选 ${preferred.name}，用途匹配且已检查的依赖满足。仍需按当前授权执行。")
                 ready.forEach { def ->
                     val snippet = def.description.replace('\n', ' ').take(DESCRIPTION_SNIPPET)
                     val availability = if (def.name in loaded) "已加载，执行时按当前授权判定" else "未加载，请重新查找"
-                    appendLine("- ${def.name}${permissionHint(def.name, status)} [$availability]: $snippet")
+                    val note = checks.runtimeHint(def.name) ?: when {
+                        def.name == "notify" -> "按优先级复核发布渠道。"
+                        def.mcpOrigin != null -> "连接与目标授权待复核。"
+                        !ToolRequirements.isUsable(def.name, granted) -> "通道未查。"
+                        def.category == "skill" -> "已选择技能，执行时复核版本与授权。"
+                        else -> ""
+                    }
+                    appendLine("- ${def.name}${permissionHint(def.name, status)} [$availability] $note: $snippet")
                 }
             }
             if (blocked.isNotEmpty()) {

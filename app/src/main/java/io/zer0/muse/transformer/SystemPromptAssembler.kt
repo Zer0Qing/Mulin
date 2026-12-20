@@ -29,7 +29,7 @@ import io.zer0.muse.data.assistant.VoiceReplyPolicyStore
 import io.zer0.muse.data.groupchat.GroupChatMemoryRepository
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.data.skill.SkillRepository
-import io.zer0.muse.memory.recallConversationFacts
+import io.zer0.muse.memory.recallScopedFacts
 import io.zer0.muse.tools.ToolCategories
 import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.ui.chat.ChatViewModel
@@ -318,6 +318,8 @@ class SystemPromptAssembler(
                         scope = request.memoryScope,
                         spaceId = request.memorySpaceId,
                         excludeLines = request.relevantMemoryExcludeLines,
+                        recordUsage = request.assistant?.id == request.relevantMemoryAssistantId &&
+                            request.memoryEnabled && !request.ignoreMemory,
                     )
                 }.onError { msg, t -> Logger.w(TAG, "buildRelevantMemorySection 失败: $msg", t) }
                     .getOrNull()
@@ -786,13 +788,18 @@ class SystemPromptAssembler(
             // v1.0.72: ignoreMemory=true 时跳过经验库
             if (memoryEnabled && canReadGlobalMemory && settings.experienceEnabledCache && !skipMemorySections) {
                 // P2-34: 按当前问题相关性召回经验,不再固定最近 20 条
-                val experience = buildExperienceSection(currentUserInput)
+                val experience = resolvedAssistantId?.let { buildExperienceSection(it, currentUserInput) }.orEmpty()
                 if (experience.isNotBlank()) sections.add(experience)
             }
             perfTimer.split("experience")
 
             // ── 5. 可用工具清单 ──
-            val tools = buildToolManifestSection(assistant, sessionId)
+            val tools = buildToolManifestSection(
+                assistant,
+                sessionId,
+                memoryEnabled && !ignoreMemory && !forSubagent,
+                forSubagent,
+            )
             if (tools.isNotBlank()) sections.add(tools)
             perfTimer.split("tool_manifest")
 
@@ -1074,15 +1081,7 @@ class SystemPromptAssembler(
      */
     internal fun captureMemorySources(assistantId: String, spaceId: String, useGlobalMemory: Boolean): () -> Boolean {
         val provider = factDbProvider ?: return { true }
-        val owners = listOfNotNull(assistantId, "default".takeIf { useGlobalMemory }).distinct()
-        val versions = owners.associateWith { owner ->
-            provider.getFactStore(owner).scopedMutationVersion(owner.takeUnless { it == "default" } ?: "main", spaceId)
-        }
-        return {
-            versions.all { (owner, version) ->
-                provider.getFactStore(owner).scopedMutationVersion(owner.takeUnless { it == "default" } ?: "main", spaceId) == version
-            }
-        }
+        return provider.captureMemorySources(assistantId, spaceId, useGlobalMemory)
     }
 
     internal data class UserPreferencesPrompt(val text: String, val isCurrent: () -> Boolean)
@@ -1600,6 +1599,7 @@ class SystemPromptAssembler(
          * 防"同一条事实同时出现在长期段与相关段"的冗余(省预算、减少重复感)。
          */
         excludeLines: Set<String> = emptySet(),
+        recordUsage: Boolean = false,
     ): String {
         val storeOwnerId = assistantId.takeIf { it.isNotBlank() } ?: return ""
         // 单一读取路径：相关记忆只从 factDbProvider 按助手取库。
@@ -1619,13 +1619,13 @@ class SystemPromptAssembler(
                 .onError { _, error -> Logger.w(TAG, "读取本地记忆向量配置失败，使用默认模型路径", error) }
                 .getOrNull().orEmpty()
         }
-        val hits = recallConversationFacts(
-            store = resolvedStore,
+        val hits = resolvedStore.recallScopedFacts(
             scope = io.zer0.memory.runtime.MemoryScopeKey(storeOwnerId, resolvedScope, resolvedSpaceId),
             query = input,
             excludeLines = excludeLines,
             embedding = embedding,
             localModelPath = modelPath,
+            recordUsage = recordUsage,
         )
         if (hits.isEmpty()) return ""
         val lines = hits.joinToString("\n") { "- ${it.fact}" }
@@ -1698,10 +1698,10 @@ class SystemPromptAssembler(
     private val experienceTokenRegex = Regex("[\\p{L}\\p{Nd}]+")
     private val experienceTextCache = ExperienceTextCache()
 
-    private suspend fun buildExperienceSection(currentUserInput: String?): String {
+    private suspend fun buildExperienceSection(assistantId: String, currentUserInput: String?): String {
         val repo = experienceRepository ?: return ""
         val experiences =
-            resultOf { repo.listAll() }
+            resultOf { repo.list(assistantId) }
                 .onError { _, t -> Logger.w(TAG, "ExperienceRepository.listAll 失败", t) }
                 .getOrNull() ?: return ""
         if (experiences.isEmpty()) return ""
@@ -1817,27 +1817,26 @@ class SystemPromptAssembler(
      * 缓存策略:用工具/Skill 名称、描述、参数和必填字段的轻量指纹作 generation 标记。
      * 内容不变时复用缓存,工具列表变化时自动重建,避免 MCP 重连后沿用旧能力索引。
      */
-    private suspend fun buildToolManifestSection(assistant: AssistantEntity?, sessionId: String? = null): String {
+    internal suspend fun buildToolManifestSection(
+        assistant: AssistantEntity?,
+        sessionId: String?,
+        allowMemory: Boolean,
+        forSubagent: Boolean,
+    ): String {
         val allLocalTools = toolRegistry.listTools()
-        val configuredToolIds = assistant?.let { parseResourceIds(it.toolIdsJson).toSet() }.orEmpty()
-        val configuredMcpServerIds = assistant?.let { parseResourceIds(it.mcpServerIdsJson).toSet() }.orEmpty()
-        val configuredSkillIds = assistant?.let { parseResourceIds(it.skillIdsJson).toSet() }.orEmpty()
+        val unavailable = assistant?.let {
+            io.zer0.muse.data.assistant.DefaultAssistantTools.unavailableMemory(it, allowMemory && !forSubagent)
+        } ?: io.zer0.muse.tools.MemoryActions.all
         val deniedToolNames =
             resultOf { toolConfigStore?.policiesFlow?.first() }
                 .onError { msg, t -> Logger.w(TAG, "工具审批策略读取失败: ${t?.message ?: msg}") }
                 .getOrNull()
                 ?.filterValues { it == io.zer0.muse.tools.ToolApprovalPolicy.ALWAYS_DENY }
                 ?.keys
-                .orEmpty()
+                .orEmpty() + unavailable + if (forSubagent) io.zer0.muse.tools.MemoryActions.all + "mcp_login" else emptySet()
         // 筛选用 ToolSchemaRules 这一份（与 function schema 下发、计数入口同源）：
         // 否则静态工具索引会介绍本轮实际不可调用的工具，模型容易反复发起无效调用。
-        val baseCriteria =
-            io.zer0.muse.tools.ToolSchemaRules.Criteria(
-                configuredToolIds = configuredToolIds,
-                mcpServerIds = configuredMcpServerIds,
-                configuredSkillIds = configuredSkillIds,
-                deniedToolNames = deniedToolNames,
-            )
+        val baseCriteria = io.zer0.muse.tools.ToolSchemaRules.criteriaFor(assistant, deniedToolNames)
         // 会话级技能覆盖只收窄、不扩大：与 ChatStreamCoordinator 的下发口径一致。
         val sessionSkillIdsJson =
             sessionId?.takeIf { it.isNotBlank() }?.let { id ->
@@ -1847,8 +1846,10 @@ class SystemPromptAssembler(
                     ?.skillIdsJson
             }
         val criteria = io.zer0.muse.tools.ToolSchemaRules.applySessionSkillOverride(baseCriteria, sessionSkillIdsJson)
+        val current = toolRegistry.catalogPolicy?.invoke(assistant?.id)
         val localTools = allLocalTools.filter {
-            !it.hiddenFromSchema && io.zer0.muse.tools.ToolSchemaRules.localSelected(it.name, criteria)
+            !it.hiddenFromSchema && io.zer0.muse.tools.ToolSchemaRules.localSelected(it.name, criteria) &&
+                (current == null || io.zer0.muse.tools.ToolSchemaRules.localSelected(it.name, current))
         }
         // H-ASM1: skillRepository.listEnabled() 为 suspend,用 resultOf 正确重抛 CancellationException
         val skills =
@@ -1884,6 +1885,7 @@ class SystemPromptAssembler(
                 localTools.sortedBy { it.name }.forEach { tool ->
                     append(tool.name)
                     append('|')
+                    append(tool.mcpOrigin != null)
                     append(tool.description)
                     append('|')
                     append(tool.parameters)
@@ -1939,19 +1941,17 @@ class SystemPromptAssembler(
         // 工具 schema 会在本轮请求中单独传给模型,静态 system prompt 不再重复注入
         // 全部工具的完整描述和参数。这里保留分类与名称索引,减少输入 token 和选择噪声。
         //
-        // 数量只从 [ToolRegistry.countTools] 这一处取（与 function schema 下发、
-        // find_tools 同源）：本段报的是「本轮可调用」档，即模型真正能调的那批。
+        // 预热时尚未选择模型，目录不能证明本轮实际下发了任何工具。
         val counts = toolRegistry.countTools(criteria = criteria, sessionId = null, enabledSkills = skills)
         val sb = StringBuilder()
-        sb.appendLine("工具能力索引(内部约束):")
-        sb.append(toolManifestCountSection(counts, grouped.mapValues { it.value.size }))
-        sb.appendLine("- 仅调用本轮 tools schema 中实际存在的工具；缺少能力时用 find_tools 检索装载，未确定设备能力前可调 tool_status。")
-        // 仅当存在真实的外部远程 MCP 工具时才注入 MCP 提示（排除本地管理类 mcp_mgmt_* 工具）
-        val hasRemoteMcpTools = localTools.any {
-            (it.name.startsWith("mcp_") && !it.name.startsWith("mcp_mgmt_")) || it.category == "mcp"
+        sb.appendLine("工具能力索引(内部约束)：仅供发现。模型不支持工具或本轮没有 schema 时，不得声称执行了操作。")
+        sb.append(toolManifestCountSection(counts, grouped.mapValues { it.value.size }, confirmedSchema = false))
+        if (localTools.any { it.name == "update_memory" }) {
+            sb.appendLine("记忆只按本轮要求操作。多条匹配先请用户选择。更正用 update_memory，禁止先删再存。按工具回读报告，拒绝或超时不可称已修改。")
         }
+        val hasRemoteMcpTools = localTools.any { it.mcpOrigin != null }
         if (hasRemoteMcpTools) {
-            sb.appendLine("- 外部 MCP 工具可直接执行，遇对应服务请求时直接匹配调用，失败如实反馈。")
+            sb.appendLine("- 目录含外部 MCP 工具。仅调用本轮 schema 提供且已获授权的服务，失败如实反馈。")
         }
         if (localTools.any { ToolCategories.permissionOf(it.name).isNotEmpty() }) {
             sb.appendLine("- 部分设备控制工具需 Shizuku/Root 或无障碍授权（可用 screen_permission_status 检查）。")
@@ -1966,7 +1966,8 @@ class SystemPromptAssembler(
     /** 按工具名映射到统一分类(本地工具的内置 category 是 built-in,需要细分到具体能力域,避免全堆在基础类被截断)。 */
     private fun categorize(name: String, defaultCategory: String): String {
         return when {
-            name.startsWith("mcp_mgmt_") -> "system"
+            name == "mcp_login" || name.startsWith("mcp_mgmt_") -> "system"
+            name in io.zer0.muse.tools.MemoryActions.names -> "memory"
             name.startsWith("mcp_") || defaultCategory == "mcp" -> "mcp"
             name in FILE_TOOLS || name.startsWith("workspace_") -> "file"
             name in WEB_TOOLS || name.startsWith("browser_") -> "web"
@@ -1999,16 +2000,6 @@ class SystemPromptAssembler(
         val optionalParams: List<String>,
         val category: String,
     )
-
-    /** 解析助手资源 id 列表;空/损坏值按未配置处理,兼容旧版助手记录。 */
-    private fun parseResourceIds(raw: String): List<String> = if (raw.isBlank() || raw == "[]") {
-        emptyList()
-    } else {
-        resultOf { AppJson.decodeFromString<List<String>>(raw) }
-            .onError { msg, t -> Logger.w(TAG, "助手资源列表解析失败: ${t?.message ?: msg}") }
-            .getOrNull()
-            ?: emptyList()
-    }
 
     /**
      * 7. 文件沙盒根目录 + 用户工作区入口。
@@ -2056,24 +2047,32 @@ class SystemPromptAssembler(
          * （分类分布与 N 出自同一次筛选，built-in 数即其中 built-in 类的条目数）；另说明 find_tools
          * 的会话可见档更大，避免模型把两处数字当成同一个口径。
          */
-        internal fun toolManifestCountSection(counts: io.zer0.muse.tools.ToolCounts, categoryCounts: Map<String, Int>): String =
-            buildString {
-                append("- 本轮可调用工具共 ${counts.callableInSchema} 个（含技能）")
-                val distribution =
-                    categoryCounts.entries.sortedByDescending { it.value }
-                        .joinToString("、") { "${it.key} ${it.value}" }
-                if (distribution.isNotEmpty()) append("，按类别分布：$distribution")
-                appendLine("。")
-                appendLine(
-                    "- 这个数就是本轮 function schema 里下发的数量：被审批策略禁用、未绑定当前助手、" +
-                        "或所属 MCP 服务未绑定的工具，都不在其中。",
-                )
-                appendLine("- 出现在索引里 ≠ 现在能用：依赖无障碍/Shizuku/Root 的工具，通道未就绪时会失败。")
-                appendLine(
-                    "- 本会话 find_tools 能列出 ${counts.sessionVisible} 个（含可装载技能），比上面多；" +
-                        "装载后能否调用仍以 schema 与审批策略为准。",
-                )
+        internal fun toolManifestCountSection(
+            counts: io.zer0.muse.tools.ToolCounts,
+            categoryCounts: Map<String, Int>,
+            confirmedSchema: Boolean = true,
+        ): String = buildString {
+            if (!confirmedSchema) {
+                appendLine("- 可发现目录（含技能）：" + categoryCounts.entries.joinToString("、") { "${it.key} ${it.value}" })
+                appendLine("- 仅调用本轮 schema 内的工具。若有 find_tools，可检索未加载项。执行须通过权限和审批检查。")
+                return@buildString
             }
+            append("- 本轮可调用工具共 ${counts.callableInSchema} 个（含技能）")
+            val distribution =
+                categoryCounts.entries.sortedByDescending { it.value }
+                    .joinToString("、") { "${it.key} ${it.value}" }
+            if (distribution.isNotEmpty()) append("，按类别分布：$distribution")
+            appendLine("。")
+            appendLine(
+                "- 这个数就是本轮 function schema 里下发的数量：被审批策略禁用、未绑定当前助手、" +
+                    "或所属 MCP 服务未绑定的工具，都不在其中。",
+            )
+            appendLine("- 出现在索引里 ≠ 现在能用：依赖无障碍/Shizuku/Root 的工具，通道未就绪时会失败。")
+            appendLine(
+                "- 本会话 find_tools 能列出 ${counts.sessionVisible} 个（含可装载技能），比上面多；" +
+                    "装载后能否调用仍以 schema 与审批策略为准。",
+            )
+        }
 
         /**
          * 把偏好列表渲染成提示词段。纯函数，便于单测。

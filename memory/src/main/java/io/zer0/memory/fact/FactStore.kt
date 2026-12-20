@@ -5,12 +5,13 @@ import androidx.sqlite.db.SimpleSQLiteQuery
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.memory.pii.PiiGuard
+import io.zer0.memory.runtime.checkMemoryExecution
 import io.zer0.memory.ticker.MemoryConfig
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -23,7 +24,6 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.exp
 
 /**
@@ -44,7 +44,7 @@ import kotlin.math.exp
  */
 class FactStore(
     private val dao: FactDao,
-    private val db: FactDb,
+    internal val db: FactDb,
     /**
      * Pre-v15 legacy tombstone file. New deletions are stored transactionally in
      * [FactTombstoneEntity] in this assistant's database, partitioned by scope and space.
@@ -684,7 +684,7 @@ class FactStore(
         scope: String? = null,
         spaceId: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
-        val kept = db.withTransaction {
+        val kept = committing withTransaction@{
             val keep = dao.getById(keepId) ?: return@withTransaction null
             val loserId = keep.conflictWithId ?: return@withTransaction null
             if (keep.conflictStatus != "pending" || loserId == keepId) return@withTransaction null
@@ -912,7 +912,7 @@ class FactStore(
     ): Boolean {
         val generation = io.zer0.common.ProcessWriteGate.generation
         return withContext(Dispatchers.IO) {
-            val changed = db.withTransaction {
+            val changed = committing withTransaction@{
                 val target = ownedFact(id, owner) ?: return@withTransaction null
                 if (target.fact != expected || io.zer0.common.ProcessWriteGate.restoring ||
                     io.zer0.common.ProcessWriteGate.generation != generation
@@ -1024,14 +1024,12 @@ class FactStore(
     }
 
     private suspend fun judgeDedupPair(key: DedupPair): DedupVerdict {
-        val verdict = try {
+        val verdict = resultOf {
             dedupJudge.judge(key.existingText, key.incomingText, key.entityKey, key.entityKey)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            Logger.w("FactStore", "LLM dedup failed; retaining both facts and allowing a retry", error)
-            return DedupVerdict.NOT_SAME
-        }
+        }.onError { _, error ->
+            if (error is Error) throw error
+            Logger.w("FactStore", "Dedup unavailable, retaining both facts for retry")
+        }.getOrNull() ?: return DedupVerdict.NOT_SAME
         if (verdict != DedupVerdict.NOT_SAME) {
             synchronized(dedupVerdictCache) { dedupVerdictCache[key] = verdict }
         }
@@ -1189,14 +1187,20 @@ class FactStore(
         withContext(Dispatchers.IO) {
             if (!isAuthorized()) return@withContext 0L
             val (cleaned, detected) = PiiGuard.scrub(entry.fact)
-            val automated = entry.sessionId != null || entry.source == "compiled"
-            if (automated && isArchivedText(cleaned, automatedExclusions(scope, spaceId))) return@withContext 0L
+            val automated = entry.isAutomaticSave()
+            if (automated && isArchivedText(cleaned, automatedExclusions(scope, spaceId))) {
+                return@withContext 0L
+            }
             if (detected.isNotEmpty()) {
                 io.zer0.common.Logger.d("FactStore", "PII detected in fact: $detected")
             }
             // v12: 实体键 — 提取阶段显式给出优先,否则按人名规则推断,再退化 null
             val entityKey = resolveEntityKey(entry.entityKey, cleaned)
             val newEntry = entry.copy(fact = cleaned, scope = scope, spaceId = spaceId, entityKey = entityKey)
+            // Explicit tool saves cannot silently rewrite a similar fact without its version.
+            if (entry.isConversationSave()) {
+                return@withContext saveConversationFact(newEntry, isAuthorized)
+            }
             val existingSimilar = findSimilarFact(cleaned, scope, spaceId, entityKey)
             val merged = existingSimilar?.let { snapshot ->
                 // v2.6.2（记忆审计）: 合并写入包进事务 —— 旧实现 updateEntity + syncFtsRow
@@ -1251,34 +1255,61 @@ class FactStore(
             insertedId
         }
 
-    suspend fun reviewedImpressionMarkers(scope: String, spaceId: String): List<FactTombstoneEntity> =
-        withContext(Dispatchers.IO) {
-            db.factTombstoneDao().getAllForSpace(spaceId).filter {
-                it.scope == scope && (it.normalizedFact.startsWith(IMPRESSION_KEY_PREFIX) ||
-                    it.normalizedFact.startsWith(IMPRESSION_DISMISS_PREFIX))
-            }
-        }
+    private fun Fact.isAutomaticSave(): Boolean = !isConversationSave() && (sessionId != null || source == "compiled")
 
-    suspend fun dismissImpression(
-        owner: io.zer0.memory.runtime.MemoryScopeKey,
-        key: String,
-        isAuthorized: () -> Boolean,
-    ): Boolean = withContext(Dispatchers.IO) {
-        if (!key.startsWith(IMPRESSION_KEY_PREFIX) ||
-            normalizeAssistantId(owner.assistantId) != normalizeAssistantId(assistantId)
-        ) return@withContext false
-        runAuthorizedMutation(isAuthorized) {
-            if (dao.findByEntityKey(key, owner.scope, owner.spaceId).isNotEmpty()) return@runAuthorizedMutation false
-            db.factTombstoneDao().insertIfAbsent(
-                FactTombstoneEntity(
-                    normalizedFact = dismissedImpressionKey(key), scope = owner.scope,
-                    spaceId = owner.spaceId, deletedAt = Instant.now().toString(),
-                ),
-            )
-            db.factTombstoneDao().trimScopeToLimit(owner.scope, owner.spaceId, TOMBSTONE_MAX_ENTRIES)
-            true
-        } == true
+    private fun Fact.isConversationSave(): Boolean = sessionId != null && source == "user_explicit"
+
+    private suspend fun saveConversationFact(entry: Fact, allowed: () -> Boolean): Long {
+        if (entry.fact.isBlank()) return 0L
+        var inserted = false
+        val saved = runAuthorizedMutation(allowed) {
+            val scope = entry.scope
+            val space = entry.spaceId
+            val same = getByScopeAndSpace(scope, space).filter { it.fact == entry.fact }
+            val current = currentSearchMatches(same, scope, space)
+            // A restored live row supersedes its own historical tombstone. Never resurrect an absent row.
+            if (current.isNotEmpty()) return@runAuthorizedMutation current.singleOrNull()
+            if (isArchivedText(entry.fact, automatedExclusions(scope, space))) return@runAuthorizedMutation null
+            val entity = buildNewFactEntity(entry)
+            val id = dao.insert(entity)
+            dao.insertFts(id, FactFtsManager.toNgram(entry.fact))
+            val row = checkNotNull(dao.getById(id))
+            check(row.scope == scope && row.spaceId == space && row.fact == entry.fact)
+            inserted = true
+            row.toDomainFact()
+        } ?: return 0L
+        if (inserted) scheduleReconcile(listOf(saved), entry.scope, entry.spaceId)
+        return saved.id
     }
+
+    suspend fun reviewedImpressionMarkers(scope: String, spaceId: String): List<FactTombstoneEntity> = withContext(Dispatchers.IO) {
+        db.factTombstoneDao().getAllForSpace(spaceId).filter {
+            it.scope == scope && (
+                it.normalizedFact.startsWith(IMPRESSION_KEY_PREFIX) ||
+                    it.normalizedFact.startsWith(IMPRESSION_DISMISS_PREFIX)
+                )
+        }
+    }
+
+    suspend fun dismissImpression(owner: io.zer0.memory.runtime.MemoryScopeKey, key: String, isAuthorized: () -> Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!key.startsWith(IMPRESSION_KEY_PREFIX) ||
+                normalizeAssistantId(owner.assistantId) != normalizeAssistantId(assistantId)
+            ) {
+                return@withContext false
+            }
+            runAuthorizedMutation(isAuthorized) {
+                if (dao.findByEntityKey(key, owner.scope, owner.spaceId).isNotEmpty()) return@runAuthorizedMutation false
+                db.factTombstoneDao().insertIfAbsent(
+                    FactTombstoneEntity(
+                        normalizedFact = dismissedImpressionKey(key), scope = owner.scope,
+                        spaceId = owner.spaceId, deletedAt = Instant.now().toString(),
+                    ),
+                )
+                db.factTombstoneDao().trimScopeToLimit(owner.scope, owner.spaceId, TOMBSTONE_MAX_ENTRIES)
+                true
+            } == true
+        }
 
     suspend fun revokeImpression(
         owner: io.zer0.memory.runtime.MemoryScopeKey,
@@ -1312,7 +1343,9 @@ class FactStore(
         if (!key.startsWith(IMPRESSION_KEY_PREFIX) || entry.sessionId.isNullOrBlank() ||
             entry.evidenceMessageId.isNullOrBlank() || entry.evidenceQuote.isNullOrBlank() ||
             normalizeAssistantId(owner.assistantId) != normalizeAssistantId(assistantId)
-        ) return@withContext 0L
+        ) {
+            return@withContext 0L
+        }
         val cleaned = PiiGuard.scrub(entry.fact.trim()).cleaned.takeIf(String::isNotBlank) ?: return@withContext 0L
         val now = Instant.now().toString()
         val saved = runAuthorizedMutation(isAuthorized) {
@@ -1652,23 +1685,21 @@ class FactStore(
     /**
      * 两段式全文搜索:先精确,不够再放宽,合并去重后取前 [limit] 条。
      *
-     * 两段式只影响召回,不改命中顺序里的优先级:精确命中的行始终排在前面。
+     * 工具查询只读，不触发索引重建或出场回拨。精确命中的行始终排在前面。
      */
     suspend fun searchFullTextTwoStage(query: String, limit: Int = 20): List<Fact> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
-        ensureFtsIndexConsistent()
         val trimmed = query.trim()
         val exact = runFtsOrLikeSearch(trimmed, limit, MatchMode.EXACT).filterNot { it.isExpired() }
-        val merged = if (exact.size >= limit) {
+        if (exact.size >= limit) {
             exact
         } else {
             val broad = runFtsOrLikeSearch(trimmed, limit, MatchMode.ANY).filterNot { it.isExpired() }
             mergeDistinct(exact, broad, limit)
         }
-        merged.also { reviveSuppressed(it) }
     }
 
-    /** 按 scope + space 搜索，供会话内 search_memory 使用。 */
+    /** 单阶段交互式检索，允许维护索引和恢复抑制项。助手工具请使用只读两阶段查询。 */
     suspend fun searchFullTextScoped(query: String, scope: String, spaceId: String, limit: Int = 20): List<Fact> =
         searchFullTextScopedWithMode(query = query, scope = scope, spaceId = spaceId, limit = limit, mode = MatchMode.EXACT)
 
@@ -1696,16 +1727,14 @@ class FactStore(
     suspend fun searchFullTextScopedTwoStage(query: String, scope: String, spaceId: String, limit: Int = 20): List<Fact> =
         withContext(Dispatchers.IO) {
             if (query.isBlank()) return@withContext emptyList()
-            ensureFtsIndexConsistent()
             val trimmed = query.trim()
             val exact = runFtsOrLikeSearchScoped(trimmed, limit, scope, spaceId, MatchMode.EXACT).filterNot { it.isExpired() }
-            val merged = if (exact.size >= limit) {
+            if (exact.size >= limit) {
                 exact
             } else {
                 val broad = runFtsOrLikeSearchScoped(trimmed, limit, scope, spaceId, MatchMode.ANY).filterNot { it.isExpired() }
                 mergeDistinct(exact, broad, limit)
             }
-            merged.also { reviveSuppressed(it) }
         }
 
     /** 合并两段结果:保留第一段顺序,第二段只补第一段没有的 fact,总体不超过 [limit]。 */
@@ -1741,7 +1770,7 @@ class FactStore(
         excludeLines: Set<String> = emptySet(),
     ): List<Fact> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
-        ensureFtsIndexConsistent()
+        if (recordUsage) ensureFtsIndexConsistent()
         // 必须在 SQL/FTS 查询阶段就按 scope + space 过滤。
         // 先全库取 limit*3 再在内存过滤会被其他助手/空间的高相关结果占满，
         // 造成当前作用域明明有事实却返回空或不完整结果。
@@ -1825,7 +1854,7 @@ class FactStore(
     /**
      * v17: 出场记忆的「访问回拨」。
      *
-     * 显式检索(记忆页 / search_memory 工具)命中一条已出场的记忆,说明它仍被需要:
+     * 仅交互式单阶段检索恢复出场记忆。助手工具的两阶段检索与标签检索只读。
      * 补一次命中加成、清除出场标记,下一次自动召回就能重新命中它。
      * 只处理已出场的行,正常记忆不受影响;失败只记日志,不影响检索结果。
      */
@@ -1971,7 +2000,6 @@ class FactStore(
                 }
             }
             .filterNot { it.isExpired() }
-            .also { reviveSuppressed(it) }
     }
 
     /**
@@ -2023,7 +2051,7 @@ class FactStore(
         expectedSpaceId: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         if (normalizeAssistantId(expectedAssistantId) != normalizeAssistantId(assistantId)) return@withContext false
-        val deleted = db.withTransaction {
+        val deleted = committing withTransaction@{
             val target = dao.getById(id) ?: return@withTransaction null
             if (expectedScope != null && target.scope != expectedScope) return@withTransaction null
             if (expectedSpaceId != null && target.spaceId != expectedSpaceId) return@withTransaction null
@@ -2061,19 +2089,30 @@ class FactStore(
         }
     }
 
-    private val scopeMutations = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, AtomicLong>()
+    internal val toolGeneration = java.util.UUID.randomUUID().toString()
+    private val scopeMutations = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, FactSourceVersion>()
 
-    fun scopedMutationVersion(scope: String, spaceId: String): Long = scopeMutations[scope to spaceId]?.get() ?: 0L
+    internal fun sourceVersion(scope: String, spaceId: String): FactSourceVersion =
+        scopeMutations.getOrPut(scope to spaceId) { FactSourceVersion() }
+
+    fun scopedMutationVersion(scope: String, spaceId: String): Long = scopeMutations[scope to spaceId]?.current() ?: 0L
 
     suspend fun latestScopedDeletion(scope: String, spaceId: String): String? = db.factTombstoneDao().latestDeletion(scope, spaceId)
 
     private class AuthorizationRevoked : RuntimeException()
 
     suspend fun <T> runAuthorizedMutation(isAuthorized: () -> Boolean, mutate: suspend () -> T): T? = try {
-        db.withTransaction {
-            if (!isAuthorized()) return@withTransaction null
+        val gate = io.zer0.memory.runtime.DefaultMemoryWriteGate.shared
+        val fence = gate.fence()
+        committing {
+            if (gate.isStale(fence) || io.zer0.common.ProcessWriteGate.restoring) throw AuthorizationRevoked()
+            checkMemoryExecution()
+            val initial = FactSourceVersion.participants(isAuthorized) ?: throw AuthorizationRevoked()
             val result = mutate()
-            if (!isAuthorized()) throw AuthorizationRevoked()
+            checkMemoryExecution()
+            val final = FactSourceVersion.participants(isAuthorized) ?: throw AuthorizationRevoked()
+            if (initial != final || gate.isStale(fence) || io.zer0.common.ProcessWriteGate.restoring) throw AuthorizationRevoked()
+            checkNotNull(currentCoroutineContext()[FactCommit]).participants = final
             result
         }
     } catch (_: AuthorizationRevoked) {
@@ -2088,7 +2127,7 @@ class FactStore(
             if (tombstones.insertIfAbsent(row) < 0) tombstones.refreshDeletion(fact.scope, fact.spaceId, content, at)
         }
         tombstones.trimScopeToLimit(fact.scope, fact.spaceId, TOMBSTONE_MAX_ENTRIES)
-        scopeMutations.getOrPut(fact.scope to fact.spaceId) { AtomicLong() }.incrementAndGet()
+        checkNotNull(currentCoroutineContext()[FactCommit]).clocks.add(sourceVersion(fact.scope, fact.spaceId))
     }
 
     /**
@@ -2133,7 +2172,7 @@ class FactStore(
      */
     private suspend fun deleteRows(loadRows: suspend () -> List<FactEntity>, removeRows: suspend () -> Int): Int =
         withContext(Dispatchers.IO) {
-            val (removed, rows) = db.withTransaction {
+            val (removed, rows) = committing {
                 val rows = loadRows()
                 val now = Instant.now().toString()
                 rows.forEach { row ->
@@ -2295,7 +2334,7 @@ class FactStore(
             val scrubbed = PiiGuard.scrub(trimmed).cleaned
             var mergedFact: Fact? = null
             var newId: Long? = null
-            db.withTransaction {
+            committing withTransaction@{
                 val candidates = ids.mapNotNull { dao.getById(it) }
                     .filter { candidate ->
                         candidate.mergedIntoId == null &&
@@ -2335,7 +2374,8 @@ class FactStore(
                 )
                 val id = dao.insert(entity)
                 syncFtsRow(id, FactFtsManager.toNgram(scrubbed))
-                dao.updateMergedInto(sources.map { it.id }, id)
+                check(dao.updateMergedInto(sources.map { it.id }, id) == sources.size)
+                checkNotNull(currentCoroutineContext()[FactCommit]).clocks.add(sourceVersion(owner.scope, owner.spaceId))
                 newId = id
                 mergedFact = entity.copy(id = id).toDomainFact()
             }
@@ -2356,7 +2396,7 @@ class FactStore(
      * @return 是否删掉了合并产物(id 不存在时返回 false,不做任何改动)
      */
     suspend fun unmergeFacts(mergedFactId: Long): Boolean = withContext(Dispatchers.IO) {
-        val removed = db.withTransaction {
+        val removed = committing withTransaction@{
             val target = dao.getById(mergedFactId) ?: return@withTransaction null
             dao.clearMergedInto(mergedFactId)
             val normalized = normalizeTombstone(target.fact)
@@ -2370,6 +2410,7 @@ class FactStore(
                     ),
                 )
             }
+            checkNotNull(currentCoroutineContext()[FactCommit]).clocks.add(sourceVersion(target.scope, target.spaceId))
             dao.deleteFts(mergedFactId)
             if (dao.deleteById(mergedFactId) <= 0) error("Merged fact disappeared during transactional unmerge (id=$mergedFactId)")
             db.memoryLinkDao().deleteByFactId(mergedFactId)
@@ -2570,7 +2611,10 @@ class FactStore(
             if (dao.updatePinnedAtScoped(id, now.takeIf { pinned }, scope, spaceId) == 0) return@withTransaction false
             db.factRevisionDao().insert(
                 FactRevisionEntity(
-                    factId = id, oldContent = "", newContent = "", changedAt = now,
+                    factId = id,
+                    oldContent = "",
+                    newContent = "",
+                    changedAt = now,
                     reason = if (pinned) "pinned" else "unpinned",
                 ),
             )
@@ -2675,7 +2719,16 @@ class FactStore(
      * - 防递归: hook 执行期间的写入不再触发(由每日流水线对账兜底);
      * - 无 hook(单测/无 DI)时零调度开销,行为与旧版完全一致。
      */
-    private fun scheduleReconcile(facts: List<Fact>, scope: String, spaceId: String) {
+    private suspend fun scheduleReconcile(facts: List<Fact>, scope: String, spaceId: String) {
+        val commit = currentCoroutineContext()[FactCommit]
+        if (commit == null) {
+            enqueueReconcile(facts, scope, spaceId)
+        } else {
+            commit.afterCommit.add { enqueueReconcile(facts, scope, spaceId) }
+        }
+    }
+
+    private fun enqueueReconcile(facts: List<Fact>, scope: String, spaceId: String) {
         if (facts.isEmpty()) return
         if (reconcileInFlight.get()) return
         if (resolveReconcileHook() == null) return
@@ -2800,8 +2853,7 @@ class FactStore(
         const val IMPRESSION_KEY_PREFIX = "impression:"
         const val IMPRESSION_DISMISS_PREFIX = "impression-dismissed:"
 
-        fun dismissedImpressionKey(key: String): String =
-            IMPRESSION_DISMISS_PREFIX + key.removePrefix(IMPRESSION_KEY_PREFIX)
+        fun dismissedImpressionKey(key: String): String = IMPRESSION_DISMISS_PREFIX + key.removePrefix(IMPRESSION_KEY_PREFIX)
         const val PINNED_READ_LIMIT = 100
 
         /**
@@ -3243,7 +3295,10 @@ private class TagSearchPlan(
 
     val sql: String = buildString {
         val likeClauses = queryTags.joinToString(" OR ") { "tags LIKE ?" }
-        append("SELECT *, 0 as matchCount FROM facts WHERE (").append(likeClauses).append(")")
+        // The raw-query projection uses camel-case properties for these four columns.
+        append("SELECT *, expires_at AS expiresAt, last_confirmed_at AS lastConfirmedAt, ")
+        append("last_hit_at AS lastHitAt, entity_key AS entityKey, 0 AS matchCount FROM facts WHERE (")
+        append(likeClauses).append(")")
         if (dateRange?.from != null) append(" AND time >= ?")
         if (dateRange?.to != null) append(" AND time <= ?")
         if (scope != null) append(" AND scope = ?")

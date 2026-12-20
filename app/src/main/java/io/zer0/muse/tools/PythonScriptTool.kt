@@ -51,14 +51,14 @@ object PythonScriptTool {
     fun toolDef() = ToolRegistry.ToolDef(
         name = TOOL_NAME,
         description = "在已安装的 Ubuntu 运行环境中执行 Python 3 脚本(标准库、文件读写与网络)。" +
-            "target=auto 时有在线云端电脑优先在云端执行，local 走本机 proot，cloud 指定云端。" +
+            "默认在本机执行，local 走本机 proot，cloud 指定云端。" +
             "本机把要返回的结果赋给变量 result，print 输出在 logs。云端用 print 输出，result 是 stdout。" +
             "返回 result、logs、error，默认超时 30 秒。本机可访问映射目录 /muse-files；脚本内需要启动子进程时使用 " +
             "sys.executable 或 os.environ['MUSE_PYTHON_BIN']。",
         parameters = mapOf(
             "code" to "Python 源码。本机示例：result = 1 + 2。云端示例：print(1 + 2)",
             "timeout_ms" to "超时毫秒数,默认 30000,最大 300000",
-            "target" to "执行位置:auto(默认,有在线云端电脑时优先云端)/local(本机 proot)/cloud(指定云端电脑)",
+            "target" to "执行位置:local(默认，本机 proot)/cloud(须明确授权云端电脑)/auto(沿用宿主授权)",
         ),
         required = setOf("code"),
         category = "built-in",
@@ -95,10 +95,8 @@ object PythonScriptTool {
         if (code.isBlank()) return errorJson("参数 code 缺失或为空")
         if (code.length > MAX_SCRIPT_CHARS) return errorJson("脚本超过最大长度($MAX_SCRIPT_CHARS 字符)")
         val hostTarget = executionTarget?.trim().orEmpty()
-        val requested = ComputeTargetRouter.normalizeTarget(
-            raw = hostTarget.ifBlank { args["target"].orEmpty() },
-            allowNode = hostTarget.isNotBlank(),
-        ) ?: return errorJson(if (hostTarget.isNotBlank()) "执行设备无效" else "target 只能是 auto、local 或 cloud")
+        val requested = scriptTarget(hostTarget, args["target"])
+            ?: return errorJson(if (hostTarget.isNotBlank()) "执行设备无效" else "target 只能是 auto、local 或 cloud")
         if (ComputeTargetRouter.requiresRemote(requested) && remoteRuntime == null) {
             return errorJson("云端电脑未配置")
         }
@@ -132,6 +130,7 @@ object PythonScriptTool {
             Logger.w("PythonScriptTool", "解析算力目标失败: ${e.message}", e)
             return errorJson("云端电脑不可用: ${e.message}")
         }
+        if (!scriptTargetMatches(requested, computeTarget)) return errorJson("运行已绑定到其他设备，请确认执行位置。")
         if (computeTarget is ComputeTarget.RemoteNode) {
             val runtime = remoteRuntime ?: return errorJson("云端电脑未配置")
             return executeRemote(code, timeoutMs, computeTarget, runtime, onRemoteExecStarted)

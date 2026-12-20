@@ -1469,6 +1469,17 @@
     <string name="mcp_auth_browser_return">Finish authorization in your browser, then return to Mulin.</string>
     <string name="mcp_auth_problem">Authorization didn’t finish. You can try again.</string>
     <string name="mcp_auth_waiting">Waiting for browser authorization</string>
+    <string name="mcp_login_prepare">This service requires sign-in. Continue to check the sign-in address.</string>
+    <string name="mcp_login_confirm">Check the domain and permissions. Sign in using your system browser, then return.</string>
+    <string name="mcp_login_scope">This action needs the permissions below. Check the domain and permissions before continuing.</string>
+    <string name="mcp_login_refused">Access denied. Check your account permissions on the official site.</string>
+    <string name="mcp_login_manual">Check how to sign in on the official site. Enter keys only in MCP connection settings.</string>
+    <string name="mcp_login_local">Check the local command and environment variables in MCP settings against the service instructions.</string>
+    <string name="mcp_login_external">This service wants to link another account. Check the full address below and authorize in your system browser.</string>
+    <string name="mcp_login_recheck">Check the connection after you finish. Verify the outcome of previous actions first.</string>
+    <string name="mcp_login_go">Sign in</string>
+    <string name="mcp_login_verify">Check connection</string>
+    <string name="mcp_login_takeover">You control this page. Sign in only in your system browser. Check the page and account before handing back control.</string>
     <string name="mcp_authorize_action">Authorize connection</string>
     <string name="mcp_authorize_failed">Couldn’t start authorization. Check the address or the server’s sign-in instructions.</string>
     <string name="mcp_authorizing">Preparing authorization</string>

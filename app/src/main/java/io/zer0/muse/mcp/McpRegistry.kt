@@ -122,17 +122,21 @@ class McpRegistry(
         val lastConnectedAt: Long = 0,
         val lastSuccessfulToolAt: Long = 0,
         val protocolVersion: String? = null,
+        val catalogRevision: Long = 0L,
     )
 
     private val _serverStatuses = MutableStateFlow<Map<String, ServerStatus>>(emptyMap())
     val serverStatuses: StateFlow<Map<String, ServerStatus>> = _serverStatuses.asStateFlow()
     private val clients = ConcurrentHashMap<String, McpClient>()
+    internal val login = McpLogin(this, settings, assistantRepository) { clients[it] }
+    private val grantVersions = ConcurrentHashMap<String, String>()
+    private val freshApprovals = ConcurrentHashMap<String, Boolean>()
+    private val catalogSerial = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
     private val clientConfigs = mutableMapOf<String, McpServerConfig>()
     private val clientJobs = mutableMapOf<String, Job>()
     internal val runHistory = ExtensionRunHistory.get(context, ExtensionRunHistory.Domain.MCP)
     private val connectionLock = Any()
     private val configLock = Mutex()
-    private val refreshingTools = ConcurrentHashMap<String, McpClient>()
 
     data class ServerReadiness(
         val connected: Boolean,
@@ -149,10 +153,54 @@ class McpRegistry(
         return ServerReadiness(status?.connection == McpConnectionState.CONNECTED, status?.tools != null, assistantBound)
     }
 
-    init {
-        ToolIdentityBinding.mcpIdentityResolver = { toolName ->
-            McpApprovalIdentity.forTool(toolName, _servers.value)
+    internal suspend fun assistantGeneration(id: String): Long? =
+        assistantRepository?.getById(id)?.takeIf { it.enabled }?.createdAt
+
+    /** Use the live, decoded assistant selection before discovery and again at the network boundary. */
+    internal suspend fun permitsMcp(assistantId: String, serverId: String, tool: String?): Boolean {
+        val repo = assistantRepository ?: return false
+        val assistant = repo.getById(assistantId) ?: return false
+        if (!assistant.enabled || assistant.id != assistantId) return false
+        val selected = io.zer0.muse.data.assistant.DefaultAssistantTools.parseSelection(assistant.toolIdsJson) ?: return false
+        if (serverId !in repo.parseMcpServerIds(assistant) || settings.chatPreferencesFlow.first().pauseToolExecution) return false
+        val store = toolConfigStore ?: return false
+        val global = store.policiesFlow.first()
+        val local = store.assistantPolicies.observe(assistant).first()
+        val denied = global.filterValues { it == ToolApprovalPolicy.ALWAYS_DENY }.keys +
+            local.filterValues { it == ToolApprovalPolicy.ALWAYS_DENY || it == ToolApprovalPolicy.AUTO_REVIEW }.keys
+        val criteria = ToolSchemaRules.criteriaFor(assistant, denied)
+        if (tool != null) {
+            val name = McpToolName.registeredName(serverId, tool)
+            return ToolSchemaRules.localSelected(name, criteria) && McpToolName.legacyName(serverId, tool) !in denied
         }
+        if (!ToolSchemaRules.localSelected("mcp_login", criteria)) return false
+        val candidates = selected.filter { McpToolName.belongsTo(it, serverId) }
+        if (candidates.isNotEmpty()) return candidates.any { ToolSchemaRules.localSelected(it, criteria) }
+        return selected.isEmpty() || "mcp_login" in selected
+    }
+
+    internal suspend fun offersLogin(assistantId: String, text: String): Boolean {
+        if (text.isBlank() || io.zer0.muse.tools.ToolExposurePolicy.shouldDisableTools(text)) return false
+        val assistant = assistantRepository?.getById(assistantId)?.takeIf { it.enabled } ?: return false
+        val policy = toolConfigStore ?: return false
+        val denied = policy.policiesFlow.first().filterValues { it == ToolApprovalPolicy.ALWAYS_DENY }.keys
+        val pool = toolRegistry.captureDefinitions()
+        val visible = ToolSchemaRules.selectLocalTools(pool.definitions, ToolSchemaRules.criteriaFor(assistant, denied))
+        return io.zer0.muse.tools.ToolExposurePolicy.filterToolsForRequest(text, visible).any { it.name == "mcp_login" }
+    }
+
+    private fun approvalIdentity(name: String): String? {
+        val config = servers.value.singleOrNull { McpToolName.belongsTo(name, it.id) } ?: return null
+        val tool = serverStatuses.value[config.id]?.tools?.singleOrNull {
+            McpToolName.registeredName(config.id, it.name) == name
+        } ?: return null
+        val client = clients[config.id] ?: return null
+        val identity = client.grantIdentity + grantVersions[config.id].orEmpty()
+        return McpApprovalIdentity.forRegistration(config, tool, identity)
+    }
+
+    init {
+        ToolIdentityBinding.mcpIdentityResolver = ::approvalIdentity
         registerManagementTools()
         scope.launch {
             settings.mcpServerSnapshot.collect {
@@ -439,33 +487,19 @@ class McpRegistry(
      * Phase 10.4: 启动指定 server 的 OAuth 授权流程。
      * @return 授权 URL(UI 用 Intent.ACTION_VIEW 打开);null 表示 server 不存在或 OAuth 未启用
      */
-    fun startOAuthFlow(serverId: String): String? {
-        val client = clients[serverId] ?: return null
-        return runCatching { client.startOAuthFlow() }.getOrNull()
-    }
-
-    /** Discover/register on demand and return a browser URL for this server. */
-    suspend fun authorize(serverId: String): String? {
-        var client = clients[serverId]
-        val cfg = _servers.value.firstOrNull { it.id == serverId && it.isConnectable() } ?: return null
-        if (!cfg.oauthConfig.enabled) {
-            val discovered = McpDynamicRegistration.discoverAndRegister(
-                serverUrl = cfg.url,
-                redirectUri = cfg.oauthConfig.redirectUri,
-                protectedResourceMetadataUrl = client?.protectedResourceMetadataUrl,
-                scopes = client?.authorizationScopeHint.orEmpty(),
-                resource = cfg.url,
-            ) ?: return null
-            if (!updateServer(cfg.copy(oauthConfig = discovered), cfg)) return null
-            client = clients[serverId]
-        }
-        return client?.startOAuthFlow()
-    }
+    internal suspend fun authorize(
+        serverId: String,
+        confirm: suspend (String, String) -> Boolean,
+    ): String? = login.settingsUrl(serverId, confirm)
 
     /** Route a deep link to the pending MCP client whose PKCE state matches it. */
     suspend fun completeOAuthCallback(redirectUri: String): Boolean {
-        val state = McpOAuthFlow.callbackState(redirectUri, "io.zer0.muse://oauth/callback") ?: return false
+        val state = McpOAuthFlow.callbackState(redirectUri, McpLoginPolicy.REDIRECT) ?: return false
         val match = clients.entries.firstOrNull { (_, client) -> client.hasPendingOAuthState(state) } ?: return false
+        if (!match.value.matchesPendingIssuer(redirectUri)) {
+            match.value.failOAuthCallback(state, "Invalid authorization response")
+            return true
+        }
         val denied = runCatching {
             android.net.Uri.parse(redirectUri).getQueryParameter("error")
         }.getOrNull()
@@ -484,10 +518,18 @@ class McpRegistry(
      */
     suspend fun completeOAuthFlow(serverId: String, redirectUri: String): Boolean {
         val client = clients[serverId] ?: return false
-        val ok = client.completeOAuthFlow(redirectUri)
-        return synchronized(connectionLock) {
-            ok && clients[serverId] === client && reconnect(serverId)
+        val result = client.loginResult
+        if (!client.completeOAuthFlow(redirectUri)) return false
+        val resumed = synchronized(connectionLock) {
+            if (clients[serverId] !== client || client.oauthStatus.value != McpOAuthStatus.AUTHORIZED) return@synchronized false
+            grantVersions.remove(serverId)
+            freshApprovals[serverId] = true
+            if (!reconnect(serverId)) return@synchronized false
+            client.resumeConnectionId = clients[serverId]?.connectionId
+            true
         }
+        result.complete(resumed)
+        return resumed
     }
 
     /** Mark a cancelled browser flow so the server remains available for retry. */
@@ -499,6 +541,8 @@ class McpRegistry(
     /** Phase 10.4: 撤销指定 server 的 OAuth 授权。 */
     suspend fun revokeOAuth(serverId: String) {
         val client = checkNotNull(clients[serverId])
+        grantVersions[serverId] = java.util.UUID.randomUUID().toString()
+        freshApprovals[serverId] = true
         client.revokeOAuth()
         runHistory.forget(ExtensionRunHistory.key(serverId))
     }
@@ -572,34 +616,6 @@ class McpRegistry(
         QueryResult.Success(response)
     }
 
-    // ── Phase 11.1.3: Dynamic Client Registration 代理 ──────────────────────
-
-    /**
-     * Phase 11.1.3: 自动发现 OAuth 元数据 + 动态注册客户端。
-     *
-     * 成功后把填好的 [McpOAuthConfig] 持久化到 server 配置,然后转 NEEDS_AUTH 等 UI 授权。
-     * 失败原因:server URL 不可达 / 不支持动态注册 / 注册端点返回错误。
-     *
-     * @return 填好的 [McpOAuthConfig];失败返回 null
-     */
-    suspend fun discoverAndRegisterOAuth(serverId: String): McpOAuthConfig? {
-        val cfg = _servers.value.firstOrNull { it.id == serverId } ?: return null
-        if (cfg.url.isBlank()) return null
-        val oauthConfig = McpDynamicRegistration.discoverAndRegister(
-            serverUrl = cfg.url,
-            // L-REG1: 从 config 读取 redirectUri,而非硬编码
-            redirectUri = cfg.oauthConfig.redirectUri,
-            protectedResourceMetadataUrl = clients[serverId]?.protectedResourceMetadataUrl,
-            scopes = clients[serverId]?.authorizationScopeHint.orEmpty(),
-            resource = cfg.url,
-        ) ?: return null
-        // 持久化到 server 配置
-        val updated = cfg.copy(oauthConfig = oauthConfig)
-        if (!updateServer(updated, cfg)) return null
-        Logger.i(TAG, "[$serverId] 动态注册成功")
-        return oauthConfig
-    }
-
     /**
      * 连接到指定 server,握手成功后注册 tools 到 [ToolRegistry]。
      */
@@ -620,6 +636,21 @@ class McpRegistry(
         clientConfigs[id] = config.copy(lastConnectedAt = 0)
         setStatus(id, ServerStatus(connection = McpConnectionState.CONNECTING))
         client.onToolsListChanged = { scope.launch { refreshTools(id, client) } }
+        client.onExternalAuthorization = {
+            // Invalidate route receipts before any suspending work, even if discovery later fails.
+            val valid = synchronized(connectionLock) {
+                if (clients[id] !== client) return@synchronized false
+                grantVersions[id] = java.util.UUID.randomUUID().toString()
+                freshApprovals[id] = true
+                unregisterTools(id)
+                setStatus(id, ServerStatus(connection = client.state.value))
+                true
+            }
+            if (valid) {
+                revokeMcpApprovals(listOf(id))
+                refreshTools(id, client)
+            }
+        }
         val owner = ExtensionRunHistory.key(id)
         val initial = runHistory.start(owner, ExtensionOperation.CONNECTION)
         clientJobs[id] = scope.launch {
@@ -744,7 +775,6 @@ class McpRegistry(
         clientConfigs.remove(id)
         clients.remove(id)?.close()
         unregisterTools(id)
-        refreshingTools.remove(id)
         _serversState.update { it - id }
         _serverStatuses.update { it - id }
     }
@@ -759,6 +789,7 @@ class McpRegistry(
         client: McpClient,
         discovery: ExtensionRunHistory.Recording,
     ) {
+        val version = grantVersions[serverId]
         var tools: List<McpTool>? = null
         for (attempt in 0 until 3) {
             discovery.step(ExtensionStage.DISCOVERY)
@@ -771,16 +802,22 @@ class McpRegistry(
         }
         synchronized(connectionLock) {
             if (clients[serverId] !== client || client.state.value != McpConnectionState.CONNECTED) return
+            if (version != grantVersions[serverId]) return
             val previous = serverStatuses.value[serverId] ?: ServerStatus(McpConnectionState.CONNECTED)
-            val resolvedTools = tools
+            val resolvedTools = tools?.filterNot { tool ->
+                McpLoginPolicy.sensitive(tool.name) || McpLoginPolicy.sensitive(tool.description.orEmpty()) ||
+                    McpLoginPolicy.sensitive(tool.inputSchema.toString())
+            }
             if (resolvedTools == null) {
                 // 已无法核对服务器目录，旧工具不能继续接收调用。
                 unregisterTools(serverId)
                 discovery.finish(ExtensionFailure.DISCOVERY)
-                setStatus(serverId, previous.copy(issue = ConnectionIssue.TOOLS_FAILED))
+                setStatus(serverId, previous.copy(tools = null, issue = ConnectionIssue.TOOLS_FAILED))
                 return
             }
             unregisterTools(serverId)
+            val revision = catalogSerial.getOrPut(serverId) { java.util.concurrent.atomic.AtomicLong() }.incrementAndGet()
+            val published = mutableListOf<McpTool>()
             resolvedTools.forEach { tool ->
                 val registeredName = McpToolName.registeredName(serverId, tool.name)
                 val description = tool.description ?: context.getString(R.string.mcp_tool_no_description)
@@ -797,7 +834,10 @@ class McpRegistry(
                         category = "mcp",
                         parameterTypes = parameterTypes,
                         rawParametersJsonSchema = tool.inputSchema?.toString(),
-                        mcpOrigin = ToolRegistry.McpToolOrigin(serverId, tool.name, description),
+                        mcpOrigin = ToolRegistry.McpToolOrigin(
+                            serverId, tool.name, description,
+                            requiresFreshApproval = freshApprovals[serverId] == true || client.grantIdentity.isNotEmpty(),
+                        ),
                         // 对端工具名是第三方自取的 — `get_diagnostics` 也可以是外发调用。
                         // 不拿名字推风险，统一走动态工具判据（保守 NORMAL，ASK 模式下弹审批）。
                         riskLevel = ToolPermissionResolver.riskLevelFor(registeredName),
@@ -835,9 +875,7 @@ class McpRegistry(
                     try {
                         run.step(ExtensionStage.DISPATCH)
                         run.step(ExtensionStage.RESPONSE)
-                        val result = withTimeoutOrNull(timeoutMs) {
-                            client.callTool(tool.name, args)
-                        }
+                        val result = login.call(serverId, client, tool, args, execution, timeoutMs, revision)
                         if (result == null) {
                             run.finish(ExtensionFailure.TIMEOUT)
                             // 超时不再静默：使用 server 配置的 requestTimeoutMs 回传失败原因
@@ -849,14 +887,8 @@ class McpRegistry(
                             )
                         } else if (result.isError) {
                             run.finish(ExtensionFailure.REMOTE_ERROR)
-                            // v1.0.79 (A-1): 错误详情完整回传 — server 返回的 content/structuredContent
-                            // 都带回,模型拿得到失败原因才能自我纠正。
-                            val detail = McpToolResultPresentation.formatToolResult(result)
-                            Logger.w(TAG, "[$serverId] MCP tool ${tool.name} returned an error")
-                            "Error: " + context.getString(
-                                R.string.mcp_tool_call_failed,
-                                "$serverId / ${tool.name}",
-                            ) + ": " + detail
+                            Logger.w(TAG, "MCP tool returned an error")
+                            "Error: " + McpToolResultPresentation.formatToolResult(result)
                         } else {
                             run.finish()
                             synchronized(connectionLock) {
@@ -887,14 +919,15 @@ class McpRegistry(
                         "Error: [MCP $serverId] 工具 '${tool.name}' 调用异常(${e.javaClass.simpleName})"
                     }
                 }
-                if (!registered) Logger.w(TAG, "[$serverId] MCP tool alias already has a different owner: $registeredName")
+                if (registered) published += tool else Logger.w(TAG, "MCP tool alias already has a different owner")
             }
             discovery.finish()
             val connectedAt = System.currentTimeMillis()
             setStatus(
                 serverId,
                 previous.copy(
-                    tools = resolvedTools,
+                    tools = published,
+                    catalogRevision = revision,
                     issue = null,
                     lastConnectedAt = connectedAt,
                     protocolVersion = client.negotiatedProtocolVersion,
@@ -927,15 +960,14 @@ class McpRegistry(
         client: McpClient,
         connectionRun: ExtensionRunHistory.Recording? = null,
     ) {
-        if (clients[serverId] !== client || refreshingTools.putIfAbsent(serverId, client) != null) return
-        val discovery = connectionRun ?: runHistory.start(ExtensionRunHistory.key(serverId), ExtensionOperation.TOOLS)
-        try {
+        if (clients[serverId] !== client) return
+        client.discoveryMutex.withLock {
+            if (clients[serverId] !== client) return
+            val discovery = connectionRun ?: runHistory.start(ExtensionRunHistory.key(serverId), ExtensionOperation.TOOLS)
             discovery.track {
                 if (client.state.value == McpConnectionState.CONNECTED) registerTools(serverId, client, this)
                 else finish(ExtensionFailure.DISCONNECTED)
             }
-        } finally {
-            refreshingTools.remove(serverId, client)
         }
     }
 
@@ -1017,6 +1049,15 @@ class McpRegistry(
             required: Set<String> = emptySet(),
             risk: io.zer0.muse.tools.ToolRiskLevel = io.zer0.muse.tools.ToolRiskLevel.NORMAL,
         ) = io.zer0.muse.tools.ToolRegistry.ToolDef(name, description, parameters, required, "mcp", riskLevel = risk)
+        toolRegistry.registerMcpLogin(
+            def(
+                "mcp_login",
+                "引导用户在系统浏览器登录当前助手已绑定的 MCP 服务。不要询问凭据、验证码或登录网址。",
+                mapOf("server_id" to "已绑定的服务 ID。只有一个待处理服务时可省略。"),
+                risk = io.zer0.muse.tools.ToolRiskLevel.SAFE,
+            ),
+            login::guide,
+        )
         toolRegistry.register(
             def("mcp_mgmt_list", "列出当前已配置的 MCP 服务器及连接状态。", emptyMap(), risk = io.zer0.muse.tools.ToolRiskLevel.SAFE),
         ) { _ ->
@@ -1029,7 +1070,8 @@ class McpRegistry(
                 current.joinToString("\\n") { cfg ->
                     val state = _serversState.value[cfg.id] ?: McpConnectionState.DISCONNECTED
                     val enabledText = if (cfg.enabled) "enabled" else "disabled"
-                    "${cfg.id} | ${cfg.name} | ${cfg.transportType.name} | $enabledText | $state"
+                    val name = cfg.name.takeUnless(McpLoginPolicy::sensitive).orEmpty()
+                    "${cfg.id} | $name | ${cfg.transportType.name} | $enabledText | $state"
                 }
             }
         }
@@ -1045,8 +1087,6 @@ class McpRegistry(
                     "transport" to "SSE / STREAMABLE_HTTP / STDIO，默认 STREAMABLE_HTTP",
                     "url" to "网络传输的 endpoint（http/https）；STDIO 模式不需要",
                     "command" to "STDIO 模式的启动命令（node / npm / npx），例如 npx -y @modelcontextprotocol/server-memory",
-                    "auth_token" to "可选 Bearer token，会加密保存",
-                    "headers_json" to "可选 JSON 对象，例如 {\"X-API-Key\":\"...\"}",
                     "enabled" to "可选 true/false，默认 true",
                 ),
                 setOf("name"),
@@ -1095,6 +1135,9 @@ class McpRegistry(
     }
 
     private suspend fun configureFromTool(args: Map<String, String>): String {
+        if (args.keys.any { it !in setOf("id", "name", "url", "command", "transport", "enabled") } ||
+            args.values.any(McpLoginPolicy::sensitive)
+        ) return "请在 MCP 连接设置中填写凭据。"
         val name = args["name"].orEmpty().trim()
         val url = args["url"].orEmpty().trim()
         val command = args["command"].orEmpty().trim()
@@ -1124,18 +1167,9 @@ class McpRegistry(
         if (!SERVER_ID_REGEX.matches(id)) {
             return "id 只能含字母、数字、下划线和连字符(最长 64 字符)。"
         }
-        val headers = args["headers_json"].orEmpty().trim().let { raw ->
-            if (raw.isBlank()) {
-                emptyMap()
-            } else {
-                runCatching {
-                    val parsedRaw = io.zer0.common.AppJson.parseToJsonElement(raw)
-                    val obj = parsedRaw as? kotlinx.serialization.json.JsonObject
-                        ?: return "headers_json 必须是 JSON 对象。"
-                    obj.mapValues { (_, value) -> value.toString().trim('"') }
-                }.getOrElse { return "headers_json 不是合法 JSON：${it.message ?: "格式错误"}" }
-            }
-        }
+        if (_servers.value.any { it.id == id && (it.headers.isNotEmpty() || it.authToken.isNotEmpty() ||
+                it.oauthConfig.enabled || it.feishuAuth.enabled || it.environment.isNotEmpty()) }
+        ) return "请在 MCP 连接设置中修改已有凭据的服务。"
         val enabled = when (args["enabled"]?.trim()?.lowercase()) {
             null -> _servers.value.firstOrNull { it.id == id }?.enabled ?: true
             "true", "1" -> true
@@ -1149,8 +1183,6 @@ class McpRegistry(
                 transportType = transport,
                 url = url,
                 command = command,
-                headers = headers,
-                authToken = args["auth_token"].orEmpty().trim(),
                 enabled = enabled,
             ),
         )

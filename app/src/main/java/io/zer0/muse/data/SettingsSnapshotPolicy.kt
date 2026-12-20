@@ -66,7 +66,12 @@ object SettingsSnapshotPolicy {
     private val contentKey = Regex("(?:home_daily_summary_entry_|daily_briefing_conversation_)[A-Za-z0-9_.:-]{1,256}")
     fun isContentKey(name: String): Boolean = contentKey.matches(name)
 
+    internal const val DEFAULT_ASSISTANT = "default_assistant_id"
+    internal const val DEFAULT_CREATED = "default_assistant_created_at"
+    internal const val EXPLICIT_ASSISTANT_TOOLS = "explicit_assistant_tools_v1"
+
     val safeStringKeys = listOf(
+        DEFAULT_ASSISTANT,
         "active_provider_id", "selected_model_id", "tool_model_id",
         "compress_model_id",
         "theme_mode", "language", "theme_id", "dark_theme_id",
@@ -106,6 +111,7 @@ object SettingsSnapshotPolicy {
     )
 
     val safeLongKeys = listOf(
+        DEFAULT_CREATED,
         "account_login_at",
         "memory_policy_changed_at",
     )
@@ -124,6 +130,7 @@ object SettingsSnapshotPolicy {
      * miniphone_hidden_apps / mini_album_hidden_image_ids 是"隐藏"这类设备侧视图状态)。
      */
     val safeStringSetKeys = listOf(
+        EXPLICIT_ASSISTANT_TOOLS,
         "daily_briefing_entries",
         "moment_favorite_ids",
         "mini_album_favorite_image_ids",
@@ -137,6 +144,13 @@ object SettingsSnapshotPolicy {
      * 恢复时就分不清该写空集还是该保留原值。
      */
     const val STRING_SET_PREFIX = "stringSet:"
+
+    internal fun canRestorePreference(key: String, includeSecrets: Boolean, completeContent: Boolean): Boolean {
+        val allowed = if (includeSecrets) isSafeKeyWithSecrets(key) else isSafeKey(key)
+        if (!allowed || key == "providers_json" || key == PROVIDER_SECRETS_INCLUDED_KEY || key == MCP_SERVERS_KEY) return false
+        val choice = key == DEFAULT_ASSISTANT || key == "long:$DEFAULT_CREATED" || key == STRING_SET_PREFIX + EXPLICIT_ASSISTANT_TOOLS
+        return completeContent || !choice
+    }
 
     /** v2.6.0: 含密钥白名单 —— 仅当用户显式勾选「包含供应商密钥」时并入导出。
      *  providers_json 内含各供应商 apiKey / oauth token / customHeaders（可能含账号 ID）等。

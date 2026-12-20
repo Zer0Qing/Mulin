@@ -39,6 +39,12 @@ object RecordExperienceTool {
             category = category,
             content = content,
         )
+        val owner = executionContext.assistantId?.takeIf { it.isNotBlank() } ?: "default"
+        if (executionContext.mayUseMemory?.invoke() == false ||
+            repo.list(owner, category).none { it.id == id && it.content.trim() == content }
+        ) {
+            return "Error: Experience could not be verified."
+        }
         return "Experience recorded under '$category' (id: ${id.take(8)}...)."
     }
 

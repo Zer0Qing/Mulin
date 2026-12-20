@@ -956,7 +956,15 @@ fun AssistantExtensionsPage(assistantId: String, onBack: () -> Unit, onOpenTools
                     onClick = onOpenTools,
                     leadingContent = { Icon(MuseIcons.shield, null, Modifier.size(MuseIconSizes.iconMedium)) },
                     headlineContent = { Text(stringResource(R.string.assistant_detail_ext_tool)) },
-                    supportingContent = { Text(extensionCountLabel(repo.parseToolIds(current).distinct().size, R.string.assistant_tool_defaults)) },
+                    supportingContent = {
+                        val ids = repo.parseToolIds(current)
+                        val label = if (io.zer0.muse.tools.ToolConfigStore.UNREADABLE in ids) {
+                            stringResource(R.string.common_load_failed)
+                        } else {
+                            extensionCountLabel(ids.distinct().size, R.string.assistant_tool_defaults)
+                        }
+                        Text(label)
+                    },
                     trailingContent = { ChevronRight() },
                 )
                 listOf(AssistantExtensionKind.MCP_SERVER, AssistantExtensionKind.KNOWLEDGE_BASE).forEach { kind ->

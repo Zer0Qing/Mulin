@@ -18,7 +18,18 @@ internal suspend fun recallConversationFacts(
     embedding: EmbeddingService?,
     localModelPath: String,
     limit: Int = 8,
+): List<FactStore.Fact> = store.recallScopedFacts(scope, query, excludeLines, embedding, localModelPath, limit, recordUsage = true)
+
+internal suspend fun FactStore.recallScopedFacts(
+    scope: MemoryScopeKey,
+    query: String,
+    excludeLines: Set<String>,
+    embedding: EmbeddingService?,
+    localModelPath: String,
+    limit: Int = 8,
+    recordUsage: Boolean,
 ): List<FactStore.Fact> {
+    val store = this
     if (query.isBlank() || limit <= 0) return emptyList()
     val lexical = resultOf {
         store.searchRelevantFacts(query, scope.scope, scope.spaceId, limit, recordUsage = false, excludeLines = excludeLines)
@@ -47,7 +58,9 @@ internal suspend fun recallConversationFacts(
         }.getOrNull().orEmpty()
     }
     return (semantic + lexical).distinctBy { it.id }.take(limit).also { selected ->
-        if (selected.isNotEmpty()) store.recordRelevantMemoryHits(selected)
+        if (recordUsage && selected.isNotEmpty() && !io.zer0.muse.tools.MemoryActions.readOnly(query)) {
+            store.recordRelevantMemoryHits(selected)
+        }
     }
 }
 

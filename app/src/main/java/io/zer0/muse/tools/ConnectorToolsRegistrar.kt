@@ -92,11 +92,13 @@ class ConnectorToolsRegistrar(
         val lines = mutableListOf<String>()
         for (config in configs) {
             val origin = connectorApiOrigin(config.apiOrigin, config.tokenUrl)
-            val authorized = OAuthManager.getStoredToken(config.credentialId) != null
+            val status = OAuthManager.localReadback(config.credentialId) { connectorStore.isCurrent(config) }
+            val authorized = status == io.zer0.muse.auth.OAuthReadback.PRESENT ||
+                status == io.zer0.muse.auth.OAuthReadback.UNKNOWN_EXPIRY
             val grants = config.documentGrants
             if (grants == null) {
                 lines += "${config.id} | ${config.name.ifBlank { "-" }} | " +
-                    (if (authorized) "已授权" else "未授权") + (origin?.let { " | API: $it" }.orEmpty())
+                    status.description + (origin?.let { " | API: $it" }.orEmpty())
             } else if (authorized && owner != null && origin != null) {
                 for (grant in grants.filter { it.owner == owner && validConnectorDocumentId(it.documentId) }) {
                     val url = "${origin}open-apis/docx/v1/documents/${grant.documentId}"

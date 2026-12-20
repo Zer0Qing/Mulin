@@ -1,6 +1,7 @@
 package io.zer0.muse.tools
 
 import io.zer0.common.AppJson
+import io.zer0.common.VerificationPrivacy
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -27,7 +28,7 @@ internal object ToolDataPrivacy {
         "settings_put",
         "send_sms",
         "send_email",
-    )
+    ) + MemoryActions.all
 
     private val sensitiveResultTools = setOf(
         "clipboard_read",
@@ -38,25 +39,51 @@ internal object ToolDataPrivacy {
         "get_contacts_list",
         "calendar_today",
         "logcat_tail",
-    )
+    ) + MemoryActions.all
 
     private val sensitiveKeyPattern = Regex(
-        """(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie|password|passwd|secret|private[_-]?key|jwt|pin|webhook|token)""",
+        """(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie|password|passwd|secret|""" +
+            """private[_-]?key|jwt|pin|webhook|token|otp|passcode|verification[_-]?code|验证码)""",
     )
     private val sensitiveTextKeys = setOf("text", "content", "input", "body", "value")
+    private val memoryFields =
+        setOf("query", "keyword", "match", "tags", "rule", "source", "expected_rule", "source_quote", "seed", "category")
 
     internal fun isSensitiveFieldLabel(label: String): Boolean = sensitiveKeyPattern.matches(label.trim().replace(' ', '_'))
 
+    private const val REJECTED = """{"invalid_mcp_arguments":true}"""
+
+    internal fun rejectsArguments(name: String, raw: String): Boolean {
+        if (raw == REJECTED || VerificationPrivacy.refuseTool(raw) ||
+            io.zer0.muse.mcp.McpLoginPolicy.protectedArguments(name, raw)
+        ) {
+            return true
+        }
+        if ('\\' !in raw) return false
+        val decoded = runCatching { AppJson.parseToJsonElement(raw) }.getOrNull()?.toString() ?: return true
+        return VerificationPrivacy.refuseTool(decoded) || io.zer0.muse.mcp.McpLoginPolicy.protectedArguments(name, decoded)
+    }
+
+    internal fun forDispatch(call: io.zer0.ai.core.ToolCall): io.zer0.ai.core.ToolCall =
+        if (rejectsArguments(call.name.trim(), call.arguments)) call.copy(arguments = REJECTED) else call
+
     fun safeArgumentsForPersistence(toolName: String, arguments: String): String {
+        val protected = toolName.startsWith("mcp_") && rejectsArguments(toolName, arguments)
+        if (arguments == REJECTED || protected || VerificationPrivacy.containsChallenge(arguments) ||
+            io.zer0.muse.mcp.McpLoginPolicy.protectedArguments(toolName, arguments)
+        ) {
+            return REDACTED
+        }
         val parsed = runCatching { AppJson.parseToJsonElement(arguments) }.getOrNull()
             ?: return "[REDACTED malformed arguments length=${arguments.length}]"
-        return redactJson(toolName, parsed, parentKey = null).toString()
+        return VerificationPrivacy.forOutput(redactJson(toolName, parsed, parentKey = null).toString())
     }
 
     fun safeArgumentsForPreview(toolName: String, arguments: String, maxChars: Int = 200): String =
         safeArgumentsForPersistence(toolName, arguments).take(maxChars)
 
     fun safeResultForPersistence(toolName: String, result: String): String {
+        if (toolName.startsWith("mcp_") && io.zer0.muse.mcp.McpLoginPolicy.sensitiveResult(result)) return REDACTED
         if (toolName in sensitiveResultTools) {
             return "[tool result omitted from persisted history: ${result.length} chars]"
         }
@@ -68,6 +95,7 @@ internal object ToolDataPrivacy {
             element.forEach { (key, value) ->
                 val normalized = key.lowercase().replace("-", "_")
                 val redact = sensitiveKeyPattern.containsMatchIn(normalized) ||
+                    (toolName in MemoryActions.all && normalized in memoryFields) ||
                     (toolName in sensitiveArgumentTools && normalized in sensitiveTextKeys)
                 put(key, if (redact) JsonPrimitive(REDACTED) else redactJson(toolName, value, key))
             }
@@ -96,6 +124,7 @@ internal object ToolDataPrivacy {
     private val cookieHeader = Regex("""(?im)^(\s*(?:set-)?cookie\s*:\s*)[^\r\n]+""")
 
     internal fun redactText(text: String): String {
+        if (VerificationPrivacy.containsChallenge(text)) return REDACTED
         var value = quotedCredential.replace(text) { "${it.groupValues[1]}\"$REDACTED\"" }
         value = authorizationHeader.replace(value) { "${it.groupValues[1]}$REDACTED" }
         value = cookieHeader.replace(value) { "${it.groupValues[1]}$REDACTED" }

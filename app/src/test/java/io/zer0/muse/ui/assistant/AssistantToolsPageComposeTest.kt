@@ -117,10 +117,13 @@ class AssistantToolsPageComposeTest {
         val tool = "fixture_save_gate"
         val title = "Fixture Save Gate"
         val stored = "[]"
+        val started = CompletableDeferred<Unit>()
         val save = CompletableDeferred<Unit>()
         val assistant = AssistantEntity(id = id, name = "Save fixture", toolIdsJson = stored)
         every { dao.observeById(id) } returns MutableStateFlow<AssistantEntity?>(assistant)
+        coEvery { dao.getById(id) } returns assistant
         coEvery { dao.updateToolIdsIfCurrent(id, stored, any()) } coAnswers {
+            started.complete(Unit)
             save.await()
             0
         }
@@ -134,12 +137,30 @@ class AssistantToolsPageComposeTest {
         scope.performClick().assertIsOn()
         node(R.string.common_save).performClick()
 
+        compose.waitUntil(5000) { started.isCompleted }
         scope.assertIsOn().assertIsNotEnabled()
         compose.onNodeWithContentDescription(compose.activity.getString(R.string.ui107_assistant_open_tool_approval, title))
             .assertIsNotEnabled()
         save.complete(Unit)
         node(R.string.assistant_tool_changed).assertIsDisplayed()
         scope.assertIsOn().assertIsNotEnabled()
+    }
+
+    @Test
+    fun damagedSelectionRequiresExplicitRepairBeforeInheriting() {
+        val raw = """["search_memory","""
+        val assistant = AssistantEntity(id = id, name = "Repair fixture", toolIdsJson = raw)
+        every { dao.observeById(id) } returns MutableStateFlow<AssistantEntity?>(assistant)
+        coEvery { dao.getById(id) } returns assistant
+        coEvery { dao.updateToolIdsIfCurrent(id, raw, "[]") } returns 1
+        val exits = AtomicInteger()
+        showPage(onBack = { exits.incrementAndGet() })
+        node(R.string.common_load_failed).assertIsDisplayed()
+        node(R.string.common_save).assertIsNotEnabled()
+        node(R.string.assistant_tool_defaults).performClick()
+        node(R.string.common_save).performClick()
+        compose.waitUntil(5000) { exits.get() == 1 }
+        io.mockk.coVerify(exactly = 1) { dao.updateToolIdsIfCurrent(id, raw, "[]") }
     }
 
     private fun showPage(registry: ToolRegistry = ToolRegistry(compose.activity), onBack: () -> Unit = {}) {

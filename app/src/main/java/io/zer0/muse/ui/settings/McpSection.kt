@@ -1,7 +1,5 @@
 package io.zer0.muse.ui.settings
 
-import android.content.Intent
-import android.net.Uri
 import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -984,25 +982,20 @@ private fun McpAuthorizationStatus(serverId: String, registry: McpRegistry) {
 @Composable
 internal fun rememberMcpAuthorize(serverId: String, registry: McpRegistry): () -> Unit {
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
+    val surface = remember(serverId) { java.util.UUID.randomUUID().toString() }
+    io.zer0.muse.mcp.McpLoginHost(surface, surface)
+    val failed = stringResource(R.string.mcp_authorize_failed)
     var pending by remember(serverId) { mutableStateOf(false) }
     return {
         if (!pending) {
             pending = true
             scope.launch {
-                resultOf {
-                    val url = registry.authorize(serverId)
-                    if (url == null) {
-                        MuseToast.show(context.getString(R.string.mcp_authorize_failed))
-                    } else {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                        MuseToast.show(context.getString(R.string.mcp_auth_browser_return))
-                    }
-                }.onError { _, _ ->
-                    registry.cancelOAuthFlow(serverId)
-                    MuseToast.show(context.getString(R.string.mcp_authorize_failed))
+                try {
+                    resultOf { registry.login.settingsRequest(serverId, surface) }
+                        .onError { _, _ -> MuseToast.show(failed) }
+                } finally {
+                    pending = false
                 }
-                pending = false
             }
         }
     }

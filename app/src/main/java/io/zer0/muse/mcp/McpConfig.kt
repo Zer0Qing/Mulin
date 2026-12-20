@@ -77,6 +77,8 @@ data class McpOAuthConfig(
     val scopes: String = "",
     val resource: String = "",
     val enabled: Boolean = false,
+    val issuer: String = "",
+    val requireIssuer: Boolean = false,
 )
 
 /**
@@ -122,6 +124,8 @@ data class McpTokenInfo(
     val refreshToken: String = "",
     val expiresAt: Long = 0L,
     val scope: String = "",
+    val resource: String = "",
+    val grantId: String = "",
 ) {
     /** 是否已过期(留 30s 提前量,避免请求时刚好过期)。 */
     fun isExpired(now: Long = System.currentTimeMillis()): Boolean = expiresAt in 1..(now + 30_000L)

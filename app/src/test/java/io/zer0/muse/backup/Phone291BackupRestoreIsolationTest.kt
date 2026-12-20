@@ -575,6 +575,52 @@ class Phone291BackupRestoreIsolationTest {
         assertTrue(runCatching { LegacyMiniFavoriteRestore().register(fake) }.exceptionOrNull() is IllegalArgumentException)
     }
 
+    @Test
+    fun privacyBackupRetainsPriorArchiveAndRecoversMixedHistoryOnReopen() = runBlocking {
+        reopenFiles()
+        val marker = "TEST-" + java.util.UUID.randomUUID()
+        val text = "保留普通段落。验证码：$marker\n普通数字 203144"
+        val image = writeImage("privacy.bin", SHARED_BYTES)
+        val draft = io.zer0.muse.ui.chat.ChatInputDraft(
+            text = text,
+            imageRefs = listOf(fileUri(image)),
+            revision = "fixture",
+        )
+        val session = SessionEntity("privacy", "fixture", 1L, 2L, inputDraft = draft.encode())
+        val photo = MessageEntity(
+            "photo", session.id, "USER", "", createdAt = 1L,
+            imageBase64Json = paths(fileUri(image)), favorite = true, favoriteTag = "fixture",
+        )
+        val reply = photo.copy(
+            id = "reply", role = "ASSISTANT", content = text, contentLength = text.length, createdAt = 2L,
+            parentMessageId = photo.id, replyToMessageId = photo.id, translationSourceId = photo.id,
+        )
+        db.sessionDao().insert(session)
+        db.messageDao().upsert(photo)
+        db.messageDao().upsert(reply)
+        val output = File(archives, "protected.bin").apply { writeText("prior") }
+        val uri = Uri.fromFile(output)
+        assertTrue(runCatching { service.export(context, uri) }.isFailure)
+        assertEquals("prior", output.readText())
+        assertTrue(runCatching { service.exportStreaming(context, uri) }.isFailure)
+        assertEquals("prior", output.readText())
+        val password = BackupScratch.newPassword()
+        service.exportSelectedBackup(context, uri, emptySet(), includeSecrets = false, password = password)
+        assertFalse(marker in output.readText())
+        reopenFiles()
+        assertEquals(text, readMessage(reply.id).content)
+        assertEquals(draft.encode(), db.sessionDao().getById(session.id)?.inputDraft)
+        assertTrue(runCatching { service.prepareImport(context, uri, BackupScratch.newPassword()).close() }.isFailure)
+        service.prepareImport(context, uri, password).use {
+            assertEquals(1 to 2, service.importPrepared(context, it, BackupImportMode.MERGE))
+        }
+        reopenFiles()
+        assertEquals(text, readMessage(reply.id).content)
+        assertEquals(draft.encode(), db.sessionDao().getById(session.id)?.inputDraft)
+        checkImage(image, SHARED_BYTES)
+        assertFalse(journal.hasIncompleteRestore())
+    }
+
     private fun reopenFiles() {
         db.close()
         memoryDb.close()

@@ -37,6 +37,9 @@ object ToolRequirements {
         /** 通知使用权。 */
         NOTIFICATION_LISTENER,
 
+        /** 发布系统通知，与通知读取授权相互独立。 */
+        NOTIFICATION_POST,
+
         /** 联系人读取。 */
         CONTACTS,
 
@@ -127,6 +130,7 @@ object ToolRequirements {
         listOf("get_contacts_list", "get_contacts_count").forEach {
             put(it, Requirement(anyOf = setOf(Channel.CONTACTS), note = "需要「联系人」权限"))
         }
+        put("notify", Requirement(allOf = setOf(Channel.NOTIFICATION_POST), note = "需要开启应用通知和对应优先级的通知渠道"))
         put("add_contact", NONE)
         put("send_sms", Requirement(allOf = setOf(Channel.SMS), note = "需要「短信」权限"))
         put("make_phone_call", Requirement(allOf = setOf(Channel.PHONE_CALL), note = "需要「电话」权限"))
@@ -140,11 +144,13 @@ object ToolRequirements {
             put(it, Requirement(anyOf = setOf(Channel.LOCATION), note = "需要「定位」权限"))
         }
 
+        MemoryActions.names.forEach { put(it, NONE) }
         // ── 明确的 NONE（应用内，写出来是为了让 reader 知道这些已核对过）──
         listOf(
-            "show_card", "update_card_data", "render_data", "notify", "todo_write",
+            "show_card", "update_card_data", "render_data", "todo_write",
             "save_memory", "pin_memory", "delete_memory", "unpin_memory", "search_memory",
             "recall_experience", "record_experience", "search_conversation",
+            "remember_preference", "note_thought", "memory_config_get", "memory_config_set", "mcp_login",
             "current_status", "runtime_selfcheck", "platform_selfcheck", "find_tools",
             // v2.x: token 用量自查（全应用内数据，无系统权限）
             "get_token_usage",

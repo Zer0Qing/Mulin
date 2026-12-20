@@ -1,5 +1,6 @@
 package io.zer0.muse.privacy
 
+import io.zer0.common.VerificationPrivacy
 /**
  * Safety Policy — 用户输入安全策略,保守过滤明确违规内容。
  *
@@ -67,6 +68,9 @@ object SafetyPolicy {
      * @return 安全检查结果,默认 safe=true
      */
     fun checkInput(text: String): SafetyResult {
+        if (VerificationPrivacy.refuseInput(text)) {
+            return SafetyResult(safe = false, reason = "verification", suggestion = VerificationPrivacy.USER_ONLY)
+        }
         if (text.isBlank()) return SafetyResult(safe = true, reason = null, suggestion = null)
         val lower = text.lowercase()
         for (keyword in blockedKeywords) {

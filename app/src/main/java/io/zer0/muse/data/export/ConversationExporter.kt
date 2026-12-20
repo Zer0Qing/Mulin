@@ -1,5 +1,6 @@
 package io.zer0.muse.data.export
 
+import io.zer0.common.VerificationPrivacy
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -11,6 +12,7 @@ import io.zer0.ai.core.CallReceipt
 import io.zer0.ai.core.CallReceiptStatus
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
+import io.zer0.ai.core.withoutVerificationValues
 import io.zer0.muse.data.session.toPlainText
 import io.zer0.muse.data.sharing.takeCodePoints
 import io.zer0.muse.transformer.InternalMarkupSanitizer
@@ -121,12 +123,13 @@ object ConversationExporter {
      */
     fun exportToMarkdown(messages: List<UIMessage>, chatTitle: String, locale: Locale = Locale.getDefault()): String {
         val sb = StringBuilder()
-        sb.append("# ").append(chatTitle).append("\n\n")
+        sb.append("# ").append(VerificationPrivacy.readable(chatTitle)).append("\n\n")
         sb.append("> ").append(localized(locale, "导出时间", "Exported at")).append(": ")
             .append(SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL, locale).format(Date()))
             .append("  \n\n")
 
-        messages.forEach { msg ->
+        messages.forEach { source ->
+            val msg = source.withoutVerificationValues()
             val role = roleLabel(msg, locale)
             if (msg.callReceipt != null) {
                 sb.append("**").append(role).append("**").append("\n\n")
@@ -163,10 +166,11 @@ object ConversationExporter {
         val document =
             ConversationExportDocument(
                 sessionId = sessionId,
-                title = chatTitle,
+                title = VerificationPrivacy.readable(chatTitle),
                 exportedAt = SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL, locale).format(Date()),
                 messages =
-                messages.map { message ->
+                messages.map { source ->
+                    val message = source.withoutVerificationValues()
                     ConversationExportMessage(
                         role = message.role.name,
                         content = exportBody(message, locale),
@@ -209,13 +213,13 @@ object ConversationExporter {
         val htmlLang = if (locale.language.lowercase().startsWith("zh")) "zh-CN" else "en"
         sb.append("<!DOCTYPE html><html lang=\"").append(htmlLang).append("\"><head><meta charset=\"UTF-8\">")
         sb.append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">")
-        sb.append("<title>").append(escapeHtml(chatTitle)).append("</title>")
+        sb.append("<title>").append(escapeHtml(VerificationPrivacy.readable(chatTitle))).append("</title>")
         // C-28: 不再引入 highlight.js CDN(见函数 KDoc),代码块退化为纯 <pre><code> 等宽样式。
         sb.append("<style>").append(CSS).append("</style></head><body>")
 
         // 顶部标题区
         sb.append("<header class=\"chat-header\">")
-        sb.append("<h1>").append(escapeHtml(chatTitle)).append("</h1>")
+        sb.append("<h1>").append(escapeHtml(VerificationPrivacy.readable(chatTitle))).append("</h1>")
         sb.append("<p class=\"meta\">").append(localized(locale, "导出时间", "Exported at")).append(": ")
             .append(
                 escapeHtml(
@@ -226,7 +230,8 @@ object ConversationExporter {
 
         // 消息列表
         sb.append("<main class=\"chat-list\">")
-        messages.forEach { msg ->
+        messages.forEach { source ->
+            val msg = source.withoutVerificationValues()
             val isUser = msg.role == MessageRole.USER
             val bubbleClass = if (isUser) "bubble user" else "bubble assistant"
             sb.append("<div class=\"").append(bubbleClass).append("\">")
@@ -345,14 +350,15 @@ object ConversationExporter {
         var pageIndex = 1
         var page = pdf.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageIndex).create())
         var canvas = page.canvas
-        drawHeader(canvas, chatTitle, exportTime, titlePaint, headerPaint)
+        drawHeader(canvas, VerificationPrivacy.readable(chatTitle), exportTime, titlePaint, headerPaint)
         drawFooter(canvas, pageIndex, metaPaint)
         var y = topY
 
-        for (msg in messages) {
+        for (source in messages) {
+            val msg = source.withoutVerificationValues()
             // 角色标签:放不下则换页
             if (y + SIZE_BODY * 1.6f > bottomLimit) {
-                val (np, nc) = turnPage(pdf, page, pageIndex, chatTitle, exportTime, titlePaint, headerPaint, metaPaint)
+                val (np, nc) = turnPage(pdf, page, pageIndex, VerificationPrivacy.readable(chatTitle), exportTime, titlePaint, headerPaint, metaPaint)
                 pageIndex++
                 page = np
                 canvas = nc
@@ -375,7 +381,7 @@ object ConversationExporter {
             for (i in 0 until layout.lineCount) {
                 // 当前页放不下此行 → 换页
                 if (y + lineHeight.toFloat() > bottomLimit) {
-                    val (np, nc) = turnPage(pdf, page, pageIndex, chatTitle, exportTime, titlePaint, headerPaint, metaPaint)
+                    val (np, nc) = turnPage(pdf, page, pageIndex, VerificationPrivacy.readable(chatTitle), exportTime, titlePaint, headerPaint, metaPaint)
                     pageIndex++
                     page = np
                     canvas = nc
@@ -393,7 +399,7 @@ object ConversationExporter {
             // 时间戳
             if (msg.createdAt > 0) {
                 if (y + SIZE_META * 1.8f > bottomLimit) {
-                    val (np, nc) = turnPage(pdf, page, pageIndex, chatTitle, exportTime, titlePaint, headerPaint, metaPaint)
+                    val (np, nc) = turnPage(pdf, page, pageIndex, VerificationPrivacy.readable(chatTitle), exportTime, titlePaint, headerPaint, metaPaint)
                     pageIndex++
                     page = np
                     canvas = nc
@@ -413,7 +419,7 @@ object ConversationExporter {
 
         // 输出到 cacheDir/export/
         val exportDir = File(context.cacheDir, "export").apply { mkdirs() }
-        val prefix = sanitizeFileName(chatTitle) + "-" + MuseDateFormats.formatNow(MuseDateFormats.FILE_TIMESTAMP) + "-"
+        val prefix = sanitizeFileName(VerificationPrivacy.readable(chatTitle)) + "-" + MuseDateFormats.formatNow(MuseDateFormats.FILE_TIMESTAMP) + "-"
         return try {
             File.createTempFile(prefix, ".pdf", exportDir).also { file ->
                 FileOutputStream(file).use { output -> pdf.writeTo(output) }

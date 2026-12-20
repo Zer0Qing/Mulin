@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.layout.layout
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -858,6 +860,7 @@ fun AgentForegroundMcpApprovalCard(
     deviceLabel: String = "",
     scopeText: String = "",
 ) {
+    val localMemory = request.serverId == null && request.toolName in io.zer0.muse.tools.MemoryActions.all
     val localClipboardRead = request.serverId == null && request.toolName == "clipboard_read"
     val localDisplayChange = request.serverId == null && request.toolName == io.zer0.muse.tools.AppUiVisibilityTool.NAME
     val deadline = request.deadlineUptimeMs
@@ -935,6 +938,7 @@ fun AgentForegroundMcpApprovalCard(
                 )
             }
             val purpose = when {
+                localMemory -> request.purpose
                 localDisplayChange || request.serverId != null -> safeBotApprovalValue(request.purpose)
                 localClipboardRead -> stringResource(R.string.tool_clipboard_approval_read)
                 request.toolName == "clipboard_write" -> stringResource(R.string.tool_clipboard_approval_write)
@@ -947,7 +951,14 @@ fun AgentForegroundMcpApprovalCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (!localDisplayChange && (request.serverId != null || !request.toolName.startsWith("clipboard_"))) {
+            if (localMemory) {
+                Text(
+                    text = request.argumentsJson,
+                    modifier = Modifier.heightIn(max = MuseIconSizes.touchTarget * 4).verticalScroll(rememberScrollState()),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            } else if (!localDisplayChange && (request.serverId != null || !request.toolName.startsWith("clipboard_"))) {
                 BotApprovalContext(
                     toolName = request.toolName,
                     preview = request.argumentsJson,

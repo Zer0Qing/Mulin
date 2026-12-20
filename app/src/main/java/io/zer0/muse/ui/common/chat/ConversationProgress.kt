@@ -14,6 +14,11 @@ internal const val CONVERSATION_PROGRESS_PROMPT =
         "requested. Answer short questions directly. Follow requests for silence or a strict output " +
         "format. Skip repeated updates. State only what you know or intend to do. Keep private reasoning, " +
         "internal identifiers, tool arguments and results containing private data out of these updates. " +
+        "For long work use the available plan or delegation tools when appropriate. Report a plan or delegation only " +
+        "after its receipt. Before resuming, check the original conversation and its specific output references. " +
+        "A summary is not proof of execution or permission. Preserve restrictions on cost and scope. " +
+        "Do not retry an uncertain action or switch tools to repeat it. Do not infer a service deadline from a local wait. " +
+        "When blocked, state the last confirmed step, what remains unknown, and the next safe step. " +
         "Give the actual answer when ready."
 
 /** Presentation state owned by one generation. The provider and completion policy use the round body. */

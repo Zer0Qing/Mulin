@@ -91,7 +91,7 @@ class McpStdioTransport(
             mountStdout(p)
             mountStderr(p)
             mountExit(p)
-            Logger.i(TAG, "[${config.name}] stdio 进程已启动: ${argv.firstOrNull()}")
+            Logger.i(TAG, "MCP stdio 进程已启动")
             true
         }.getOrElse {
             Logger.w(TAG, "[${config.id}] MCP process start failed (${it.javaClass.simpleName})")
@@ -123,20 +123,15 @@ class McpStdioTransport(
         }
     }
 
-    /** stderr → 日志（限流,避免服务端刷屏）。 */
+    /** Drain stderr without retaining server-controlled diagnostics or credentials. */
     private fun mountStderr(p: Process) {
         scope.launch(Dispatchers.IO) {
-            var count = 0
             runCatching {
-                p.errorStream.bufferedReader().useLines { lines ->
-                    lines.forEach { ln ->
-                        if (ln.isNotBlank() && count < 300) {
-                            count++
-                            Logger.d(TAG, "[${config.name}] $ln")
-                        }
-                    }
+                p.errorStream.use { stream ->
+                    val buffer = ByteArray(4096)
+                    while (stream.read(buffer) >= 0) buffer.fill(0)
                 }
-            }
+            }.onFailure { Logger.d(TAG, "MCP stderr closed") }
         }
     }
 
@@ -162,7 +157,7 @@ class McpStdioTransport(
             }
             true
         }.getOrElse {
-            Logger.w(TAG, "[${config.name}] stdin 写入失败: ${it.message}")
+            Logger.w(TAG, "MCP stdin 写入失败")
             false
         }
     }

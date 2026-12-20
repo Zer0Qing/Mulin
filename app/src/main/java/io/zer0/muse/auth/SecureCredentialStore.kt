@@ -27,14 +27,14 @@ import javax.crypto.spec.GCMParameterSpec
  *      与既有 [io.zer0.muse.data.SecureKeyStore] 风格保持一致。
  *
  * 加密:AES-256-GCM,密钥由 Android Keystore 管理(不可导出,卸载即销毁)
- * 存储:`"enc_v1:" + Base64(iv + ciphertext + authTag)` 写入 SharedPreferences
+ * 存储:`"enc_v2:" + Base64(iv + ciphertext + authTag)` 写入 SharedPreferences
  *
  * 安全保证:
- *  - 不在日志中输出 token 明文(只输出长度/前 4 字符做调试)
+ *  - 不在日志中输出 token 明文或上游异常消息
  *  - 加密失败不静默回退明文(写入被放弃,调用方读取时返回 null,用户需重新登录)
  *  - 解密失败返回 null(用户需重新登录),不抛异常以避免崩溃
  */
-class SecureCredentialStore(context: Context) {
+class SecureCredentialStore(private val context: Context) {
 
     private val masterKeyAlias: String = "muse_oauth_master_key"
 
@@ -42,77 +42,130 @@ class SecureCredentialStore(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    /** 初始化主密钥(Android Keystore 中生成,AES256-GCM)。返回 alias 便于调用方观察。 */
-    private fun ensureMasterKey(): String {
-        getOrCreateKey()
-        return masterKeyAlias
+    private fun validId(id: String) = id.isNotBlank() && id != KEY_INDEX && ',' !in id && id == id.trim()
+
+    /** Fail before opening an authorization page when the platform cannot hold the result. */
+    internal suspend fun canStore(id: String): Boolean = withContext(Dispatchers.IO) {
+        if (!validId(id)) return@withContext false
+        try {
+            val probe = "check"
+            decrypt(encrypt(probe, id), id) == probe
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.w(TAG, "OAuth storage unavailable")
+            false
+        }
     }
 
-    /** 加密存储 OAuth token(providerId → TokenBundle)。 */
     suspend fun storeOAuthToken(providerId: String, bundle: TokenBundle): Boolean {
-        if (providerId.isBlank()) return false
+        if (!validId(providerId) || bundle.accessToken.isBlank()) return false
         return withContext(Dispatchers.IO) {
             try {
-                ensureMasterKey()
-                val json = AppJson.encodeToString(TokenBundle.serializer(), bundle)
-                val encrypted = encrypt(json)
-                // 维护 providerId 索引(便于 listProviderIds 不遍历所有 SP key)
-                val saved = synchronized(prefs) {
-                    val ids = readIndex().toSet() + providerId
-                    prefs.edit().putString(providerId, encrypted).putString(KEY_INDEX, ids.joinToString(",")).commit()
+                synchronized(prefs) {
+                    var previous = prefs.getString(providerId, null)
+                    // Secure any historical plaintext before attempting to replace it with a different authorization.
+                    if (previous != null && previous.trimStart().startsWith("{")) {
+                        if (readLocked(providerId, previous) == null) return@synchronized false
+                        previous = prefs.getString(providerId, null)
+                    }
+                    if (previous != null && !previous.startsWith(PREFIX) && !previous.startsWith(LEGACY_PREFIX)) {
+                        return@synchronized false
+                    }
+                    install(providerId, AppJson.encodeToString(TokenBundle.serializer(), bundle), bundle, previous)
                 }
-                check(saved) { "OAuth 凭据持久化失败" }
-                Logger.i(TAG, "OAuth token 已存储: provider=${maskId(providerId)}, len=${json.length}")
-                true
             } catch (e: CancellationException) {
                 throw e
-            } catch (t: Throwable) {
-                // 加密失败绝不静默回退明文;但也不能让 OAuth 流程崩溃,记录错误日志
-                Logger.w(TAG, "storeOAuthToken 失败: ${truncateForLog(t.message)}")
+            } catch (e: Exception) {
+                Logger.w(TAG, "OAuth write or readback failed")
                 false
             }
         }
     }
 
-    /** 读取 OAuth token。无记录或解密失败返回 null。 */
-    suspend fun getOAuthToken(providerId: String): TokenBundle? {
-        if (providerId.isBlank()) return null
-        return withContext(Dispatchers.IO) {
-            val stored = prefs.getString(providerId, null) ?: return@withContext null
-            val json = if (stored.startsWith(PREFIX)) {
-                decrypt(stored)
-            } else {
-                // 迁移不能让已撤销的授权重新出现。
-                synchronized(prefs) {
-                    if (prefs.getString(providerId, null) != stored) return@synchronized null
-                    runCatching {
-                        val migrated = encrypt(stored)
-                        check(prefs.edit().putString(providerId, migrated).commit())
-                        stored
-                    }.onFailure {
-                        val ids = readIndex().toSet() - providerId
-                        prefs.edit().remove(providerId).putString(KEY_INDEX, ids.joinToString(",")).commit()
-                        Logger.w(TAG, "旧版 OAuth 凭据迁移失败，已删除")
-                    }.getOrNull()
+    private fun parse(json: String): TokenBundle? =
+        AppJson.decodeFromString(TokenBundle.serializer(), json).takeIf { it.accessToken.isNotBlank() }
+
+    private fun readBound(providerId: String, stored: String): TokenBundle? =
+        decrypt(stored, providerId)?.let(::parse)
+
+    /** The caller holds the preferences lock. Verify the candidate before touching either the value or its index. */
+    private fun install(providerId: String, json: String, bundle: TokenBundle, previous: String?): Boolean {
+        val candidate = encrypt(json, providerId)
+        if (readBound(providerId, candidate) != bundle) return false
+        val index = prefs.getString(KEY_INDEX, null)
+        val ids = readIndex().toSet() + providerId
+        if (prefs.getString(providerId, null) != previous) return false
+        return confirmOAuthWrite(
+            expected = bundle,
+            commit = {
+                prefs.edit().putString(providerId, candidate).putString(KEY_INDEX, ids.joinToString(",")).commit()
+            },
+            reopen = {
+                val store = SecureCredentialStore(context)
+                val stored = store.prefs.getString(providerId, null)
+                if (stored == candidate && providerId in store.readIndex()) store.readBound(providerId, candidate) else null
+            },
+            rollback = {
+                val observed = prefs.getString(providerId, null)
+                when {
+                    observed == previous && prefs.getString(KEY_INDEX, null) == index -> true
+                    observed != candidate -> false
+                    previous != null && previous.trimStart().startsWith("{") -> {
+                        // Never copy plaintext back. This candidate is a verified encryption of that same legacy record.
+                        prefs.edit().putString(providerId, candidate).putString(KEY_INDEX, index).commit()
+                    }
+                    else -> prefs.edit().putString(providerId, previous).putString(KEY_INDEX, index).commit() &&
+                        prefs.getString(providerId, null) == previous && prefs.getString(KEY_INDEX, null) == index
                 }
-            } ?: return@withContext null
-            runCatching {
-                AppJson.decodeFromString(TokenBundle.serializer(), json)
-            }.onFailure {
-                Logger.w(TAG, "getOAuthToken 反序列化失败: ${truncateForLog(it.message)}")
-            }.getOrNull()
+            },
+        )
+    }
+
+    private fun readLocked(providerId: String, stored: String): TokenBundle? {
+        if (stored.startsWith(PREFIX)) return readBound(providerId, stored)
+        val json = when {
+            stored.startsWith(LEGACY_PREFIX) -> {
+                val legacy = decrypt(stored, null) ?: return null
+                // 329 treats an unknown envelope as plaintext and seals it in one v1 layer.
+                // Read that layer only if the inner v2 authenticates for this exact provider and revision.
+                if (legacy.startsWith(PREFIX)) return readBound(providerId, legacy)
+                legacy
+            }
+            stored.trimStart().startsWith("{") -> stored
+            else -> return null
+        }
+        val bundle = parse(json) ?: return null
+        return bundle.takeIf { install(providerId, json, it, stored) }
+    }
+
+    suspend fun getOAuthToken(providerId: String): TokenBundle? {
+        if (!validId(providerId)) return null
+        return withContext(Dispatchers.IO) {
+            try {
+                synchronized(prefs) {
+                    val stored = prefs.getString(providerId, null) ?: return@synchronized null
+                    readLocked(providerId, stored)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Logger.w(TAG, "OAuth read or migration failed")
+                null
+            }
         }
     }
 
     /** 删除 OAuth token。 */
     suspend fun deleteOAuthToken(providerId: String) {
-        if (providerId.isBlank()) return
+        if (!validId(providerId)) return
         withContext(Dispatchers.IO) {
             synchronized(prefs) {
                 val ids = readIndex().toSet() - providerId
                 check(prefs.edit().remove(providerId).putString(KEY_INDEX, ids.joinToString(",")).commit())
+                check(!prefs.contains(providerId) && providerId !in readIndex())
             }
-            Logger.i(TAG, "OAuth token 已删除: provider=${maskId(providerId)}")
+            Logger.i(TAG, "OAuth token 已删除")
         }
     }
 
@@ -145,21 +198,24 @@ class SecureCredentialStore(context: Context) {
         generator.generateKey()
     }
 
-    /** 加密明文,返回 `"enc_v1:" + Base64(iv + ciphertext + authTag)`。 */
-    private fun encrypt(plain: String): String {
+    /** 加密明文,返回 `"enc_v2:" + Base64(iv + ciphertext + authTag)`。 */
+    private fun encrypt(plain: String, providerId: String): String {
         val key = getOrCreateKey()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = cipher.iv // GCM 自动生成 12B IV
+        // The credential ID includes the connector authorization revision.
+        cipher.updateAAD(providerId.toByteArray(Charsets.UTF_8))
         val cipherBytes = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
         return PREFIX + Base64.encodeToString(iv + cipherBytes, Base64.NO_WRAP)
     }
 
     /** 解密。legacy 明文由读取方先迁移；此函数不把明文当作凭证返回。 */
-    private fun decrypt(stored: String): String? {
-        if (!stored.startsWith(PREFIX)) return null
+    private fun decrypt(stored: String, providerId: String?): String? {
+        val prefix = if (providerId == null) LEGACY_PREFIX else PREFIX
+        if (!stored.startsWith(prefix)) return null
         return runCatching {
-            val encoded = stored.removePrefix(PREFIX)
+            val encoded = stored.removePrefix(prefix)
             val combined = Base64.decode(encoded, Base64.NO_WRAP)
             if (combined.size <= IV_LENGTH) return null
             val iv = combined.copyOfRange(0, IV_LENGTH)
@@ -167,9 +223,10 @@ class SecureCredentialStore(context: Context) {
             val key = getOrCreateKey()
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
+            if (providerId != null) cipher.updateAAD(providerId.toByteArray(Charsets.UTF_8))
             String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
         }.onFailure {
-            Logger.w(TAG, "decrypt 失败: ${truncateForLog(it.message)}")
+            Logger.w(TAG, "OAuth decryption failed")
         }.getOrNull()
     }
 
@@ -179,25 +236,14 @@ class SecureCredentialStore(context: Context) {
         return raw.split(',').map { it.trim() }.filter { it.isNotBlank() }
     }
 
-    /** 截断日志消息,避免泄露 token 内容或撑爆日志文件。 */
-    private fun truncateForLog(msg: String?): String {
-        if (msg == null) return ""
-        return if (msg.length > MAX_LOG_MSG_LENGTH) msg.substring(0, MAX_LOG_MSG_LENGTH) + "..." else msg
-    }
-
-    /** 日志安全:providerId 只输出前 4 字符 + 长度,避免关联性推断。 */
-    private fun maskId(id: String): String {
-        return if (id.length <= 4) id else "${id.take(4)}***(${id.length})"
-    }
-
     companion object {
         private const val TAG = "SecureCredentialStore"
         private const val PREFS_NAME = "muse_oauth_store"
         private const val KEY_INDEX = "__provider_ids__"
-        private const val PREFIX = "enc_v1:"
+        private const val LEGACY_PREFIX = "enc_v1:"
+        private const val PREFIX = "enc_v2:"
         private const val IV_LENGTH = 12 // GCM 推荐 12 字节 IV
         private const val GCM_TAG_LENGTH_BITS = 128
-        private const val MAX_LOG_MSG_LENGTH = 200
         private val lock = Any()
     }
 }

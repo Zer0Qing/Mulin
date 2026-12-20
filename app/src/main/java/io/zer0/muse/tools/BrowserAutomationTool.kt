@@ -175,8 +175,8 @@ object BrowserAutomationTool {
     private fun screenshotToolDef() = ToolRegistry.ToolDef(
         name = TOOL_SCREENSHOT,
         description = "浏览器自动化:截取当前页面的可视渲染图(真实像素,含图片/CSS 布局)," +
-            "以图片形式回传给模型。当页面内容需要“看”(如图片、图表、验证码、排版效果、" +
-            "canvas/地图/视频帧)而不只是看 HTML 结构时使用。",
+            "以图片形式回传给模型。当页面内容需要“看”(如图片、图表、排版效果、" +
+            "canvas/地图/视频帧)时使用。登录与验证由用户自行完成，禁止截图或代填。",
         parameters = emptyMap(),
         required = emptySet(),
         category = "built-in",
@@ -213,8 +213,21 @@ object BrowserAutomationTool {
         approvedOrigin: String? = null,
         observation: RunningToolReply.Attempt?,
     ): String = runBlocking(observation ?: kotlin.coroutines.EmptyCoroutineContext) {
+        browserManager.manualAccess.automate(
+            blocked = { blockedResult("Browser under manual control. Do not retry.") },
+            action = { runAuthorized(toolName, args, browserManager, userApproved, approvedOrigin) },
+        )
+    }
+
+    private suspend fun runAuthorized(
+        toolName: String,
+        args: Map<String, String>,
+        browserManager: BrowserManager,
+        userApproved: Boolean,
+        approvedOrigin: String?,
+    ): String {
         val runtime = runtimeFor(browserManager)
-        browserManager.browserSettings.withAutomationAccess(
+        return browserManager.browserSettings.withAutomationAccess(
             onDenied = { buildResult(success = false, error = it) },
             action = {
                 // H72：在原有自动化开关拦截之上，再核对「当前页面域名 + 动作 + 本次真实审批」。
@@ -432,7 +445,7 @@ object BrowserAutomationTool {
                             )
                         },
                         onFailure = { e ->
-                            Logger.w(TAG, "extractText 失败: selector=$selector | url=${browserManager.currentUrl.value} | err=${e.message}")
+                            Logger.w(TAG, "extractText 失败")
                             buildResult(success = false, error = e.message ?: "提取失败")
                         },
                     )
@@ -489,7 +502,7 @@ object BrowserAutomationTool {
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (e: Exception) {
-            Logger.e(TAG, "executeFromArgs 异常: toolName=$toolName, msg=${e.message}", e)
+            Logger.w(TAG, "网页操作未完成")
             buildResult(success = false, error = e.message ?: "执行异常")
         }
     }

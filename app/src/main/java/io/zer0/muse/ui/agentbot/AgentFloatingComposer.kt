@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.agentbot
 
+import io.zer0.muse.ui.common.chat.TaskInquiry
+
 import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -177,6 +179,8 @@ internal fun AgentFloatingComposer(
     val glassConfig = LocalLiquidGlass.current
     val voiceStatusActive = asrStatus.showsVoiceStatus(isRecording)
     val hasInput = composer.text.isNotBlank() || composer.pendingImages.isNotEmpty()
+    val blockStreamingSend = isStreaming && (composer.pendingImages.isNotEmpty() || composer.editingMessageId != null ||
+        composer.quotedMessage != null || composer.fromPrediction || TaskInquiry.parse(composer.text) == null)
     val canSend = hasInput && !savingTextDrafts && !voiceStatusActive
     val visibleDraftActions = draftActions?.takeIf { hasInput && !voiceStatusActive }
     val plusCd = stringResource(R.string.agent_hub_plus_cd)
@@ -563,7 +567,7 @@ internal fun AgentFloatingComposer(
                         ),
                         keyboardActions = KeyboardActions(
                             onSend = {
-                                if (canSend && !isStreaming && inputWritable && imeKeyboard.canAcceptImeSend(SystemClock.uptimeMillis())) {
+                                if (canSend && !blockStreamingSend && inputWritable && imeKeyboard.canAcceptImeSend(SystemClock.uptimeMillis())) {
                                     MuseHaptics.medium(hapticFeedback)
                                     onSend()
                                 }
@@ -578,7 +582,7 @@ internal fun AgentFloatingComposer(
                             .heightIn(min = MuseIconSizes.inputMinHeight, max = MusePaddings.maxMessageFieldHeight),
                         onPreviewFieldKey = { event, value, applyEdit ->
                             imeKeyboard.handleHardwareEnter(
-                                event.nativeKeyEvent, value, enterToSend, isStreaming, canSend, applyEdit, onSend,
+                                event.nativeKeyEvent, value, enterToSend, blockStreamingSend, canSend, applyEdit, onSend,
                             )
                         },
                     )

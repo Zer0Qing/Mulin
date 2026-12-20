@@ -126,6 +126,16 @@ class McpFirstCallTest {
         val settings = mockk<SettingsRepository> {
             every { mcpServersFlow } returns configs
             every { mcpServerSnapshot } returns configs
+            every { currentSpaceIdFlow } returns MutableStateFlow("fixture-space")
+            every { chatPreferencesFlow } returns MutableStateFlow(io.zer0.muse.data.ChatPreferences())
+            coEvery { canProtectMcpToken() } returns true
+            coEvery { saveCurrentMcpToken(any(), any(), any(), any()) } coAnswers {
+                val current = arg<() -> Boolean>(3)
+                if (!current()) false else {
+                    token = secondArg()
+                    true
+                }
+            }
             coEvery { saveMcpServers(any(), any()) } answers {
                 check(configs.value == secondArg<List<McpServerConfig>>())
                 val saved = firstArg<List<McpServerConfig>>()
@@ -163,7 +173,13 @@ class McpFirstCallTest {
             }
         }
         val policies = MutableStateFlow<Map<String, ToolApprovalPolicy>>(emptyMap())
-        val toolConfig = mockk<ToolConfigStore> { every { policiesFlow } returns policies }
+        val localPolicies = mockk<io.zer0.muse.tools.AssistantToolPolicyStore> {
+            every { observe(any()) } returns MutableStateFlow(emptyMap())
+        }
+        val toolConfig = mockk<ToolConfigStore> {
+            every { policiesFlow } returns policies
+            every { assistantPolicies } returns localPolicies
+        }
         val tools = ToolRegistry(context, mockk(relaxed = true))
         val registry = McpRegistry(tools, settings, context, assistants, toolConfig)
         val config = McpServerConfig(
@@ -179,7 +195,7 @@ class McpFirstCallTest {
                 withTimeout(5_000) {
                     registry.serverStatuses.first { it[config.id]?.connection == McpConnectionState.NEEDS_AUTH }
                 }
-                val authUrl = checkNotNull(registry.authorize(config.id)).toHttpUrl()
+                val authUrl = checkNotNull(registry.authorize(config.id) { endpoint, scope -> endpoint == "$origin/authorize" && scope == "tools:read" }).toHttpUrl()
                 assertEquals("fixture-client", authUrl.queryParameter("client_id"))
                 assertEquals("tools:read", authUrl.queryParameter("scope"))
                 val state = checkNotNull(authUrl.queryParameter("state"))
@@ -219,6 +235,7 @@ class McpFirstCallTest {
             )
             val selectedContext = ToolExecutionContext(
                 scope = selected.id, spaceId = "fixture-space", assistantId = selected.id, sessionId = "selected-fixture",
+                messageId = "answer", toolCallId = "fixture-call", requestUserMessageId = "turn", mayExecute = { true },
             )
             fun assemble(assistant: AssistantEntity, execution: ToolExecutionContext): ToolRouteSnapshot {
                 val registered = tools.captureDefinitions()
@@ -237,11 +254,34 @@ class McpFirstCallTest {
             val guard = ToolRouteExecutionGuard(tools)
             assertTrue(guard.executeFromJson(toolName, """{"message":"blocked"}""", defaultRoute, defaultContext).startsWith("Error:"))
             assertEquals(0, remoteCalls.get())
-            assertEquals("hello", guard.executeFromJson(toolName, """{"message":"hello"}""", firstRoute, selectedContext))
+            suspend fun approved(args: String, snapshot: ToolRouteSnapshot, callId: String): String {
+                if (!requiresAuth) return guard.executeFromJson(toolName, args, snapshot, selectedContext)
+                val call = io.zer0.ai.core.ToolCall(callId, toolName, args)
+                val owner = selectedContext.copy(toolCallId = callId)
+                val countBefore = remoteCalls.get()
+                assertTrue(tools.requiresFreshMcpApproval(toolName))
+                assertTrue(guard.executeFromJson(toolName, args, snapshot, owner).startsWith("Error:"))
+                assertTrue(guard.executeHostCall(call, args, snapshot, owner, confirmed = false).startsWith("Error:"))
+                assertEquals(countBefore, remoteCalls.get())
+                return guard.executeHostCall(call, args, snapshot, owner, confirmed = true)
+            }
+            assertEquals("hello", approved("""{"message":"hello"}""", firstRoute, "one"))
             assertEquals(
                 """{"echo":{"tags":[null,7,true]}}""",
-                guard.executeFromJson(toolName, """{"message":{"tags":[null,7,true]}}""", firstRoute, selectedContext),
+                approved("""{"message":{"tags":[null,7,true]}}""", firstRoute, "two"),
             )
+            assertEquals(2, remoteCalls.get())
+
+            policies.value = mapOf(toolName to ToolApprovalPolicy.ALWAYS_DENY)
+            assertTrue(guard.executeFromJson(toolName, "{}", firstRoute, selectedContext).startsWith("Error:"))
+            policies.value = emptyMap()
+            val originalSelection = selected
+            selected = selected.copy(toolIdsJson = "{broken")
+            assertFalse(registry.permitsMcp(selected.id, config.id, null))
+            assertTrue(guard.executeFromJson(toolName, "{}", firstRoute, selectedContext).startsWith("Error:"))
+            selected = originalSelection.copy(enabled = false)
+            assertFalse(registry.permitsMcp(selected.id, config.id, "echo"))
+            selected = originalSelection
             assertEquals(2, remoteCalls.get())
 
             assertTrue(registry.reconnect(config.id))
@@ -249,9 +289,7 @@ class McpFirstCallTest {
             assertTrue(guard.executeFromJson(toolName, """{"message":"stale"}""", firstRoute, selectedContext).startsWith("Error:"))
             assertEquals(2, remoteCalls.get())
             val refreshedRoute = assemble(selected, selectedContext)
-            assertEquals("reconnected", guard.executeFromJson(
-                toolName, """{"message":"reconnected"}""", refreshedRoute, selectedContext,
-            ))
+            assertEquals("reconnected", approved("""{"message":"reconnected"}""", refreshedRoute, "three"))
             assertEquals(3, remoteCalls.get())
             registry.setEnabled(config.id, false)
             assertFalse(registry.reconnect(config.id))

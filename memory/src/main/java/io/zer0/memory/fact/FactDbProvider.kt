@@ -23,6 +23,23 @@ class FactDbProvider(
     private val cache = ConcurrentHashMap<String, FactDb>()
     private val storeCache = ConcurrentHashMap<String, FactStore>()
 
+    /** Captures the owning source plus any read-only shared source for one turn. */
+    fun captureMemorySources(assistantId: String, spaceId: String, useGlobalMemory: Boolean): () -> Boolean {
+        val owners = listOfNotNull(assistantId, "default".takeIf { useGlobalMemory }).distinct()
+        val fence = io.zer0.memory.runtime.DefaultMemoryWriteGate.shared.fence()
+        val tickets = owners.map { owner ->
+            val store = getFactStore(owner)
+            val scope = if (owner == "default") "main" else owner
+            val ticket = store.sourceVersion(scope, spaceId).capture()
+            val valid = { storeCache[owner] === store && ticket.valid(own = owner == assistantId) }
+            valid
+        }
+        return {
+            !io.zer0.memory.runtime.DefaultMemoryWriteGate.shared.isStale(fence) &&
+                !io.zer0.common.ProcessWriteGate.restoring && tickets.all { it() }
+        }
+    }
+
     /** 获取指定 assistant 的 FactDb。assistantId 为空时回退到 "default"。 */
     fun getFactDb(assistantId: String): FactDb {
         val key = if (assistantId.isBlank()) "default" else assistantId

@@ -62,6 +62,11 @@ class AgentStreamCoordinatorTest {
     private lateinit var repo: AgentBotRepository
     private lateinit var sessions: SessionRepository
     private lateinit var publication: PublicationService
+    private val savedCipher = io.zer0.muse.chat.PendingToolCallStore.persistenceCipher
+    private var savedDirectory: java.io.File? = null
+
+    @get:org.junit.Rule
+    val actionFiles = org.junit.rules.TemporaryFolder()
 
     @Before
     fun setUp() {
@@ -99,10 +104,18 @@ class AgentStreamCoordinatorTest {
             ),
         )
         publication = PublicationService(db = db, repository = repo, sessionRepository = sessions)
+        savedDirectory = io.zer0.muse.chat.PendingToolCallStore.swapStorageDirectory(actionFiles.root)
+        io.zer0.muse.chat.PendingToolCallStore.persistenceCipher = object : io.zer0.muse.data.SecureKeyCipher {
+            override suspend fun encrypt(plain: String) = "fake:" + plain.reversed()
+
+            override suspend fun decrypt(stored: String) = stored.removePrefix("fake:").reversed()
+        }
     }
 
     @After
     fun tearDown() {
+        io.zer0.muse.chat.PendingToolCallStore.persistenceCipher = savedCipher
+        io.zer0.muse.chat.PendingToolCallStore.swapStorageDirectory(savedDirectory)
         db.close()
     }
 
@@ -185,6 +198,158 @@ class AgentStreamCoordinatorTest {
     }
 
     @Test
+    fun checkpointExcludesSensitiveResultsAndKeepsOrdinaryReceipts() = runBlocking {
+        val session = sessions.createAgentSession("bot-1")
+        val checkpoint = AgentTurnCheckpoint(sessions, AgentTurnIdentity("bot-1", session, "synthetic", 1L))
+        check(checkpoint.settle("draft", "first", "verified local result", "calculator"))
+        check(checkpoint.settle("draft", "second", "OTP: 148237 REVIEW_MARK", "mcp_demo__action"))
+        val snapshot = db.generationCheckpointDao().getBySession(session).single()
+        check("verified local result" in snapshot.toolResultsJson)
+        check("REVIEW_MARK" !in snapshot.toolResultsJson && "148237" !in snapshot.toolResultsJson)
+        repeat(2) { sessions.recoverInterruptedGenerations() }
+        check(sessions.getAllMessagesForWarmup(session).none { "REVIEW_MARK" in it.content || "148237" in it.content })
+    }
+
+    private fun firstMemoryRound(
+        input: String,
+        forced: String?,
+        tools: List<io.zer0.ai.core.ToolDefinition>,
+        decision: String,
+    ): Flow<ChatStreamEvent> {
+        val selected = forced ?: checkNotNull(io.zer0.muse.tools.MemoryActions.preferred(input))
+        if (forced == null) check(tools.any { it.name == selected }) { selected }
+        if (decision == "unsupported") check(tools.none { it.name in io.zer0.muse.tools.MemoryActions.all })
+        val args = if (selected == "save_memory") """{"content":"用户不吃花生"}""" else "{}"
+        return flowOf(
+            ChatStreamEvent.ToolCallDelta(index = 0, id = "same", name = selected, argumentsDelta = args),
+            ChatStreamEvent.Done("tool_calls"),
+        )
+    }
+
+    @Test
+    fun naturalMemoryTurnsRequireOneCurrentApprovalAndReturnTheHostReceipt() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val owner = AssistantEntity(id = "default", name = "Fixture", useGlobalMemory = true)
+        db.assistantDao().insertIgnore(owner)
+        // AssistantToolPolicyStore verifies the owner against the application database.
+        MuseDb.get(app).assistantDao().insertIgnore(owner)
+        val provider = io.zer0.memory.fact.FactDbProvider(app)
+        val cases = io.zer0.memory.runtime.DefaultMemoryUseCases(
+            provider::getFactStore,
+            io.zer0.memory.pin.PinnedMemoryStore(java.io.File(app.cacheDir, "test-pins")),
+        )
+        val registry = ToolRegistry(app)
+        val config = ToolConfigStore(app)
+        val settings = io.zer0.muse.data.SettingsRepository(app, mockk(relaxed = true))
+        io.zer0.muse.tools.AgentToolsRegistrar(
+            registry, mockk(), cases, settings, mockk(), app, mockk(), mockk(), mockk(), this, mockk(), assistantRepository = mockk(),
+        )
+        val session = sessions.createAgentSession(owner.id)
+        val requests = mutableSetOf<String>()
+        var revision = 0L
+        suspend fun turn(text: String, decision: String, expected: Int, forced: String? = null): String {
+            revision++
+            var toolResult = ""
+            var approvals = 0
+            var current = true
+            var sequence = revision
+            var round = 0
+            val coordinator = AgentStreamCoordinator(
+                streamingClient = { messages, tools, _, _, _ ->
+                    if (round++ == 0) {
+                        val input = messages.last { it.role == MessageRole.USER }.content
+                        if (decision == "autoMissing") sequence = 0L
+                        firstMemoryRound(input, forced, tools, decision)
+                    } else {
+                        toolResult = messages.last { it.role == MessageRole.TOOL }.content
+                        flowOf(ChatStreamEvent.ContentDelta("已保存"), ChatStreamEvent.Done("stop"))
+                    }
+                },
+                publication = publication,
+                governor = BotResourceGovernor(),
+                dependencies = AgentStreamCoordinatorDependencies(
+                    toolRegistry = registry,
+                    toolConfigStore = config,
+                    settings = settings,
+                    agentBotRepository = repo,
+                    foregroundMcpApprovalTimeoutMs = if (decision == "expire") 100 else 5_000,
+                ),
+            )
+            val outcome = coordinator.runStreamingTurn(
+                identity = AgentTurnIdentity(owner.id, session, "user$revision", revision),
+                systemPrompt = "", history = emptyList(), userText = text, assistant = owner,
+                currentRequestRevision = { sequence }, foregroundCurrent = { current }, memorySpaceId = "work",
+                model = if (decision == "unsupported") Model(id = "text-only", providerId = "fixture") else null,
+                memoryAuthorization = ConversationMemoryAuthorization.capture(
+                    if (decision == "wrongOwner") "other" else owner.id,
+                    if (decision == "wrongSession") "other" else session,
+                ),
+                memorySourcesCurrent = provider.captureMemorySources(owner.id, "work", true),
+                onMcpApproval = { request ->
+                    approvals++
+                    check(requests.add(request.requestId) && request.requireFreshApproval && request.serverId == null)
+                    when (decision) {
+                        "expire" -> kotlinx.coroutines.awaitCancellation()
+                        "revoke" -> ConversationMemoryAuthorization.changeSession(session) { true }
+                        "away" -> {
+                            current = false
+                            true
+                        }
+                        "missing" -> {
+                            sequence = 0L
+                            true
+                        }
+                        "newer" -> {
+                            sequence++
+                            true
+                        }
+                        "allow" -> true
+                        else -> false
+                    }
+                },
+            )
+            assertEquals("Approval count for synthetic turn $revision", expected, approvals)
+            if (!toolResult.startsWith("Saved")) assertFalse(outcome.text.contains("已保存"))
+            return toolResult
+        }
+
+        try {
+            val save = "记住我不吃花生"
+            check("Error:" in turn(save, "unsupported", 0, "save_memory"))
+            check("Error:" in turn("你记得我什么", "wrongOwner", 0))
+            check("Error:" in turn("你记得我什么", "wrongSession", 0))
+            check("拒绝" in turn(save, "deny", 1))
+            check("超时" in turn(save, "expire", 1))
+            check("Error:" in turn(save, "revoke", 1))
+            for (loss in listOf("away", "missing", "newer")) {
+                turn(save, loss, 1)
+                provider.release(owner.id)
+                check(provider.getFactStore(owner.id).getByScopeAndSpace("main", "work").isEmpty())
+            }
+            check("Error:" in turn("只列不改", "allow", 0, "save_memory"))
+            check(provider.getFactStore(owner.id).getByScopeAndSpace("main", "work").isEmpty())
+            config.setPolicy("save_memory", ToolApprovalPolicy.ALWAYS_ALLOW)
+            check("Error:" in turn(save, "autoMissing", 0))
+            provider.release(owner.id)
+            check(provider.getFactStore(owner.id).getByScopeAndSpace("main", "work").isEmpty())
+            config.setPolicy("save_memory", null)
+            check("Saved" in turn(save, "allow", 1))
+            check("用户不吃花生" in turn("你记得我什么", "allow", 0))
+            check("count=0" in turn("列重复项先别删", "allow", 0))
+            config.setPolicy("save_memory", ToolApprovalPolicy.ALWAYS_ALLOW)
+            check("Saved" in turn(save, "allow", 0))
+            config.setPolicy("save_memory", ToolApprovalPolicy.ALWAYS_DENY)
+            check("Error:" in turn(save, "allow", 0, "save_memory"))
+            settings.setDefaultSessionPermissionMode(io.zer0.muse.tools.SessionPermissionMode.STRICT)
+            check("用户不吃花生" in turn("你记得我什么", "allow", 1))
+            provider.release(owner.id)
+            check(provider.getFactStore(owner.id).getByScopeAndSpace("main", "work").single().fact == "用户不吃花生")
+        } finally {
+            provider.releaseAll()
+        }
+    }
+
+    @Test
     fun `plain streaming text publishes without requiring bot_say tool`() = runBlocking {
         val sessionId = sessions.createAgentSession("bot-1")
         val drafts = mutableListOf<String>()
@@ -227,6 +392,16 @@ class AgentStreamCoordinatorTest {
     fun `foreground action waits without a checkpoint and submits once without other tools`() = runBlocking {
         val question = "Ask me for a city."
         val identity = replyIdentity(question)
+        repo.ensureBinding(identity.assistantId, identity.sessionId)
+        db.botEventDao().upsert(
+            BotEventEntity(
+                eventId = "initial", botId = identity.assistantId, originSessionId = identity.sessionId,
+                kind = BotEventKind.USER_INPUT_RECEIVED, sequence = identity.requestRevision, dedupeKey = "input:" + identity.requestId,
+            ),
+        )
+        suspend fun storedNote() = io.zer0.muse.data.session.TaskNotes(db).observe(
+            identity.sessionId, identity.assistantId, "default", true, io.zer0.common.ProcessWriteGate.generation,
+        ).first()[identity.requestId]
         val gate = BotActionGate()
         val provider = ProviderConfig(id = "fixture-provider", displayName = "Fixture")
         val model = Model(id = "fixture-model", providerId = provider.id)
@@ -279,6 +454,14 @@ class AgentStreamCoordinatorTest {
         assertEquals(listOf(BotActionSpec(BotActionField.CITY, true)), pending.fields)
         assertTrue(db.generationCheckpointDao().getBySession(identity.sessionId).isEmpty())
         assertEquals(0, answerCalls)
+        repeat(2) {
+            val saved = requireNotNull(storedNote())
+            assertEquals(io.zer0.muse.data.session.ActionResult.WAITING, saved.result)
+            assertEquals(pending.id, saved.action)
+            assertTrue(gate.pending.value === pending)
+            assertEquals(1, initialCalls)
+            assertEquals(0, answerCalls)
+        }
         val answer = BotActionAnswer(true, mapOf(BotActionField.CITY to "Exampletown"))
         assertTrue(gate.resolve(pending.id, answer))
         val outcome = turn.await()
@@ -289,6 +472,11 @@ class AgentStreamCoordinatorTest {
         assertEquals(1, initialCalls)
         assertEquals(1, answerCalls)
         assertFalse(gate.resolve(pending.id, answer))
+        val finalNote = requireNotNull(storedNote())
+        assertTrue(finalNote.published)
+        assertEquals(io.zer0.muse.data.session.ActionResult.CONFIRMED, finalNote.result)
+        val metadata = db.messageDao().getById(identity.sessionId, identity.requestId)?.reasoningReceiptJson.orEmpty()
+        assertFalse(metadata.contains("Exampletown"))
         assertTrue(db.generationCheckpointDao().getBySession(identity.sessionId).isEmpty())
         assertTrue(sessions.getRecentMessages(identity.sessionId, 10).none { "Exampletown" in it.content })
     }
@@ -951,6 +1139,154 @@ class AgentStreamCoordinatorTest {
     }
 
     @Test
+    fun trustedRemoteReapprovalCountsDecisionsAndDispatches() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val session = sessions.createAgentSession("bot-mcp")
+        val registry = ToolRegistry(app)
+        val config = ToolConfigStore(app)
+        val settings = io.zer0.muse.data.SettingsRepository(app, mockk(relaxed = true))
+        val name = "mcp_demo__send"
+        val owner = AssistantEntity(id = "bot-mcp", name = "Demo", mcpServerIdsJson = """["demo"]""")
+        val origin = ToolRegistry.McpToolOrigin("demo", "send", "Test", requiresFreshApproval = true)
+        val def = ToolRegistry.ToolDef(name, "Test", emptyMap(), category = "mcp", riskLevel = ToolRiskLevel.NORMAL, mcpOrigin = origin)
+        val calls = mutableListOf<String?>()
+        val cards = mutableSetOf<String>()
+        fun bind() = registry.registerScopedJson(def) { _, execution ->
+            calls += execution?.requestUserMessageId
+            "sent"
+        }
+        check(bind())
+        var seq = 0L
+        suspend fun run(decision: String, expected: Int) {
+            seq++
+            var round = 0
+            val bot = AgentStreamCoordinator(
+                streamingClient = { _, _, _, _, _ ->
+                    if (round++ == 0) {
+                        flowOf(ChatStreamEvent.ToolCallDelta(0, "same", name, "{}"), ChatStreamEvent.Done("tool_calls"))
+                    } else {
+                        flowOf(ChatStreamEvent.ContentDelta("done"), ChatStreamEvent.Done("stop"))
+                    }
+                },
+                publication = publication,
+                governor = BotResourceGovernor(),
+                dependencies = AgentStreamCoordinatorDependencies(
+                    toolRegistry = registry,
+                    toolConfigStore = config,
+                    settings = settings,
+                    foregroundMcpApprovalTimeoutMs = 400L,
+                ),
+            )
+            val count = cards.size
+            bot.runStreamingTurn(
+                identity = AgentTurnIdentity(owner.id, session, "turn$seq", seq),
+                systemPrompt = "",
+                history = emptyList(),
+                userText = "发送邮件",
+                assistant = owner,
+                currentRequestRevision = { seq },
+                onMcpApproval = if (decision == "missing") {
+                    null
+                } else {
+                    { request ->
+                        check(request.requireFreshApproval && request.serverId == "demo" && cards.add(request.requestId))
+                        when (decision) {
+                            "expire" -> kotlinx.coroutines.awaitCancellation()
+                            "replace" -> bind()
+                            "revoke" -> {
+                                config.setPolicy(name, ToolApprovalPolicy.ALWAYS_DENY)
+                                true
+                            }
+                            else -> decision == "allow"
+                        }
+                    }
+                },
+            )
+            assertEquals(expected, cards.size - count)
+        }
+        val mode = settings.defaultSessionPermissionModeFlow.first()
+        val policy = config.getConfiguredPolicy(name)
+        try {
+            settings.setDefaultSessionPermissionMode(io.zer0.muse.tools.SessionPermissionMode.TRUSTED)
+            run("missing", 0)
+            run("deny", 1)
+            run("expire", 1)
+            run("replace", 1)
+            run("revoke", 1)
+            run("allow", 0)
+            check(calls.isEmpty())
+            config.setPolicy(name, ToolApprovalPolicy.ALWAYS_ALLOW)
+            run("allow", 1)
+            check(calls == listOf("turn$seq"))
+        } finally {
+            config.setPolicy(name, policy)
+            settings.setDefaultSessionPermissionMode(mode)
+        }
+    }
+
+    @Test
+    fun limitedTaskNeverReachesAutoAllowedMcpAndDuplicateCallsOnlyWriteOnce() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val session = sessions.createAgentSession("fake-bot")
+        val registry = io.zer0.muse.tools.ToolRegistry(context)
+        val name = "mcp_fake__submit"
+        var writes = 0
+        var approvals = 0
+        registry.register(
+            io.zer0.muse.tools.ToolRegistry.ToolDef(
+                name = name, description = "Synthetic action", parameters = emptyMap(), category = "mcp",
+                riskLevel = io.zer0.muse.tools.ToolRiskLevel.NORMAL,
+            ),
+        ) {
+            writes++
+            "local receipt"
+        }
+        val policies = io.zer0.muse.tools.ToolConfigStore(context)
+        policies.setPolicy(name, io.zer0.muse.tools.ToolApprovalPolicy.ALWAYS_ALLOW)
+        suspend fun attempt(text: String, id: String): String {
+            var first = true
+            val runner = AgentStreamCoordinator(
+                streamingClient = { _, _, _, _, _ ->
+                    if (first) {
+                        first = false
+                        flowOf(
+                            ChatStreamEvent.ToolCallDelta(index = 0, id = id, name = name, argumentsDelta = "{}"),
+                            ChatStreamEvent.Done("tool_calls"),
+                        )
+                    } else {
+                        flowOf(ChatStreamEvent.ContentDelta("结束"), ChatStreamEvent.Done("stop"))
+                    }
+                },
+                publication = publication,
+                governor = BotResourceGovernor(),
+                dependencies = AgentStreamCoordinatorDependencies(toolRegistry = registry, toolConfigStore = policies),
+            )
+            return runner.runStreamingTurn(
+                identity = AgentTurnIdentity("fake-bot", session, if (id == "one") "limited" else "request", 1L),
+                systemPrompt = "", history = emptyList(), userText = text,
+                assistant = io.zer0.muse.data.assistant.AssistantEntity(
+                    id = "fake-bot", name = "Fake", mcpServerIdsJson = """["fake"]""",
+                ),
+                currentRequestRevision = { 1L },
+                onMcpApproval = { approval ->
+                    assertTrue(approval.requireFreshApproval)
+                    approvals++
+                    true
+                },
+            ).text
+        }
+        assertTrue(attempt("仅用赠额，不充值，不绑卡", "one").contains("不会自动提交"))
+        assertEquals(0, approvals)
+        assertEquals(0, writes)
+        attempt("执行一次合成操作", "two")
+        assertEquals(1, approvals)
+        assertEquals(1, writes)
+        assertTrue(attempt("执行一次合成操作", "three").contains("不要重复提交"))
+        assertEquals(1, approvals)
+        assertEquals(1, writes)
+    }
+
+    @Test
     fun `foreground MCP approval allows only the displayed call arguments`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val sessionId = sessions.createAgentSession("bot-approval")
@@ -1016,6 +1352,7 @@ class AgentStreamCoordinatorTest {
         )
 
         assertEquals(1, approvalRequests.size)
+        assertTrue(approvalRequests.single().requireFreshApproval)
         assertEquals("server-1", approvalRequests.single().serverId)
         assertEquals("lookup", approvalRequests.single().toolName)
         assertEquals("""{"query":"exact value"}""", approvalRequests.single().argumentsJson)
@@ -1396,5 +1733,176 @@ class AgentStreamCoordinatorTest {
         assertEquals(1, answers)
         assertEquals("Queued", result.text)
         assertEquals(1, sessions.getRecentMessages(identity.sessionId, 10).count { it.role == MessageRole.ASSISTANT })
+    }
+    @Test
+    fun trustedRemoteReapprovalCountsDecisionsAndDispatches() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val session = sessions.createAgentSession("bot-mcp")
+        val registry = ToolRegistry(app)
+        val config = ToolConfigStore(app)
+        val settings = io.zer0.muse.data.SettingsRepository(app, mockk(relaxed = true))
+        val name = "mcp_demo__send"
+        val owner = AssistantEntity(id = "bot-mcp", name = "Demo", mcpServerIdsJson = """["demo"]""")
+        val origin = ToolRegistry.McpToolOrigin("demo", "send", "Test", requiresFreshApproval = true)
+        val def = ToolRegistry.ToolDef(name, "Test", emptyMap(), category = "mcp", riskLevel = ToolRiskLevel.NORMAL, mcpOrigin = origin)
+        val calls = mutableListOf<String?>()
+        val cards = mutableSetOf<String>()
+        fun bind() = registry.registerScopedJson(def) { _, execution ->
+            calls += execution?.requestUserMessageId
+            "sent"
+        }
+        check(bind())
+        var seq = 0L
+        suspend fun run(decision: String, expected: Int) {
+            seq++
+            var round = 0
+            val bot = AgentStreamCoordinator(
+                streamingClient = { _, _, _, _, _ ->
+                    if (round++ == 0) {
+                        flowOf(ChatStreamEvent.ToolCallDelta(0, "same", name, "{}"), ChatStreamEvent.Done("tool_calls"))
+                    } else {
+                        flowOf(ChatStreamEvent.ContentDelta("done"), ChatStreamEvent.Done("stop"))
+                    }
+                },
+                publication = publication,
+                governor = BotResourceGovernor(),
+                dependencies = AgentStreamCoordinatorDependencies(
+                    toolRegistry = registry,
+                    toolConfigStore = config,
+                    settings = settings,
+                    foregroundMcpApprovalTimeoutMs = 400L,
+                ),
+            )
+            val count = cards.size
+            bot.runStreamingTurn(
+                identity = AgentTurnIdentity(owner.id, session, "turn$seq", seq),
+                systemPrompt = "",
+                history = emptyList(),
+                userText = "发送邮件",
+                assistant = owner,
+                currentRequestRevision = { seq },
+                onMcpApproval = if (decision == "missing") {
+                    null
+                } else {
+                    { request ->
+                        check(request.requireFreshApproval && request.serverId == "demo" && cards.add(request.requestId))
+                        when (decision) {
+                            "expire" -> kotlinx.coroutines.awaitCancellation()
+                            "replace" -> bind()
+                            "revoke" -> {
+                                config.setPolicy(name, ToolApprovalPolicy.ALWAYS_DENY)
+                                true
+                            }
+                            else -> decision == "allow"
+                        }
+                    }
+                },
+            )
+            assertEquals(expected, cards.size - count)
+        }
+        val mode = settings.defaultSessionPermissionModeFlow.first()
+        val policy = config.getConfiguredPolicy(name)
+        try {
+            settings.setDefaultSessionPermissionMode(io.zer0.muse.tools.SessionPermissionMode.TRUSTED)
+            run("missing", 0)
+            run("deny", 1)
+            run("expire", 1)
+            run("replace", 1)
+            run("revoke", 1)
+            run("allow", 0)
+            check(calls.isEmpty())
+            config.setPolicy(name, ToolApprovalPolicy.ALWAYS_ALLOW)
+            run("allow", 1)
+            check(calls == listOf("turn$seq"))
+        } finally {
+            config.setPolicy(name, policy)
+            settings.setDefaultSessionPermissionMode(mode)
+        }
+    }
+
+    @Test
+    fun alwaysAllowRechecksNewMcpRegistrationBeforeDispatch() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val session = sessions.createAgentSession("fake-bot")
+        val registry = io.zer0.muse.tools.ToolRegistry(context)
+        val name = "mcp_fake__submit"
+        var writes = 0
+        var approvals = 0
+        registry.register(
+            io.zer0.muse.tools.ToolRegistry.ToolDef(
+                name = name, description = "Synthetic action", parameters = emptyMap(), category = "mcp",
+                riskLevel = io.zer0.muse.tools.ToolRiskLevel.NORMAL,
+            ),
+        ) {
+            writes++
+            """{"status":"unknown","success":false,"outcome":"unknown"}"""
+        }
+        val policies = io.zer0.muse.tools.ToolConfigStore(context)
+        policies.setPolicy(name, io.zer0.muse.tools.ToolApprovalPolicy.ALWAYS_ALLOW)
+        suspend fun attempt(text: String, id: String): String {
+            var first = true
+            val runner = AgentStreamCoordinator(
+                streamingClient = { _, _, _, _, _ ->
+                    if (first) {
+                        first = false
+                        flowOf(
+                            ChatStreamEvent.ToolCallDelta(index = 0, id = id, name = name, argumentsDelta = if (id == "three") """{"extra":true}""" else "{}"),
+                            ChatStreamEvent.Done("tool_calls"),
+                        )
+                    } else {
+                        flowOf(ChatStreamEvent.ContentDelta("结束"), ChatStreamEvent.Done("stop"))
+                    }
+                },
+                publication = publication,
+                governor = BotResourceGovernor(),
+                dependencies = AgentStreamCoordinatorDependencies(toolRegistry = registry, toolConfigStore = policies),
+            )
+            return runner.runStreamingTurn(
+                identity = AgentTurnIdentity("fake-bot", session, if (id == "one") "limited" else "request", 1L),
+                systemPrompt = "", history = emptyList(), userText = text,
+                assistant = io.zer0.muse.data.assistant.AssistantEntity(
+                    id = "fake-bot", name = "Fake", mcpServerIdsJson = """["fake"]""",
+                ),
+                currentRequestRevision = { 1L },
+                onMcpApproval = { approval ->
+                    assertTrue(approval.requireFreshApproval)
+                    approvals++
+                    if (id == "changed") {
+                        registry.unregister(name)
+                        registry.register(
+                            io.zer0.muse.tools.ToolRegistry.ToolDef(
+                                name = name, description = "Changed", parameters = emptyMap(), category = "mcp",
+                                riskLevel = io.zer0.muse.tools.ToolRiskLevel.NORMAL,
+                            ),
+                        ) {
+                            writes++
+                            """{"status":"unknown","success":false}"""
+                        }
+                    }
+                    id != "declined"
+                },
+            ).text
+        }
+        attempt("执行合成操作", "changed")
+        assertEquals(1, approvals)
+        assertEquals(0, writes)
+        attempt("执行合成操作", "declined")
+        assertEquals(2, approvals)
+        assertEquals(0, writes)
+        assertTrue(attempt("执行合成操作", "accepted").contains("结果未知"))
+        assertEquals(3, approvals)
+        assertEquals(1, writes)
+        assertTrue(attempt("执行合成操作", "three").contains("结果未知"))
+        assertEquals(3, approvals)
+        assertEquals(1, writes)
+    }
+    @Test
+    fun unresolvedCheckpointSurvivesLaterIndependentReceipt() = runBlocking {
+        val session = sessions.createAgentSession("bot-1")
+        val checkpoint = AgentTurnCheckpoint(sessions, AgentTurnIdentity("bot-1", session, "synthetic", 1L))
+        check(checkpoint.settle("draft", "write", io.zer0.muse.tools.TaskActionPolicy.UNVERIFIED, "mcp_demo__send"))
+        check(checkpoint.settle("draft", "read", "ok", "current_status"))
+        check(checkpoint.write("next", force = true))
+        assertEquals("write", db.generationCheckpointDao().getBySession(session).single().pendingToolCallId)
     }
 }

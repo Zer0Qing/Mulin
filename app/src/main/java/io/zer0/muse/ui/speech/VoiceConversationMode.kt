@@ -131,6 +131,8 @@ private class ChatViewModelVoiceConversationBridge(
     override fun isCurrentSession(): Boolean = voiceConversationMatches(viewModel.state.value, origin)
     override fun isGeneratingReply(): Boolean = viewModel.state.value.isStreaming
 
+    override fun handleInquiry(text: String): Boolean = viewModel.handleVoiceInquiry(origin, text)
+
     override fun sendVoiceUtterance(text: String): String? = viewModel.sendVoiceTurn(origin, text)
 
     override fun stopGeneration(replyId: String) {

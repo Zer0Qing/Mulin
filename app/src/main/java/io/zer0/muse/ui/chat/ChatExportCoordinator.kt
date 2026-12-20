@@ -1,11 +1,13 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.common.VerificationPrivacy
 import android.content.Context
 import android.content.Intent
 import androidx.annotation.StringRes
 import io.zer0.ai.core.CallReceipt
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
+import io.zer0.ai.core.withoutVerificationValues
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.ShareTemplateConfig
@@ -121,16 +123,17 @@ class ChatExportCoordinator(
         if (resolveSessionId(state) != request.sessionId || settings.shareTemplateFlow.first() != template) return null
         val session = sessionRepository.getSessionById(request.sessionId)?.takeIf { it.deletedAt == null } ?: return null
         val messages = readShareMessages(request) ?: return null
-        val sessionTitle = session.title.ifBlank { defaultTitle() }
+        val sessionTitle = VerificationPrivacy.readable(session.title).ifBlank { defaultTitle() }
         val markdown = format == ShareFormat.MARKDOWN
         val html = format == ShareFormat.HTML
         val pdf = format == ShareFormat.PDF
         val reasoningVisible = state.chatPreferences.showReasoning
-        val exportTitle = template.customTitle.takeIf { markdown && it.isNotBlank() } ?: sessionTitle
+        val exportTitle = template.customTitle.takeIf { markdown && it.isNotBlank() }?.let(VerificationPrivacy::readable) ?: sessionTitle
         val modelName = shareModelName(state, format, template)
         val allowReasoning = SessionShareField.REASONING.isIncluded(format, template, reasoningVisible) &&
             settings.chatPreferencesFlow.first().showReasoning
-        val projected = messages.map { message ->
+        val projected = messages.map { source ->
+            val message = source.withoutVerificationValues()
             message.copy(
                 content = if ((html || pdf) && message.role != MessageRole.USER) {
                     chatShareBody(message.content, isUser = false)
@@ -140,7 +143,7 @@ class ChatExportCoordinator(
                 mood = message.mood?.takeIf { SessionShareField.MOOD.isIncluded(format, template) }
                     ?.let { chatShareBody(it, isUser = false).takeIf(String::isNotBlank) },
                 reasoning = if (allowReasoning) {
-                    chatShareBody(messageReasoningCopyText(message), isUser = false).takeIf(String::isNotBlank)
+                    VerificationPrivacy.readable(chatShareBody(messageReasoningCopyText(message), isUser = false)).takeIf(String::isNotBlank)
                 } else {
                     null
                 },
@@ -265,7 +268,8 @@ class ChatExportCoordinator(
     private fun modelName(state: ChatUiState): String {
         val model = state.providers.firstOrNull { it.id == state.activeProviderId }
             ?.models?.firstOrNull { it.id == state.selectedModelId }
-        return model?.name ?: model?.id ?: auditStateString(localizeString, R.string.stats_unknown_model, "未知模型")
+        val name = model?.name ?: model?.id ?: auditStateString(localizeString, R.string.stats_unknown_model, "未知模型")
+        return VerificationPrivacy.readable(name)
     }
 
     /**
@@ -279,7 +283,7 @@ class ChatExportCoordinator(
     ): String {
         val tpl = settings.shareTemplateFlow.first()
         val title = if (tpl.customTitle.isNotBlank()) {
-            tpl.customTitle
+            VerificationPrivacy.readable(tpl.customTitle)
         } else {
             resolveTitle(state)
         }
@@ -347,7 +351,7 @@ class ChatExportCoordinator(
         val title = resolveTitle(state)
         val model = state.providers.firstOrNull { it.id == state.activeProviderId }
             ?.models?.firstOrNull { it.id == state.selectedModelId }
-        val modelName = model?.name ?: model?.id ?: ""
+        val modelName = VerificationPrivacy.readable(model?.name ?: model?.id ?: "")
         val now = java.text.SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL, java.util.Locale.getDefault())
             .format(java.util.Date())
 
@@ -463,7 +467,7 @@ class ChatExportCoordinator(
         val sessionId = resolveSessionId(state)
         return state.sessions.find {
             it.id == sessionId
-        }?.title?.takeIf { it.isNotBlank() } ?: defaultTitle()
+        }?.title?.takeIf { it.isNotBlank() }?.let(VerificationPrivacy::readable) ?: defaultTitle()
     }
 
     private fun defaultTitle(): String = auditStateString(localizeString, R.string.audit_export_default_title, "沐聆对话")
@@ -483,14 +487,14 @@ class ChatExportCoordinator(
 
     private suspend fun loadAllMessages(state: ChatUiState, selection: ConversationTree? = null): List<UIMessage> {
         val sessionId = resolveSessionId(state)
-        return if (sessionId != null) {
+        val messages = if (sessionId != null) {
             val persisted = sessionRepository.readMessagesForExport(sessionId)
             // Archive callers keep the full history. A share request supplies the branch captured when the menu opened.
-            if (selection == null) return persisted
-            checkNotNull(selectExportMessages(persisted, selection))
+            if (selection == null) persisted else checkNotNull(selectExportMessages(persisted, selection))
         } else {
             accessor.messagesSnapshot
         }
+        return messages.map(UIMessage::withoutVerificationValues)
     }
 
     private fun selectExportMessages(persisted: List<UIMessage>, selection: ConversationTree): List<UIMessage>? {

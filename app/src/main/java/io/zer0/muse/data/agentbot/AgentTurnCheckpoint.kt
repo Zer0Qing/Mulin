@@ -18,6 +18,7 @@ internal class AgentTurnCheckpoint(
     ).toString()
     private var lastWriteAt = 0L
     private var lastText = ""
+    private var unresolvedCall = ""
     private val receipts = ArrayDeque<ToolReceipt>()
 
     suspend fun write(text: String, pendingTool: String = "", force: Boolean = false): Boolean {
@@ -30,7 +31,7 @@ internal class AgentTurnCheckpoint(
                 assistantMessageId = id,
                 content = text,
                 createdAt = startedAt,
-                pendingToolCallId = pendingTool,
+                pendingToolCallId = unresolvedCall.ifBlank { pendingTool },
                 toolResultsJson = if (receipts.isEmpty()) "" else AppJson.encodeToString(receipts.toList()),
             )
             lastWriteAt = now
@@ -44,9 +45,13 @@ internal class AgentTurnCheckpoint(
         }
     }
 
-    suspend fun settle(text: String, toolCallId: String, result: String): Boolean {
+    suspend fun settle(text: String, toolCallId: String, result: String, toolName: String = ""): Boolean {
+        if (result == io.zer0.muse.tools.TaskActionPolicy.UNVERIFIED && unresolvedCall.isBlank()) {
+            unresolvedCall = toolCallId
+        }
         if (receipts.size >= 16) receipts.removeFirst()
-        receipts.addLast(ToolReceipt(toolCallId, result.take(4_096)))
+        val safe = io.zer0.muse.tools.ToolDataPrivacy.safeResultForPersistence(toolName, result)
+        receipts.addLast(ToolReceipt(toolCallId, io.zer0.common.VerificationPrivacy.forOutput(safe).take(4_096)))
         return write(text, force = true)
     }
 

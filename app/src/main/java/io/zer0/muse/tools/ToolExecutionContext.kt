@@ -80,4 +80,9 @@ data class ToolExecutionContext(
     val botTaskPlans: io.zer0.muse.data.agentbot.BotTaskPlanAccess? = null,
     val settingsChangeApproval: SettingsChangeApproval? = null,
     val expectedRouteRegistration: ToolRegistry.Registration? = null,
+    /** Only host input may tighten a running task. Never exposed through tool arguments. */
+    val taskActionsRestricted: (() -> Boolean)? = null,
+    val taskActionSourceId: String? = null,
+    /** 实际发给模型的请求工具名，缺少观测时不能用已加载的目录代替。 */
+    val offeredToolNames: Set<String>? = null,
 )

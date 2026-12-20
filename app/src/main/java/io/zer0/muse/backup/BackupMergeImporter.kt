@@ -10,7 +10,9 @@ import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.isFavoriteSnapshotContainer
 import io.zer0.muse.ui.chat.ChatInputDraft
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import java.util.UUID
 import kotlin.uuid.Uuid
@@ -37,6 +39,7 @@ internal class BackupMergeImporter(
 ) {
     private val json = AppJson
     private val importedSessions = mutableMapOf<String, String>()
+    private val sourceSessions = mutableSetOf<String>()
     private val isolated = LegacyMiniFavoriteRestore()
 
     /** 本次导入的唯一盐：决定"同名再导一次"是新增副本而不是覆盖。 */
@@ -64,7 +67,11 @@ internal class BackupMergeImporter(
         readRecords: suspend (String, suspend (JsonObject) -> Unit) -> Unit,
         attachments: BackupMergeAttachments,
     ): Pair<Int, Int> {
-        readRecords("session") { isolated.register(json.decodeFromJsonElement(SessionEntity.serializer(), it.getValue("data"))) }
+        readRecords("session") {
+            val session = json.decodeFromJsonElement(SessionEntity.serializer(), it.getValue("data"))
+            isolated.register(session)
+            sourceSessions += session.id
+        }
         if (isolated.hasIsolatedSources) {
             readRecords("message") { isolated.registerMessage(json.decodeFromJsonElement(MessageEntity.serializer(), it.getValue("data"))) }
         }
@@ -150,14 +157,18 @@ internal class BackupMergeImporter(
         val newId = newSessionId(source.id)
         val draft = ChatInputDraft.decode(source.inputDraft)
         val reply = draft.reply
-        val inputDraft = if (reply == null) {
+        val inputDraft = if (reply == null && draft.branchId.isNullOrEmpty()) {
             source.inputDraft
         } else {
-            draft.copy(reply = reply.copy(sourceId = Uuid.parse(newMessageId(reply.sourceId.toString())))).encode()
+            draft.copy(
+                reply = reply?.let { it.copy(sourceId = Uuid.parse(newMessageId(it.sourceId.toString()))) },
+                branchId = draft.branchId?.let(::newMessageId),
+            ).encode()
         }
         val keepsCardSnapshot = source.isFavoriteSnapshotContainer()
         return source.copy(
             id = newId,
+            parentSessionId = source.parentSessionId?.takeIf { it in sourceSessions && !isolated.isPrivateConversation(it) }?.let(::newSessionId),
             inputDraft = inputDraft,
             pinned = false,
             // 收藏快照的哨兵用于来源判定和删除保护，普通文件夹属于原设备。
@@ -178,10 +189,25 @@ internal class BackupMergeImporter(
             id = newMessageId(source.id),
             sessionId = newSessionId,
             parentMessageId = source.parentMessageId?.let { newMessageId(it) },
+            variantGroupId = source.variantGroupId?.let(::newMessageId),
             parentGroupId = source.parentGroupId?.let { newMessageId(it) },
             translationSourceId = source.translationSourceId?.let { newMessageId(it) },
             replyToMessageId = source.replyToMessageId?.let(::newMessageId),
+            attachmentsJson = remapBubbleReplies(source.attachmentsJson),
         )
+    }
+
+    private fun remapBubbleReplies(raw: String): String {
+        if ("replyToMessageId" !in raw) return raw
+        val obj = runCatching { AppJson.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return raw
+        val bubbles = obj["userBubbles"] as? JsonArray ?: return raw
+        val mapped = bubbles.map { element ->
+            val bubble = element as? JsonObject ?: return@map element
+            val id = bubble["replyToMessageId"] as? JsonPrimitive ?: return@map element
+            if (!id.isString) return@map element
+            JsonObject(bubble + ("replyToMessageId" to JsonPrimitive(newMessageId(id.content))))
+        }
+        return if (mapped == bubbles) raw else JsonObject(obj + ("userBubbles" to JsonArray(mapped))).toString()
     }
 
     private fun remapTurn(source: ConversationTurnEntity): ConversationTurnEntity = source.copy(

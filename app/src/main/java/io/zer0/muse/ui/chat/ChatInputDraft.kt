@@ -3,6 +3,7 @@ package io.zer0.muse.ui.chat
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.common.VerificationPrivacy
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -21,6 +22,12 @@ internal data class ChatInputDraft(
     val fromAgentPrediction: Boolean = false,
 ) {
     val hasContent: Boolean get() = text.isNotBlank() || documents.isNotEmpty() || imageRefs.isNotEmpty() || reply != null
+
+    // Check only new submissions. Existing drafts must still decode and round-trip without edits.
+    fun refusesSubmission(): Boolean =
+        VerificationPrivacy.refuseInput(text) ||
+            documents.any { VerificationPrivacy.sensitive(it.content) || VerificationPrivacy.sensitive(it.name) } ||
+            VerificationPrivacy.sensitive(reply?.customText.orEmpty()) || VerificationPrivacy.sensitive(reply?.excerpt.orEmpty())
 
     fun encode(): String = if (revision == null && branchId == null && documents.isEmpty() && imageRefs.isEmpty() &&
         reply == null && !fromAgentPrediction && !text.startsWith(PREFIX)

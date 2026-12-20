@@ -2,6 +2,7 @@ package io.zer0.muse.tools
 
 import io.zer0.muse.data.PreferenceEditResult
 import io.zer0.muse.data.PreferenceStore
+import kotlinx.coroutines.flow.first
 
 /**
  * 用户偏好工具 —— 把「以后别…」变成硬约束。
@@ -60,18 +61,25 @@ object UserPreferenceTool {
         ) {
             return "Error: A lasting preference must be explicit in the current user message."
         }
+        suspend fun verified(id: String? = null) = store.preferencesFlow.first().any {
+            it.scope == null && (id == null || it.id == id) && it.rule == rule
+        }
         val replaceId = args["replace_id"]?.trim().orEmpty()
         if (replaceId.isNotBlank()) {
             val expected = args["expected_rule"].orEmpty()
             return when (store.replace(replaceId, expected, rule, source, isAuthorized)) {
-                PreferenceEditResult.UPDATED -> "Updated the global reply preference."
+                PreferenceEditResult.UPDATED -> if (verified(replaceId)) {
+                    "Updated the global reply preference."
+                } else {
+                    "Error: Preference update could not be verified."
+                }
                 PreferenceEditResult.UNCHANGED -> "The global reply preference is already current."
                 PreferenceEditResult.DUPLICATE -> "That global reply preference already exists."
                 PreferenceEditResult.STALE -> "The preference changed or is no longer available."
                 PreferenceEditResult.INVALID -> "Error: Provide one short preference."
             }
         }
-        return if (store.add(rule, source, isAuthorized)) {
+        return if (store.add(rule, source, isAuthorized) && verified()) {
             "Saved to global reply preferences."
         } else {
             "The preference already exists or memory is paused."

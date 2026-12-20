@@ -40,9 +40,12 @@ internal class PreparedBackupImport(
     file: File,
     val preview: PortableBackupPreview,
     internal val password: String?,
+    private val scratch: BackupScratch? = null,
     internal val validateAccess: suspend () -> Unit = {},
 ) : Closeable {
     private val pendingFile = AtomicReference<File?>(file)
+
+    fun open(file: File): java.io.InputStream = scratch?.input() ?: file.inputStream()
 
     fun previewFile(): File = checkNotNull(pendingFile.get())
 

@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.muse.ui.common.chat.ShowTaskNote
+
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import io.zer0.muse.ui.markdown.LocalChatLinkConsent
@@ -691,6 +693,7 @@ fun ChatScreen(
         { text -> ioScope.launch { copyChatText(context, text) } }
     }
     val effectiveSessionId = effectiveChatSessionId(state)
+    io.zer0.muse.mcp.McpLoginHost(effectiveSessionId, state.currentAssistant?.id ?: "default")
     io.zer0.muse.ui.plugin.ToolPkgConversation(effectiveSessionId, state.isStreaming, ioScope)
     if (resolvedSurface != ChatSurface.AGENT && resolvedSurface != ChatSurface.MINI_PHONE) {
         io.zer0.muse.ui.plugin.ToolPkgChatSurface(viewModel)
@@ -1209,6 +1212,14 @@ fun ChatScreen(
     }
     val traceOwnerByHiddenReceipt = traceIndex.ownerByHiddenReceipt
     val recoverySpace by viewModel.restartRecoverySpace.collectAsStateWithLifecycle()
+    val noteAssistant = state.currentAssistant?.id ?: "default"
+    val taskNotes by key(effectiveSessionId, recoverySpace, noteAssistant, messageReviewRestoreRevision) {
+        remember {
+            handoffSessions.taskNotes.observe(
+                effectiveSessionId.orEmpty(), noteAssistant, recoverySpace.orEmpty(), false, io.zer0.common.ProcessWriteGate.generation,
+            )
+        }.collectAsStateWithLifecycle(initialValue = emptyMap())
+    }
     val interruptedReply = remember(messages) { restartRecoveryTarget(messages) }
     val recoveryNote = interruptedReply?.takeUnless { isStreaming || changingConversation }?.let {
         restartRecoveryNote(state, it, it.reply, recoverySpace)
@@ -3153,7 +3164,11 @@ fun ChatScreen(
                                                 }
                                             },
                                             onStop = viewModel::stop,
-                                            onInterject = viewModel::interject,
+                                            onInterject = {
+                                                if (viewModel.snapshot.currentComposerSnapshot() == state.currentComposerSnapshot() &&
+                                                    viewModel.ownsComposerDraft(state, conversationTree.draftBranchId)
+                                                ) viewModel.interject()
+                                            },
                                             draftActions = effectiveSessionId?.takeUnless { state.isSwitchingSession }?.let {
                                                 ComposerDraftActions(
                                                     store = viewModel::enqueuePendingSend,
@@ -3944,6 +3959,9 @@ fun ChatScreen(
                                                     return@Column
                                                 }
                                                 // v2.x: 左滑引用已移除(用户反馈误触率高) — 引用改由长按菜单进入。
+                                                if (!changingConversation && msg.role == MessageRole.USER && row.rendersMessageBody) {
+                                                    taskNotes[msg.id.toString()]?.ShowTaskNote(active = false)
+                                                }
                                                 MessageBubble(
                                                     msg = msg,
                                                     assistantReplyReveal = assistantReplyReveal?.takeIf { it.messageId == msg.id.toString() },

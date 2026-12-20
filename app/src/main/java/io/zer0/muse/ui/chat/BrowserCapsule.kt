@@ -19,7 +19,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -189,6 +188,9 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
     var addressInput by remember(manager) { mutableStateOf(browserAddressText(url)) }
     var addressFocused by remember(manager) { mutableStateOf(false) }
     var confirmClear by remember(manager) { mutableStateOf(false) }
+    var manual by remember(manager) { mutableStateOf(false) }
+    val release = remember(manager) { kotlinx.coroutines.CompletableDeferred<Boolean>() }
+    val paused = stringResource(R.string.bot_live_browser_paused)
     var navigation by remember(manager) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     if (confirmClear) io.zer0.muse.ui.settings.BrowserSiteDataDialog { confirmClear = false }
     var showMenu by remember(manager) { mutableStateOf(false) }
@@ -203,7 +205,7 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
         displayedUrl = url
         navigation?.cancel()
         navigation = scope.launch {
-            manager.navigate(target).onFailure {
+            manager.navigateManually(target).onFailure {
                 MuseToast.show(
                     context.getString(
                         if (it is SecurityException) R.string.web_navigation_denied else R.string.web_navigation_failed,
@@ -216,12 +218,31 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
     // 显式入口首次打开时创建 WebView 并准备 about:blank。若 AI 已经开始导航,
     // showBlankPageIfNeeded 会保留现有加载,不会覆盖其页面或 SSRF 防护链路。
     LaunchedEffect(manager) {
-        manager.showBlankPageIfNeeded()
+        manager.withManualPage {
+            manager.showBlankPageIfNeeded()
+            manual = true
+            try {
+                release.await()
+            } finally {
+                manager.detachFromDisplay()
+                manual = false
+            }
+        }
+        onDismiss()
+    }
+    if (!manual) {
+        io.zer0.muse.ui.common.feedback.MuseDialog(
+            onDismissRequest = onDismiss,
+            content = { Text(stringResource(R.string.bot_live_browser_draining)) },
+            onDismiss = onDismiss,
+        )
+        return
     }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
+            securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn,
             usePlatformDefaultWidth = false,
             // 铺满整屏(含状态栏)：否则浏览器全屏层的底色/遮罩从状态栏下方开始。
             decorFitsSystemWindows = false,
@@ -251,7 +272,7 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
                             .fillMaxWidth()
                             .padding(horizontal = 4.dp, vertical = 4.dp),
                     ) {
-                        // 返回:收起查看器,浏览器保持 headless 继续供 AI 使用(胶囊保留)
+                        // 收起时保留暂停，只有确认交还才能重新自动操作
                         // ST-06: 38dp → MuseIconSizes.touchTarget(48dp,MD3 触控目标红线)
                         MuseTactileButton(
                             icon = MuseIcons.arrowLeft,
@@ -261,7 +282,7 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
                             iconSize = 20.dp,
                         )
                         // 地址栏:可输入网址或搜索词。提交后走 manager.navigate,
-                        // 与 AI 共用同一个 WebView —— 用户改完页面,AI 接着就能读到并继续操作。
+                        // 手动操作期间助手不能读取页面。
                         Surface(
                             shape = RoundedCornerShape(MuseCornerRadius.PILL.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -382,12 +403,7 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
                                             enabled = canShareBrowserPage(url),
                                             onClick = {
                                                 runCatching {
-                                                    context.startActivity(
-                                                        android.content.Intent(
-                                                            android.content.Intent.ACTION_VIEW,
-                                                            android.net.Uri.parse(url),
-                                                        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                                                    )
+                                                    check(io.zer0.muse.mcp.launchMcpBrowser(context, url))
                                                 }.onFailure { MuseToast.show(openExternalFailed) }
                                             },
                                         ),
@@ -412,7 +428,7 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
                                             label = stringResource(R.string.browser_viewer_close),
                                             onClick = {
                                                 manager.close()
-                                                onDismiss()
+                                                release.complete(true)
                                             },
                                         ),
                                     ),
@@ -422,6 +438,22 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
                         }
                     }
                 }
+                Text(
+                    text = stringResource(R.string.mcp_login_takeover),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = MuseSpacing.md),
+                )
+                io.zer0.muse.ui.common.form.MuseCapsuleButton(
+                    text = stringResource(R.string.bot_live_browser_return),
+                    enabled = !isLoading && !release.isCompleted,
+                    modifier = Modifier.padding(horizontal = MuseSpacing.md),
+                    labelMaxLines = 2,
+                    onClick = {
+                        scope.launch {
+                            if (manager.confirmHandBack()) release.complete(true) else MuseToast.show(paused)
+                        }
+                    },
+                )
                 // WebView 内容
                 Box(
                     modifier = Modifier
@@ -444,13 +476,6 @@ fun BrowserViewerDialog(manager: BrowserManager, onDismiss: () -> Unit) {
             }
         }
     }
-
-    DisposableEffect(manager) {
-        onDispose {
-            // 返回 headless:页面继续保留,AI 可继续操作
-            manager.detachFromDisplay()
-        }
-    }
 }
 
 internal fun browserAddressText(url: String): String =
@@ -458,5 +483,6 @@ internal fun browserAddressText(url: String): String =
 
 internal fun canShareBrowserPage(url: String): Boolean = runCatching {
     val uri = java.net.URI(url)
-    uri.scheme?.lowercase() in setOf("http", "https") && !uri.host.isNullOrBlank()
+    uri.scheme?.lowercase() in setOf("http", "https") && !uri.host.isNullOrBlank() &&
+        uri.rawQuery == null && uri.rawFragment == null && uri.rawUserInfo == null
 }.getOrDefault(false)

@@ -1,5 +1,8 @@
 package io.zer0.muse.data.agentbot
 
+import io.zer0.muse.data.session.ActionResult
+import io.zer0.muse.data.session.TaskOrigin
+
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.ChatRequestMode
 import io.zer0.ai.core.ChatStreamEvent
@@ -28,10 +31,13 @@ import io.zer0.muse.knowledge.retrieval.KnowledgeReadAccess
 import io.zer0.muse.knowledge.retrieval.resolveReadAccess
 import io.zer0.muse.rag.RagService
 import io.zer0.muse.tools.BrowserAutomationTool
+import io.zer0.muse.tools.MemoryActions
 import io.zer0.muse.tools.RouteTable
 import io.zer0.muse.tools.SkillExecutor
 import io.zer0.muse.tools.ToolApprovalPolicy
 import io.zer0.muse.tools.ToolApprovalRouter
+import io.zer0.muse.tools.TaskAction
+import io.zer0.muse.tools.TaskActionPolicy
 import io.zer0.muse.tools.ToolApprovalState
 import io.zer0.muse.tools.ToolCallGate
 import io.zer0.muse.tools.AssistantToolPolicy
@@ -221,6 +227,7 @@ data class AgentStreamCoordinatorDependencies(
     val checkpointRepository: io.zer0.muse.data.session.SessionRepository? = null,
     val reasoningElapsedRealtime: () -> Long = android.os.SystemClock::elapsedRealtime,
     val appContext: android.content.Context? = null,
+    val mcpRegistry: io.zer0.muse.mcp.McpRegistry? = null,
 )
 
 class AgentStreamCoordinator(
@@ -513,12 +520,23 @@ class AgentStreamCoordinator(
         }.trim()
 
         // 没有显式传入时按当前设置兜底一次，之后整轮都使用这个值。
-        val turnSpaceId = memorySpaceId?.takeIf { it.isNotBlank() }
-            ?: runCatching { settings?.currentSpaceIdFlow?.first() }.getOrNull().orEmpty()
-                .ifBlank { "default" }
+        val initialSpace = settings?.currentSpaceIdFlow?.first()
+        val turnSpaceId = memorySpaceId?.takeIf { it.isNotBlank() } ?: initialSpace.orEmpty().ifBlank { "default" }
         val useNativeSearch = nativeWebSearch && supportsForegroundNativeSearch(providerConfig)
         suspend fun appUiCurrent(): Boolean = actionGate != null &&
             io.zer0.muse.data.plugin.PluginScheduleVisibility.isVisible() && isActionCurrent()
+        if (assistant != null && dependencies.mcpRegistry != null && model?.supportsToolCalling() == true &&
+            model.allowsToolCalling(providerConfig?.resolvedCompat(model.id)?.supportsToolCalling == true) &&
+            appUiCurrent() && dependencies.mcpRegistry.offersLogin(identity.assistantId, userText)
+        ) {
+            val ids = assistantRepository?.parseMcpServerIds(assistant).orEmpty().toSet()
+            dependencies.mcpRegistry.login.beforeTurn(
+                ids, identity.sessionId, identity.assistantId, identity.requestId, turnSpaceId,
+            ) { isActionCurrent() }
+            if (!isActionCurrent()) return TurnOutcome(requestSuperseded = true)
+        }
+        var actionNotice: String? = null
+        val taskMutationsAllowed = allowTaskTools && !TaskActionPolicy.restricted(sourceUserText)
         val hostToolset = buildHostToolset(identity.sessionId, assistant, localSearchConfigured && !useNativeSearch, appUiCurrent())
         val progress = ConversationProgress(relayEvent == null && foregroundOwner != null, sourceUserText)
         val localProgress = progress.allowsProgress
@@ -530,6 +548,7 @@ class AgentStreamCoordinator(
             },
             show = onRunningToolReply,
         )
+        val memoryReceipts = toolRegistry?.memoryReceipts()
         val totalTextBuilder = StringBuilder()
         val totalReasoningBuilder = StringBuilder()
         val publicSummary = StringBuilder()
@@ -617,15 +636,15 @@ class AgentStreamCoordinator(
             null
         }
 
+        val taskOrigin = TaskOrigin(identity.sessionId, identity.assistantId, turnSpaceId, identity.requestId, identity.requestRevision)
+        val taskNotes = dependencies.checkpointRepository?.taskNotes
+
         suspend fun finishUserAction(request: BotActionRequest?, modelCall: ToolCall? = null): TurnOutcome {
             if (!isActionCurrent()) {
                 if (isMissionLedgerCurrent(restoreGeneration)) checkpoint?.clear()
                 return TurnOutcome(requestSuperseded = true)
             }
             runningToolReply.close()
-            onUserActionStarted()
-            checkpoint?.clear()
-            onDraft(StreamingDraft(text = progress.text))
             val gate = actionGate ?: return TurnOutcome(requestSuperseded = true)
             val eligible = request?.takeIf {
                 it.botId == identity.assistantId && it.sessionId == identity.sessionId && it.questionId == identity.requestId
@@ -634,15 +653,51 @@ class AgentStreamCoordinator(
                 return TurnOutcome(userActionHandled = true)
             }
             if (!isActionCurrent()) return TurnOutcome(requestSuperseded = true)
-            val answer = eligible?.let { AgentForegroundUserAction.await(gate, it) } ?: BotActionAnswer(completed = false)
-            if (!isActionCurrent()) return TurnOutcome(requestSuperseded = true)
+            fun currentWait() = foregroundCurrent() && userActionCurrent()
+            suspend fun sameSpace() = settings?.currentSpaceIdFlow?.first()?.let { it == turnSpaceId } ?: true
+            if (eligible != null && (!sameSpace() || taskNotes?.change(
+                    taskOrigin, restoreGeneration, checkpoint?.id, ::currentWait,
+                ) { it.awaiting(eligible.id, eligible.kind == BotActionKind.WEBSITE, actionTimeout.inWholeMilliseconds) } != true)
+            ) {
+                // A missing note must not turn into a transient prompt or discard the old checkpoint.
+                return TurnOutcome(streamError = "checkpoint_unavailable", replyFailure = AgentReplyFailure.BLOCKED)
+            }
+            if (eligible == null) checkpoint?.clear()
+            if (!isActionCurrent() || !sameSpace()) return TurnOutcome(requestSuperseded = true)
+            onUserActionStarted()
+            onDraft(StreamingDraft(text = progress.text))
+            var timedOut = false
+            var result = ActionResult.INTERRUPTED
+            var settled = eligible == null
+            val answer = try {
+                val response = eligible?.let { AgentForegroundUserAction.await(gate, it) { timedOut = true } }
+                    ?: BotActionAnswer(completed = false)
+                result = when {
+                    !currentWait() || !sameSpace() -> ActionResult.INTERRUPTED
+                    timedOut -> ActionResult.TIMED_OUT
+                    response.completed -> ActionResult.CONFIRMED
+                    else -> ActionResult.ENDED
+                }
+                response
+            } finally {
+                if (eligible != null) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    settled = taskNotes?.change(taskOrigin, restoreGeneration, currentTurn = { true }) {
+                        it.settle(eligible.id, result)
+                    } == true
+                }
+            }
+            if (!sameSpace() || !isActionCurrent() || result == ActionResult.INTERRUPTED) return TurnOutcome(requestSuperseded = true)
+            if (!settled) return TurnOutcome(streamError = "checkpoint_unavailable", replyFailure = AgentReplyFailure.BLOCKED)
             if (eligible?.kind == BotActionKind.WEBSITE && !BotActionWebsite.stillCurrent(eligible)) {
                 return TurnOutcome(userActionHandled = true)
             }
             if (!isActionCurrent()) return TurnOutcome(requestSuperseded = true)
 
             var replyText = AgentForegroundUserAction.statusText(eligible?.kind, answer.completed)
-            if (eligible != null && modelCall != null && providerConfig != null && model != null) {
+            if (timedOut) {
+                replyText = dependencies.appContext?.getString(io.zer0.muse.R.string.task_inquiry_timeout) ?: replyText
+            }
+            if (eligible?.kind == BotActionKind.FORM && answer.completed && modelCall != null && providerConfig != null && model != null) {
                 // The receipt stays in this single request. No subsequent round may run tools or save a checkpoint.
                 val messages = systemMessages + UIMessage(
                     role = MessageRole.SYSTEM,
@@ -669,7 +724,7 @@ class AgentStreamCoordinator(
                     Logger.w(TAG, "前台用户操作回执未得到答复，使用本地状态提示")
                     null
                 }
-                if (eligible.kind == BotActionKind.FORM && answer.completed && response?.failure == null) {
+                if (response?.failure == null) {
                     response?.text?.takeIf { text ->
                         text.isNotBlank() && answer.values.values.none { value ->
                             value.isNotBlank() && text.contains(value, ignoreCase = true)
@@ -678,6 +733,7 @@ class AgentStreamCoordinator(
                 }
             }
             if (!isActionCurrent()) return TurnOutcome(requestSuperseded = true)
+            if (!sameSpace()) return TurnOutcome(requestSuperseded = true)
             replyText = progress.present(replyText)
             val published = resultOf {
                 publication.publish(
@@ -695,6 +751,11 @@ class AgentStreamCoordinator(
                 )
             }.onError { _, _ -> Logger.w(TAG, "用户操作状态未能写入对话") }.getOrNull()
             if (published?.superseded?.let { it > 0 } == true) return TurnOutcome(requestSuperseded = true)
+            if (eligible != null && !published?.messageIds.isNullOrEmpty()) {
+                taskNotes?.change(taskOrigin, restoreGeneration, currentTurn = ::currentWait) {
+                    if (it.action == eligible.id && it.result == result) it.copy(published = true) else null
+                }
+            }
             return TurnOutcome(
                 text = replyText,
                 publishedMessageId = published?.messageIds?.firstOrNull().orEmpty(),
@@ -760,13 +821,22 @@ class AgentStreamCoordinator(
         }
 
         // Keep per-tool suspension points out of the streaming coroutine's state machine.
+        fun needsCurrentOwner(name: String, tools: HostToolset) = name in BOT_TASK_PLAN_TOOLS || name in MemoryActions.all ||
+            tools.snapshot.registrations[name]?.definition?.mcpOrigin?.requiresFreshApproval == true
+
+        fun currentTurn(revision: Long, requiresOwner: Boolean): Boolean = if (requiresOwner) {
+            revision > 0L && revision == identity.requestRevision && foregroundCurrent() && relayCurrent()
+        } else {
+            revision <= identity.requestRevision
+        }
+
         suspend fun executeToolsForRound(
             roundToolCalls: List<ToolCall>,
             roundTools: List<ToolDefinition>,
             actionOffered: Boolean,
             round: Int,
         ): TurnOutcome? {
-            val activeToolset = hostToolset
+            val activeToolset = hostToolset?.copy(offered = roundTools.mapTo(mutableSetOf()) { it.name })
             for ((index, tc) in roundToolCalls.withIndex()) {
                 if (tc.name in AGENT_META_NAMES) {
                     conversationMessages += UIMessage(
@@ -796,7 +866,7 @@ class AgentStreamCoordinator(
                     val showToolStep = !tc.isProductHelpSearch()
                     val knowledgeCall = toolKnowledgeEvidence.openCall(tc.name, tc.id)
                     if (showToolStep) onToolStep?.invoke(tc.name, StepExecutionStatus.RUNNING)
-                    if (tc.name in MISSION_TOOLS && currentRequestRevision() > identity.requestRevision) {
+                    if (tc.name in MISSION_TOOLS && (currentRequestRevision() != identity.requestRevision || !foregroundCurrent())) {
                         return TurnOutcome(requestSuperseded = true)
                     }
                     val step = if (onForegroundToolStep != null && showToolStep && ForegroundToolReceipt.counts(tc.name)) {
@@ -813,11 +883,14 @@ class AgentStreamCoordinator(
                     var status = BotTaskStatus.UNKNOWN
                     val toolOutput = try {
                         val output = when {
+                            tc.name in MISSION_TOOLS && tc.name != TOOL_MISSION_STATUS &&
+                                TaskActionPolicy.restricted(sourceUserText) -> TaskActionPolicy.RESTRICTED
                             tc.name in MISSION_TOOLS -> {
                                 executeMissionTool(tc, identity, restoreGeneration, queuedMissionInstructions, onSteerMission)
                             }
                             activeToolset != null && roundTools.any { it.name == tc.name } -> {
                                 stickyToolNames += tc.name
+                                var requiresOwner = needsCurrentOwner(tc.name, activeToolset)
                                 executeForegroundHostTool(
                                     identity = identity,
                                     tc = tc,
@@ -825,18 +898,25 @@ class AgentStreamCoordinator(
                                     spaceId = turnSpaceId,
                                     planRestoreGeneration = restoreGeneration.takeIf { relayEvent == null },
                                     turnIsCurrent = {
-                                        isMissionLedgerCurrent(restoreGeneration) && currentRequestRevision() <= identity.requestRevision &&
-                                            (tc.name !in BOT_TASK_PLAN_TOOLS || foregroundCurrent()) &&
+                                        settings?.currentSpaceIdFlow?.first() == initialSpace &&
+                                            isMissionLedgerCurrent(restoreGeneration) &&
+                                            currentTurn(currentRequestRevision(), requiresOwner) &&
                                             (!localBrowser || userActionCurrent()) &&
                                             (tc.name != io.zer0.muse.tools.AppUiVisibilityTool.NAME || appUiCurrent())
                                     },
                                     mayUseMemory = {
-                                        memoryAuthorization?.isCurrent() == true && memorySourcesCurrent() &&
-                                            (assistant?.id != "default" || assistant.useGlobalMemory)
+                                        MemoryActions.authorized(memoryAuthorization, assistant, identity.sessionId) &&
+                                            assistant?.id == identity.assistantId && memorySourcesCurrent() &&
+                                            (assistant.id != "default" || assistant.useGlobalMemory)
                                     },
-                                    memoryUserText = userText,
+                                    memoryUserText = sourceUserText,
                                     globalMemoryShared = assistant?.useGlobalMemory == true,
-                                    onMcpApproval = onMcpApproval,
+                                    onMcpApproval = onMcpApproval?.let { approve ->
+                                        { request ->
+                                            requiresOwner = true
+                                            foregroundCurrent() && relayCurrent() && approve(request)
+                                        }
+                                    },
                                     knowledgeAccess = knowledgeAccess,
                                     knowledgeEvidence = knowledgeCall,
                                     observation = runningToolReply.attempt(tc.name),
@@ -844,7 +924,13 @@ class AgentStreamCoordinator(
                             }
                             else -> "Error: Tool unavailable in this turn."
                         }
-                        if (step != null) status = ForegroundToolReceipt.status(tc.name, output)
+                        if (step != null) {
+                            status = when (TaskActionPolicy.notice(output)) {
+                                TaskActionPolicy.UNVERIFIED -> BotTaskStatus.UNKNOWN
+                                null -> ForegroundToolReceipt.status(tc.name, output)
+                                else -> StepExecutionStatus.FAILED
+                            }
+                        }
                         output
                     } finally {
                         if (step != null) {
@@ -853,27 +939,40 @@ class AgentStreamCoordinator(
                             )
                         }
                     }
+                    val noticeMissed = tc.name == "notify" && activeToolset?.snapshot?.routeFor(tc.name) == ToolRouteSnapshot.Route.Local &&
+                        io.zer0.muse.tools.NotifyTool.needsTaskFollowUp(toolOutput)
+                    if (noticeMissed && relayEvent == null) {
+                        taskNotes?.change(taskOrigin, restoreGeneration, currentTurn = foregroundCurrent) {
+                            it.copy(notificationMissed = true)
+                        }
+                    }
+                    val notice = TaskActionPolicy.notice(toolOutput)
+                    if (notice != null && actionNotice != TaskActionPolicy.UNVERIFIED) actionNotice = notice
                     if (showToolStep) {
                         onToolStep?.invoke(
                             tc.name,
-                            if (toolOutput.startsWith("Error:", ignoreCase = true)) {
-                                StepExecutionStatus.FAILED
-                            } else {
-                                StepExecutionStatus.SUCCEEDED
+                            when {
+                                notice == TaskActionPolicy.UNVERIFIED -> BotTaskStatus.UNKNOWN
+                                notice != null || noticeMissed || toolOutput.startsWith("Error:", ignoreCase = true) -> StepExecutionStatus.FAILED
+                                else -> StepExecutionStatus.SUCCEEDED
                             },
                         )
                     }
-                    if (localBrowser) {
+                    if (localBrowser && notice == null) {
                         usedLocalBrowser = true
                         if (!isActionCurrent()) return finishUserAction(null)
                         currentWebsiteChallenge()?.let { return finishUserAction(it) }
                     }
-                    if (isMissionLedgerCurrent(restoreGeneration) && checkpoint?.settle(checkpointText, tc.id, toolOutput) == false) {
+                    if (isMissionLedgerCurrent(restoreGeneration) &&
+                        checkpoint?.settle(checkpointText, tc.id, toolOutput, tc.name) == false
+                    ) {
                         streamError = "checkpoint_unavailable"
                         return null
                     }
+                    val returned = !noticeMissed && notice == null && !toolOutput.startsWith("Error:", ignoreCase = true)
+                    memoryReceipts?.record(tc.name, toolOutput, returned)
                     val returnedOutput = toolOutput.take(MAX_FOREGROUND_TOOL_RESULT_CHARS)
-                    knowledgeCall?.finish(returnedOutput, !toolOutput.startsWith("Error:", ignoreCase = true))
+                    knowledgeCall?.finish(returnedOutput, returned)
                     conversationMessages += UIMessage(
                         role = MessageRole.TOOL,
                         content = returnedOutput,
@@ -891,7 +990,7 @@ class AgentStreamCoordinator(
                 streamError = "Memory changed during this reply. Try again."
                 break@loop
             }
-            val filteredHostTools = if (hostToolset != null) {
+            val filteredHostTools = if (hostToolset != null && model?.supportsToolCalling() != false) {
                 val catalogContext = ToolExecutionContext(
                     scope = identity.assistantId, spaceId = turnSpaceId,
                     assistantId = identity.assistantId, sessionId = identity.sessionId,
@@ -909,7 +1008,7 @@ class AgentStreamCoordinator(
             val actionOffered = actionGate != null && userActionCurrent()
             val actionTools = if (actionOffered) listOf(AgentForegroundUserAction.tool) else emptyList()
             val roundTools = (AGENT_TOOLS + filteredHostTools + actionTools)
-                .filter { allowTaskTools || it.name !in TASK_MUTATION_TOOLS }
+                .filter { taskMutationsAllowed || it.name !in TASK_MUTATION_TOOLS }
                 .distinctBy { it.name }
 
             val roundTextBuilder = StringBuilder()
@@ -1118,14 +1217,14 @@ class AgentStreamCoordinator(
             val roundToolCalls = toolAccumulators.values
                 .filter {
                     it.name.isNotBlank() && (actionOffered || it.name != AgentForegroundUserAction.NAME) &&
-                        (allowTaskTools || it.name !in TASK_MUTATION_TOOLS)
+                        (taskMutationsAllowed || it.name !in TASK_MUTATION_TOOLS)
                 }
                 .map { acc ->
                     ToolCall(
                         id = acc.id.ifBlank { "tc-${acc.name}-${System.nanoTime()}" },
                         name = acc.name,
                         arguments = acc.arguments.toString(),
-                    )
+                    ).let(io.zer0.muse.tools.ToolDataPrivacy::forDispatch)
                 }
 
             val metaCalls = roundToolCalls.filter { it.name in AGENT_META_NAMES }
@@ -1344,6 +1443,9 @@ class AgentStreamCoordinator(
                 failure ?: if (completedAnswerRound) AgentReplyFailure.MISSING else AgentReplyFailure.INCOMPLETE
             } else {
                 null
+            }
+            if (replyFailure == null && relayEvent == null) {
+                rawReplyText = actionNotice ?: memoryReceipts?.finish(sourceUserText, rawReplyText) ?: rawReplyText
             }
             if (replyFailure != null) rawReplyText = ""
             val cleanReplyText = progress.newBody(AgentReplyCompletion.displayText(rawReplyText))
@@ -1600,6 +1702,7 @@ class AgentStreamCoordinator(
         val searchTurn: io.zer0.muse.web.WebSearchTurn = io.zer0.muse.web.WebSearchTurn(),
         val snapshot: ToolRouteSnapshot,
         val skillNames: Set<String>,
+        val offered: Set<String>? = null,
     )
 
     // 这里的多个提前返回都是 fail-closed 门禁：任一条件不满足就不注入，不能退化成放开检索。
@@ -1798,12 +1901,21 @@ class AgentStreamCoordinator(
             ?: return ForegroundToolPreparation.Rejected("Error: 当前助手无法使用工具 ${tc.name}。")
         if (route is ToolRouteSnapshot.Route.Local) {
             if (!turnIsCurrent()) return ForegroundToolPreparation.Rejected("Error: 当前回合已结束。本次未派发。")
+            if (tc.name == "notify") {
+                val priority = parseToolArgsToStrings(tc.arguments.orEmpty())["priority"]
+                io.zer0.muse.tools.NotifyTool.preflight(priority, registry.toolAlertAvailable)?.let {
+                    return ForegroundToolPreparation.Rejected(it.message)
+                }
+            }
             registry.screenAutomationBlock(tc.name)?.let {
                 return ForegroundToolPreparation.Rejected("Error: ${it.message}")
             }
         }
         val store = toolConfigStore ?: return ForegroundToolPreparation.Rejected("Error: 工具策略不可用")
         val gate = ToolCallGate(ToolApprovalRouter(), registry, store, settings)
+        if (io.zer0.muse.tools.ToolDataPrivacy.rejectsArguments(tc.name, tc.arguments)) {
+            return ForegroundToolPreparation.Rejected("Error: Invalid or protected MCP arguments.")
+        }
         val appUiCall = tc.name == io.zer0.muse.tools.AppUiVisibilityTool.NAME
         val appUiChange = if (appUiCall) io.zer0.muse.tools.AppUiVisibilityTool.parseChange(tc.arguments.orEmpty()) else null
         val isSettingsWrite = appUiChange != null || tc.name == AssistantManageTools.NAME_UPDATE_PERSONA ||
@@ -1814,12 +1926,24 @@ class AgentStreamCoordinator(
             assistantId = identity.assistantId,
             sessionId = identity.sessionId,
             toolCallId = tc.id,
-            requestUserMessageId = identity.requestId.takeIf { isSettingsWrite },
+            requestUserMessageId = identity.requestId.takeIf {
+                isSettingsWrite || tc.name in MemoryActions.all || tc.name == "mcp_login" ||
+                    hostToolset.snapshot.registrations[tc.name]?.definition?.mcpOrigin != null
+            },
+            messageId = identity.requestId.takeIf { tc.name == "mcp_login" || tc.name.startsWith("mcp_") && "__" in tc.name },
+            mayUseMemory = mayUseMemory,
+            memoryUserText = memoryUserText,
         )
         if (!registry.currentSnapshotRoute(hostToolset.snapshot, tc.name, previewContext)) {
             return ForegroundToolPreparation.Rejected("Error: 工具或权限已变化。请重新查找工具。")
         }
+        MemoryActions.blocked(tc.name, memoryUserText)?.let { return ForegroundToolPreparation.Rejected(it) }
+        val action = TaskAction(tc, previewContext.copy(memoryUserMessageId = identity.requestId), hostToolset.snapshot)
+        action.refusal()?.let { return ForegroundToolPreparation.Rejected(it) }
         val settingsOutcome = when {
+            tc.name in MemoryActions.confirm -> registry.memoryFacts?.preview(
+                tc.name, parseToolArgsToStrings(tc.arguments.orEmpty()), previewContext,
+            ) ?: SettingsProposalOutcome.Denied("Memory unavailable.")
             appUiChange != null -> io.zer0.muse.tools.AppUiVisibilityTool.registeredApprovalPreview(
                 appUiChange,
                 tc.id,
@@ -1857,7 +1981,7 @@ class AgentStreamCoordinator(
             settingsOutcome is SettingsProposalOutcome.NoChange &&
                 resolved !is ToolApprovalState.Denied && resolved !is ToolApprovalState.Answered ->
                 ToolApprovalState.Auto
-            uiConfirmation != null && resolved !is ToolApprovalState.Denied && resolved !is ToolApprovalState.Answered ->
+            (action.needsApproval || uiConfirmation != null) && resolved !is ToolApprovalState.Denied && resolved !is ToolApprovalState.Answered ->
                 ToolApprovalState.Pending
             else -> resolved
         }
@@ -1876,8 +2000,10 @@ class AgentStreamCoordinator(
             is ToolApprovalState.Pending -> {
                 val rejection = requestForegroundApproval(
                     identity, tc, registry, onMcpApproval, uiConfirmation,
-                    requireFreshApproval = assistantPolicy == AssistantToolPolicy.ASK || settingsPreview != null,
-                    assistantPolicyRequiresCard = assistantPolicy == AssistantToolPolicy.ASK && inherited == ToolApprovalState.Auto,
+                    requireFreshApproval = action.needsApproval || assistantPolicy == AssistantToolPolicy.ASK ||
+                        settingsPreview != null || tc.name in MemoryActions.all,
+                    assistantPolicyRequiresCard = action.needsApproval ||
+                        assistantPolicy == AssistantToolPolicy.ASK && inherited == ToolApprovalState.Auto,
                 )
                 if (rejection != null) {
                     return ForegroundToolPreparation.Rejected(rejection)
@@ -1888,8 +2014,9 @@ class AgentStreamCoordinator(
             settingsChangeApproval = settingsPreview?.approval.takeIf { localState == ToolApprovalState.Pending },
             mayExecute = {
                 val latest = readAssistantPolicy()
-                turnIsCurrent() &&
-                    when (latest.applyTo(gate.resolveLocalState(tc.name, tc.arguments))) {
+                val policy = latest.applyTo(gate.resolveLocalState(tc.name, tc.arguments))
+                turnIsCurrent() && (!action.needsApproval || action.authorizationCurrent(previewContext)) &&
+                    when (policy) {
                         is ToolApprovalState.Denied, is ToolApprovalState.Answered -> false
                         ToolApprovalState.Pending -> settingsOutcome is SettingsProposalOutcome.NoChange ||
                             (localState == ToolApprovalState.Pending &&
@@ -1899,6 +2026,7 @@ class AgentStreamCoordinator(
             },
             mayUseMemory = mayUseMemory,
             memoryUserText = memoryUserText,
+            offeredToolNames = hostToolset.offered,
             memoryUserMessageId = identity.requestId,
             globalMemoryShared = globalMemoryShared,
             knowledgeAccess = knowledgeAccess,
@@ -1923,7 +2051,7 @@ class AgentStreamCoordinator(
                 }
             },
         )
-        return ForegroundToolPreparation.Ready(registry, route, executionContext)
+        return ForegroundToolPreparation.Ready(registry, route, executionContext, action, localState == ToolApprovalState.Pending)
     }
 
     private suspend fun requestForegroundApproval(
@@ -1936,19 +2064,19 @@ class AgentStreamCoordinator(
         assistantPolicyRequiresCard: Boolean = false,
     ): String? {
         val definition = registry.listTools().firstOrNull { it.name == tc.name }
-        val isMcp = definition?.category == "mcp"
+        val isMcp = definition?.category == "mcp" && tc.name != "mcp_login"
+        val memory = tc.name in MemoryActions.all && definition?.category == "built-in"
+        val login = tc.name == "mcp_login" && definition?.category == "mcp" && definition.mcpOrigin == null
         val isLocalDeviceTool = tc.name in FOREGROUND_DEVICE_APPROVAL_TOOLS && definition?.category == "built-in"
         val isAppUi = tc.name == io.zer0.muse.tools.AppUiVisibilityTool.NAME
         val isPersona = tc.name == AssistantManageTools.NAME_UPDATE_PERSONA
         val isSettingsChange = uiConfirmation != null
-        if (definition == null ||
-            (!isMcp && !isLocalDeviceTool && !isAppUi && !isSettingsChange && !assistantPolicyRequiresCard) ||
-            onMcpApproval == null
-        ) {
+        val localCard = memory || login || isLocalDeviceTool || isAppUi || isSettingsChange
+        if (definition == null || (!isMcp && !localCard && !assistantPolicyRequiresCard) || onMcpApproval == null) {
             return "Error: 工具 '${tc.name}' 需要用户批准，但当前回合没有可用的审批入口；调用未执行。"
         }
         val callKey = "${identity.requestId}:${tc.id}:${tc.name}"
-        val requestId = if (isSettingsChange) "$callKey:${java.util.UUID.randomUUID()}" else callKey
+        val requestId = if (isSettingsChange || memory || login || isMcp || requireFreshApproval) "$callKey:${java.util.UUID.randomUUID()}" else callKey
         val approved = try {
             val timeoutMs = foregroundMcpApprovalTimeoutMs.coerceAtLeast(1L)
             val deadline = System.nanoTime() / 1_000_000L + timeoutMs
@@ -1960,14 +2088,21 @@ class AgentStreamCoordinator(
                         serverId = definition.mcpOrigin?.serverId
                             ?: tc.name.removePrefix("mcp_").substringBefore("__").takeIf { isMcp },
                         toolName = definition.mcpOrigin?.toolName ?: tc.name.substringAfter("__", tc.name),
-                        purpose = uiConfirmation ?: definition.description.substringAfter("] ", definition.description),
+                        purpose = if (memory) {
+                            registry.memoryReceipts().label(tc.name)
+                        } else {
+                            uiConfirmation ?: definition.description.substringAfter("] ", definition.description)
+                        },
                         argumentsJson = when {
+                            memory -> io.zer0.muse.tools.ToolDataPrivacy.redactText(uiConfirmation ?: tc.arguments.orEmpty())
                             isAppUi -> ""
                             isPersona -> AssistantManageTools.redactedPersonaArgumentsForStorage(tc.arguments.orEmpty())
                             !isMcp -> io.zer0.muse.tools.ToolDataPrivacy.safeArgumentsForPreview(tc.name, tc.arguments.orEmpty())
+                            io.zer0.muse.mcp.McpLoginPolicy.protectedArguments(tc.name, tc.arguments.orEmpty()) ->
+                                io.zer0.muse.tools.ToolDataPrivacy.safeArgumentsForPreview(tc.name, tc.arguments.orEmpty())
                             else -> tc.arguments.orEmpty()
                         },
-                        requireFreshApproval = requireFreshApproval,
+                        requireFreshApproval = requireFreshApproval || isMcp,
                     ),
                 )
             }
@@ -1995,27 +2130,34 @@ class AgentStreamCoordinator(
             return "Error: Tool authorization changed before dispatch."
         }
         return runCatching {
-            val executor = skillExecutorProvider?.invoke()
-            when (val route = preparation.route) {
-                is ToolRouteSnapshot.Route.Skill -> kotlinx.coroutines.withContext(hostToolset.searchTurn) {
-                    executor?.execute(
-                        skill = route.skill,
+            preparation.action.dispatch(tc, preparation.executionContext, preparation.approved, current = {
+                preparation.registry.currentSnapshotRoute(hostToolset.snapshot, tc.name, preparation.executionContext)
+            }) {
+                val executor = skillExecutorProvider?.invoke()
+                when (val route = preparation.route) {
+                    is ToolRouteSnapshot.Route.Skill -> kotlinx.coroutines.withContext(hostToolset.searchTurn) {
+                        executor?.execute(
+                            skill = route.skill,
+                            argumentsJson = tc.arguments.orEmpty(),
+                            sessionId = requireNotNull(preparation.executionContext.sessionId) { "Skill execution needs a session" },
+                            executionContext = preparation.executionContext,
+                        ) ?: "Error: SkillExecutor 未就绪"
+                    }
+                    ToolRouteSnapshot.Route.Local -> ToolRouteExecutionGuard(preparation.registry).executeHostCall(
+                        call = tc,
+                        confirmed = preparation.approved,
                         argumentsJson = tc.arguments.orEmpty(),
-                        sessionId = requireNotNull(preparation.executionContext.sessionId) { "Skill execution needs a session" },
+                        snapshot = hostToolset.snapshot,
                         executionContext = preparation.executionContext,
-                    ) ?: "Error: SkillExecutor 未就绪"
+                    )
                 }
-                ToolRouteSnapshot.Route.Local -> ToolRouteExecutionGuard(preparation.registry).executeFromJson(
-                    name = tc.name,
-                    argumentsJson = tc.arguments.orEmpty(),
-                    snapshot = hostToolset.snapshot,
-                    executionContext = preparation.executionContext,
-                )
             }
         }.onFailure { e ->
             if (e is CancellationException) throw e
-            Logger.w(TAG, "前台执行工具 ${tc.name} 失败: ${e.message}", e)
-        }.getOrElse { e -> "Error: ${e.message ?: e.javaClass.simpleName}" }
+            Logger.w(TAG, "前台执行工具未取得回执")
+        }.getOrElse {
+            if (preparation.action.enteredExecutor) TaskActionPolicy.UNVERIFIED else TaskActionPolicy.STALE
+        }
     }
 
     private sealed interface ForegroundToolPreparation {
@@ -2023,6 +2165,8 @@ class AgentStreamCoordinator(
             val registry: ToolRegistry,
             val route: ToolRouteSnapshot.Route,
             val executionContext: ToolExecutionContext,
+            val action: TaskAction,
+            val approved: Boolean,
         ) : ForegroundToolPreparation
 
         data class Rejected(val message: String) : ForegroundToolPreparation

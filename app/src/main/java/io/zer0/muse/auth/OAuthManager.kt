@@ -1,5 +1,6 @@
 package io.zer0.muse.auth
 
+import io.zer0.common.VerificationPrivacy
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -222,10 +223,20 @@ object OAuthManager {
      *        供 [getStoredToken] / [refreshTokenIfNeeded] 后续复用。
      *
      * @param config OAuth 配置(必须含 deviceCodeUrl,否则返回失败)
-     * @param providerId P2-11: 供应商 ID(空字符串表示不持久化,保留旧调用方兼容)
+     * @param providerId P2-11: 供应商 ID(缺少目标时拒绝启动)
      * @return 成功时 Result.success(access_token);失败时 Result.failure(异常)
      */
-    suspend fun launchDeviceFlow(config: OAuthConfig, providerId: String = ""): Result<String> {
+    suspend fun launchDeviceFlow(config: OAuthConfig, providerId: String = ""): Result<String> =
+        withLocalAuthorization(providerId) { launchDeviceFlowChecked(config, providerId) }
+
+    private suspend fun withLocalAuthorization(providerId: String, run: suspend () -> Result<String>): Result<String> {
+        if (providerId.isBlank() || secureStore?.canStore(providerId) != true) {
+            return Result.failure(IllegalStateException("OAuth storage unavailable"))
+        }
+        return VerificationPrivacy.enter().use { run() }
+    }
+
+    private suspend fun launchDeviceFlowChecked(config: OAuthConfig, providerId: String): Result<String> {
         // v2.6.0: Codex 专用设备码流程(非标准 RFC 8628)—— 走独立实现。
         if (config.codexDeviceAuth) {
             return launchCodexDeviceAuth(config, providerId)
@@ -279,10 +290,10 @@ object OAuthManager {
             }
         }
         if (deviceResp.isFailure) {
-            val msg = "device_code 请求异常: ${deviceResp.exceptionOrNull()?.message ?: "未知"}"
+            val msg = "device_code 请求异常"
             Logger.w(TAG, msg)
             _stateFlow.value = State.ERROR(msg)
-            return Result.failure(deviceResp.exceptionOrNull() ?: IllegalStateException(msg))
+            return Result.failure(IllegalStateException(msg))
         }
         val dc = deviceResp.getOrThrow()
         if (dc.device_code.isBlank() || dc.user_code.isBlank()) {
@@ -340,7 +351,7 @@ object OAuthManager {
                     // 无 error 但也无 access_token,继续轮询
                 }
                 else -> {
-                    val msg = "OAuth token 轮询失败: ${tokenResp.error} — ${tokenResp.error_description ?: "未知"}"
+                    val msg = "OAuth token 轮询失败"
                     _stateFlow.value = State.ERROR(msg)
                     return Result.failure(IllegalStateException(msg))
                 }
@@ -390,7 +401,7 @@ object OAuthManager {
                     if (!resp.isSuccessful) error("usercode 请求失败: HTTP ${resp.code}${oauthErrorField(text)}")
                     io.zer0.common.AppJson.decodeFromString(CodexUserCodeResponse.serializer(), text)
                 }
-            }.onError { msg, t -> Logger.w(TAG, "Codex usercode 请求异常: $msg", t) }.getOrNull()
+            }.onError { _, _ -> Logger.w(TAG, "Codex usercode 请求异常") }.getOrNull()
         }
         if (userCodeResp == null || userCodeResp.resolvedUserCode.isBlank() || userCodeResp.deviceAuthId.isBlank()) {
             val msg = "Codex 登录失败:未获取到设备码"
@@ -424,7 +435,7 @@ object OAuthManager {
                         val text = resp.body?.string().orEmpty()
                         io.zer0.common.AppJson.decodeFromString(CodexAuthCodeResponse.serializer(), text)
                     }
-                }.onError { msg, t -> Logger.w(TAG, "Codex 设备码轮询异常: $msg", t) }.getOrNull()
+                }.onError { _, _ -> Logger.w(TAG, "Codex 设备码轮询异常") }.getOrNull()
             }
             if (polled != null && polled.authorizationCode.isNotBlank()) {
                 codeResult = CodexAuthCode(polled.authorizationCode, polled.codeVerifier)
@@ -457,7 +468,7 @@ object OAuthManager {
                     }
                     io.zer0.common.AppJson.decodeFromString(TokenResponse.serializer(), text)
                 }
-            }.onError { msg, t -> Logger.w(TAG, "Codex token 交换异常: $msg", t) }.getOrNull()
+            }.onError { _, _ -> Logger.w(TAG, "Codex token 交换异常") }.getOrNull()
         }
         if (tokenResp == null || tokenResp.access_token.isBlank()) {
             val msg = "Codex token 交换失败"
@@ -504,7 +515,7 @@ object OAuthManager {
      *
      * @param activity 用于 startActivity 的 Activity 上下文
      * @param config OAuth 配置
-     * @param providerId P2-11: 供应商 ID(空字符串表示不持久化,保留旧调用方兼容)
+     * @param providerId P2-11: 供应商 ID(缺少目标时拒绝启动)
      * @return 成功时 Result.success(access_token);失败时 Result.failure(异常)
      */
     // v2.6.0: 增加 loopback 回调服务器分支；整体复杂度 16/15，流程线性（准备→浏览器→回调→换 token），拆分会打散授权时序，按项目惯例按点豁免。
@@ -514,6 +525,15 @@ object OAuthManager {
         config: OAuthConfig,
         providerId: String = "",
         persistIfCurrent: suspend (suspend () -> Unit) -> Unit = { persist -> persist() },
+    ): Result<String> = withLocalAuthorization(providerId) {
+        launchAuthorizationCodeFlowChecked(activity, config, providerId, persistIfCurrent)
+    }
+
+    private suspend fun launchAuthorizationCodeFlowChecked(
+        activity: Activity,
+        config: OAuthConfig,
+        providerId: String,
+        persistIfCurrent: suspend (suspend () -> Unit) -> Unit,
     ): Result<String> {
         if (config.clientId.isBlank()) {
             val msg = "Auth Code Flow 不可用:clientId 为空"
@@ -681,6 +701,13 @@ object OAuthManager {
         return store.getOAuthToken(providerId)
     }
 
+    internal suspend fun localReadback(providerId: String, current: suspend () -> Boolean): OAuthReadback {
+        val store = secureStore ?: return OAuthReadback.UNAVAILABLE
+        if (!current()) return OAuthReadback.CHANGED
+        val token = store.getOAuthToken(providerId)
+        return oauthReadback(token, current(), System.currentTimeMillis())
+    }
+
     /**
      * P2-11: 删除已持久化的 OAuth token(撤销访问)。
      *
@@ -770,7 +797,7 @@ object OAuthManager {
 
     /** P2-11: 把 [TokenResponse] 转 [TokenBundle] 并写入 [secureStore]。 */
     private suspend fun persistTokenBundle(providerId: String, resp: TokenResponse) {
-        val store = secureStore ?: return
+        val store = checkNotNull(secureStore)
         val bundle = TokenBundle(
             accessToken = resp.access_token,
             refreshToken = resp.refresh_token,
@@ -779,7 +806,9 @@ object OAuthManager {
             // v2.x（Codex）: 保存 id_token —— 请求头 ChatGPT-Account-ID 从这里解析。
             idToken = resp.idToken,
         )
-        check(store.storeOAuthToken(providerId, bundle)) { "无法保存 OAuth 授权" }
+        refreshLocks.computeIfAbsent(providerId) { Mutex() }.withLock {
+            check(store.storeOAuthToken(providerId, bundle)) { "无法保存 OAuth 授权" }
+        }
     }
 
     private sealed interface RefreshResult {
@@ -830,7 +859,9 @@ object OAuthManager {
      */
     private fun oauthErrorField(body: String): String = runCatching {
         val obj = io.zer0.common.AppJson.parseToJsonElement(body).jsonObject
-        obj["error"]?.jsonPrimitive?.content?.let { ", error=$it" } ?: ""
+        obj["error"]?.jsonPrimitive?.content?.takeIf {
+            it in setOf("access_denied", "invalid_grant", "invalid_client", "invalid_request", "invalid_scope")
+        }?.let { ", error=$it" } ?: ""
     }.getOrDefault("")
 
     // ── 内部工具 ───────────────────────────────────────────────────────
@@ -859,7 +890,7 @@ object OAuthManager {
                         body,
                     )
                 }
-            }.onError { msg, t -> Logger.w(TAG, "OAuth token 轮询请求异常: $msg", t) }
+            }.onError { _, _ -> Logger.w(TAG, "OAuth token 轮询请求异常") }
                 .getOrNull()
                 ?: TokenResponse(error = "network_error", error_description = "网络请求失败")
         }
@@ -895,12 +926,12 @@ object OAuthManager {
                         body,
                     )
                     if (token.access_token.isBlank()) {
-                        Logger.w(TAG, "token 响应无 access_token: error=${token.error}, desc=${token.error_description}")
+                        Logger.w(TAG, "token 响应无 access_token")
                         return@use null
                     }
                     token
                 }
-            }.onError { msg, t -> Logger.w(TAG, "token 交换请求异常: $msg", t) }.getOrNull()
+            }.onError { _, _ -> Logger.w(TAG, "token 交换请求异常") }.getOrNull()
         }
     }
 

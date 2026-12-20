@@ -2778,15 +2778,36 @@ class SettingsRepository(
 
     // v1.0.63: 新任务默认助手
     suspend fun saveDefaultAssistantId(assistantId: String) {
-        store.edit { it[KEY_DEFAULT_ASSISTANT_ID] = assistantId }
+        store.edit {
+            it[KEY_DEFAULT_ASSISTANT_ID] = assistantId
+            it.remove(KEY_DEFAULT_ASSISTANT_CREATED)
+        }
     }
 
-    internal suspend fun selectToolPkgDefaultAssistant(expected: String, assistantId: String) {
+    internal suspend fun saveDefaultAssistant(owner: AssistantOpeningOwner) {
+        store.edit { it.setDefaultAssistant(owner) }
+    }
+
+    private fun MutablePreferences.setDefaultAssistant(owner: AssistantOpeningOwner) {
+        this[KEY_DEFAULT_ASSISTANT_ID] = owner.id
+        this[KEY_DEFAULT_ASSISTANT_CREATED] = owner.createdAt
+    }
+
+    internal suspend fun discardReplacedDefault(expected: String, owner: AssistantOpeningOwner?) {
+        store.edit { prefs ->
+            val previous = prefs[KEY_DEFAULT_ASSISTANT_CREATED]
+            if (prefs[KEY_DEFAULT_ASSISTANT_ID] == expected && previous != null && previous != owner?.createdAt) {
+                prefs.clearAssistantChoices()
+            }
+        }
+    }
+
+    internal suspend fun selectToolPkgDefaultAssistant(expected: String, owner: AssistantOpeningOwner) {
         store.edit { prefs ->
             val active = prefs[KEY_DEFAULT_ASSISTANT_ID] ?: "default" // Existing installs can use the built-in card before saving this key.
             check(active == expected) { "Active character card changed" }
             checkToolPkgSettingsWrite(prefs)
-            prefs[KEY_DEFAULT_ASSISTANT_ID] = assistantId
+            prefs.setDefaultAssistant(owner)
         }
     }
 
@@ -2969,21 +2990,53 @@ class SettingsRepository(
         store.edit { it[KEY_MULTI_AGENT_LLM_REVIEW_ENABLED] = enabled }
     }
 
-    suspend fun saveMcpToken(config: McpServerConfig, token: io.zer0.muse.mcp.McpTokenInfo): Boolean {
-        var applied = false
-        store.edit {
-            if (readMcpServers(it).none { server -> server.enabled && server.sameTokenTarget(config) }) return@edit
-            it[stringPreferencesKey("mcp_token_${config.id}")] =
-                AppJson.encodeToString(
-                    io.zer0.muse.mcp.McpTokenInfo.serializer(),
-                    token.copy(
-                        accessToken = SecureKeyStore.encrypt(token.accessToken),
-                        refreshToken = SecureKeyStore.encrypt(token.refreshToken),
-                    ),
-                )
-            applied = true
+    suspend fun saveMcpToken(config: McpServerConfig, token: io.zer0.muse.mcp.McpTokenInfo): Boolean =
+        saveCurrentMcpToken(config, token) { true }
+
+    internal suspend fun canProtectMcpToken(): Boolean {
+        val probe = java.util.UUID.randomUUID().toString()
+        val encrypted = SecureKeyStore.encrypt(probe)
+        return encrypted != probe && SecureKeyStore.decryptOrNull(encrypted) == probe
+    }
+
+    internal suspend fun saveCurrentMcpToken(
+        config: McpServerConfig,
+        token: io.zer0.muse.mcp.McpTokenInfo,
+        owner: suspend () -> Boolean = { true },
+        current: () -> Boolean,
+    ): Boolean {
+        if (token.accessToken.isBlank() || !owner()) return false
+        val key = stringPreferencesKey("mcp_token_${config.id}")
+        var committed: String? = null
+        var verified = false
+        try {
+            store.edit {
+                if (!current() || readMcpServers(it).none { server -> server.enabled && server.sameTokenTarget(config) }) return@edit
+                val access = SecureKeyStore.encrypt(token.accessToken)
+                val refresh = SecureKeyStore.encrypt(token.refreshToken)
+                if (access == token.accessToken || token.refreshToken.isNotEmpty() && refresh == token.refreshToken) return@edit
+                val encrypted =
+                    AppJson.encodeToString(
+                        io.zer0.muse.mcp.McpTokenInfo.serializer(),
+                        token.copy(
+                            accessToken = access,
+                            refreshToken = refresh,
+                        ),
+                    )
+                if (!current()) return@edit
+                it[key] = encrypted
+                committed = encrypted
+            }
+            if (committed == null) return false
+            verified = current() && owner() && getMcpToken(config) == token && current() && owner()
+            return verified
+        } finally {
+            // A newer authorization has its own encrypted value. Never clear it on a stale callback.
+            val written = committed
+            if (!verified && written != null) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                store.edit { if (it[key] == written) it.remove(key) }
+            }
         }
-        return applied
     }
 
     suspend fun getMcpToken(config: McpServerConfig): io.zer0.muse.mcp.McpTokenInfo? {
@@ -4080,14 +4133,8 @@ class SettingsRepository(
         // 如覆盖敏感配置)。此处复用同一 SettingsSnapshotPolicy.isSafeKey 白名单做最终防线,
         // 与导出侧语义保持一致,避免恢复时写入不安全的 key。
         // v2.6.0: includeSecrets 时放行 providers_json（与导出侧含密钥白名单对称）。
-        val safeFilter: (String) -> Boolean =
-            if (includeSecrets) SettingsSnapshotPolicy::isSafeKeyWithSecrets else SettingsSnapshotPolicy::isSafeKey
-        val safe = snapshot.filterKeys(safeFilter)
-            .filterKeys {
-                it != KEY_PROVIDERS.name &&
-                    it != SettingsSnapshotPolicy.PROVIDER_SECRETS_INCLUDED_KEY &&
-                    it != SettingsSnapshotPolicy.MCP_SERVERS_KEY
-            }
+        val completeContent = snapshot[SettingsSnapshotPolicy.PORTABLE_CONTENT] == "1"
+        val safe = snapshot.filterKeys { SettingsSnapshotPolicy.canRestorePreference(it, includeSecrets, completeContent) }
         val encodedProviders = providersRaw?.let { raw ->
             prepareProvidersForRestore(raw, providersIncludeSecrets)
         }
@@ -4139,7 +4186,6 @@ class SettingsRepository(
                 servers.map { it.encrypted() },
             )
         }
-        val completeContent = snapshot[SettingsSnapshotPolicy.PORTABLE_CONTENT] == "1"
         if (!completeContent && safe.isEmpty() && encodedProviders == null && encodedMcpServers == null) return
         store.edit { prefs ->
             if (encodedProviders != null) {
@@ -4163,6 +4209,7 @@ class SettingsRepository(
                     KEY_DAILY_SUMMARY_TEXT,
                 ).forEach { prefs.remove(it) }
                 prefs.remove(KEY_CURRENT_SPACE_ID)
+                prefs.clearAssistantChoices()
                 // 完整恢复后不沿用这台设备之前的渠道管理视图。
                 prefs.clearChannelChoices()
                 prefs.remove(KEY_MULTI_AGENT_LLM_REVIEW_ENABLED)
@@ -4173,6 +4220,20 @@ class SettingsRepository(
             if (completeContent || KEY_MULTI_AGENT_REVIEW_MODEL.name in safe) prefs.remove(KEY_MULTI_AGENT_REVIEW_PROVIDER)
             for ((rawKey, value) in safe) prefs.writeSnapshotEntry(rawKey, value)
         }
+    }
+
+    // Legacy replacements include backups with no settings record at all.
+    internal suspend fun clearLegacyRestoreChoices() {
+        store.edit {
+            it.clearChannelChoices()
+            it.clearAssistantChoices()
+        }
+    }
+
+    private fun MutablePreferences.clearAssistantChoices() {
+        remove(KEY_DEFAULT_ASSISTANT_ID)
+        remove(KEY_DEFAULT_ASSISTANT_CREATED)
+        remove(stringSetPreferencesKey(SettingsSnapshotPolicy.EXPLICIT_ASSISTANT_TOOLS))
     }
 
     private fun MutablePreferences.clearChannelChoices() {
@@ -4402,7 +4463,8 @@ class SettingsRepository(
         // v0.32: 记忆系统高级配置
         private val KEY_MEMORY_CONFIG = stringPreferencesKey("memory_config_json")
         private val KEY_EXPERIENCE_ENABLED = booleanPreferencesKey("experience_enabled")
-        private val KEY_DEFAULT_ASSISTANT_ID = stringPreferencesKey("default_assistant_id")
+        private val KEY_DEFAULT_ASSISTANT_ID = stringPreferencesKey(SettingsSnapshotPolicy.DEFAULT_ASSISTANT)
+        private val KEY_DEFAULT_ASSISTANT_CREATED = longPreferencesKey(SettingsSnapshotPolicy.DEFAULT_CREATED)
 
         // PII Guard 开关(默认开启)
         private val KEY_PII_GUARD_ENABLED = booleanPreferencesKey("pii_guard_enabled")

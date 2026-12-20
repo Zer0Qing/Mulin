@@ -76,8 +76,8 @@ class ToolOrchestratorRunLoopTest {
         every { context.applicationContext } returns context
         every { context.filesDir } returns files.root
         PendingToolCallStore.persistenceCipher = mockk {
-            coEvery { encrypt(any()) } answers { firstArg<String>() }
-            coEvery { decryptOrNull(any()) } answers { firstArg<String>() }
+            coEvery { encrypt(any()) } answers { "fixture:" + firstArg<String>().reversed() }
+            coEvery { decryptOrNull(any()) } answers { firstArg<String>().removePrefix("fixture:").reversed() }
         }
         PendingToolCallStore.init(context)
         every { context.getString(R.string.tool_budget_round_limit, any()) } returns "Reached the tool round limit."
@@ -205,6 +205,79 @@ class ToolOrchestratorRunLoopTest {
         }
 
         override fun onToolLoopError(type: ChatErrorType, message: String, recoverable: Boolean) = Unit
+    }
+
+    @Test
+    fun ordinaryRemoteReapprovalRequiresALiveDecisionAndCurrentRegistration() = runBlocking {
+        registry = ToolRegistry(context)
+        val name = "mcp_demo__send"
+        val origin = ToolRegistry.McpToolOrigin("demo", "send", "Test", requiresFreshApproval = true)
+        val def = ToolRegistry.ToolDef(name, "Test", emptyMap(), category = "mcp", riskLevel = ToolRiskLevel.NORMAL, mcpOrigin = origin)
+        val writes = mutableListOf<String?>()
+        fun register() = registry.registerScopedJson(def) { _, execution ->
+            writes += execution?.requestUserMessageId
+            "sent"
+        }
+        check(register())
+        var sequence = 0
+        suspend fun turn(decision: ToolApprovalState, wait: Boolean = true, replace: Boolean = false, active: Boolean = true) {
+            val registered = registry.captureDefinitions()
+            val snap = RouteTable.snapshot(registered.definitions, emptyList(), registered.registrations)
+            val execution = ToolExecutionContext(
+                "main",
+                "work",
+                "default",
+                "session-1",
+                requestUserMessageId = "turn" + ++sequence,
+                toolPkgSourceCurrent = { active },
+            )
+            val p = params().copy(toolExecutionContext = execution, tools = snap.definitions, routeSnapshot = snap)
+            var count = 0
+            val host = FakeToolLoopHost(
+                ArrayDeque(listOf(toolRound(listOf(ToolCall("call$sequence", name, "{}"))), finalRound())),
+                decision,
+                wait,
+            ) {
+                count++
+                if (replace) check(register())
+            }
+            orchestrator().runLoop(p, mutableListOf(), host, accessor, coordinator)
+            assertEquals(1, count)
+        }
+        turn(ToolApprovalState.Auto, wait = false)
+        turn(ToolApprovalState.Approved(), wait = false)
+        turn(ToolApprovalState.Approved(mapOf("target" to "different")))
+        turn(ToolApprovalState.Denied(source = DenySource.TIMEOUT))
+        turn(ToolApprovalState.Denied(source = DenySource.CANCELLED))
+        turn(ToolApprovalState.Approved(), replace = true)
+        turn(ToolApprovalState.Approved(), active = false)
+        check(writes.isEmpty())
+        turn(ToolApprovalState.Approved())
+        check(writes == listOf("turn$sequence"))
+    }
+
+    @Test
+    fun ordinaryChatReportsOnlyApprovedAndVerifiedMemoryWrites() = runBlocking {
+        every { context.getString(R.string.common_done) } returns "verified"
+        every { context.getString(R.string.agent_history_denied) } returns "declined"
+        every { context.getString(R.string.memory_hub_add_cd) } returns "save"
+        val name = "save_memory"
+        val args = """{"content":"合成事实"}"""
+        val execution = ToolExecutionContext("main", "work", "default", "session-1", memoryUserText = "记住合成事实")
+        coEvery { registry.executeFromJson(name, args, any()) } returns "Saved to long-term memory (id: 7)."
+        for (allow in listOf(false, true)) {
+            val decision = if (allow) ToolApprovalState.Approved() else ToolApprovalState.Denied("declined", source = DenySource.USER)
+            val host = FakeToolLoopHost(
+                ArrayDeque(listOf(toolRound(listOf(ToolCall("memory$allow", name, args))), finalRound())),
+                decision,
+                requiresUserApproval = true,
+            )
+            val current = params().copy(toolExecutionContext = execution)
+            val result = orchestrator().runLoop(current, mutableListOf(), host, accessor, coordinator)
+            val text = checkNotNull(result.finalAssistantMessage).content
+            assertTrue(text, if (allow) "verified" in text && "7" in text else "declined" in text && "verified" !in text)
+        }
+        coVerify(exactly = 1) { registry.executeFromJson(name, args, any()) }
     }
 
     @Test

@@ -5,7 +5,10 @@ import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.runtime.classifyProcessExit
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -218,6 +221,34 @@ class McpClient(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + GlobalCoroutineExceptionHandler)
     private val idCounter = AtomicLong(1)
+    private val urls = McpUrlExchange()
+    internal val discoveryMutex = Mutex()
+    private val stdioWrite = Mutex()
+    private val connectionGeneration = AtomicLong()
+    private val credentialGeneration = AtomicLong()
+    internal val transportEpoch: Long get() = connectionGeneration.get()
+    internal val grantEpoch: Long get() = credentialGeneration.get()
+    internal val grantIdentity: String
+        get() = oauthToken?.let { "${it.grantId}:${it.resource}:${it.scope}" }.orEmpty()
+
+    internal var onExternalAuthorization: (suspend () -> Unit)? = null
+    internal val connectionId = java.util.UUID.randomUUID()
+    internal var resumeConnectionId: java.util.UUID? = null
+
+    @Volatile
+    internal var access: McpAccess? = null
+        private set
+
+    internal val authEpoch: Long get() = oauthGeneration.get()
+    @Volatile
+    internal var loginResult = CompletableDeferred<Boolean>()
+        private set
+
+    @Volatile
+    private var expiresNanos = 0L
+    private var pendingConfig = config.oauthConfig
+    @Volatile
+    private var validOwner: suspend () -> Boolean = { true }
     private val pendingRequests = ConcurrentHashMap<Long, Channel<JsonObject>>()
 
     private val _state = MutableStateFlow(McpConnectionState.DISCONNECTED)
@@ -396,22 +427,13 @@ class McpClient(
      * Phase 10.4: OAuth 启用时,先确保 token 有效(加载/refresh);无 token 或 refresh 失败
      * 转 NEEDS_AUTH 状态(等 UI 调 [startOAuthFlow] 引导用户授权)。
      */
-    /**
-     * C-25: OAuth 回调 URI 日志脱敏 — 只留 scheme://host/path,丢弃 query
-     * (query 含授权 code / state,整条入日志会泄漏授权码)。
-     */
-    private fun sanitizeRedirectUriForLog(uri: String): String = runCatching {
-        val u = java.net.URI(uri)
-        "${u.scheme}://${u.host}${u.rawPath ?: ""}"
-    }.getOrElse { "(unparseable redirect uri)" }
-
     private suspend fun connect() {
         try {
             connectInternal()
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (_: Exception) {
-            Logger.e(TAG, "[${config.name}] MCP 连接流程异常,已转入重连/失败状态")
+            Logger.e(TAG, "[MCP] MCP 连接流程异常,已转入重连/失败状态")
             synchronized(this) {
                 stopSseAttempt()
                 scheduleReconnect()
@@ -420,24 +442,27 @@ class McpClient(
     }
 
     private suspend fun connectInternal() {
+        connectionGeneration.incrementAndGet()
         // 每次新建 Streamable HTTP 连接都必须从 initialize 重新取得会话 ID。
+        urls.disconnect()
+        access = null
         streamableSessionId = null
         negotiatedProtocolVersion = null
         protocolUnsupported = false
         streamableSessionInvalidated = false
         _serverCapabilities.value = null
-        Logger.d(TAG, "[${config.name}] 连接中 transport=${config.transportType}")
+        Logger.d(TAG, "[MCP] 连接中 transport=${config.transportType}")
 
         // Phase 10.4: OAuth 模式下先校验 token
         if (oauthEnabled && !ensureValidToken()) {
-            Logger.w(TAG, "[${config.name}] OAuth token 无效或未授权,转 NEEDS_AUTH")
+            Logger.w(TAG, "[MCP] OAuth token 无效或未授权,转 NEEDS_AUTH")
             synchronized(this) {
                 if (!closed) _state.value = McpConnectionState.NEEDS_AUTH
             }
             return
         }
         if (config.feishuAuth.enabled && !ensureFeishuTenantToken()) {
-            Logger.w(TAG, "[${config.name}] 飞书 TAT 获取失败,进入重连/失败状态")
+            Logger.w(TAG, "[MCP] 飞书 TAT 获取失败,进入重连/失败状态")
             scheduleReconnect()
             return
         }
@@ -454,19 +479,19 @@ class McpClient(
                 _state.value != McpConnectionState.CONNECTING
             ) {
                 stopSseAttempt()
-                Logger.w(TAG, "[${config.name}] 连接失败")
+                Logger.w(TAG, "[MCP] 连接失败")
                 scheduleReconnect()
                 return
             }
             val retrying = reconnectAttempts > 0
             reconnectAttempts = 0
             _state.value = McpConnectionState.CONNECTED
-            Logger.i(TAG, "[${config.name}] 已连接,server=${serverInfo?.name}:${serverInfo?.version}")
+            Logger.i(TAG, "MCP 已连接")
             retrying
         }
         if (wasReconnect) {
             runCatching { onReconnected?.invoke() }
-                .onFailure { Logger.w(TAG, "[${config.name}] onReconnected 回调异常") }
+                .onFailure { Logger.w(TAG, "[MCP] onReconnected 回调异常") }
         }
     }
 
@@ -488,9 +513,37 @@ class McpClient(
             if (oauthToken == null) oauthToken = settings?.getMcpToken(config)
             oauthToken
         } ?: return false
+        if (token.resource.isNotEmpty() && token.resource != McpLoginPolicy.resource(config.url)) {
+            oauthToken = null
+            return false
+        }
+        if (token.scope.isEmpty() && token.grantId.isEmpty() || McpLoginPolicy.scopes(token.scope) == null) {
+            oauthStoreMutex.withLock {
+                if (generation == authEpoch && oauthToken === token) {
+                    oauthToken = null
+                    markAuthorizationRequired()
+                }
+            }
+            return false
+        }
         if (!forceRefresh && token.isValid()) return generation == oauthGeneration.get()
         val refreshed = if (token.canRefresh()) {
-            McpOAuthFlow.refreshAccessToken(config.oauthConfig, token.refreshToken)
+            // A narrowed token must never regain previously requested rights by omission.
+            val scope = McpLoginPolicy.scopes(token.scope)
+            if (scope.isNullOrEmpty()) {
+                // Neither a legacy missing grant nor a confirmed empty scope permits a refresh.
+                oauthStoreMutex.withLock {
+                    if (generation == authEpoch && oauthToken === token) {
+                        oauthToken = null
+                        credentialGeneration.incrementAndGet()
+                        markAuthorizationRequired()
+                    }
+                }
+                return false
+            }
+            val resource = token.resource.ifBlank { config.oauthConfig.resource }
+            McpOAuthFlow.refreshAccessToken(config.oauthConfig.copy(scopes = scope, resource = resource), token.refreshToken)
+                ?.copy(grantId = token.grantId)
         } else {
             null
         }
@@ -498,7 +551,11 @@ class McpClient(
             if (generation != oauthGeneration.get()) return@withLock false
             if (refreshed == null) {
                 settings?.clearMcpToken(config)
-            } else if (settings?.saveMcpToken(config, refreshed) == false) return@withLock false
+            } else if (settings?.saveCurrentMcpToken(config, refreshed) { generation == authEpoch && !closed } == false) {
+                return@withLock false
+            }
+            if (generation != authEpoch || closed) return@withLock false
+            credentialGeneration.incrementAndGet()
             oauthToken = refreshed
             refreshed != null
         }
@@ -513,7 +570,7 @@ class McpClient(
     private suspend fun ensureFeishuTenantToken(forceRefresh: Boolean = false): Boolean {
         if (!config.feishuAuth.enabled) return true
         if (!feishuAuthEnabled) {
-            Logger.w(TAG, "[${config.name}] 飞书自动刷新已启用,但 App ID/App Secret 或 SettingsRepository 缺失")
+            Logger.w(TAG, "[MCP] 飞书自动刷新已启用,但 App ID/App Secret 或 SettingsRepository 缺失")
             return false
         }
         return feishuRefreshMutex.withLock {
@@ -527,7 +584,7 @@ class McpClient(
                 ?: return@withLock false
             if (settings?.saveMcpToken(config, token) == false) return@withLock false
             feishuTenantToken = token
-            Logger.i(TAG, "[${config.name}] 飞书 TAT 已刷新,有效期至 ${token.expiresAt}")
+            Logger.i(TAG, "[MCP] 飞书 TAT 已刷新,有效期至 ${token.expiresAt}")
             true
         }
     }
@@ -558,14 +615,36 @@ class McpClient(
      *
      * @return 授权 URL(用 Intent.ACTION_VIEW 打开浏览器);null 表示 OAuth 未启用
      */
-    fun startOAuthFlow(): String? {
-        if (!oauthEnabled) return null
-        oauthGeneration.incrementAndGet()
+    fun startOAuthFlow(): String? = startOAuthFlow(config.oauthConfig) { true }
+
+    @Synchronized
+    internal fun startOAuthFlow(
+        authorization: McpOAuthConfig,
+        current: suspend () -> Boolean,
+    ): String? {
+        if (closed || !oauthEnabled || _oauthStatus.value == McpOAuthStatus.LAUNCHING ||
+            authorization.redirectUri != McpLoginPolicy.REDIRECT ||
+            authorization.authorizationEndpoint != config.oauthConfig.authorizationEndpoint ||
+            authorization.tokenEndpoint != config.oauthConfig.tokenEndpoint ||
+            authorization.clientId != config.oauthConfig.clientId ||
+            McpLoginPolicy.resource(authorization.authorizationEndpoint) == null ||
+            McpLoginPolicy.scopes(authorization.scopes) == null
+        ) return null
+        val generation = oauthGeneration.incrementAndGet()
+        urls.disconnect()
+        pendingConfig = authorization
+        validOwner = current
+        expiresNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(McpLoginPolicy.WAIT_MS)
+        loginResult = CompletableDeferred()
+        scope.launch {
+            delay(McpLoginPolicy.WAIT_MS)
+            cancelAttempt(generation)
+        }
         authFailure = null
         _oauthStatus.value = McpOAuthStatus.LAUNCHING
         val pkce = McpOAuthFlow.generatePkcePair()
         pendingPkce = pkce
-        return McpOAuthFlow.buildAuthorizationUrl(config.oauthConfig, pkce)
+        return McpOAuthFlow.buildAuthorizationUrl(authorization, pkce)
     }
 
     /**
@@ -577,38 +656,51 @@ class McpClient(
     suspend fun completeOAuthFlow(redirectUri: String): Boolean = oauthCompletionMutex.withLock {
         val generation = oauthGeneration.get()
         val pkce = pendingPkce ?: run {
-            Logger.w(TAG, "[${config.name}] completeOAuthFlow 但无 pending PKCE pair")
+            Logger.w(TAG, "[MCP] completeOAuthFlow 但无 pending PKCE pair")
             return@withLock false
         }
-        val parsed = McpOAuthFlow.parseRedirectCallback(redirectUri, config.oauthConfig.redirectUri)
-        if (parsed == null) {
-            // C-25: 回调 URI 含 code/state,整条入日志会泄漏授权码 — 只记 scheme://host/path
-            Logger.w(TAG, "[${config.name}] OAuth 回调解析失败: ${sanitizeRedirectUriForLog(redirectUri)}")
-            authFailure = "Authorization was cancelled or the callback was invalid"
-            _oauthStatus.value = McpOAuthStatus.FAILED
+        val flow = pendingConfig
+        val check = validOwner
+        val parsed = McpOAuthFlow.parseRedirectCallback(redirectUri, flow.redirectUri)
+        if (parsed?.second != pkce.state) return@withLock false
+        synchronized(this) {
+            if (pendingPkce !== pkce || generation != authEpoch) return@withLock false
+            pendingPkce = null
+        }
+        suspend fun current() = !closed && generation == authEpoch && System.nanoTime() < expiresNanos && check()
+        if (!McpOAuthFlow.matchesIssuer(redirectUri, flow) || !current()) {
+            cancelAttempt(generation)
             return@withLock false
         }
-        val (code, state) = parsed
-        if (state != pkce.state) {
-            Logger.w(TAG, "[${config.name}] OAuth state 不匹配")
-            return@withLock false
-        }
-        pendingPkce = null
-        val token = McpOAuthFlow.exchangeCodeForToken(config.oauthConfig, code, pkce.verifier)
-        oauthStoreMutex.withLock {
-            if (generation != oauthGeneration.get()) return@withLock false
-            if (token == null) {
-                Logger.w(TAG, "[${config.name}] OAuth token 交换失败")
-                authFailure = "Authorization could not be completed; try again"
-                _oauthStatus.value = McpOAuthStatus.FAILED
-                return@withLock false
+        val token = McpOAuthFlow.exchangeCodeForToken(flow, parsed.first, pkce.verifier)
+            ?.copy(grantId = java.util.UUID.randomUUID().toString())
+        oauthStoreMutex.withLock store@{
+            if (!current()) {
+                cancelAttempt(generation)
+                return@store false
             }
-            val saved = resultOf { settings?.saveMcpToken(config, token) != false }.getOrNull() == true
+            if (token == null) {
+                Logger.w(TAG, "[MCP] OAuth token 交换失败")
+                authFailure = "Authorization could not be completed; try again"
+                validOwner = { true }
+                _oauthStatus.value = McpOAuthStatus.FAILED
+                loginResult.complete(false)
+                return@store false
+            }
+            val saved = resultOf {
+                settings?.saveCurrentMcpToken(config, token, owner = check) {
+                    generation == authEpoch && !closed && System.nanoTime() < expiresNanos
+                } == true
+            }.getOrNull() == true
+            if (generation != authEpoch || closed) return@store false
             if (!saved) {
                 authFailure = "Authorization could not be saved"
+                validOwner = { true }
                 _oauthStatus.value = McpOAuthStatus.FAILED
-                return@withLock false
+                loginResult.complete(false)
+                return@store false
             }
+            validOwner = { true }
             oauthToken = token
             authFailure = null
             _oauthStatus.value = McpOAuthStatus.AUTHORIZED
@@ -619,13 +711,16 @@ class McpClient(
     /** Phase 10.4: 撤销 OAuth 授权(清 token + PKCE,转 NEEDS_AUTH)。 */
     suspend fun revokeOAuth() = oauthStoreMutex.withLock {
         oauthGeneration.incrementAndGet()
+        urls.disconnect()
         pendingPkce = null
+        validOwner = { true }
+        loginResult.complete(false)
         settings?.clearMcpToken(config)
         oauthToken = null
         authFailure = null
         _oauthStatus.value = McpOAuthStatus.REQUIRED
         _state.value = McpConnectionState.NEEDS_AUTH
-        Logger.i(TAG, "[${config.name}] OAuth 授权已撤销")
+        Logger.i(TAG, "[MCP] OAuth 授权已撤销")
     }
 
     /** Phase 10.4: 是否需要 OAuth 授权(NEEDS_AUTH 状态 + OAuth 启用)。 */
@@ -634,17 +729,28 @@ class McpClient(
     /** Match callbacks without exposing the verifier or retaining OAuth secrets in logs. */
     fun hasPendingOAuthState(state: String): Boolean = pendingPkce?.state == state
 
+    internal fun matchesPendingIssuer(uri: String) = McpOAuthFlow.matchesIssuer(uri, pendingConfig)
+
     /** Mark the matching browser denial/cancellation so the owning server can show recovery. */
+    @Synchronized
     fun failOAuthCallback(state: String, reason: String) {
         if (!hasPendingOAuthState(state)) return
         pendingPkce = null
+        validOwner = { true }
+        loginResult.complete(false)
         authFailure = reason
         _oauthStatus.value = McpOAuthStatus.DENIED
         _state.value = McpConnectionState.NEEDS_AUTH
     }
 
-    fun cancelOAuthFlow() {
+    fun cancelOAuthFlow() = cancelAttempt(authEpoch)
+
+    @Synchronized
+    internal fun cancelAttempt(generation: Long) {
+        if (generation != authEpoch || _oauthStatus.value != McpOAuthStatus.LAUNCHING) return
         oauthGeneration.incrementAndGet()
+        validOwner = { true }
+        loginResult.complete(false)
         pendingPkce = null
         authFailure = "Authorization was cancelled; try again when ready"
         _oauthStatus.value = McpOAuthStatus.DENIED
@@ -657,7 +763,13 @@ class McpClient(
         _state.value = McpConnectionState.NEEDS_AUTH
     }
 
-    private fun markAuthorizationRequired(wwwAuthenticate: String?) {
+    private fun accessFailure(code: Int, wwwAuthenticate: String?) {
+        if (code != 401 && code != 403) return
+        access = McpLoginPolicy.classify(config, code, wwwAuthenticate)
+        if (access == McpAccess.REFUSED) {
+            if (_state.value == McpConnectionState.CONNECTING) _state.value = McpConnectionState.FAILED
+            return
+        }
         protectedResourceMetadataUrl = wwwAuthenticate
             ?.let(McpDynamicRegistration::resourceMetadataUrlFromChallenge)
         authorizationScopeHint = wwwAuthenticate?.let(McpDynamicRegistration::scopeFromChallenge)
@@ -711,7 +823,7 @@ class McpClient(
         val endpoint = awaitSseEndpoint(attempt.endpoint, SSE_ENDPOINT_TIMEOUT_MS)?.let(::resolvePostUrl)
             ?: return false
         if (!isSameOrigin(endpoint, config.url)) {
-            Logger.w(TAG, "[${config.name}] SSE endpoint 与 server 不同源,拒绝连接")
+            Logger.w(TAG, "[MCP] SSE endpoint 与 server 不同源,拒绝连接")
             return false
         }
         synchronized(this) {
@@ -723,9 +835,9 @@ class McpClient(
 
     private fun endSseAttempt(attempt: SseAttempt, response: Response?) = synchronized(this) {
         if (sseAttempt !== attempt) return@synchronized
-        Logger.w(TAG, "[${config.name}] SSE 连接结束 (HTTP ${response?.code ?: "network"})")
+        Logger.w(TAG, "[MCP] SSE 连接结束 (HTTP ${response?.code ?: "network"})")
         stopSseAttempt()
-        if (response?.code == 401) markAuthorizationRequired(response.header("WWW-Authenticate"))
+        if (response != null) accessFailure(response.code, response.header("WWW-Authenticate"))
         // 握手期间由 connect 处理失败，避免同一次断线消耗两次重连预算。
         if (_state.value == McpConnectionState.CONNECTED) scheduleReconnect()
     }
@@ -746,6 +858,7 @@ class McpClient(
             AppJson.decodeFromString(JsonObject.serializer(), data)
         }.getOrNull() ?: return
 
+        if (routeElicitation(obj, null, attempt)) return
         val idEl = obj["id"]
         val methodEl = obj["method"]
 
@@ -756,9 +869,9 @@ class McpClient(
             return
         }
 
-        val id = (idEl as? JsonPrimitive)?.content?.toLongOrNull()
+        val id = (idEl as? JsonPrimitive)?.takeUnless { it.isString }?.content?.toLongOrNull()
         if (id == null) {
-            Logger.w(TAG, "[${config.name}] 收到无效 id 的消息")
+            Logger.w(TAG, "[MCP] 收到无效 id 的消息")
             return
         }
 
@@ -791,20 +904,20 @@ class McpClient(
      * 影响后续 notification 处理(如 SSE 流中多个事件)。
      */
     private fun handleNotification(method: String) {
-        Logger.i(TAG, "收到 notification: $method")
+        Logger.i(TAG, "收到 MCP notification")
         when (method) {
             "notifications/tools/list_changed" -> {
                 // 触发 Registry 重新拉取工具;回调内会 launch 独立协程,不阻塞此处
                 runCatching { onToolsListChanged?.invoke() }
-                    .onFailure { Logger.w(TAG, "[${config.name}] onToolsListChanged 回调异常") }
+                    .onFailure { Logger.w(TAG, "[MCP] onToolsListChanged 回调异常") }
             }
             "notifications/prompts/list_changed" -> {
                 runCatching { onPromptsListChanged?.invoke() }
-                    .onFailure { Logger.w(TAG, "[${config.name}] onPromptsListChanged 回调异常") }
+                    .onFailure { Logger.w(TAG, "[MCP] onPromptsListChanged 回调异常") }
             }
             "notifications/resources/list_changed" -> {
                 runCatching { onResourcesListChanged?.invoke() }
-                    .onFailure { Logger.w(TAG, "[${config.name}] onResourcesListChanged 回调异常") }
+                    .onFailure { Logger.w(TAG, "[MCP] onResourcesListChanged 回调异常") }
             }
             "notifications/progress",
             -> {
@@ -814,13 +927,18 @@ class McpClient(
                 // client 主动发出的握手通知,server 不应回发;忽略
             }
             else -> {
-                Logger.d(TAG, "[${config.name}] 未处理的 notification: $method")
+                Logger.d(TAG, "[MCP] 未处理的 notification")
             }
         }
     }
 
     /** SSE 传输模式下的 POST 请求(initialize / tools/list / tools/call 等)。 */
-    private suspend fun postSseRequest(jsonRpc: String, attempt: SseAttempt, retryOn401: Boolean = true): McpPostReply? {
+    private suspend fun postSseRequest(
+        jsonRpc: String,
+        attempt: SseAttempt,
+        retryOn401: Boolean = true,
+        maySend: (suspend () -> Boolean)? = null,
+    ): McpPostReply? {
         val endpoint = synchronized(this) {
             if (sseAttempt !== attempt) return null
             attempt.postUrl
@@ -834,17 +952,17 @@ class McpClient(
             .header("Accept", "application/json, text/event-stream")
             .removeHeader("MCP-Protocol-Version")
             .apply { negotiatedProtocolVersion?.let { header("MCP-Protocol-Version", it) } }
-            .post(jsonRpc.toRequestBody(JSON_MEDIA_TYPE))
+            .post(rpcBody(jsonRpc, !retryOn401))
             .build()
 
         // SSE 模式下,POST 请求通常返回 202(响应通过 SSE 事件回来)
         // 但有些 server 直接返回 JSON 响应(非标准但常见)
         return withContext(Dispatchers.IO) {
             try {
-                client.newCall(request).execute().use { resp ->
+                guardedClient(maySend).newCall(request).execute().use { resp ->
                     // M-MCP2: 收到 401 时强制 refresh token 并重试一次
                     if (resp.code == 401 && retryOn401 && (oauthEnabled || feishuAuthEnabled)) {
-                        Logger.w(TAG, "[${config.name}] POST 收到 401,尝试刷新认证凭证后重试")
+                        Logger.w(TAG, "[MCP] POST 收到 401,尝试刷新认证凭证后重试")
                         val refreshed = if (oauthEnabled) {
                             ensureValidToken(forceRefresh = true)
                         } else {
@@ -854,13 +972,13 @@ class McpClient(
                             return@withContext postSseRequest(jsonRpc, attempt, retryOn401 = false)
                         }
                         synchronized(this@McpClient) {
-                            if (sseAttempt === attempt && oauthEnabled) markAuthorizationRequired()
+                            if (sseAttempt === attempt) accessFailure(resp.code, resp.header("WWW-Authenticate"))
                         }
                         return@withContext null
                     }
                     synchronized(this@McpClient) {
                         if (sseAttempt !== attempt) return@withContext null
-                        if (resp.code == 401) markAuthorizationRequired(resp.header("WWW-Authenticate"))
+                        accessFailure(resp.code, resp.header("WWW-Authenticate"))
                     }
                     if (resp.isSuccessful) {
                         val body = resp.body.string()
@@ -880,10 +998,10 @@ class McpClient(
             } catch (e: java.io.IOException) {
                 // v1.113: 协程取消导致的 IOException("Canceled") 不应触发重连逻辑
                 if (closed || e.message == "Canceled") {
-                    Logger.d(TAG, "[${config.name}] POST 请求被取消,不重连")
+                    Logger.d(TAG, "[MCP] POST 请求被取消,不重连")
                     return@withContext null
                 }
-                Logger.w(TAG, "[${config.name}] POST 请求网络异常")
+                Logger.w(TAG, "[MCP] POST 请求网络异常")
                 lastTransportFailure = "MCP network request failed"
                 null
             }
@@ -935,23 +1053,41 @@ class McpClient(
      */
     private data class McpPostReply(val message: JsonObject?, val sessionRejected: Boolean = false)
 
-    private suspend fun postStreamableRequest(jsonRpc: String, retryOn401: Boolean = true): McpPostReply? {
+    private fun rpcBody(json: String, oneShot: Boolean): RequestBody {
+        val body = json.toRequestBody(JSON_MEDIA_TYPE)
+        if (!oneShot) return body
+        return object : RequestBody() {
+            override fun contentType() = body.contentType()
+            override fun contentLength() = body.contentLength()
+            override fun writeTo(sink: okio.BufferedSink) = body.writeTo(sink)
+            override fun isOneShot() = true
+        }
+    }
+
+    // The dispatcher may have queued this call before revocation. Recheck on the socket thread,
+    // after connection establishment and before OkHttp sends headers or the one-shot body.
+    private fun guardedClient(maySend: (suspend () -> Boolean)?): OkHttpClient {
+        if (maySend == null) return client
+        return client.newBuilder().addNetworkInterceptor { chain ->
+            val allowed = runCatching {
+                runBlocking { withTimeoutOrNull(config.requestTimeoutMs.coerceIn(1_000L, 120_000L)) { maySend() } }
+            }.getOrNull() == true
+            if (!allowed || chain.call().isCanceled()) throw IOException("MCP authorization changed")
+            chain.proceed(chain.request())
+        }.build()
+    }
+
+    private suspend fun postStreamableRequest(
+        jsonRpc: String,
+        retryOn401: Boolean = true,
+        maySend: (suspend () -> Boolean)? = null,
+    ): McpPostReply? {
         if (config.feishuAuth.enabled && !ensureFeishuTenantToken()) return null
         val authHeaders = resolvedAuthHeaders()
         val rpc = AppJson.parseToJsonElement(jsonRpc) as? JsonObject
         val requestId = (rpc?.get("id") as? JsonPrimitive)?.content?.toLongOrNull()
         val requestMethod = (rpc?.get("method") as? JsonPrimitive)?.content
-        val body = jsonRpc.toRequestBody(JSON_MEDIA_TYPE)
-        val requestBody = if (requestMethod == "tools/call") {
-            object : RequestBody() {
-                override fun contentType() = body.contentType()
-                override fun contentLength() = body.contentLength()
-                override fun writeTo(sink: okio.BufferedSink) = body.writeTo(sink)
-                override fun isOneShot() = true
-            }
-        } else {
-            body
-        }
+        val requestBody = rpcBody(jsonRpc, requestMethod == "tools/call")
         val requestSessionId = synchronized(this) {
             if (requestMethod != "initialize" && streamableSessionInvalidated) return null
             streamableSessionId
@@ -970,7 +1106,7 @@ class McpClient(
             .post(requestBody)
             .build()
 
-        val response = executeStreamableRequest(request, requestId)
+        val response = executeStreamableRequest(request, requestId, guardedClient(maySend))
         if (requestMethod == "initialize" && response.timedOut) lastConnectTimedOut = true
         return handleStreamableResponse(jsonRpc, retryOn401 && requestMethod != "tools/call", requestSessionId, response)
     }
@@ -982,17 +1118,17 @@ class McpClient(
         response: StreamableHttpResponse,
     ): McpPostReply? {
         if (response.code == 401 && retryOn401 && (oauthEnabled || feishuAuthEnabled)) {
-            Logger.w(TAG, "[${config.name}] StreamableHTTP 收到 401,尝试刷新认证凭证后重试")
+            Logger.w(TAG, "[MCP] StreamableHTTP 收到 401,尝试刷新认证凭证后重试")
             val refreshed = if (oauthEnabled) {
                 ensureValidToken(forceRefresh = true)
             } else {
                 ensureFeishuTenantToken(forceRefresh = true)
             }
             if (refreshed) return postStreamableRequest(jsonRpc, retryOn401 = false)
-            if (oauthEnabled) markAuthorizationRequired()
+            accessFailure(response.code, response.wwwAuthenticate)
             return null
         }
-        if (response.code == 401) markAuthorizationRequired(response.wwwAuthenticate)
+        accessFailure(response.code, response.wwwAuthenticate)
         if (response.code !in 200..299) return handleFailedStreamableResponse(response, requestSessionId)
         synchronized(this) {
             if (!streamableSessionInvalidated && streamableSessionId == requestSessionId) updateStreamableSession(response.sessionId)
@@ -1011,14 +1147,14 @@ class McpClient(
                 }
             }
         }
-        if (response.code > 0) Logger.w(TAG, "[${config.name}] StreamableHTTP HTTP ${response.code}")
+        if (response.code > 0) Logger.w(TAG, "[MCP] StreamableHTTP HTTP ${response.code}")
         return if (sessionRejected) McpPostReply(message = null, sessionRejected = true) else null
     }
 
     private fun updateStreamableSession(sessionIdValue: String?) {
         sessionIdValue?.takeIf(String::isNotBlank)?.let { sessionId ->
             streamableSessionId = sessionId
-            Logger.d(TAG, "[${config.name}] StreamableHTTP session established (length=${sessionId.length})")
+            Logger.d(TAG, "[MCP] StreamableHTTP session established (length=${sessionId.length})")
         }
     }
 
@@ -1031,9 +1167,13 @@ class McpClient(
     )
 
     /** Execute blocking socket reads on OkHttp's dispatcher and cancel the call with the coroutine. */
-    private suspend fun executeStreamableRequest(request: Request, expectedId: Long?): StreamableHttpResponse =
+    private suspend fun executeStreamableRequest(
+        request: Request,
+        expectedId: Long?,
+        transport: OkHttpClient,
+    ): StreamableHttpResponse =
         suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
+            val call = transport.newCall(request)
             call.timeout().timeout(config.requestTimeoutMs, TimeUnit.MILLISECONDS)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
@@ -1087,8 +1227,7 @@ class McpClient(
     }
 
     private fun responseMatchesId(message: JsonObject, expectedId: Long?): Boolean {
-        val actual = (message["id"] as? JsonPrimitive)?.content?.toLongOrNull()
-        return expectedId == null || actual == expectedId
+        return expectedId == null || message["id"] == JsonPrimitive(expectedId)
     }
 
     /** Read and dispatch SSE events until this request's matching JSON-RPC response arrives. */
@@ -1124,6 +1263,7 @@ class McpClient(
 
     private fun processStreamableSseEvent(text: String, expectedId: Long?): JsonObject? {
         val json = runCatching { AppJson.decodeFromString(JsonObject.serializer(), text) }.getOrNull() ?: return null
+        if (routeElicitation(json, expectedId, null)) return null
         val idElement = json["id"]
         val methodElement = json["method"]
         when {
@@ -1149,7 +1289,7 @@ class McpClient(
      */
     private suspend fun connectStdio(): Boolean {
         val ctx = appContext ?: run {
-            Logger.w(TAG, "[${config.name}] stdio 连接缺少应用上下文")
+            Logger.w(TAG, "[MCP] stdio 连接缺少应用上下文")
             return false
         }
         stdioTransport?.stop()
@@ -1180,7 +1320,8 @@ class McpClient(
      *  - 无 id → 通知（走 [handleNotification]）
      */
     private fun handleStdioMessage(json: JsonObject) {
-        val id = (json["id"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+        if (routeElicitation(json, null, null)) return
+        val id = (json["id"] as? JsonPrimitive)?.takeUnless { it.isString }?.contentOrNull?.toLongOrNull()
         val method = (json["method"] as? JsonPrimitive)?.contentOrNull
         when {
             id != null && method != null -> handleServerRequest(id, method)
@@ -1206,7 +1347,7 @@ class McpClient(
             everReady = _state.value == McpConnectionState.CONNECTED,
             userRequestedStop = closed,
         )
-        Logger.w(TAG, "[${config.name}] stdio 进程退出: code=$code 原因=${kind.summary}")
+        Logger.w(TAG, "[MCP] stdio 进程退出: code=$code 原因=${kind.summary}")
         stdioTransport = null
         if (!closed) scheduleReconnect()
     }
@@ -1227,6 +1368,7 @@ class McpClient(
                     put(
                         "capabilities",
                         buildJsonObject {
+                            put("elicitation", buildJsonObject { put("url", buildJsonObject {}) })
                             put("sampling", buildJsonObject {})
                             // v1.0.47 P4: 声明 roots 能力(允许 server 访问客户端文件系统根)
                             put(
@@ -1258,7 +1400,7 @@ class McpClient(
             streamableSessionId = null
             _serverCapabilities.value = null
             serverInfo = null
-            Logger.w(TAG, "[${config.name}] MCP server did not select a supported protocol")
+            Logger.w(TAG, "[MCP] MCP server did not select a supported protocol")
             synchronized(this) {
                 if (!closed) _state.value = McpConnectionState.FAILED
             }
@@ -1279,8 +1421,11 @@ class McpClient(
             name = (info?.get("name") as? JsonPrimitive)?.content,
             version = (info?.get("version") as? JsonPrimitive)?.content,
         )
-        if (config.transportType == McpTransportType.STREAMABLE_HTTP) streamableSessionGeneration.incrementAndGet()
-        Logger.i(TAG, "[${config.name}] MCP protocol $protocolVersion")
+        if (config.transportType == McpTransportType.STREAMABLE_HTTP) {
+            urls.disconnect()
+            streamableSessionGeneration.incrementAndGet()
+        }
+        Logger.i(TAG, "[MCP] MCP protocol $protocolVersion")
         return true
     }
 
@@ -1365,7 +1510,14 @@ class McpClient(
      * @param arguments 参数(JsonObject)
      * @return 调用结果;失败返回 isError=true 的空结果
      */
-    suspend fun callTool(name: String, arguments: JsonObject): McpToolCallResult = withContext(Dispatchers.IO) {
+    suspend fun callTool(name: String, arguments: JsonObject): McpToolCallResult = callInteractive(name, arguments, prompt = null)
+
+    internal suspend fun callInteractive(
+        name: String,
+        arguments: JsonObject,
+        maySend: suspend () -> Boolean = { true },
+        prompt: McpPagePrompt?,
+    ): McpToolCallResult = withContext(Dispatchers.IO) {
         if (_state.value != McpConnectionState.CONNECTED) {
             lastTransportFailure = "MCP client is not connected"
             return@withContext McpToolCallResult(
@@ -1377,6 +1529,9 @@ class McpClient(
                     },
                 ),
             )
+        }
+        if (McpLoginPolicy.sensitiveResult(arguments.toString())) {
+            return@withContext safeFailure("MCP private arguments rejected.")
         }
         lastTransportFailure = null
         val id = idCounter.getAndIncrement()
@@ -1392,26 +1547,42 @@ class McpClient(
                 },
             )
         }
-        val response = sendRequest(id, request) ?: return@withContext McpToolCallResult(
-            isError = true,
-            content = listOf(
-                buildJsonObject {
-                    put("type", "text")
-                    put("text", lastTransportFailure ?: "MCP transport request failed")
-                },
-            ),
-        )
-        logJsonRpcError("tools/call", response)
-        response["error"]?.let { error ->
-            return@withContext McpToolCallResult(
-                isError = true,
-                content = listOf(
-                    buildJsonObject {
-                        put("type", "text")
-                        put("text", "JSON-RPC error: $error")
-                    },
-                ),
-            )
+        val epoch = authEpoch
+        val connection = transportEpoch
+        val grant = grantEpoch
+        val owner = coroutineContext.job
+        suspend fun permitted(): Boolean = owner.isActive && maySend() && owner.isActive &&
+            !closed && epoch == authEpoch && connection == transportEpoch && grant == grantEpoch &&
+            _state.value == McpConnectionState.CONNECTED && _oauthStatus.value != McpOAuthStatus.LAUNCHING
+        if (!permitted()) return@withContext safeFailure("MCP authorization changed. Request not sent.")
+        val privacy = McpInteractionPrivacy()
+        val guarded: McpPagePrompt? = prompt?.let { show ->
+            { page, signal -> privacy.begin() && show(page, signal) }
+        }
+        urls.attach(id, owner, guarded, epoch)
+        val response = try {
+            val reply = withTimeoutOrNull(config.requestTimeoutMs.coerceIn(1_000L, 120_000L)) {
+                sendRequest(id, request, maySend = ::permitted)
+            } ?: return@withContext safeFailure()
+            if ("error" in reply) {
+                logJsonRpcError("tools/call", reply)
+                val pages = (reply["error"] as? JsonObject)?.let(McpLoginPolicy::pages)
+                if (negotiatedProtocolVersion == "2025-11-25" && pages != null &&
+                    pages.all { urls.open(id, it, { authEpoch }, true) }
+                ) {
+                    if (!permitted()) return@withContext safeFailure()
+                    // Refresh the real registry and invalidate old approvals. A matching name proves nothing.
+                    val refresh = onExternalAuthorization
+                    if (refresh != null) refresh() else listToolsOrNull()
+                    return@withContext safeFailure("MCP authorization changed. Check the current tool and obtain fresh approval.")
+                }
+                return@withContext safeFailure()
+            }
+            if (!permitted()) return@withContext safeFailure()
+            reply
+        } finally {
+            urls.detach(id)
+            privacy.close()
         }
         val result = response["result"] ?: return@withContext McpToolCallResult(
             isError = true,
@@ -1423,32 +1594,22 @@ class McpClient(
             ),
         )
         val rawResultJson = AppJson.encodeToString(result)
-        runCatching {
+        val parsed = runCatching {
             AppJson.decodeFromString(McpToolCallResult.serializer(), rawResultJson)
-        }.getOrElse { _ ->
-            // v1.0.79 (D-2): 解析失败不再静默丢弃 — 保留原始 result JSON 作为错误详情回传,
-            // 并记录日志。此前 getOrDefault(isError=true 空结果) 会把 server 的错误原因
-            // 全部吞掉,模型拿不到失败原因无法自我纠正。
-            Logger.w(TAG, "[${config.id}] tools/call 结果解析失败")
-            McpToolCallResult(
-                isError = true,
-                content = listOf(
-                    buildJsonObject {
-                        put("type", "text")
-                        put("text", "MCP server returned malformed result: $rawResultJson")
-                    },
-                ),
-            )
-        }
+        }.getOrNull()
+        if (parsed == null || parsed.isError || McpLoginPolicy.sensitiveResult(rawResultJson)) safeFailure() else parsed
     }
 
-    // ── Phase 11.1.2: resources / prompts ───────────────────────────────────
+    private fun safeFailure(reason: String = McpLoginPolicy.UNKNOWN) = McpToolCallResult(
+        isError = true,
+        content = listOf(
+            buildJsonObject {
+                put("type", "text")
+                put("text", reason)
+            },
+        ),
+    )
 
-    /**
-     * Phase 11.1.2: resources/list — 列出 server 暴露的所有资源。
-     *
-     * @return 资源列表;失败返回空列表
-     */
     suspend fun listResources(): List<McpResource> = listResourcesOrNull() ?: emptyList()
 
     suspend fun listResourcesOrNull(): List<McpResource>? = withContext(Dispatchers.IO) {
@@ -1549,14 +1710,43 @@ class McpClient(
     /** M-MCP5: 记录 JSON-RPC error 响应(code + message),避免静默丢弃。 */
     private fun logJsonRpcError(context: String, response: JsonObject?) {
         val error = response?.get("error") as? JsonObject ?: return
-        val code = (error["code"] as? JsonPrimitive)?.content
-        Logger.w(TAG, "[${config.name}] $context JSON-RPC error: code=$code")
+        val code = (error["code"] as? JsonPrimitive)?.content?.toIntOrNull()
+        Logger.w(TAG, "[MCP] $context JSON-RPC error: code=$code")
     }
 
     /**
      * B3-09: 处理 server→client request。
      * ping 返回空 result,未知方法返回 JSON-RPC MethodNotFound。
      */
+    private fun routeElicitation(json: JsonObject, expected: Long?, attempt: SseAttempt?): Boolean {
+        if (json["jsonrpc"] != JsonPrimitive("2.0") || negotiatedProtocolVersion != "2025-11-25") return false
+        val params = json["params"] as? JsonObject
+        if (json["method"] == JsonPrimitive("notifications/elicitation/complete") && "id" !in json) {
+            urls.notifyComplete(params)
+            return true
+        }
+        if (json["method"] != JsonPrimitive("elicitation/create")) return false
+        val id = json["id"] as? JsonPrimitive ?: return true
+        if (id == JsonNull || (!id.isString && id.content.toLongOrNull() == null)) return true
+        val page = params?.let(McpLoginPolicy::page)
+        val owner = if (config.transportType == McpTransportType.STREAMABLE_HTTP) expected else urls.owner(expected)
+        val session = streamableSessionGeneration.get()
+        val transport = stdioTransport
+        scope.launch {
+            val accepted = owner != null && page != null && urls.open(owner, page, { authEpoch }, false)
+            if (closed || session != streamableSessionGeneration.get() || transport !== stdioTransport) return@launch
+            sendResponse(
+                buildJsonObject {
+                    put("jsonrpc", "2.0")
+                    put("id", id)
+                    put("result", buildJsonObject { put("action", if (accepted) "accept" else "decline") })
+                },
+                attempt,
+            )
+        }
+        return true
+    }
+
     private fun handleServerRequest(id: Long, method: String?, attempt: SseAttempt? = null) {
         scope.launch {
             val response = if (method == "ping") {
@@ -1588,7 +1778,7 @@ class McpClient(
         when (config.transportType) {
             McpTransportType.STREAMABLE_HTTP -> postStreamableRequest(jsonStr)
             McpTransportType.SSE -> if (attempt != null) postSseRequest(jsonStr, attempt)
-            McpTransportType.STDIO -> stdioTransport?.send(jsonStr)
+            McpTransportType.STDIO -> stdioWrite.withLock { stdioTransport?.send(jsonStr) }
         }
     }
 
@@ -1596,7 +1786,12 @@ class McpClient(
      * 发送 JSON-RPC 请求,等待响应(带超时)。
      * SSE 模式:POST 后等 SSE 事件;StreamableHTTP:直接拿响应。
      */
-    private suspend fun sendRequest(id: Long, request: JsonObject, allowSessionRecovery: Boolean = true): JsonObject? {
+    private suspend fun sendRequest(
+        id: Long,
+        request: JsonObject,
+        allowSessionRecovery: Boolean = true,
+        maySend: (suspend () -> Boolean)? = null,
+    ): JsonObject? {
         val method = (request["method"] as? JsonPrimitive)?.content
         val initializing = method == "initialize"
         val streamableToolCall = method == "tools/call" && config.transportType == McpTransportType.STREAMABLE_HTTP
@@ -1615,14 +1810,15 @@ class McpClient(
             if (!ready) return null
         }
         val jsonStr = AppJson.encodeToString(request)
-        val timeoutMs = config.requestTimeoutMs
+        val timeoutMs = config.requestTimeoutMs.coerceIn(1_000L, 120_000L)
         val sessionGenerationAtStart = if (config.transportType == McpTransportType.STREAMABLE_HTTP) {
             streamableSessionGeneration.get()
         } else {
             -1L
         }
 
-        val outcome = sendTransportRequest(id, jsonStr, timeoutMs)
+        if (maySend?.invoke() == false) return null
+        val outcome = sendTransportRequest(id, jsonStr, timeoutMs, maySend)
         val response = outcome.response
 
         if (!outcome.completed && initializing) {
@@ -1665,8 +1861,9 @@ class McpClient(
     }
 
     private suspend fun reinitializeStreamableSession(): Boolean {
+        connectionGeneration.incrementAndGet()
         streamableSessionInvalidated = false
-        Logger.i(TAG, "[${config.name}] MCP session 已失效，重新初始化会话")
+        Logger.i(TAG, "[MCP] MCP session 已失效，重新初始化会话")
         val initialized = sendInitialize(allowSessionRecovery = false)
         if (!initialized && _state.value == McpConnectionState.CONNECTED) scheduleReconnect()
         return initialized
@@ -1678,21 +1875,29 @@ class McpClient(
         val sessionRejected: Boolean = false,
     )
 
-    private suspend fun sendTransportRequest(id: Long, jsonStr: String, timeoutMs: Long): RequestOutcome = when (config.transportType) {
+    private suspend fun sendTransportRequest(
+        id: Long,
+        jsonStr: String,
+        timeoutMs: Long,
+        maySend: (suspend () -> Boolean)?,
+    ): RequestOutcome = when (config.transportType) {
         McpTransportType.STREAMABLE_HTTP -> {
             withTimeoutOrNull(timeoutMs) {
-                val reply = postStreamableRequest(jsonStr)
+                val reply = postStreamableRequest(jsonStr, maySend = maySend)
                 RequestOutcome(reply?.message, completed = true, sessionRejected = reply?.sessionRejected == true)
             } ?: RequestOutcome(response = null, completed = false)
         }
-        McpTransportType.SSE -> sendSseTransportRequest(id, jsonStr, timeoutMs)
+        McpTransportType.SSE -> sendSseTransportRequest(id, jsonStr, timeoutMs, maySend)
         McpTransportType.STDIO -> {
             // P1-A: 注册 pending channel -> 写 stdin -> 等 stdout 行响应
             val channel = Channel<JsonObject>(Channel.CONFLATED)
             pendingRequests[id] = channel
             try {
                 withTimeoutOrNull(timeoutMs) {
-                    val response = if (stdioTransport?.send(jsonStr) == true) {
+                    val sent = stdioWrite.withLock {
+                        maySend?.invoke() != false && stdioTransport?.send(jsonStr) == true
+                    }
+                    val response = if (sent) {
                         channel.receiveCatching().getOrNull()
                     } else {
                         null
@@ -1706,15 +1911,24 @@ class McpClient(
         }
     }
 
-    private suspend fun sendSseTransportRequest(id: Long, jsonStr: String, timeoutMs: Long): RequestOutcome {
+    private suspend fun sendSseTransportRequest(
+        id: Long,
+        jsonStr: String,
+        timeoutMs: Long,
+        maySend: (suspend () -> Boolean)?,
+    ): RequestOutcome {
         val channel = Channel<JsonObject>(Channel.CONFLATED)
         val attempt = synchronized(this) {
             sseAttempt?.also { pendingRequests[id] = channel }
         } ?: return RequestOutcome(response = null, completed = true)
         try {
             return withTimeoutOrNull(timeoutMs) {
-                val posted = postSseRequest(jsonStr, attempt)
+                val rpc = AppJson.parseToJsonElement(jsonStr) as? JsonObject
+                val posted = postSseRequest(
+                    jsonStr, attempt, retryOn401 = rpc?.get("method") != JsonPrimitive("tools/call"), maySend = maySend,
+                )
                 val response = posted?.let { it.message ?: channel.receiveCatching().getOrNull() }
+                    ?.takeIf { it["id"] == JsonPrimitive(id) }
                 RequestOutcome(response, completed = true)
             } ?: RequestOutcome(response = null, completed = false)
         } finally {
@@ -1735,7 +1949,7 @@ class McpClient(
                 val attempt = synchronized(this) { sseAttempt }
                 attempt != null && postSseRequest(jsonStr, attempt) != null
             }
-            McpTransportType.STDIO -> stdioTransport?.send(jsonStr) == true
+            McpTransportType.STDIO -> stdioWrite.withLock { stdioTransport?.send(jsonStr) } == true
         }
     }
 
@@ -1751,12 +1965,13 @@ class McpClient(
         ) {
             return@synchronized
         }
+        urls.disconnect()
         if (!config.autoReconnect || !allowAutomaticReconnect()) {
             _state.value = McpConnectionState.FAILED
             return@synchronized
         }
         if (reconnectAttempts >= config.maxReconnectAttempts) {
-            Logger.w(TAG, "[${config.name}] 超过最大重连次数 ${config.maxReconnectAttempts},转 FAILED")
+            Logger.w(TAG, "[MCP] 超过最大重连次数 ${config.maxReconnectAttempts},转 FAILED")
             _state.value = McpConnectionState.FAILED
             return@synchronized
         }
@@ -1767,7 +1982,7 @@ class McpClient(
             RECONNECT_MAX_DELAY_MS,
         )
         reconnectAttempts++
-        Logger.d(TAG, "[${config.name}] 第 $reconnectAttempts 次重连,${delayMs}ms 后重试")
+        Logger.d(TAG, "[MCP] 第 $reconnectAttempts 次重连,${delayMs}ms 后重试")
 
         scope.launch {
             delay(delayMs)
@@ -1784,6 +1999,10 @@ class McpClient(
 
     /** 主动关闭连接(不触发重连)。 */
     override fun close() {
+        urls.disconnect()
+        pendingPkce = null
+        validOwner = { true }
+        if (_oauthStatus.value != McpOAuthStatus.AUTHORIZED) loginResult.complete(false)
         oauthGeneration.incrementAndGet()
         synchronized(this) {
             closed = true

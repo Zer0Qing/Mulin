@@ -39,9 +39,19 @@ internal object McpApprovalIdentity {
         field(oauth.tokenEndpoint)
         field(oauth.scopes)
         field(oauth.resource)
+        if (oauth.issuer.isNotBlank()) {
+            field(oauth.issuer)
+            field(oauth.requireIssuer.toString())
+        }
         field(config.feishuAuth.enabled.toString())
         field(config.feishuAuth.appId)
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun forRegistration(config: McpServerConfig, tool: McpTool, grant: String): String {
+        val definition = io.zer0.common.AppJson.encodeToString(McpTool.serializer(), tool)
+        val material = "${of(config)}:$grant:$definition".toByteArray(Charsets.UTF_8)
+        return MessageDigest.getInstance("SHA-256").digest(material).joinToString("") { "%02x".format(it) }
     }
 
     fun forTool(toolName: String, servers: List<McpServerConfig>): String? {

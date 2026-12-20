@@ -42,6 +42,25 @@ internal object FramedBackupCrypto {
         return FrameInput(data, BackupCrypto.deriveKey(password, salt), noncePrefix)
     }
 
+    /** Internal attachment staging uses a fresh key per file. No password or key is stored on disk. */
+    class TemporaryFile(private val file: java.io.File) {
+        private val key = SecretKeySpec(ByteArray(32).also { SecureRandom().nextBytes(it) }, "AES")
+        private val prefix = ByteArray(NONCE_PREFIX_BYTES).also { SecureRandom().nextBytes(it) }
+        private var opened = false
+
+        fun output(): OutputStream {
+            check(!opened)
+            opened = true
+            return BufferedOutputStream(FrameOutput(DataOutputStream(file.outputStream()), key, prefix), FRAME_BYTES)
+        }
+
+        fun publish(target: java.io.File) {
+            io.zer0.muse.data.AtomicFileStore.write(target) { destination ->
+                FrameInput(DataInputStream(file.inputStream()), key, prefix).use { it.copyTo(destination) }
+            }
+        }
+    }
+
     private fun cipher(mode: Int, key: SecretKeySpec, prefix: ByteArray, frame: Int, length: Int): Cipher {
         // A unique nonce and authenticated length bind every frame to its position, including the terminator.
         require(frame >= 0) { "Too many encrypted backup frames" }

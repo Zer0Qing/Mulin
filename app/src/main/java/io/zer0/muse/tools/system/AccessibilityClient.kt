@@ -1,5 +1,6 @@
 package io.zer0.muse.tools.system
 
+import io.zer0.common.VerificationPrivacy
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Context
@@ -343,6 +344,7 @@ class AccessibilityClient(context: Context) {
         block: (A11yOps) -> T,
     ): T = withContext(Dispatchers.IO) {
         val proxy = enabledRemote(awaitProvider())
+        if (VerificationPrivacy.active) return@withContext defaultOnError
         if (mutation) beforeDeviceAutomationAction()
         if (screenObservation) checkDeviceAutomationDispatch()
         routeAccessibilityRequest(

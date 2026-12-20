@@ -1,5 +1,6 @@
 package io.zer0.muse.tools
 
+import io.zer0.common.VerificationPrivacy
 import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipDescription
@@ -46,6 +47,7 @@ internal class ForegroundClipboard(
         // Reading the item directly keeps URI contents and intents out of the model request.
         val text = clip.getItemAt(0).text ?: return@access Access.Error(Failure.NON_TEXT)
         if (text.length > MAX_TEXT_LENGTH) return@access Access.Error(Failure.TOO_LONG)
+        if (VerificationPrivacy.sensitive(text.toString())) return@access Access.Error(Failure.SENSITIVE)
         Access.Success(text.toString())
     }
 
@@ -64,6 +66,7 @@ internal class ForegroundClipboard(
     }
 
     private suspend fun <T> access(block: (ClipboardManager) -> Access<T>): Access<T> = withContext(Dispatchers.Main.immediate) {
+        if (VerificationPrivacy.active) return@withContext Access.Error(Failure.SENSITIVE)
         if (!hasFocus()) return@withContext Access.Error(Failure.NOT_FOREGROUND)
         val result = resultOf {
             val clipboard = context.getSystemService(ClipboardManager::class.java)

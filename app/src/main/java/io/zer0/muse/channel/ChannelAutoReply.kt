@@ -1187,6 +1187,9 @@ class ChannelAutoReply internal constructor(
         var executionOutcomeUnknown = false
         val result = when {
             recoveringUncertainCall -> TOOL_OUTCOME_UNCERTAIN
+            io.zer0.muse.tools.TaskActionPolicy.requiresApproval(toolCall.name) -> io.zer0.muse.tools.TaskActionPolicy.STALE
+            workingMessages.lastOrNull { it.role == MessageRole.USER }?.content
+                ?.let(io.zer0.muse.tools.TaskActionPolicy::restricted) == true -> io.zer0.muse.tools.TaskActionPolicy.RESTRICTED
             checkpoint.sideEffectOutcomeUnknown && risk == ToolRiskLevel.NORMAL ->
                 TOOL_BLOCKED_AFTER_UNCERTAIN_ACTION
             !mayExecuteChannelToolCall(toolCall.name, offeredToolNames, risk) -> {

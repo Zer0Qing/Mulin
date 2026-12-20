@@ -2,6 +2,8 @@
 
 package io.zer0.muse.ui.agentbot
 
+import io.zer0.muse.ui.common.chat.ShowTaskNote
+
 import io.zer0.muse.ui.chat.hasDisplayableReplyBody
 import androidx.compose.ui.focus.focusRequester
 import io.zer0.muse.data.agentbot.agentReplyFailure
@@ -302,6 +304,7 @@ internal fun AgentBotScreen(
 
     val assistantId = composer.botId.ifBlank { AgentBotViewModel.DEFAULT_BOT_ID }
     val handoffLinks = rememberHandoffLinks(boundSessionId)
+    io.zer0.muse.mcp.McpLoginHost(boundSessionId, assistantId)
     val receiptEmphasis = key(assistantId, boundSessionId) { rememberApprovalReceiptEmphasis(approvalFeedback.receipt) }
     val projection = when (val state = scopeState) {
         is AgentBotScopeState.Content -> state.projection
@@ -980,6 +983,13 @@ internal fun AgentBotScreen(
     var confirmClearHistory by remember(composer.botId, boundSessionId) { mutableStateOf(false) }
     var openChatHistory by remember(assistantId, boundSessionId) { mutableStateOf(false) }
     val historyRestoreRevision by ProcessWriteGate.restoreChanges.collectAsStateWithLifecycle()
+    val noteSpace by viewModel.taskNoteSpace.collectAsStateWithLifecycle()
+    val pendingAction by viewModel.botActionGate.pending.collectAsStateWithLifecycle()
+    val taskNotes by key(boundSessionId, assistantId, noteSpace, historyRestoreRevision) {
+        remember {
+            viewModel.taskNotes.observe(boundSessionId, assistantId, noteSpace.orEmpty(), true, ProcessWriteGate.generation)
+        }.collectAsStateWithLifecycle(initialValue = emptyMap())
+    }
     var earlierQuestion by remember(assistantId, boundSessionId, historyRestoreRevision) {
         mutableStateOf<io.zer0.muse.ui.chat.ChatMessageLocation?>(null)
     }
@@ -1305,6 +1315,12 @@ internal fun AgentBotScreen(
                                                 }
                                             } else {
                                                 null
+                                            }
+                                            if (message.role == AgentBotUiState.Role.USER && isCurrentStatusScope()) {
+                                                taskNotes[message.messageId]?.ShowTaskNote(
+                                                    active = pendingAction?.questionId == message.messageId ||
+                                                        streaming.active && message.messageId == latestRequestId,
+                                                )
                                             }
                                             if (message.hasBotConversationContent()) {
                                                 CompositionLocalProvider(LocalNativeChatLinkSource provides nativeLinkSource) {
@@ -1929,8 +1945,9 @@ internal fun AgentBotScreen(
                                     null
                                 },
                                 onPreviewPendingImage = { pendingImagePreviewIndex = it },
-                                onSend = {
+                                onSend = sendDraft@{
                                     val draft = viewModel.composer.value
+                                    if (draft != composer || !isCurrentStatusScope()) return@sendDraft
                                     val photoAdmission = if (draft.editingMessageId == null) {
                                         photoHandoff?.capture(draft.pendingImages)
                                     } else {

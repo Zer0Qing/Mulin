@@ -1,5 +1,8 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.common.VerificationPrivacy
+import io.zer0.muse.ui.common.chat.TaskInquiry
+import io.zer0.muse.ui.common.chat.taskFeedback
 import io.zer0.muse.data.chat.asDelegationReceipt
 
 import android.content.Context
@@ -3227,6 +3230,10 @@ class ChatViewModel(
     private fun updateInput(text: String, imageBase64: String?) {
         val current = _state.value
         if (current.isSwitchingSession || isComposerQueueChanging || ProcessWriteGate.restoring || mirrored(current)) return
+        if (VerificationPrivacy.refuseInput(text)) {
+            MuseToast.show(VerificationPrivacy.USER_ONLY)
+            return
+        }
         inputController.updateInput(text, imageBase64)
         persistDraftDebounced(text)
     }
@@ -3339,6 +3346,15 @@ class ChatViewModel(
         if (ProcessWriteGate.restoring) return null
         val generation = ProcessWriteGate.generation
         if (mirrored(_state.value) && displayedSessionId() == sessionId) return null
+        if (draft.refusesSubmission()) {
+            // A restored private draft can be left untouched. A changed draft must never be reported as saved.
+            if (!immediate) return CompletableDeferred(false)
+            return viewModelScope.async(Dispatchers.IO) {
+                val existing = ChatInputDraft.decode(sessionRepository.readComposerDraft(sessionId))
+                existing.copy(revision = null, branchId = null, imageRefs = emptyList()) == draft &&
+                    images == sessionRepository.readDraftImages(existing.imageRefs)
+            }
+        }
         draftWrites[sessionId]?.cancel()
         val submission = composerSubmissions[sessionId]
         val versionedDraft = draft.withRevision().copy(branchId = _conversationTree.value.draftBranchId)
@@ -3442,6 +3458,7 @@ class ChatViewModel(
             if (captureOutboxCopyTarget(sessionId) != guard) return@withLock false
             if (!outboxCopyInputEmpty(_state.value)) return@withLock false
             resultOf {
+                if (draft.refusesSubmission()) return@resultOf false
                 val copy = draft.copy(branchId = guard.branchId)
                 sessionRepository.saveOutboxCopyIfEmpty(sessionId, guard.generation, images, { current(_state.value) }) { refs ->
                     copy.copy(imageRefs = refs).encode()
@@ -3476,6 +3493,9 @@ class ChatViewModel(
 
     /** Keep the editor unchanged until its replacement and the queue have both been stored. */
     private suspend fun persistComposerQueueChange(change: ComposerQueueChange): Boolean {
+        if (change.composer?.toDraft()?.refusesSubmission() == true ||
+            change.added.any { VerificationPrivacy.refuseInput(it.outgoingText()) }
+        ) return false
         val sessionId = change.sessionId
         composerSubmissions[sessionId]?.join()
         draftWrites[sessionId]?.join()
@@ -3516,7 +3536,7 @@ class ChatViewModel(
     }
 
     fun enqueuePendingSend() {
-        if (visualAttachmentsStillImporting()) return
+        if (visualAttachmentsStillImporting() || inquiry(snapshot, displayedSessionId())) return
         viewModelScope.launch { applyComposerQueueChange { inputController.enqueuePendingSend() } }
     }
 
@@ -4436,7 +4456,7 @@ class ChatViewModel(
         !_state.value.isSwitchingSession && isReplyArtifactContextCurrent(draft.sourceSessionId, draft.switchToken, draft.generation)
 
     internal suspend fun forwardMessageToSession(targetSessionId: String, draft: ForwardMessageDraft): ForwardMessageResult {
-        if (draft.text.isBlank() || !isForwardContextCurrent(draft)) return ForwardMessageResult.SourceUnavailable
+        if (draft.text.isBlank() || VerificationPrivacy.refuseInput(draft.text) || !isForwardContextCurrent(draft)) return ForwardMessageResult.SourceUnavailable
         val message = UIMessage(id = draft.idForTarget(targetSessionId), role = MessageRole.USER, content = draft.text)
         return withContext(NonCancellable) {
             val result = resultOf {
@@ -5780,6 +5800,87 @@ class ChatViewModel(
     internal val restartRecoverySpace = settings.currentSpaceIdFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    private fun inquiry(
+        source: ChatUiState,
+        session: String?,
+        spoken: String? = null,
+        otherwise: (() -> Unit)? = null,
+    ): Boolean {
+        if (source.isDrawMode || source.pendingImages.isNotEmpty() || source.pendingDocuments.isNotEmpty() ||
+            source.replyingTo != null || source.replyQuoteOverride != null || mirrored(source)
+        ) return false
+        val command = TaskInquiry.parse(spoken ?: source.input) ?: return false
+        val token = composerRecipient() ?: return true
+        val assistant = source.currentAssistant?.id ?: "default"
+        val space = restartRecoverySpace.value
+        val generation = ProcessWriteGate.generation
+        val questions = messages.value.filter { it.role == MessageRole.USER }.mapTo(linkedSetOf()) { it.id.toString() }
+        val last = questions.lastOrNull()
+        val active = source.isStreaming || session != null && session in chatGenerationManager.activeGenerations.value
+        val approval = source.pendingToolApprovals.any { it.sessionId == session }
+        val recovery = restartRecoveryTarget(messages.value)
+        if (session == null || space == null) {
+            if (command == TaskInquiry.CONTINUE && !active && !approval && recovery == null && session == null) return false
+            MuseToast.show(appContext.getString(R.string.task_inquiry_unknown))
+            return true
+        }
+        val owner = source.currentComposerSnapshot()
+        fun current() = token == composerRecipient() && !snapshot.isDrawMode && snapshot.currentComposerSnapshot() == owner &&
+            restartRecoverySpace.value == space && !ProcessWriteGate.restoring && generation == ProcessWriteGate.generation &&
+            session !in deletingChatSessions && messages.value.lastOrNull { it.role == MessageRole.USER }?.id?.toString() == last
+        viewModelScope.launch {
+            val repository = org.koin.core.context.GlobalContext.getOrNull()
+                ?.getOrNull<io.zer0.muse.data.agentbot.AgentBotRepository>()
+            val missions = resultOf {
+                repository?.inquiryMissions(assistant, session, space, generation, questions, null, last)
+            }.onError { _, _ -> Logger.w("ChatVM", "Could not read task progress") }.getOrNull()
+            if (!current()) return@launch
+            val note = sessionRepository.taskNotes.observe(session, assistant, space, false, generation).firstOrNull()?.get(last)
+            val saved = if (recovery != null && !active && !approval) {
+                resultOf {
+                    loadChatToolRecovery(sessionRepository, session, reconcile = false).map { it.summary }
+                }.onError { _, _ -> Logger.w("ChatVM", "Could not verify recovery receipts") }.getOrNull()
+            } else null
+            if (!current()) return@launch
+            val now = snapshot
+            val waiting = now.pendingToolApprovals.any { it.sessionId == session }
+            val running = now.isStreaming || session in chatGenerationManager.activeGenerations.value
+            val interruption = restartRecoveryTarget(messages.value)
+            val tail = messages.value.lastOrNull()
+            val interrupted = tail != null && tail.role == MessageRole.ASSISTANT && tail.parentGroupId == last &&
+                io.zer0.muse.data.session.MessageMarkers.isInterrupted(tail.content)
+            val prompt = when {
+                waiting -> R.string.agent_bot_status_waiting_approval
+                running -> R.string.task_inquiry_running
+                active || approval -> R.string.task_inquiry_unknown
+                interruption != null -> {
+                    if (saved == null || recovery != interruption || interruption.interruption.spaceId != space ||
+                        interruption.interruption.assistantId != assistant
+                    ) R.string.task_inquiry_unknown
+                    else when (interruption.recoveryDecision(saved)) {
+                        RestartRecoveryDecision.VerifyResult -> R.string.chat_restart_verify_result
+                        RestartRecoveryDecision.NeedsApproval -> R.string.chat_restart_needs_approval
+                        RestartRecoveryDecision.MissingScope -> R.string.chat_restart_missing_scope
+                        is RestartRecoveryDecision.Continue -> R.string.chat_restart_continue
+                    }
+                }
+                note?.notificationMissed == true -> R.string.task_inquiry_notification
+                interrupted || now.streamState.toolRecovery.any { it.questionId == last } -> R.string.chat_restart_verify_result
+                else -> null
+            }
+            if (command == TaskInquiry.CONTINUE && !active && !approval && !running && !waiting &&
+                missions?.isEmpty() == true && recovery == interruption && otherwise != null &&
+                (interruption != null && saved != null || prompt == null)
+            ) {
+                otherwise()
+                return@launch
+            }
+            MuseToast.show(taskFeedback(appContext, missions, prompt))
+            if (spoken == null && current()) updateInput("")
+        }
+        return true
+    }
+
     private fun continueRestartFromComposer(
         source: ChatUiState,
         sessionId: String?,
@@ -5795,7 +5896,10 @@ class ChatViewModel(
             MuseToast.show(appContext.getString(R.string.chat_restart_missing_scope))
             return true
         }
-        val space = restartRecoverySpace.value ?: return true
+        val space = restartRecoverySpace.value ?: run {
+            MuseToast.show(appContext.getString(R.string.task_inquiry_unknown))
+            return true
+        }
         if (target.interruption.spaceId?.let { it != space } == true) {
             MuseToast.show(appContext.getString(R.string.chat_restart_wrong_space))
             return true
@@ -5840,6 +5944,12 @@ class ChatViewModel(
         if (isComposerQueueChanging || _state.value.isSwitchingSession || displayedSessionId() in deletingChatSessions) return
         if (visualAttachmentsStillImporting()) return
         val drawingState = snapshot
+        if (ChatInputDraft.capture(drawingState, drawingState.input).refusesSubmission() ||
+            drawingState.pendingDocuments.any { VerificationPrivacy.sensitive(it.content) }
+        ) {
+            MuseToast.show(VerificationPrivacy.USER_ONLY)
+            return
+        }
         if (drawingState.isDrawMode && !canSubmitDrawing(drawingState.input, drawingState.pendingImages.size, drawingState.pendingDocuments.size)) {
             MuseToast.show(appContext.getString(R.string.media_draw_input_hint))
             return
@@ -5847,12 +5957,16 @@ class ChatViewModel(
         if (drawingOwner()?.let { it in activeDrawings.value } == true) return
         val sessionToken = switchGuard.currentToken()
         val id = effectiveGenerationSessionId(drawingState)
-        if (continueRestartFromComposer(drawingState, id)) return
         fun submit() {
             if (isInterjectionSettling()) return
             composerDraftGeneration += 1
             generationController.send(onPhotoAccepted) { !switchGuard.isStale(sessionToken) }
         }
+        if (inquiry(drawingState, id) {
+                if (!continueRestartFromComposer(drawingState, id)) submit()
+            }
+        ) return
+        if (continueRestartFromComposer(drawingState, id)) return
         if (!drawingState.isDrawMode && !id.isNullOrBlank() && drawingState.pendingImages.isNotEmpty() &&
             drawingState.pendingDocuments.isEmpty() && drawingState.input.isBlank() &&
             previewConversationReasoning(drawingState).model?.let(::acceptsImagesDirectly) == false
@@ -5965,10 +6079,23 @@ class ChatViewModel(
         val session = displayedSessionId() ?: return false
         if (session in deletingChatSessions) return false
         val source = snapshot
-        if (continueRestartFromComposer(source, session, spokenCommand = text)) return true
         val assistant = source.currentAssistant?.id ?: "default"
+        if (inquiry(source, session, text) {
+                if (!continueRestartFromComposer(source, session, spokenCommand = text)) {
+                    generationController.enqueueVoiceTurn(session, assistant, text)
+                }
+            }
+        ) return true
+        if (continueRestartFromComposer(source, session, spokenCommand = text)) return true
         return generationController.enqueueVoiceTurn(session, assistant, text) != null
     }
+
+    internal fun handleVoiceInquiry(origin: VoiceConversationOrigin, text: String): Boolean =
+        io.zer0.muse.ui.speech.voiceConversationMatches(snapshot, origin) && inquiry(snapshot, origin.sessionId, text) {
+            if (!continueRestartFromComposer(snapshot, origin.sessionId, text)) {
+                MuseToast.show(appContext.getString(R.string.task_inquiry_unknown))
+            }
+        }
 
     internal fun sendVoiceTurn(origin: VoiceConversationOrigin, text: String): String? =
         if (origin.sessionId in deletingChatSessions) null else generationController.enqueueVoiceTurn(origin.sessionId, origin.assistantId, text)
@@ -6543,6 +6670,7 @@ class ChatViewModel(
         !_state.value.isSwitchingSession && isReplyArtifactContextCurrent(request.sessionId, request.switchToken, request.storageGeneration)
 
     internal suspend fun applyUserEdit(request: UserMessageEditRequest, draft: String): Boolean {
+        if (VerificationPrivacy.refuseInput(draft)) return false
         val sessionId = request.sessionId
         if (!isUserMessageEditCurrent(request) || _state.value.isStreaming || sessionId in chatGenerationManager.activeGenerations.value) {
             return false
@@ -6661,6 +6789,7 @@ class ChatViewModel(
         !_state.value.isSwitchingSession && isReplyArtifactContextCurrent(request.sessionId, request.switchToken, request.storageGeneration)
 
     internal suspend fun applyAssistantEdit(request: AssistantMessageEditRequest, draft: String): Boolean {
+        if (VerificationPrivacy.refuseInput(draft)) return false
         val sessionId = request.sessionId
         if (!isAssistantMessageEditCurrent(request) || _state.value.isStreaming || sessionId in chatGenerationManager.activeGenerations.value) {
             return false
@@ -6760,6 +6889,10 @@ class ChatViewModel(
         val generation = ProcessWriteGate.generation
         val source = _state.value
         val draft = ChatInputDraft.capture(source).copy(branchId = before.draftBranchId)
+        if (draft.refusesSubmission()) {
+            MuseToast.show(VerificationPrivacy.USER_ONLY)
+            return false
+        }
         fun stillCurrent() = isReplyArtifactContextCurrent(sessionId, token, generation) && _conversationTree.value == before &&
             ChatInputDraft.capture(_state.value) == draft.copy(branchId = null) && _state.value.pendingImages == source.pendingImages
         if (!stillCurrent()) return false
@@ -6771,6 +6904,10 @@ class ChatViewModel(
                 val refs = sessionRepository.persistQueueImages(sessionId, source.pendingImages)
                 val outgoing = draft.copy(imageRefs = refs).withRevision()
                 val next = ChatInputDraft.decode(store.readBranchDraft(sessionId, after.draftBranchId))
+                if (next.refusesSubmission()) {
+                    MuseToast.show(VerificationPrivacy.USER_ONLY)
+                    return@resultOf null
+                }
                 val visible = after.displayMessages.mapTo(HashSet()) { it.id }
                 val safeDraft = next.forBranch(after.draftBranchId, visible)
                 val images = sessionRepository.readDraftImages(safeDraft.imageRefs)
@@ -7383,8 +7520,14 @@ class ChatViewModel(
      * 等旧回复的持久化收尾结束后再发送，期间切页或继续修改草稿都会放弃本次插话。
      */
     fun interject() {
+        if (ChatInputDraft.capture(snapshot, snapshot.input).refusesSubmission() ||
+            snapshot.pendingDocuments.any { VerificationPrivacy.sensitive(it.content) }
+        ) {
+            MuseToast.show(VerificationPrivacy.USER_ONLY)
+            return
+        }
         val sessionId = displayedSessionId() ?: return
-        if (sessionId in deletingChatSessions || !generationController.canInterject()) return
+        if (sessionId in deletingChatSessions || inquiry(snapshot, sessionId) || !generationController.canInterject()) return
         val recipient = composerRecipient() ?: return
         if (!settlingInterjection.begin(recipient)) return
         val original = snapshot
@@ -8689,7 +8832,7 @@ class ChatViewModel(
         }
         val input = snapshot.input
         val filled = quickMessageRepository.insertInDraft(live.content, input, clipboard)
-        if (filled.isBlank()) return false
+        if (filled.isBlank() || VerificationPrivacy.refuseInput(filled)) return false
         if (filled != input) updateInput(filled)
         return true
     }
@@ -8707,6 +8850,10 @@ class ChatViewModel(
         if (replaceInput != null && current.input != replaceInput) return false
         if (content.isBlank()) return false
         val input = if (replaceInput != null || current.input.isBlank()) content else "${current.input}\n\n$content"
+        if (VerificationPrivacy.refuseInput(input)) {
+            MuseToast.show(VerificationPrivacy.USER_ONLY)
+            return false
+        }
         updateInput(input, imageBase64)
         return true
     }

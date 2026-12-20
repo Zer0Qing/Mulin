@@ -23,6 +23,7 @@ internal class ConversationMemoryHistory {
         reply: UIMessage,
     ): Snapshot? {
         if (!authorization.isCurrent() || user.role != MessageRole.USER || reply.role != MessageRole.ASSISTANT) return null
+        if (io.zer0.muse.tools.MemoryActions.skipExtraction(user.content)) return null
         val existing = sessions[sessionId]?.takeIf { it.scope == scope && it.authorization == authorization }
         val history = (existing?.messages.orEmpty().filterNot { it.id == user.id || it.id == reply.id } + listOf(user, reply))
             .takeLast(MAX_MESSAGES)

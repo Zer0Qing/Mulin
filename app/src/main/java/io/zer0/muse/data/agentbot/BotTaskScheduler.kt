@@ -555,6 +555,10 @@ class BotTaskScheduler(
         // `CoroutineStart.LAZY` + 先 put 再 start：保证"表里有它"与"它在跑"同时成立。
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
+                if (repository.actionRestricted(task)) {
+                    repository.parkRestrictedAction(run, restoreGeneration)
+                    return@launch
+                }
                 if (task.isUi107DailyAction) {
                     runUi107DailyAction(task, run, restoreGeneration, cancellation)
                     return@launch
@@ -1138,7 +1142,7 @@ class BotTaskScheduler(
                 pollSteeringInstructions = pollSteering,
                 mayExecute = {
                     (goalPermit?.invoke() != false) && (liveControl?.current() ?: true) && isTaskCurrent() &&
-                        hasCurrentBotIdentity() && when {
+                        hasCurrentBotIdentity() && !repository.actionRestricted(task) && when {
                         task.isRoutineWorkflowStep -> repository.mayExecuteRoutineWorkflowTask(task)
                         task.hasScopedRoutineSkill -> mayExecuteScopedSkill(task, restoreGeneration)
                         else -> true
@@ -1165,6 +1169,7 @@ class BotTaskScheduler(
                 },
                 resourceScope = task.resourceScope,
                 requestUserMessageId = liveControl?.permit?.binding?.requestMessageId,
+                taskActionSourceId = task.requestMessageId.takeIf(String::isNotBlank),
                 liveBrowserToolDefinitions = liveBrowserDefinitions,
                 isSubagentContext = true,
                 onTerminalJobStarted = if (liveControl == null) null else ::recordBotLiveTerminalSubmission,
@@ -1492,7 +1497,11 @@ class BotTaskScheduler(
         summary: String,
         success: Boolean,
     ) {
-        val stepStatus = if (success) StepExecutionStatus.SUCCEEDED else StepExecutionStatus.FAILED
+        val stepStatus = when {
+            summary == io.zer0.muse.tools.TaskActionPolicy.UNVERIFIED -> BotTaskStatus.UNKNOWN
+            success -> StepExecutionStatus.SUCCEEDED
+            else -> StepExecutionStatus.FAILED
+        }
         progressBus?.onStepFinished(
             taskId = task.taskId,
             stepId = stepId,
@@ -1727,6 +1736,10 @@ class BotTaskScheduler(
         generation: Long,
     ): Boolean {
         val reason = result.error ?: "runner_failed"
+        if (reason == io.zer0.muse.tools.TaskActionPolicy.UNVERIFIED) {
+            repository.reconcileInterruptedRun(run, generation, reason, TaskRunStatus.UNKNOWN)
+            return false
+        }
         if (!repository.reconcileInterruptedRun(run, generation, reason, TaskRunStatus.FAILED)) return false
         repository.appendEvent(
             botId = task.botId,

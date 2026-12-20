@@ -935,6 +935,7 @@ val appModule = module {
             publication = get(),
             governor = get(),
             dependencies = io.zer0.muse.data.agentbot.AgentStreamCoordinatorDependencies(
+                mcpRegistry = get(),
                 toolRegistry = get(),
                 skillRepository = get(),
                 skillExecutorProvider = { get<io.zer0.muse.tools.SkillExecutor>() },

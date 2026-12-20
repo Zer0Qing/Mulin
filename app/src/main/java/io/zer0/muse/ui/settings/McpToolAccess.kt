@@ -71,6 +71,7 @@ internal object McpToolAccessModel {
         return when {
             connection !is McpToolConnectionAccess.Connected -> McpToolAssistantAccess.ConnectionRequired
             !assistantEnabled -> McpToolAssistantAccess.AssistantDisabled
+            ToolConfigStore.UNREADABLE in configuredToolIds -> McpToolAssistantAccess.Unavailable
             policies == null -> McpToolAssistantAccess.PoliciesLoading
             ToolConfigStore.UNREADABLE in denied -> McpToolAssistantAccess.PoliciesUnreadable
             registeredName in denied -> McpToolAssistantAccess.Denied

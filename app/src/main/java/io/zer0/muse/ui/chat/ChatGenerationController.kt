@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.common.VerificationPrivacy
 import io.zer0.muse.ui.knowledge.resolveGuardedReaderPassage
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.MessageRole
@@ -332,6 +333,7 @@ internal class ChatGenerationController(
         val state = accessor.snapshot
         val sessionId = effectiveGenerationSessionId(state) ?: return false
         val body = buildSendText(state.input.trim(), state.pendingDocuments.map { it.content })
+        if (VerificationPrivacy.refuseInput(body)) return false
         if (!state.isStreaming || state.isSwitchingSession || state.isDrawMode ||
             restoreBlocksChatWrites("interject") ||
             !canStartGeneration(body, state.pendingImages, false, deps.generationState.isCreatingAgentSession)
@@ -934,6 +936,13 @@ internal class ChatGenerationController(
         userBubbles: List<io.zer0.ai.core.UserBubblePart> = emptyList(),
         onPhotoAccepted: ((String, Deferred<Boolean>) -> Unit)? = null,
     ): String? {
+        if (VerificationPrivacy.refuseInput(text) || userBubbles.any { VerificationPrivacy.refuseInput(it.content) } ||
+            attachments.any { VerificationPrivacy.sensitive(it.name) || VerificationPrivacy.sensitive(it.extractedText.orEmpty()) } ||
+            (VerificationPrivacy.active && (images.isNotEmpty() || attachments.isNotEmpty()))
+        ) {
+            MuseToast.show(VerificationPrivacy.USER_ONLY)
+            return null
+        }
         if (restoreBlocksChatWrites("enqueueSend")) {
             deps.addError(
                 ChatErrorType.UNKNOWN,
@@ -2695,8 +2704,26 @@ internal class ChatGenerationController(
                         ?.let(deps.assistantRepository::parseMcpServerIds)
                         ?.toSet()
                         .orEmpty()
-                val unavailable = deps.mcpRegistry?.unavailableForTurn(mcpServerIds).orEmpty()
-                if (effectiveGenerationSessionId(accessor.snapshot) == sessionId) deps.updateMcpNotice(unavailable)
+                val modelForMcp = state.effectiveModel
+                val canUseMcp = state.recoveredTools == null && !state.isReplyContinuation &&
+                    !state.inputState.chatPreferences.pauseToolExecution &&
+                    modelForMcp?.supportsToolCalling() == true &&
+                    modelForMcp.allowsToolCalling(state.effectiveProviderConfig?.resolvedCompat(modelForMcp.id)?.supportsToolCalling == true) &&
+                    mcpServerIds.isNotEmpty() && deps.mcpRegistry?.offersLogin(
+                        state.assistant?.id ?: "default",
+                        state.inputHistory.lastOrNull { it.role == MessageRole.USER }?.content.orEmpty(),
+                    ) == true
+                fun ownsMcpPrompt(): Boolean {
+                    val current = accessor.snapshot
+                    return !current.isSwitchingSession && effectiveGenerationSessionId(current) == sessionId &&
+                        (current.currentAssistant?.id ?: "default") == (state.assistant?.id ?: "default") &&
+                        chatGenerationManager.activeGenerations.value[sessionId]?.generationId == state.generationIdentity.generationId &&
+                        !ProcessWriteGate.restoring && ProcessWriteGate.generation == state.storageGeneration
+                }
+                val unavailable = deps.mcpRegistry?.takeIf { canUseMcp }?.login?.beforeTurn(
+                    mcpServerIds, sessionId, state.assistant?.id ?: "default", state.turnId, state.spaceId, ::ownsMcpPrompt,
+                ).orEmpty()
+                if (ownsMcpPrompt()) deps.updateMcpNotice(unavailable)
                 // v2.6.x: 静态提示词不可用（构建抛错 / 结果为空）时**中止本轮**，
                 // 而不是带着空提示词继续生成。空提示词下的回复会丢掉人格/工具说明/记忆，
                 // 用户却收到一条“正常回复”，比直接报错误导得多。

@@ -3,6 +3,7 @@ package io.zer0.muse.backup
 import android.content.Context
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.common.VerificationPrivacy
 import io.zer0.muse.data.AtomicFileStore
 import kotlinx.serialization.Serializable
 import java.io.File
@@ -25,7 +26,7 @@ class RestoreJournal(context: Context) {
     } else {
         runCatching { AppJson.decodeFromString(Entry.serializer(), file.readText()) }
             .onFailure { error ->
-                Logger.w(TAG, "恢复账本解析失败: ${error.message}", error)
+                Logger.w(TAG, "恢复账本解析失败: ${error.javaClass.simpleName}")
                 AtomicFileStore.quarantine(file, "restore_journal_parse")
             }
             .getOrNull()
@@ -62,7 +63,7 @@ class RestoreJournal(context: Context) {
             entry.copy(
                 phase = phase,
                 completedStores = completedStores,
-                failureReason = failureReason,
+                failureReason = failureReason?.let(VerificationPrivacy::forOutput)?.take(MAX_REASON_LENGTH),
                 updatedAt = System.currentTimeMillis(),
             ),
         )
@@ -85,7 +86,7 @@ class RestoreJournal(context: Context) {
     fun fail(entry: Entry, error: Throwable): Entry = advance(
         entry = entry,
         phase = Phase.FAILED,
-        failureReason = error.message?.take(MAX_REASON_LENGTH) ?: error::class.java.simpleName,
+        failureReason = if (error is kotlinx.serialization.SerializationException) error.javaClass.simpleName else error.message ?: error.javaClass.simpleName,
     )
 
     private fun update(entry: Entry): Entry {

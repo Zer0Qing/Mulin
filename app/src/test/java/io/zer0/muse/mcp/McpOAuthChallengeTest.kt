@@ -59,12 +59,12 @@ class McpOAuthChallengeTest {
             )
             server.enqueue(
                 MockResponse().setBody(
-                    """{"authorization_servers":["$issuer"]}""",
+                    """{"resource":"$resourceUrl","authorization_servers":["$issuer"]}""",
                 ),
             )
             server.enqueue(
                 MockResponse().setBody(
-                    """{"issuer":"$issuer","authorization_endpoint":"${server.url(
+                    """{"issuer":"$issuer","code_challenge_methods_supported":["S256"],"authorization_endpoint":"${server.url(
                         "/authorize",
                     )}","token_endpoint":"${server.url("/token")}","registration_endpoint":"${server.url("/register")}"}""",
                 ),

@@ -12,9 +12,8 @@ import kotlinx.serialization.json.put
 import java.io.BufferedWriter
 import java.io.Closeable
 import java.io.File
-import java.io.FileOutputStream
+import java.io.OutputStream
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Base64
 
@@ -27,7 +26,8 @@ internal object BackupStreamFiles {
     private const val MAX_ENCODED_CHUNK = (CHUNK_BYTES + 2) / 3 * 4
     private const val MAX_FILES = 50_000
 
-    suspend fun write(writer: BufferedWriter, path: String, file: File) {
+    suspend fun write(writer: BufferedWriter, path: String, file: File, protectedOutput: Boolean = false) {
+        val privacy = ArchivePrivacy.Attachment(path, protectedOutput)
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(CHUNK_BYTES)
         val expectedSize = file.length()
@@ -39,6 +39,7 @@ internal object BackupStreamFiles {
                 currentCoroutineContext().ensureActive()
                 val read = input.read(buffer)
                 if (read < 0) break
+                privacy.checkChunk(buffer, read)
                 digest.update(buffer, 0, read)
                 size += read
                 val content = Base64.getEncoder().encodeToString(
@@ -68,15 +69,15 @@ internal object BackupStreamFiles {
     class Staging(private val cacheDir: File, private val filesDir: File) : Closeable {
         private data class Pending(
             val path: String,
-            val file: File,
-            val output: FileOutputStream,
+            val file: FramedBackupCrypto.TemporaryFile,
+            val output: OutputStream,
             val digest: MessageDigest = MessageDigest.getInstance("SHA-256"),
             var size: Long = 0L,
         )
 
         private var stagingDirectory: File? = null
         private var pending: Pending? = null
-        private val completed = linkedMapOf<String, File>()
+        private val completed = linkedMapOf<String, FramedBackupCrypto.TemporaryFile>()
         private var totalBytes = 0L
         private var inboxBytes = 0L
 
@@ -97,8 +98,8 @@ internal object BackupStreamFiles {
             }
             val dir = stagingDirectory ?: Files.createTempDirectory(cacheDir.toPath(), "backup-files-")
                 .toFile().also { stagingDirectory = it }
-            val file = File(dir, completed.size.toString())
-            pending = Pending(path, file, FileOutputStream(file))
+            val file = FramedBackupCrypto.TemporaryFile(File(dir, completed.size.toString()))
+            pending = Pending(path, file, file.output())
         }
 
         private fun append(encoded: String) {
@@ -159,7 +160,8 @@ internal object BackupStreamFiles {
         fun publishMergedFile(path: String, target: File): Boolean {
             val source = completed[path] ?: return false
             target.parentFile?.mkdirs()
-            Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            check(!target.exists()) { "追加附件与现有文件冲突" }
+            source.publish(target)
             return true
         }
 
@@ -172,15 +174,10 @@ internal object BackupStreamFiles {
                     val target = requireNotNull(BackupBinaryFiles.resolveTarget(filesDir, path))
                     target.parentFile?.mkdirs()
                     val existed = target.exists()
-                    Files.move(
-                        staged.toPath(),
-                        target.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                        StandardCopyOption.ATOMIC_MOVE,
-                    )
+                    staged.publish(target)
                     if (!existed) added += target
                 }
-            } catch (error: java.io.IOException) {
+            } catch (error: Exception) {
                 added.forEach { if (!it.delete()) Logger.w("BackupService", "Unable to remove a partially restored file") }
                 throw error
             }

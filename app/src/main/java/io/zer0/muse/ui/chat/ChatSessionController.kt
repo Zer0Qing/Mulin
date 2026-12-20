@@ -16,6 +16,7 @@ import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.tools.BrowserManagerRegistry
 import io.zer0.muse.tools.WeakToolUseDetector
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.common.VerificationPrivacy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -402,6 +403,10 @@ internal class ChatSessionController(
                     return@launch
                 }
                 if (!isCurrentSource()) return@launch
+                if (VerificationPrivacy.refuseInput(prepared.draftText) || VerificationPrivacy.sensitive(prepared.excerpt)) {
+                    MuseToast.show(VerificationPrivacy.USER_ONLY)
+                    return@launch
+                }
                 val newId = sessionRepository.forkSession(sourceSessionId, rawId)
                 if (newId == null) {
                     if (isCurrentSource()) MuseToast.show(appContext.getString(R.string.chat_fork_source_unavailable))
@@ -458,6 +463,10 @@ internal class ChatSessionController(
                 if (existing.hasContent || result is SelectionFollowup.ConclusionReturn.KeepExistingDraft) {
                     MuseToast.show(strings.get(R.string.audit05_finish_g_draft_kept))
                 } else if (result is SelectionFollowup.ConclusionReturn.Ready) {
+                    if (VerificationPrivacy.refuseInput(result.draftText)) {
+                        MuseToast.show(VerificationPrivacy.USER_ONLY)
+                        return@launch
+                    }
                     val saved = sessionRepository.returnSelectionDraft(
                         childSessionId, anchor.sessionId, anchor.messageId, raw,
                         existing.copy(text = result.draftText).withRevision().encode(), generation, ::current,
@@ -539,6 +548,10 @@ internal class ChatSessionController(
             } else {
                 if (!canReceiveShare()) return@loadAfterSavingDraft
                 prepareSharedDraft(canReceiveShare).takeIf { it.hasContent } ?: return@loadAfterSavingDraft
+            }
+            if (draft?.refusesSubmission() == true) {
+                MuseToast.show(VerificationPrivacy.USER_ONLY)
+                return@loadAfterSavingDraft
             }
             if (prepareSharedDraft != null && !canReceiveShare()) return@loadAfterSavingDraft
             // 2026-11-20(P2-3):先进已有空会话,没有再新建。

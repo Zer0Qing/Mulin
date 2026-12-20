@@ -138,6 +138,7 @@ private data class SettingsApprovalOwner(
 }
 
 internal sealed interface SettingsResourceVersion {
+    data class Facts(val token: String) : SettingsResourceVersion
     data class Preferences(val version: SettingsStoreVersion) : SettingsResourceVersion
     data class Persona(
         val createdAt: Long,

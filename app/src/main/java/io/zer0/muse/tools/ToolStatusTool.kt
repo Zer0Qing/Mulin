@@ -63,7 +63,8 @@ object ToolStatusTool {
     ): String {
         val detail = args["detail"]?.trim()?.lowercase() ?: "summary"
         val state = automation.refreshPermissions()
-        val channels = buildChannels(state, runtimePermissionChecks)
+        val permissions = runtimePermissionChecks + registry.postChannel()
+        val channels = buildChannels(state, permissions)
         val screenEnabled = registry.isScreenAutomationEnabled()
         val catalog = executionContext?.let { registry.toolCatalog(it) }
         val criteria = catalog?.criteria
@@ -72,42 +73,56 @@ object ToolStatusTool {
         val registered = if (criteria == null) null else catalog.definitions
             .filter { it.name != AppUiVisibilityTool.NAME || allowsAppUi }
             .map { it.name }
-        if (registered == null) {
+        if (registered == null || catalog == null) {
             return buildString {
                 appendLine("## 工具通道条件")
                 appendLine()
-                appendChannelSection(state, runtimePermissionChecks)
+                appendChannelSection(state, permissions)
                 appendLine()
                 appendLine("屏幕自动化：${if (screenEnabled) "已开启" else "已关闭"}")
                 if (!screenEnabled) appendLine(SCREEN_AUTOMATION_OFF)
                 appendLine("当前调用没有可用的会话可见目录，未列出工具名称。请在正常会话中调用 tool_status。")
             }
         }
-        val directoryRestricted = registry.hasDirectoryBinding(executionContext?.sessionId)
+        val directoryRestricted = registry.hasDirectoryBinding(executionContext.sessionId)
         val (directoryBlocked, directoryAllowed) = registered.partition {
             io.zer0.muse.workspace.WorkspaceToolScope.refusalForBoundDirectory(it, directoryRestricted) != null
         }
-        val (screenOff, candidates) = directoryAllowed.partition { !screenEnabled && isScreenAutomationTool(it) }
-        val uncheckedChannels = Channel.entries.toSet() - runtimePermissionChecks.keys -
+        val scoped = catalog
+        val checks = registry.checkCatalog(scoped, registered.toSet(), directoryRestricted, executionContext)
+        val (dependencyBlocked, eligible) = directoryAllowed.partition { it in checks.blocked }
+        val (screenOff, candidates) = eligible.partition { !screenEnabled && isScreenAutomationTool(it) }
+        val uncheckedChannels = Channel.entries.toSet() - permissions.keys -
             setOf(Channel.ACCESSIBILITY, Channel.SHELL, Channel.ROOT)
         val possibleChannels = channels + uncheckedChannels
         val (possible, blocked) = candidates.partition { ToolRequirements.isUsable(it, possibleChannels) }
-        val (ready, unchecked) = possible.partition { ToolRequirements.isUsable(it, channels) }
-        val loadedNames = catalog?.loaded.orEmpty()
+        val verifiedSkills = if (registry.catalogChecks == null) emptySet() else scoped.skills.keys
+        val checkNeeded = scoped.definitions.filter { def ->
+            checks.needsCheck(def, verifiedSkills, executionContext.executionTarget)
+        }.mapTo(mutableSetOf()) { it.name }
+        val (ready, unchecked) = possible.partition { ToolRequirements.isUsable(it, channels) && it !in checkNeeded }
+        val loadedNames = scoped.loaded
         val mcpOnDemand = ToolExposurePolicy.onDemandMcpNames(registered)
-        val onDemand = registered.filter { isOnDemand(it) || it in mcpOnDemand }
+        val onDemand = registered.filter { isOnDemand(it) || it in mcpOnDemand || it in scoped.skills }
         val loadedOnDemand = onDemand.filter { it in loadedNames }
         val notLoadedOnDemand = onDemand.filter { it !in loadedNames }
 
         return buildString {
             appendLine("## 工具通道条件")
             appendLine()
-            appendChannelSection(state, runtimePermissionChecks)
+            appendChannelSection(state, permissions)
             appendLine()
             appendLine("屏幕自动化：${if (screenEnabled) "已开启" else "已关闭"}")
+            appendLine(scoped.stages(registered.toSet()))
+            (checks.localRuntime.keys - checks.blocked.keys).forEach { appendLine("$it ${checks.runtimeHint(it)}") }
+            dependencyBlocked.forEach { appendLine("$it ${checks.blocked[it]}") }
+            if (detail == "full" && scoped.offered != null) {
+                appendLine("已下发：" + registered.filter { it in scoped.offered }.joinToString())
+                appendLine("本轮未下发：" + registered.filter { it !in scoped.offered }.joinToString())
+            }
             appendLine(
                 "工具目录（可发现）共 ${registered.size} 个，满足已检查通道条件 ${ready.size} 个，" +
-                    "受阻（可授权恢复）${blocked.size + screenOff.size + directoryBlocked.size} 个，通道待确认 ${unchecked.size} 个。",
+                    "受阻 ${blocked.size + screenOff.size + directoryBlocked.size + dependencyBlocked.size} 个，执行条件待确认 ${unchecked.size} 个。",
             )
             if (criteria != null && ToolConfigStore.UNREADABLE in criteria.deniedToolNames) {
                 appendLine("工具审批策略不可读：当前按保守策略阻止执行；请打开 设置 → 工具 检查授权。")
@@ -119,7 +134,7 @@ object ToolStatusTool {
             if (criteria != null && criteria.mcpServerIds.isNotEmpty()) {
                 appendLine("已绑定 MCP 服务：目录只包含当前已注册工具；缺少预期工具时请在 助手设置 → 工具 检查连接。")
             }
-            if (executionContext?.sessionId != null) {
+            if (executionContext.sessionId != null) {
                 appendLine("按需工具：已装载 ${loadedOnDemand.size} 个，未加载 ${notLoadedOnDemand.size} 个（可用 find_tools 检索装载）。")
             }
             appendLine("目录只表示可发现；满足通道条件且进入本轮工具表、通过审批后才能执行。")
@@ -144,7 +159,7 @@ object ToolStatusTool {
             }
             if (detail == "full" && unchecked.isNotEmpty()) {
                 appendLine()
-                appendLine("### 通道待确认")
+                appendLine("### 执行条件待确认")
                 append(unchecked.joinToString(", "))
             }
             if (detail == "full" && screenOff.isNotEmpty()) {
@@ -166,8 +181,8 @@ object ToolStatusTool {
             appendLine(TOOL_ACCESS_SECTION)
             appendLine(
                 ToolExposurePolicy.toolAccessReport(
-                    assistantId = executionContext?.assistantId ?: "default",
-                    sessionId = executionContext?.sessionId,
+                    assistantId = executionContext.assistantId ?: "default",
+                    sessionId = executionContext.sessionId,
                     effectiveAtMs = System.currentTimeMillis(),
                     entries = accessEntries(
                         registered = registered,
@@ -175,9 +190,11 @@ object ToolStatusTool {
                         directoryBlocked = directoryBlocked.toSet(),
                         screenOff = screenOff.toSet(),
                         blocked = blocked.toSet(),
+                        dependencies = checks.blocked,
+                        unchecked = unchecked.toSet(),
                         loaded = loadedNames,
                         onDemand = onDemand.toSet(),
-                        riskOf = { name -> registry.getToolRiskLevel(name) },
+                        riskOf = { name -> scoped.definitions.firstOrNull { it.name == name }?.riskLevel },
                     ),
                 ),
             )
@@ -191,6 +208,8 @@ object ToolStatusTool {
         directoryBlocked: Set<String>,
         screenOff: Set<String>,
         blocked: Set<String>,
+        dependencies: Map<String, String>,
+        unchecked: Set<String>,
         loaded: Set<String>,
         onDemand: Set<String>,
         riskOf: (String) -> ToolRiskLevel?,
@@ -201,6 +220,8 @@ object ToolStatusTool {
             name in directoryBlocked -> "需要改用工作区工具"
             name in screenOff -> "屏幕自动化已关闭"
             name in blocked -> "通道条件未满足"
+            name in dependencies -> dependencies[name]
+            name in unchecked -> "执行条件待确认"
             else -> null
         }
         val needsConfirmation = reason == null &&
@@ -304,6 +325,7 @@ object ToolStatusTool {
         Channel.ROOT -> "Root"
         Channel.TERMUX -> "Termux"
         Channel.USAGE_STATS -> "使用情况访问"
+        Channel.NOTIFICATION_POST -> "发布通知（至少一个渠道，实际优先级另查）"
         Channel.NOTIFICATION_LISTENER -> "通知使用权"
         Channel.CONTACTS -> "联系人"
         Channel.SMS -> "短信"
@@ -321,6 +343,7 @@ object ToolStatusTool {
         Channel.ROOT -> "获取 Root 权限"
         Channel.TERMUX -> "安装并授权支持外部命令的 Termux"
         Channel.USAGE_STATS -> "设置 → 应用 → 特殊权限 → 使用情况访问"
+        Channel.NOTIFICATION_POST -> "设置 → 通知 → 应用及优先级渠道"
         Channel.NOTIFICATION_LISTENER -> "设置 → 通知 → 通知使用权"
         Channel.CONTACTS -> "授予联系人权限"
         Channel.SMS -> "授予短信权限"
@@ -369,6 +392,7 @@ internal fun Channel.englishLabel(): String = when (this) {
     Channel.ROOT -> "Root"
     Channel.TERMUX -> "Termux"
     Channel.USAGE_STATS -> "Usage access"
+    Channel.NOTIFICATION_POST -> "Notification posting and priority channel"
     Channel.NOTIFICATION_LISTENER -> "Notification access"
     Channel.CONTACTS -> "Contacts"
     Channel.SMS -> "SMS"

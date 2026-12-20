@@ -2115,6 +2115,17 @@
     <string name="mcp_market_filter_apply">Aplicar</string>
     <string name="mcp_install_runtime">Instalar entorno de ejecución</string>
     <string name="mcp_import_action">Importar configuración de MCP</string>
+    <string name="mcp_login_prepare">Este servicio requiere iniciar sesión. Continúa para comprobar la dirección.</string>
+    <string name="mcp_login_confirm">Comprueba el dominio y los permisos. Inicia sesión en el navegador del sistema y vuelve.</string>
+    <string name="mcp_login_scope">Se necesitan estos permisos. Comprueba el dominio y los permisos antes de continuar.</string>
+    <string name="mcp_login_refused">Acceso denegado. Comprueba los permisos de tu cuenta en el sitio oficial.</string>
+    <string name="mcp_login_manual">Consulta el sitio oficial para iniciar sesión. Introduce las claves solo en los ajustes de conexión MCP.</string>
+    <string name="mcp_login_local">Revisa el comando local y las variables de entorno en los ajustes de MCP según las instrucciones del servicio.</string>
+    <string name="mcp_login_external">El servicio solicita vincular otra cuenta. Comprueba la dirección completa y autoriza en el navegador del sistema.</string>
+    <string name="mcp_login_recheck">Verifica el resultado de las acciones anteriores antes de comprobar la conexión.</string>
+    <string name="mcp_login_go">Iniciar sesión</string>
+    <string name="mcp_login_verify">Comprobar conexión</string>
+    <string name="mcp_login_takeover">Tienes el control. Inicia sesión solo en el navegador del sistema. Revisa la página y la cuenta antes de devolver el control.</string>
     <string name="mcp_authorize_action">Autorizar conexión</string>
     <string name="mcp_edit_server">Editar conexión</string>
     <string name="settings_memory_about_you_title">Activar «Sobre ti» (perfil de usuario)</string>

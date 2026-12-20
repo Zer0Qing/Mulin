@@ -1,6 +1,7 @@
 package io.zer0.muse.data.session
 
 import android.content.Context
+import io.zer0.common.VerificationPrivacy
 import androidx.room.withTransaction
 import androidx.datastore.preferences.core.edit
 import io.zer0.ai.core.CallReceipt
@@ -123,6 +124,7 @@ class SessionRepository(
     private val pendingMessages: PendingMessageManager? = null,
 ) {
 
+    internal val taskNotes = TaskNotes(database)
     private val json = AppJson
     private val messageFtsDao: MessageFtsDao get() = database.messageFtsDao()
     private val regeneratedReplyRecoveryLock = Mutex()
@@ -3211,11 +3213,11 @@ class SessionRepository(
                         assistantMessageId = assistantMessageId,
                         sessionId = sessionId,
                         userMessageId = userMessageId,
-                        content = content,
+                        content = VerificationPrivacy.readable(content),
                         createdAt = createdAt,
                         updatedAt = System.currentTimeMillis(),
                         pendingToolCallId = pendingToolCallId,
-                        toolResultsJson = toolResultsJson,
+                        toolResultsJson = toolResultsJson.takeUnless(VerificationPrivacy::sensitive).orEmpty(),
                         isRegeneratedReply = isRegeneratedReply,
                     ),
                 )
@@ -3244,7 +3246,7 @@ class SessionRepository(
                             assistantMessageId = assistantMessageId,
                             sessionId = sessionId,
                             userMessageId = userMessageId,
-                            content = content,
+                            content = VerificationPrivacy.readable(content),
                             createdAt = createdAt,
                             updatedAt = System.currentTimeMillis(),
                         ),

@@ -1,15 +1,6 @@
 package io.zer0.muse.workspace
 
-/**
- * 目录列举的**结果合同**（对比清单 P2-01「目录游标」）。
- *
- * 原来的问题：`workspace_list` 把目录里所有条目一次性拼出来。
- * 一个几千项的目录会直接把上下文吃光，而且用户看到的是一段没有尽头、也没法接着看的清单。
- *
- * 这里不做真正的分页游标（多一个 offset 参数会让模型反复试探），而是：
- * **截断到上限 + 明确告诉它还有多少项、下一步该怎么做**。
- * 对模型来说，"缩小范围"比"翻页"更可靠 —— 它看得见自己在哪一层。
- */
+/** 先按授权目录和名称筛选，再按资源标识续页。 */
 object WorkspaceListContract {
 
     /** 一次最多展示多少项。 */
@@ -27,6 +18,7 @@ object WorkspaceListContract {
         val total: Int,
         val nextCursor: String?,
         val anchorIndex: Int?,
+        val start: Int = 0,
     ) {
         val shown: Int get() = entries.size
         val truncated: Boolean get() = nextCursor != null
@@ -55,14 +47,14 @@ object WorkspaceListContract {
         }
         val window = entries.drop(start).take(cap)
         val next = entries.getOrNull(start + window.size)?.key
-        return Page(window, entries.size, nextCursor = next, anchorIndex = anchorIndex)
+        return Page(window, entries.size, nextCursor = next, anchorIndex = anchorIndex, start = start)
     }
 
     /** 分页版渲染：未截断时与 [render] 相同，截断时给出按标识续页的游标。 */
     fun renderPage(page: Page, maxEntries: Int = MAX_ENTRIES): Rendered {
         if (page.entries.isEmpty()) return Rendered("(empty)", shown = 0, hidden = page.total)
         val lines = page.entries.map(Entry::line)
-        val hidden = (page.total - page.entries.size).coerceAtLeast(0)
+        val hidden = (page.total - page.start - page.entries.size).coerceAtLeast(0)
         val text = when {
             !page.truncated -> lines.joinToString("\n")
             else -> {

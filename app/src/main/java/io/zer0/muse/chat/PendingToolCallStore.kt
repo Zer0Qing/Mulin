@@ -81,6 +81,11 @@ object PendingToolCallStore {
         previous
     }
 
+    internal fun actionFile(owner: String): File {
+        require(owner.matches(Regex("[0-9a-f]{64}")))
+        return File(checkNotNull(fileRef).parentFile, "task_actions/v1/$owner")
+    }
+
     /** 内部:取当前文件(若未初始化则报错并返回 null,调用方需处理)。 */
     private fun file(): File? = fileRef ?: run {
         Logger.w(TAG, "fileRef 未初始化,请先调用 init(context);本次操作将被忽略")
@@ -101,7 +106,13 @@ object PendingToolCallStore {
             if (text.isBlank()) {
                 emptyList()
             } else {
-                AppJson.decodeFromString(ListSerializer(PendingToolCall.serializer()), text)
+                AppJson.decodeFromString(ListSerializer(PendingToolCall.serializer()), text).map { call ->
+                    if (!call.outcomeUnknown && call.result?.startsWith(io.zer0.muse.tools.ToolResultJudge.UNKNOWN_OUTCOME_PREFIX) == true) {
+                        call.copy(outcomeUnknown = true)
+                    } else {
+                        call
+                    }
+                }
             }
         }.onError { msg, t ->
             if (strict) throw IllegalStateException("Cannot read tool recovery records", t)
@@ -243,7 +254,11 @@ object PendingToolCallStore {
         saveAllInternal(
             current.map {
                 if (it == target) {
-                    it.copy(executionState = COMPLETED, result = result.take(MAX_RESULT_LENGTH), outcomeUnknown = outcomeUnknown)
+                    it.copy(
+                        executionState = COMPLETED,
+                        result = result.take(MAX_RESULT_LENGTH),
+                        outcomeUnknown = outcomeUnknown || result.startsWith(io.zer0.muse.tools.ToolResultJudge.UNKNOWN_OUTCOME_PREFIX),
+                    )
                 } else {
                     it
                 }

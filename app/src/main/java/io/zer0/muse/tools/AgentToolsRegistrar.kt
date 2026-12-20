@@ -6,8 +6,6 @@ import io.zer0.memory.fact.FactStore
 import io.zer0.memory.runtime.DeleteMemoryRequest
 import io.zer0.memory.runtime.DeleteMemoryResult
 import io.zer0.memory.runtime.MemoryScopeKey
-import io.zer0.memory.runtime.MemorySearchRequest
-import io.zer0.memory.runtime.MemorySearchResult
 import io.zer0.memory.runtime.MemoryUseCases
 import io.zer0.memory.runtime.PinMemoryRequest
 import io.zer0.memory.runtime.PinMemoryResult
@@ -179,11 +177,7 @@ class AgentToolsRegistrar(
                 ?: memoryAccessBlockReason(executionContext)
                 ?: saveMemoryViaUseCases(memoryUseCases, executionContext, args)
         }
-        toolRegistry.registerWithContext(DeleteMemoryTool.toolDef()) { args, executionContext ->
-            longTermMemoryWriteBlockReason(executionContext, "delete")
-                ?: memoryAccessBlockReason(executionContext)
-                ?: deleteMemoryViaUseCases(memoryUseCases, executionContext, args)
-        }
+        toolRegistry.registerMemoryFacts(memoryUseCases)
 
         // v2.x 阶段3:工具库按需检索(命中即装载,后续轮次可见;装载 ≠ 放行)
         toolRegistry.registerWithContext(FindToolsTool.toolDef()) { args, executionContext ->
@@ -318,9 +312,10 @@ class AgentToolsRegistrar(
                     "省略 card_id 时默认更新当前这条消息上的卡片。模板卡须保持数据结构，清单同一项须保留原 id。",
                 parameters = mapOf(
                     "card_id" to "Optional. The message id carrying the card. Omit it to update the card on the current message.",
-                    "data" to "Required. JSON text with the new data.",
+                    "data" to "Required. JSON object with the new data.",
                 ),
                 required = setOf("data"),
+                parameterTypes = mapOf("data" to "object"),
                 category = "built-in",
                 riskLevel = ToolRiskLevel.NORMAL,
             ),
@@ -361,6 +356,9 @@ class AgentToolsRegistrar(
         }
 
         // Phase 4C：通知
+        toolRegistry.toolAlertAvailable = notificationManager::canPostToolAlert
+        toolRegistry.catalogChecks = skillExecutor::catalogChecks
+        toolRegistry.catalogPermissions = { toolStatusRuntimePermissionChecks(context) }
         toolRegistry.register(NotifyTool.toolDef()) { args ->
             NotifyTool.execute(args, notificationManager)
         }
@@ -412,7 +410,7 @@ class AgentToolsRegistrar(
     }
 }
 
-private fun io.zer0.muse.tools.ToolExecutionContext.scopeKey(): MemoryScopeKey = MemoryScopeKey(
+internal fun ToolExecutionContext.scopeKey(): MemoryScopeKey = MemoryScopeKey(
     assistantId = assistantId?.takeIf { it.isNotBlank() } ?: "default",
     scope = scope,
     spaceId = spaceId,
@@ -437,6 +435,7 @@ internal fun longTermMemoryWriteBlockReason(context: ToolExecutionContext, actio
  * 要反映新状态。注册时定格会把「刚授权」报成未授权，也会把「已撤权」继续报成可用。
  */
 internal fun toolStatusRuntimePermissionChecks(context: Context): Map<ToolRequirements.Channel, Boolean> = mapOf(
+    ToolRequirements.Channel.NOTIFICATION_LISTENER to io.zer0.muse.notification.MuseNotificationListenerService.isConnected(),
     ToolRequirements.Channel.TERMUX to (TermuxChannel.get(context).availability() is TermuxChannel.Availability.Ready),
     ToolRequirements.Channel.CONTACTS to toolStatusPermissionGranted(context, android.Manifest.permission.READ_CONTACTS),
     ToolRequirements.Channel.CALENDAR to toolStatusPermissionGranted(context, android.Manifest.permission.READ_CALENDAR),
@@ -500,35 +499,14 @@ internal suspend fun unpinMemoryViaUseCases(useCases: MemoryUseCases, context: T
         )
     ) {
         UnpinMemoryResult.Removed -> "Unpinned successfully."
-        UnpinMemoryResult.Missing -> "No matching pinned memory found."
+        UnpinMemoryResult.Missing -> "Error: No unique matching pin. Select a pin in Assistant → Memory."
     }
 
-/**
- * delete_memory 的唯一实现路径。
- *
- * 只给 `match` 时先按同一作用域检索再删；检索带 includeSuppressed=true，
- * 否则「已退出自动召回」的记忆用户明确要求忘掉时反而删不掉。跨空间由 use case 拒绝。
- */
+/** Compatibility for internal typed callers. Model calls always require the versioned MemoryFactTools path. */
 internal suspend fun deleteMemoryViaUseCases(useCases: MemoryUseCases, context: ToolExecutionContext, args: Map<String, String>): String {
     val scope = context.scopeKey()
-    val idArg = args["id"]?.trim()?.toLongOrNull()
-    if (!args["id"].isNullOrBlank() && (idArg == null || idArg <= 0)) return "Error: invalid local memory ID."
-    val targetId = if (idArg != null && idArg > 0) {
-        idArg
-    } else {
-        val match = args["match"]?.trim().orEmpty()
-        if (match.isBlank()) {
-            null
-        } else {
-            when (
-                val found = useCases.search(MemorySearchRequest(scope = scope, query = match, limit = 5, includeSuppressed = true))
-            ) {
-                is MemorySearchResult.Found -> found.facts.firstOrNull()?.id
-                MemorySearchResult.Empty -> null
-            }
-        }
-    }
-    if (targetId == null) return "No matching memory found to delete."
+    val targetId = args["id"]?.trim()?.toLongOrNull()?.takeIf { it > 0 && "match" !in args }
+        ?: return "Error: invalid local memory ID."
     return when (val result = useCases.delete(DeleteMemoryRequest(scope, targetId, context.mayUseMemory ?: { true }))) {
         is DeleteMemoryResult.Deleted -> "Deleted from long-term memory (id: ${result.id})."
         DeleteMemoryResult.Missing -> "No matching memory found to delete."

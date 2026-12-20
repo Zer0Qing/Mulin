@@ -109,6 +109,7 @@ object SearchMemoryTool {
         }
         for (target in scopes) {
             if (executionContext.mayUseMemory?.invoke() == false) break
+            // Explicit and shared searches are pure reads, including suppressed matches.
             val result = useCases.search(
                 MemorySearchRequest(
                     scope = target,
@@ -125,7 +126,11 @@ object SearchMemoryTool {
             if (executionContext.mayUseMemory?.invoke() == false) break
             if (hits.isNotEmpty()) return renderCompiledHits(hits)
         }
-        return "No matching memories found."
+        return if (executionContext.mayUseMemory?.invoke() == false) {
+            "Error: Memory access changed."
+        } else {
+            "No matching memories found."
+        }
     }
 
     private suspend fun executeInternal(

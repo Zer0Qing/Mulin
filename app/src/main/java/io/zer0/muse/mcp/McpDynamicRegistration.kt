@@ -78,6 +78,8 @@ object McpDynamicRegistration {
         val tokenEndpoint: String,
         val registrationEndpoint: String? = null,
         val scopesSupported: List<String> = emptyList(),
+        val issuer: String = "",
+        val requireIssuer: Boolean = false,
     )
 
     /**
@@ -183,8 +185,12 @@ object McpDynamicRegistration {
         scopes: String = "",
         protectedResourceMetadataUrl: String? = null,
         resource: String = serverUrl,
+        confirm: suspend (McpAuthMetadata, String) -> Boolean = { _, _ -> true },
     ): McpOAuthConfig? = withContext(Dispatchers.IO) {
         val meta = discoverMetadata(serverUrl, protectedResourceMetadataUrl) ?: return@withContext null
+        if (resource != serverUrl || redirectUri != McpLoginPolicy.REDIRECT) return@withContext null
+        val requested = McpLoginPolicy.scopes(scopes)
+            ?: return@withContext null
         val regEndpoint = meta.registrationEndpoint ?: return@withContext null
         // Reject private targets and allow plain HTTP only when metadata stays on the same loopback origin.
         if (!isAllowedEndpoint(regEndpoint, serverUrl)) {
@@ -195,14 +201,18 @@ object McpDynamicRegistration {
             Logger.w(TAG, "OAuth endpoints 无效或不安全,拒绝")
             return@withContext null
         }
-        val registered = registerClient(regEndpoint, redirectUri, scopes = scopes, resourceUrl = serverUrl)
+        if (!confirm(meta, requested)) return@withContext null
+        val registered = registerClient(regEndpoint, redirectUri, scopes = requested, resourceUrl = serverUrl)
             ?: return@withContext null
+        if (registered.clientId.isBlank() || registered.clientSecret.isNotEmpty()) return@withContext null
         McpOAuthConfig(
             clientId = registered.clientId,
+            issuer = meta.issuer,
+            requireIssuer = meta.requireIssuer,
             redirectUri = redirectUri,
             authorizationEndpoint = meta.authorizationEndpoint,
             tokenEndpoint = meta.tokenEndpoint,
-            scopes = scopes,
+            scopes = requested,
             resource = safeResourceIdentifier(resource),
             enabled = true,
         )
@@ -219,16 +229,8 @@ object McpDynamicRegistration {
 
     fun scopeFromChallenge(header: String): String? = challengeParameter(header, "scope")
 
-    private fun challengeParameter(header: String, name: String): String? {
-        val match = Regex(
-            "(?:^|[,\\s])${Regex.escape(name)}\\s*=\\s*(?:\"([^\"]*)\"|([^,\\s]+))",
-            RegexOption.IGNORE_CASE,
-        ).find(header) ?: return null
-        return (
-            match.groupValues.getOrNull(1)?.takeIf(String::isNotEmpty)
-                ?: match.groupValues.getOrNull(2)
-            )?.trim()?.takeIf(String::isNotBlank)
-    }
+    private fun challengeParameter(header: String, name: String): String? =
+        McpLoginPolicy.challenge(header)?.get(name)
 
     internal fun isAllowedEndpoint(value: String, resourceUrl: String): Boolean = runCatching {
         val url = value.toHttpUrl()
@@ -251,6 +253,7 @@ private object McpMetadataDiscovery {
         serverUrl: String,
         protectedResourceMetadataUrl: String?,
     ): McpDynamicRegistration.McpAuthMetadata? = withContext(Dispatchers.IO) {
+        if (McpLoginPolicy.resource(serverUrl) == null) return@withContext null
         val client = McpHttpSecurity.secureClient(baseClient, serverUrl)
         val urls = resourceMetadataUrls(serverUrl, protectedResourceMetadataUrl) ?: return@withContext null
         resultOf {
@@ -262,9 +265,11 @@ private object McpMetadataDiscovery {
     private fun resourceMetadataUrls(serverUrl: String, hint: String?): List<String>? {
         val base = baseUrl(serverUrl) ?: return null
         return buildList {
-            hint?.takeIf { McpDynamicRegistration.isAllowedEndpoint(it, serverUrl) }?.let(::add)
-            add("$base/.well-known/oauth-protected-resource")
+            hint?.takeIf {
+                McpLoginPolicy.sameOrigin(it, serverUrl) && McpDynamicRegistration.isAllowedEndpoint(it, serverUrl)
+            }?.let(::add)
             add("$base/.well-known/oauth-protected-resource${serverUrl.toHttpPath()}")
+            add("$base/.well-known/oauth-protected-resource")
         }.distinct()
     }
 
@@ -273,23 +278,11 @@ private object McpMetadataDiscovery {
         resource: JsonObject,
         resourceUrl: String,
     ): McpDynamicRegistration.McpAuthMetadata? {
+        val expected = McpLoginPolicy.resource(resourceUrl) ?: return null
+        if (resource["resource"]?.jsonPrimitive?.contentOrNull != expected) return null
         val authServers = resource["authorization_servers"]?.let(::parseStringArray).orEmpty()
-        return if (authServers.isEmpty()) {
-            directAuthMetadata(resource)
-        } else {
-            discoverFirstAuthServer(client, authServers, resourceUrl)
-        }
-    }
-
-    private fun directAuthMetadata(resource: JsonObject): McpDynamicRegistration.McpAuthMetadata? {
-        val authorizationEndpoint = resource["authorization_endpoint"]?.jsonPrimitive?.contentOrNull ?: return null
-        val tokenEndpoint = resource["token_endpoint"]?.jsonPrimitive?.contentOrNull ?: return null
-        return McpDynamicRegistration.McpAuthMetadata(
-            authorizationEndpoint = authorizationEndpoint,
-            tokenEndpoint = tokenEndpoint,
-            registrationEndpoint = resource["registration_endpoint"]?.jsonPrimitive?.contentOrNull,
-            scopesSupported = parseScopes(resource["scopes_supported"]),
-        )
+        return discoverFirstAuthServer(client, authServers, resourceUrl)
+            ?.copy(scopesSupported = parseScopes(resource["scopes_supported"]))
     }
 
     private suspend fun discoverFirstAuthServer(
@@ -305,21 +298,33 @@ private object McpMetadataDiscovery {
     }
 
     private suspend fun fetchAuthServerMetadata(client: OkHttpClient, authServer: String, resourceUrl: String): JsonObject? {
+        if (McpLoginPolicy.resource(authServer) == null) return null
+        if (!McpDynamicRegistration.isAllowedEndpoint(authServer, resourceUrl)) return null
         val base = baseUrl(authServer) ?: return null
-        val path = "/.well-known/oauth-authorization-server"
-        return fetchJson(client, "$base$path", resourceUrl)
-            ?: fetchJson(client, "$base$path${authServer.toHttpPath()}", resourceUrl)
+        val suffix = authServer.toHttpPath().trimEnd('/')
+        return listOf(
+            "$base/.well-known/oauth-authorization-server$suffix",
+            "$base/.well-known/openid-configuration$suffix",
+            "$base$suffix/.well-known/openid-configuration",
+        ).distinct().firstNotNullOfOrNull { fetchJson(client, it, resourceUrl) }
     }
 
     private fun parseAuthMetadata(auth: JsonObject, authServer: String): McpDynamicRegistration.McpAuthMetadata? {
         val issuer = auth["issuer"]?.jsonPrimitive?.contentOrNull
-        if (issuer != null && issuer.trimEnd('/') != authServer.trimEnd('/')) return null
+        if (issuer != authServer || "S256" !in parseScopes(auth["code_challenge_methods_supported"])) return null
         val authorizationEndpoint = auth["authorization_endpoint"]?.jsonPrimitive?.contentOrNull ?: return null
         val tokenEndpoint = auth["token_endpoint"]?.jsonPrimitive?.contentOrNull ?: return null
+        val registration = auth["registration_endpoint"]?.jsonPrimitive?.contentOrNull
+        if (listOfNotNull(authorizationEndpoint, tokenEndpoint, registration).any {
+                !McpLoginPolicy.sameOrigin(it, issuer) || McpLoginPolicy.resource(it) == null
+            }
+        ) return null
         return McpDynamicRegistration.McpAuthMetadata(
+            issuer = issuer,
+            requireIssuer = auth["authorization_response_iss_parameter_supported"]?.jsonPrimitive?.content == "true",
             authorizationEndpoint = authorizationEndpoint,
             tokenEndpoint = tokenEndpoint,
-            registrationEndpoint = auth["registration_endpoint"]?.jsonPrimitive?.contentOrNull,
+            registrationEndpoint = registration,
             scopesSupported = parseScopes(auth["scopes_supported"]),
         )
     }

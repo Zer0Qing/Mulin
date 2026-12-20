@@ -2176,6 +2176,55 @@ class AgentBotRepository(
             }
     }.orEmpty()
 
+    /** Read only the selected branch or the bound native conversation. Never reconcile a pending execution. */
+    internal suspend fun inquiryMissions(
+        bot: String,
+        sessionId: String,
+        space: String,
+        generation: Long,
+        visibleQuestions: Set<String>?,
+        selected: String?,
+        latestQuestion: String?,
+    ): List<InquiryMission>? = readMissionLedger(generation) {
+        val db = database ?: return@readMissionLedger null
+        val session = db.sessionDao().getById(sessionId) ?: return@readMissionLedger null
+        if (session.assistantId != bot || session.deletedAt != null || session.archived || session.isMiniPhone ||
+            session.externalA2aSession || space.isBlank() || currentSpaceId() != space
+        ) return@readMissionLedger null
+        if (visibleQuestions == null) {
+            val binding = bindingDao.getById(bot) ?: return@readMissionLedger null
+            if (!session.isAgentSession || !binding.enabled || binding.assistantId != bot ||
+                binding.canonicalAgentSessionId != sessionId
+            ) return@readMissionLedger null
+        }
+        val scoped = taskDao.listByOriginSession(sessionId).filter { task ->
+            (selected == null || task.taskId == selected) && (visibleQuestions == null || task.requestMessageId in visibleQuestions) &&
+                (selected != null || task.requestMessageId == latestQuestion || !BotTaskStatus.isTerminal(task.status))
+        }
+        if (scoped.any { !it.hasStoredTaskSpace() || it.executionSpaceId() != space }) return@readMissionLedger null
+        val candidates = scoped.mapNotNull { task ->
+            val source = db.messageDao().getById(sessionId, task.requestMessageId)
+            if (source == null || source.role != "USER" || source.deletedAt != null || source.superseded) return@mapNotNull null
+            val identity = AgentTurnIdentity(bot, sessionId, source.id, task.revision.toLong())
+            if (findConversationMission(identity, task.taskId) == null) return@mapNotNull null
+            val live = if (task.nativeLive) liveLedger?.get(task.taskId) ?: return@mapNotNull null else null
+            if (live != null && (live.binding.requestMessageId != source.id || live.binding.revision != task.revision ||
+                    live.binding.botId != bot || live.binding.originSessionId != sessionId || live.binding.spaceId != space ||
+                    live.binding.generation != generation)
+            ) return@mapNotNull null
+            InquiryMission(task, live)
+        }
+        if (candidates.size != scoped.size || selected != null && candidates.size != 1) return@readMissionLedger null
+        val active = candidates.filterNot { BotTaskStatus.isTerminal(it.task.status) }
+        val targets = active.ifEmpty { candidates }
+        val target = targets.singleOrNull() ?: return@readMissionLedger targets
+        val task = target.task
+        val identity = AgentTurnIdentity(bot, sessionId, task.requestMessageId, task.revision.toLong())
+        val status = readConversationMission(identity, generation, task.taskId) ?: return@readMissionLedger null
+        if (status.currentTaskStatus != task.status || currentSpaceId() != space) return@readMissionLedger null
+        listOf(target.copy(steps = status.stepsDone, total = status.stepsTotal))
+    }
+
     internal suspend fun readConversationMission(
         identity: AgentTurnIdentity,
         generation: Long,
@@ -2467,6 +2516,32 @@ class AgentBotRepository(
         updateActiveRun(run, generation) { _, stored ->
             if (workflowId.isBlank() || stored.deviceWorkflowId != workflowId) return@updateActiveRun false
             runDao.upsert(stored.copy(deviceWorkflowId = ""))
+            true
+        }
+
+    internal suspend fun actionRestricted(task: BotTaskEntity): Boolean {
+        val policy = io.zer0.muse.tools.TaskActionPolicy
+        if (policy.restricted(task.goal) || policy.restricted(task.acceptanceCriteria)) return true
+        val db = database ?: return false
+        val sourceIds = eventDao.listHistoryEvents(task.taskId, task.botId, task.originSessionId)
+            .filter { it.kind == BotEventKind.TASK_STEERED && it.payloadRef.isNotBlank() }
+            .map { it.payloadRef } + task.requestMessageId
+        return sourceIds.distinct().any { id ->
+            val source = db.messageDao().getById(task.originSessionId, id)
+            source != null && source.role == io.zer0.ai.core.MessageRole.USER.name && policy.restricted(source.content)
+        }
+    }
+
+    internal suspend fun parkRestrictedAction(run: TaskRunEntity, generation: Long) =
+        updateActiveRun(run, generation) { task, stored ->
+            val timestamp = now()
+            runDao.upsert(
+                stored.copy(
+                    status = TaskRunStatus.WAITING_USER, finishedAt = timestamp,
+                    errorCode = io.zer0.muse.tools.TaskActionPolicy.RESTRICTED,
+                ),
+            )
+            settleInterruptedTaskLocked(task, BotTaskStatus.NEEDS_USER, timestamp)
             true
         }
 

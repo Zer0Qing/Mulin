@@ -280,12 +280,16 @@ class SkillSearchToolsImplTest {
             webSearchCoordinator = io.zer0.muse.web.WebSearchCoordinator(service),
             webSearchPolicyProvider = { io.zer0.muse.web.WebSearchPolicy(maxSearchesPerTurn = 1, enabled = allowed) },
         )
-        val url = "https://fixture.invalid/path"
-        listOf(-1, 404, 503).forEach { assertEquals(null, tools.degradeToSearchSummary(url, it, turnKey = "test")) }
-        allowed = true
-        listOf(401, 403).forEach { assertEquals(null, tools.degradeToSearchSummary(url, it, turnKey = "test")) }
+        val target = okhttp3.Request.Builder().url("https://fixture.invalid/path").build()
+        for (code in listOf(401, 402, 403, 404, 429, 503)) {
+            val response = okhttp3.Response.Builder().request(target).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(code).message("fixture").build()
+            assertEquals(null, publicTextRepresentation(target, response, OkHttpClient(), emptyMap()))
+        }
+        tools.execWebSearch(mapOf("query" to "offline"), "test")
         assertEquals(0, calls)
-        tools.degradeToSearchSummary(url, 404, turnKey = "test")
+        allowed = true
+        tools.execWebSearch(mapOf("query" to "first"), "test")
         val blocked = tools.execWebSearch(mapOf("query" to "android"), "test")
         assertTrue(blocked.contains("1 次"))
         assertEquals(1, calls)

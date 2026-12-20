@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.common.VerificationPrivacy
 import android.content.Context
 import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
@@ -44,7 +45,7 @@ internal class ChatInputController(
         val sessionId = activeQueueSession(state) ?: return false
         if (state.isDrawMode || preview?.composer?.let { it != state.currentComposerSnapshot() } == true) return false
         val item = state.pendingMessage(sessionId, autoSteer = false)
-        if (!item.hasContent) return false
+        if (!item.hasContent || VerificationPrivacy.refuseInput(item.outgoingText())) return false
         val added = preview?.bubbles?.mapIndexed { index, text ->
             if (index == 0) {
                 item.copy(text = text)
@@ -89,6 +90,7 @@ internal class ChatInputController(
     }
 
     suspend fun editPendingSend(id: Uuid, text: String): Boolean {
+        if (VerificationPrivacy.refuseInput(text)) return false
         val state = accessor.snapshot
         val item = state.pendingMessageById(id)?.takeUnless { state.isDrawMode } ?: return false
         val edited = item.copy(text = text, autoSteer = false)

@@ -38,6 +38,25 @@ class ToolRouteExecutionGuard(private val registry: ToolRegistry) {
         return null
     }
 
+    internal suspend fun executeHostCall(
+        call: io.zer0.ai.core.ToolCall,
+        argumentsJson: String,
+        snapshot: ToolRouteSnapshot,
+        executionContext: ToolExecutionContext,
+        confirmed: Boolean,
+    ): String {
+        val registration = snapshot.registrations[call.name]
+        if (registration?.definition?.mcpOrigin?.requiresFreshApproval != true) {
+            return executeFromJson(call.name, argumentsJson, snapshot, executionContext)
+        }
+        if (!confirmed || call.arguments != argumentsJson || !registry.registrationIsCurrent(call.name, registration)) {
+            return "Error: Fresh MCP confirmation required."
+        }
+        return kotlinx.coroutines.withContext(McpCallApproval(call, registration, executionContext)) {
+            executeFromJson(call.name, argumentsJson, snapshot, executionContext)
+        }
+    }
+
     suspend fun executeFromJson(
         name: String,
         argumentsJson: String,
@@ -50,7 +69,10 @@ class ToolRouteExecutionGuard(private val registry: ToolRegistry) {
         validateLocal(name, snapshot)?.let { return "Error: $it" }
         val registration = snapshot?.registrations?.get(name)
         val execution = if (registration != null) {
-            val scope = executionContext ?: return "Error: 工具调用缺少会话上下文。"
+            val scope = executionContext
+            if (scope == null || (name in MemoryActions.all || name == "mcp_login") && scope.mayExecute == null) {
+                return "Error: Original tool authorization is missing."
+            }
             val route = checkNotNull(snapshot)
             scope.copy(
                 expectedRouteRegistration = registration,

@@ -229,6 +229,7 @@ val memoryModule: Module = module {
                 get<io.zer0.memory.fact.FactDbProvider>().getFactStore(assistantId)
             },
             pinnedMemoryStore = get(),
+            projectionDb = get(),
         )
     }
 }

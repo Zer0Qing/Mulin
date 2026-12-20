@@ -9,7 +9,6 @@ import androidx.datastore.preferences.core.edit
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.AppJson
-import io.zer0.common.Hashing
 import io.zer0.common.Logger
 import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
@@ -17,6 +16,7 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.plugin.checkToolPkgSettingsCommit
 import io.zer0.muse.tools.AgentCapability
 import io.zer0.muse.tools.SkillExecutor
+import io.zer0.muse.tools.ToolConfigStore
 import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.data.museSettingsDataStore
 import kotlin.uuid.Uuid
@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -71,7 +72,22 @@ class AssistantRepository(
     internal fun observeById(id: String): Flow<AssistantEntity?> = dao.observeById(id)
 
     internal suspend fun updateToolIdsIfCurrent(id: String, expected: String, ids: List<String>): Boolean =
-        dao.updateToolIdsIfCurrent(id, expected, serializeStringList(ids)) == 1
+        selectionLock.withLock {
+            val generation = ProcessWriteGate.generation
+            val row = dao.getById(id)?.takeIf { it.toolIdsJson == expected } ?: return@withLock false
+            if (ProcessWriteGate.restoring || ids.any { it == ToolConfigStore.UNREADABLE }) return@withLock false
+            // Disabling every new entry can reproduce the old seed exactly. Persist intent before the CAS.
+            if (ids.isNotEmpty()) {
+                context.museSettingsDataStore.edit { prefs ->
+                    val key = DefaultAssistantTools.edits
+                    if (!ProcessWriteGate.restoring && generation == ProcessWriteGate.generation) {
+                        prefs[key] = prefs[key].orEmpty() + DefaultAssistantTools.owner(row)
+                    }
+                }
+            }
+            !ProcessWriteGate.restoring && generation == ProcessWriteGate.generation &&
+                dao.updateToolIdsIfCurrent(id, expected, serializeStringList(ids)) == 1
+        }
 
     internal fun extensionIds(assistant: AssistantEntity, kind: AssistantExtensionKind): List<String> = when (kind) {
         AssistantExtensionKind.QUICK_MESSAGE -> parseQuickMessageIds(assistant)
@@ -453,7 +469,7 @@ class AssistantRepository(
     }
 
     internal suspend fun updateMcpTrialAccess(assistant: AssistantEntity, serverIds: Set<String>, toolIds: Set<String>): Boolean =
-        dao.updateMcpTrialAccess(
+        DefaultAssistantTools.parseSelection(assistant.toolIdsJson) != null && dao.updateMcpTrialAccess(
             id = assistant.id,
             expectedServerIds = assistant.mcpServerIdsJson,
             expectedToolIds = assistant.toolIdsJson,
@@ -522,11 +538,16 @@ class AssistantRepository(
         selectionLock.withLock {
             authorize()
             check(target.enabled && dao.getById(target.id) == target) { "Character card changed while awaiting approval" }
-            requireNotNull(settings).selectToolPkgDefaultAssistant(expected, target.id)
+            requireNotNull(settings).selectToolPkgDefaultAssistant(expected, target.openingOwner)
+            migrateSelectedTools(target.id)
         }
 
     internal suspend fun selectDefault(id: String): Unit = selectionLock.withLock {
-        if (dao.getById(id)?.enabled == true) settings?.saveDefaultAssistantId(id)
+        val selected = dao.getById(id)
+        if (settings != null && selected?.enabled == true) {
+            settings.saveDefaultAssistant(selected.openingOwner)
+            migrateSelectedTools(id)
+        }
     }
 
     internal suspend fun move(id: String, delta: Int) {
@@ -558,15 +579,16 @@ class AssistantRepository(
         }
         // 偏好与数据库不能共用事务，只有记录仍存在时才回滚指针。
         withContext(NonCancellable) {
-            if (current == id) prefs.saveDefaultAssistantId(requireNotNull(successor).id)
+            if (current == id) prefs.saveDefaultAssistant(requireNotNull(successor).openingOwner)
             try {
                 deleteRowsAndMemory(id)
             } catch (error: Exception) {
                 if (current == id && dao.getById(id) != null && prefs.getDefaultAssistantId() == successor?.id) {
-                    prefs.saveDefaultAssistantId(current)
+                    prefs.saveDefaultAssistant(target.openingOwner)
                 }
                 throw error
             }
+            if (current == id) migrateSelectedTools(requireNotNull(successor).id)
         }
     }
 
@@ -616,37 +638,43 @@ class AssistantRepository(
         val prefs = settings ?: return@withLock
         val current = prefs.getDefaultAssistantId()
         if (dao.getById(current)?.enabled != true) {
-            dao.getAll().firstOrNull { it.enabled }?.let { prefs.saveDefaultAssistantId(it.id) }
+            dao.getAll().firstOrNull { it.enabled }?.let {
+                prefs.saveDefaultAssistant(it.openingOwner)
+                migrateSelectedTools(it.id)
+            }
+        } else if (current == id && enabled) {
+            migrateSelectedTools(id)
         }
     }
 
     suspend fun count(): Int = dao.count()
 
-    /** Seed an empty library and reconcile only selections that still match a shipped seed. */
-    suspend fun ensureDefaultExists(preferredDefaultId: String? = null, catalogToolIds: List<String>? = null): String {
-        val tools = catalogToolIds?.takeIf { it.isNotEmpty() }
-        val defaultId = if (database != null) {
-            database.withTransaction { prepareDefaultAssistant(preferredDefaultId, tools) }
-        } else {
-            prepareDefaultAssistant(preferredDefaultId, tools)
-        }
-        if (tools != null && defaultId.catalogCheckedAt != null) {
-            namePreferences.edit().putLong(KEY_DEFAULT_CATALOG_CHECKED, defaultId.catalogCheckedAt).apply()
-        }
-        if (settings != null && !ProcessWriteGate.restoring) {
-            selectionLock.withLock {
-                val current = settings.getDefaultAssistantId()
-                if (dao.getById(current)?.enabled != true && dao.getById(defaultId.selectedId)?.enabled == true) {
-                    settings.saveDefaultAssistantId(defaultId.selectedId)
-                }
+    // Only the public built-in registration snapshot is process-wide. Choices belong to assistant rows.
+    private var startupCatalog: List<String>? = null
+
+    suspend fun ensureDefaultExists(preferredDefaultId: String? = null, catalogToolIds: List<String>? = null): String =
+        selectionLock.withLock {
+            catalogToolIds?.takeIf { it.isNotEmpty() }?.let { startupCatalog = DefaultAssistantTools.seed(it) }
+            val generation = ProcessWriteGate.generation
+            val preferred = settings?.getDefaultAssistantId()?.takeIf { it.isNotBlank() } ?: preferredDefaultId
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) {
+                return@withLock preferred ?: BUILT_IN_ASSISTANT_ID
             }
+            val selected = if (database != null) {
+                database.withTransaction { prepareDefaultAssistant(preferred, startupCatalog) }
+            } else {
+                prepareDefaultAssistant(preferred, startupCatalog)
+            }
+            if (!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation) {
+                if (settings != null && preferred != selected) {
+                    dao.getById(selected)?.takeIf { it.enabled }?.let { settings.saveDefaultAssistant(it.openingOwner) }
+                }
+                migrateSelectedTools(selected, generation)
+            }
+            selected
         }
-        return defaultId.selectedId
-    }
 
-    private data class DefaultAssistantStartup(val selectedId: String, val catalogCheckedAt: Long? = null)
-
-    private suspend fun prepareDefaultAssistant(preferredId: String?, catalogToolIds: List<String>?): DefaultAssistantStartup {
+    private suspend fun prepareDefaultAssistant(preferredId: String?, catalogToolIds: List<String>?): String {
         reconcileBuiltInAssistant()
         val allSkillIds = SkillExecutor.BUILT_IN_SKILLS.map { it.id }
         if (dao.count() == 0) {
@@ -667,46 +695,43 @@ class AssistantRepository(
                 ),
             )
         }
-        val selectedId = preferredId?.takeIf { it.isNotBlank() && dao.getById(it)?.enabled == true }
+        return preferredId?.takeIf { it.isNotBlank() && dao.getById(it)?.enabled == true }
             ?: dao.getById(BUILT_IN_ASSISTANT_ID)?.takeIf { it.enabled }?.id
             ?: dao.getAll().firstOrNull { it.enabled }?.id
             ?: dao.getAll().firstOrNull()?.id
             ?: BUILT_IN_ASSISTANT_ID
-        val builtIn = dao.getById(BUILT_IN_ASSISTANT_ID)
-        if (builtIn == null || catalogToolIds == null || ProcessWriteGate.restoring ||
-            namePreferences.getLong(KEY_DEFAULT_CATALOG_CHECKED, Long.MIN_VALUE) == builtIn.createdAt
-        ) {
-            return DefaultAssistantStartup(selectedId)
-        }
-
-        migrateDefaultCatalog(builtIn, catalogToolIds, allSkillIds)
-        return DefaultAssistantStartup(selectedId, builtIn.createdAt)
     }
 
-    private suspend fun migrateDefaultCatalog(assistant: AssistantEntity, toolIds: List<String>, skillIds: List<String>) {
-        val legacyTools = Hashing.sha256Hex(parseToolIds(assistant).joinToString("\n"))
-        if (legacyTools !in LEGACY_DEFAULT_TOOL_SEEDS) return
-        val legacySkills = Hashing.sha256Hex(parseSkillIds(assistant).joinToString("\n"))
-        val nextSkills = if (legacyTools in LEGACY_DEFAULT_TOOL_SEEDS_BEFORE_SKILL_RESOURCE &&
-            legacySkills == LEGACY_DEFAULT_SKILL_SEED_BEFORE_RESOURCE
-        ) {
-            serializeStringList(skillIds)
-        } else {
-            assistant.skillIdsJson
+    private suspend fun migrateSelectedTools(id: String, generation: Long = ProcessWriteGate.generation) {
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return
+        val row = dao.getById(id)?.takeIf { it.enabled } ?: return
+        val ids = parseToolIds(row)
+        val seed = DefaultAssistantTools.legacySeed(ids, startupCatalog, parseMcpServerIds(row)) ?: return
+        val explicit = context.museSettingsDataStore.data.first()[DefaultAssistantTools.edits].orEmpty()
+        if (DefaultAssistantTools.owner(row) in explicit) return
+        val tools = serializeStringList(ids + (DefaultAssistantTools.defaults - ids.toSet()))
+        if (database == null) {
+            dao.updateToolIdsIfCurrent(id, row.toolIdsJson, tools)
+        } else database.withTransaction {
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction
+            val live = dao.getById(id) ?: return@withTransaction
+            if (!live.enabled || live.createdAt != row.createdAt || live.toolIdsJson != row.toolIdsJson) return@withTransaction
+            if (id == BUILT_IN_ASSISTANT_ID && seed.needsSkillUpgrade(parseSkillIds(live))) {
+                val skills = serializeStringList(SkillExecutor.BUILT_IN_SKILLS.map { it.id })
+                dao.upsert(live.copy(toolIdsJson = tools, skillIdsJson = skills))
+            } else {
+                dao.updateToolIdsIfCurrent(id, row.toolIdsJson, tools)
+            }
         }
-        dao.upsert(assistant.copy(toolIdsJson = serializeStringList(toolIds), skillIdsJson = nextSkills))
     }
 
     private val namePreferences get() = context.getSharedPreferences("muse_migration", Context.MODE_PRIVATE)
 
     internal suspend fun reconcileAfterRestore(preferredDefaultId: String) {
-        if (count() == 0) {
-            ensureDefaultExists(preferredDefaultId)
-        } else if (database != null) {
-            database.withTransaction { reconcileBuiltInAssistant() }
-        } else {
-            reconcileBuiltInAssistant()
-        }
+        // A replacement may reuse an ID for an unrelated row. Never follow a stale local pointer.
+        val owner = dao.getById(preferredDefaultId)?.openingOwner
+        settings?.discardReplacedDefault(preferredDefaultId, owner)
+        ensureDefaultExists(preferredDefaultId)
     }
 
     private suspend fun reconcileBuiltInAssistant() {
@@ -797,20 +822,6 @@ class AssistantRepository(
 
     companion object {
         private const val ROLE_HISTORY_LIMIT = 20
-        private const val KEY_DEFAULT_CATALOG_CHECKED = "default_catalog_checked_creation"
-
-        // Fingerprint ordered snapshots to leave partial and reordered selections alone.
-        private val LEGACY_DEFAULT_TOOL_SEEDS_BEFORE_SKILL_RESOURCE = setOf(
-            "e5838cbe1e9d304820df3bdebf4b5ac6c40d261ced5964e684ec080004656e5d",
-            "9b0f3782afc73e9a3ce6e4e29814ed872980eb40b258a2f92245313f0acdb51e",
-        )
-        private val LEGACY_DEFAULT_TOOL_SEEDS = LEGACY_DEFAULT_TOOL_SEEDS_BEFORE_SKILL_RESOURCE + setOf(
-            "7e93f2af70bd586644b2a9de186412340264172ae6ec0389e8ae25a772948ab5",
-            "8c45c19cabebdfa023fc28674c107552ecf54ee314ffca083cb5e2b763f08d2d",
-        )
-        private const val LEGACY_DEFAULT_SKILL_SEED_BEFORE_RESOURCE =
-            "ebd0c40f9b957ac050cd57872a128244fa6a8537e1afbbf217be43d86c6ae11d"
-
         internal const val BUILT_IN_ASSISTANT_ID = "default"
         internal const val BUILT_IN_ASSISTANT_NAME = "小聆"
         internal const val BUILT_IN_ASSISTANT_AVATAR_PATH = "drawable/default_assistant_avatar"
@@ -855,7 +866,8 @@ class AssistantRepository(
     fun parseTags(entity: AssistantEntity): List<String> = parseStringList(entity.tagsJson)
 
     /** 把 [AssistantEntity.toolIdsJson] 反序列化为 [String] 列表。 */
-    fun parseToolIds(entity: AssistantEntity): List<String> = parseStringList(entity.toolIdsJson)
+    fun parseToolIds(entity: AssistantEntity): List<String> =
+        DefaultAssistantTools.parseSelection(entity.toolIdsJson) ?: listOf(ToolConfigStore.UNREADABLE)
 
     /** 把 [AssistantEntity.mcpServerIdsJson] 反序列化为 [String] 列表。 */
     fun parseMcpServerIds(entity: AssistantEntity): List<String> = parseStringList(entity.mcpServerIdsJson)

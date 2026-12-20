@@ -1,5 +1,7 @@
 package io.zer0.muse
 
+import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.assistant.DefaultAssistantTools
 import io.zer0.muse.tools.SessionPermissionStore
 import io.zer0.muse.tools.ToolConfigStore
 import io.zer0.muse.tools.ToolRegistry
@@ -25,7 +27,7 @@ val appToolModule = module {
             val assistants = get<io.zer0.muse.data.assistant.AssistantRepository>()
             val policies = get<ToolConfigStore>()
             registry.catalogPolicy = { assistantId ->
-                currentToolCatalogPolicy(assistants, policies, assistantId ?: "default")
+                currentToolCatalogPolicy(assistants, policies, settings, assistantId ?: AssistantRepository.BUILT_IN_ASSISTANT_ID)
             }
         }
     }
@@ -140,9 +142,10 @@ val appToolModule = module {
 }
 
 
-private suspend fun currentToolCatalogPolicy(
+internal suspend fun currentToolCatalogPolicy(
     assistants: io.zer0.muse.data.assistant.AssistantRepository,
     policies: ToolConfigStore,
+    settings: io.zer0.muse.data.SettingsRepository,
     assistantId: String,
 ): io.zer0.muse.tools.ToolSchemaRules.Criteria {
     val rules = io.zer0.muse.tools.ToolSchemaRules
@@ -154,12 +157,13 @@ private suspend fun currentToolCatalogPolicy(
         }
         val global = policies.policiesFlow.first()
         val local = policies.assistantPolicies.observe(assistant).first()
+        val paused = DefaultAssistantTools.unavailableMemory(assistant, settings.memoryEnabledFlow.first())
         if (io.zer0.common.ProcessWriteGate.restoring || io.zer0.common.ProcessWriteGate.generation != generation) {
             return rules.criteriaFor(assistant, setOf(ToolConfigStore.UNREADABLE))
         }
         val denied = global.filterValues { it == io.zer0.muse.tools.ToolApprovalPolicy.ALWAYS_DENY }.keys +
             local.keys.filter { io.zer0.muse.tools.assistantToolPolicyOf(local, it) == io.zer0.muse.tools.AssistantToolPolicy.DENY }
-        return rules.criteriaFor(assistant, denied)
+        return rules.criteriaFor(assistant, denied + paused)
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled
     } catch (error: Exception) {

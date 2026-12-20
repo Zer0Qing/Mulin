@@ -194,10 +194,15 @@ class MuseNotificationManager(private val context: Context) {
             }
     }
 
-    internal fun postToolAlert(title: String, body: String, level: ToolAlertPriority): Boolean {
+    internal fun canPostToolAlert(level: ToolAlertPriority): Boolean {
         if (!notificationsAllowed()) return false
         val channel = nm.getNotificationChannel(level.channel) ?: return false
         if (channel.importance == NotificationManager.IMPORTANCE_NONE) return false
+        return android.os.Build.VERSION.SDK_INT < 28 || channel.group?.let { nm.getNotificationChannelGroup(it)?.isBlocked } != true
+    }
+
+    internal fun postToolAlert(title: String, body: String, level: ToolAlertPriority): Boolean {
+        if (!canPostToolAlert(level)) return false
         val notification = NotificationCompat.Builder(context, level.channel)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)

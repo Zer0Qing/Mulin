@@ -40,7 +40,7 @@ class McpOAuthRevocationTest {
             )
             val arrived = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
-            val old = McpTokenInfo(accessToken = "expired", refreshToken = "refresh", expiresAt = 1L)
+            val old = McpTokenInfo(accessToken = "expired", refreshToken = "refresh", expiresAt = 1L, scope = "read")
             coEvery { settings.getMcpToken(config) } returns if (refresh) old else null
             mockkObject(McpOAuthFlow)
             val client = McpClient(config, settings = settings)
@@ -69,6 +69,7 @@ class McpOAuthRevocationTest {
                 release.complete(Unit)
                 assertFalse(request.await())
                 coVerify(exactly = 0) { settings.saveMcpToken(any(), any()) }
+                coVerify(exactly = 0) { settings.saveCurrentMcpToken(any(), any(), any(), any()) }
                 assertEquals(McpConnectionState.NEEDS_AUTH, client.state.value)
                 assertEquals(McpOAuthStatus.REQUIRED, client.oauthStatus.value)
                 assertFalse(client.ensureValidToken())

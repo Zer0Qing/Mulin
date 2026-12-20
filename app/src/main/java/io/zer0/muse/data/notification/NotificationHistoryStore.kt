@@ -1,5 +1,6 @@
 package io.zer0.muse.data.notification
 
+import io.zer0.common.VerificationPrivacy
 import io.zer0.common.Logger
 import io.zer0.muse.data.AtomicFileStore
 import kotlinx.serialization.Serializable
@@ -50,9 +51,11 @@ class NotificationHistoryStore(
 
     @Synchronized
     internal fun appendChecked(entry: Entry, deduplicate: Boolean = true): Boolean {
-        val normalized = entry.copy(
-            title = entry.title.trim().take(MAX_TITLE_CHARS),
-            text = entry.text.trim().take(MAX_TEXT_CHARS),
+        if (VerificationPrivacy.active) return false
+        val safe = entry.safeBody()
+        val normalized = safe.copy(
+            title = safe.title.trim().take(MAX_TITLE_CHARS),
+            text = safe.text.trim().take(MAX_TEXT_CHARS),
         )
         val now = clock()
         if (normalized.atMillis < cutoff(now)) return true
@@ -150,6 +153,9 @@ class NotificationHistoryStore(
     }
 
     /** 读全部条目；坏行跳过（一行坏了不该让整份历史不可用）。 */
+    private fun Entry.safeBody(): Entry =
+        if (VerificationPrivacy.privateNotification("$title\n$text")) copy(title = "", text = "") else this
+
     private fun readAll(): List<Entry>? {
         if (!file.exists()) {
             closeWriter()
@@ -162,7 +168,7 @@ class NotificationHistoryStore(
         return runCatching {
             file.useLines { lines ->
                 lines.mapNotNull { line ->
-                    runCatching { io.zer0.common.AppJson.decodeFromString(Entry.serializer(), line) }.getOrNull()
+                    runCatching { io.zer0.common.AppJson.decodeFromString(Entry.serializer(), line) }.getOrNull()?.safeBody()
                 }.toList()
             }.also(::cache)
         }.onFailure { Logger.w(TAG, "读取通知历史失败", it) }.getOrNull()

@@ -2092,6 +2092,17 @@
     <string name="mcp_market_filter_apply">Применить</string>
     <string name="mcp_install_runtime">Установить среду выполнения</string>
     <string name="mcp_import_action">Импортировать настройки MCP</string>
+    <string name="mcp_login_prepare">Требуется вход. Продолжите, чтобы проверить адрес.</string>
+    <string name="mcp_login_confirm">Проверьте домен и разрешения. Войдите через системный браузер и вернитесь.</string>
+    <string name="mcp_login_scope">Для этого действия нужны указанные ниже разрешения. Проверьте домен и разрешения.</string>
+    <string name="mcp_login_refused">В доступе отказано. Проверьте права аккаунта на официальном сайте.</string>
+    <string name="mcp_login_manual">Уточните способ входа на официальном сайте. Вводите ключи только в настройках подключения MCP.</string>
+    <string name="mcp_login_local">Сверьте локальную команду и переменные среды в настройках MCP с инструкциями сервиса.</string>
+    <string name="mcp_login_external">Сервис запрашивает привязку другого аккаунта. Проверьте полный адрес и подтвердите доступ в системном браузере.</string>
+    <string name="mcp_login_recheck">Проверьте результат прошлых действий, затем проверьте подключение.</string>
+    <string name="mcp_login_go">Войти</string>
+    <string name="mcp_login_verify">Проверить подключение</string>
+    <string name="mcp_login_takeover">Вы управляете страницей. Входите только в системном браузере. Проверьте страницу и аккаунт и верните управление.</string>
     <string name="mcp_authorize_action">Разрешить подключение</string>
     <string name="mcp_edit_server">Изменить подключение</string>
     <string name="settings_memory_about_you_title">Включить раздел «О вас» (профиль)</string>

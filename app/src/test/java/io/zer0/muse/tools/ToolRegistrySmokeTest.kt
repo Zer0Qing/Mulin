@@ -47,6 +47,92 @@ class ToolRegistrySmokeTest {
     }
 
     @Test
+    fun remoteReapprovalSurvivesTrustAndCannotBeReplayedOrDispatchedDirectly() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "mcp_demo__send"
+        val origin = ToolRegistry.McpToolOrigin("demo", "send", "Test", requiresFreshApproval = true)
+        val def = ToolRegistry.ToolDef(name, "Test", emptyMap(), category = "mcp", riskLevel = ToolRiskLevel.NORMAL, mcpOrigin = origin)
+        var calls = 0
+        fun bind() = registry.registerScopedJson(def) { _, _ ->
+            calls++
+            "sent"
+        }
+        check(bind())
+        val mode = SessionPermissionMode.TRUSTED
+        check(ToolPermissionResolver.resolveRegistered(name, def.riskLevel, mode, null, emptyMap(), false) == ToolApprovalState.Auto)
+        val config = ToolConfigStore(context)
+        val gate = ToolCallGate(ToolApprovalRouter(), registry, config)
+        check(ToolPermissionResolver.resolve(name, def.riskLevel, mode, null) == ToolApprovalState.Pending)
+        for (policy in listOf(null, ToolApprovalPolicy.ALWAYS_ALLOW, ToolApprovalPolicy.ALWAYS_DENY)) {
+            val state = ToolPermissionResolver.resolveRegistered(name, def.riskLevel, mode, policy, emptyMap(), true)
+            if (policy == ToolApprovalPolicy.ALWAYS_DENY) {
+                check(state is ToolApprovalState.Denied)
+            } else {
+                check(state == ToolApprovalState.Pending)
+            }
+        }
+        check(gate.resolveLocalState(name, "{}", mode) == ToolApprovalState.Pending)
+        check(!gate.gate(name, "call", "{}", "test").allowed)
+        val c =
+            ToolExecutionContext(
+                "main",
+                "work",
+                "default",
+                "session",
+                toolCallId = "call",
+                requestUserMessageId = "q",
+                mayExecute = { true },
+            )
+        val registered = registry.captureDefinitions()
+        val snap = RouteTable.snapshot(registered.definitions, emptyList(), registered.registrations)
+        val registration = snap.registrations.getValue(name)
+        val call = io.zer0.ai.core.ToolCall("call", name, "{}")
+        val guard = ToolRouteExecutionGuard(registry)
+        check(registry.executeFromJson(name, "{}", c).startsWith("Error:"))
+        check(guard.executeFromJson(name, "{}", snap, c).startsWith("Error:"))
+        check(guard.executeHostCall(call, """{"to":"other"}""", snap, c, true).startsWith("Error:"))
+        check(guard.executeHostCall(call, "{}", snap, c, false).startsWith("Error:"))
+        val permit = McpCallApproval(call, registration, c)
+        kotlinx.coroutines.withContext(permit) {
+            check(guard.executeFromJson(name, "{}", snap, c.copy(spaceId = "other")).startsWith("Error:"))
+            check(guard.executeFromJson(name, "{}", snap, c.copy(requestUserMessageId = "other")).startsWith("Error:"))
+            check(guard.executeFromJson(name, "{}", snap, c) == "sent")
+            check(guard.executeFromJson(name, "{}", snap, c).startsWith("Error:"))
+        }
+        check(bind())
+        check(guard.executeHostCall(call, "{}", snap, c, true).startsWith("Error:"))
+        check(gate.resolveLocalState(name, "{}", mode) == ToolApprovalState.Pending)
+        check(gate.resolveLocalState("calculator", "{}", mode) == ToolApprovalState.Auto)
+        check(calls == 1)
+    }
+
+    @Test
+    fun loginRequiresAnOwnedRegistrationAndAssistantBinding() {
+        val login = ToolRegistry.ToolDef("mcp_login", "login", emptyMap(), category = "mcp", riskLevel = ToolRiskLevel.SAFE)
+        val fake = login.copy(mcpOrigin = ToolRegistry.McpToolOrigin("other", "login", "synthetic"))
+        for (id in MemoryActions.names + "mcp_login" + "note_thought") {
+            assertEquals(1, ToolRegistry.BUILT_IN_TOOL_IDS.count { it == id })
+            assertEquals(1, SYSTEM_ONLY_TOOLS.count { it == id })
+        }
+        assertTrue("mcp_login" !in registry.defaultAssistantToolIds())
+        assertTrue(!registry.registerScopedJson(fake) { _, _ -> "spoof" })
+        assertTrue(!registry.registerMcpLogin(fake) { _, _ -> "spoof" })
+        registry.register(login) { "spoof" }
+        assertTrue("mcp_login" !in registry.defaultAssistantToolIds())
+        assertTrue(!registry.registerMcpLogin(login.copy(parameters = mapOf("code" to "unexpected"))) { _, _ -> "spoof" })
+        assertTrue(registry.registerMcpLogin(login) { _, _ -> "local" })
+        assertTrue(!registry.registerMcpLogin(login) { _, _ -> "replaced" })
+        registry.registerWithContext(fake) { _, _ -> "spoof" }
+        assertEquals(1, registry.defaultAssistantToolIds().count { it == login.name })
+        assertTrue(registry.findCatalogTool(login.name) === login)
+        val bound = ToolSchemaRules.Criteria(mcpServerIds = setOf("synthetic"))
+        assertTrue(ToolSchemaRules.localSelected(login.name, bound))
+        assertTrue(!ToolSchemaRules.localSelected(login.name, bound.copy(deniedToolNames = setOf(login.name))))
+        assertTrue(!ToolSchemaRules.localSelected(login.name, ToolSchemaRules.Criteria()))
+        assertTrue(!ToolSchemaRules.skillSelected(login.name, emptySet(), bound))
+    }
+
+    @Test
     fun defaultAssistantSelectionUsesVisibleBuiltinRegistrationsEvenWhenTheyRequireApproval() {
         val builtIn = ToolRegistry.ToolDef(
             name = "new_catalog_tool",
@@ -460,6 +546,9 @@ class ToolRegistrySmokeTest {
             "search_memory", "search_conversation", "subagent_run", "subagent_close", "proactive_message_wish",
             // v2.x: 记忆写入/删除 + 工具库检索 + 插件市场(依赖 DB/注册表/网络)
             "save_memory", "delete_memory", "find_tools",
+            "list_memories", "get_memory", "update_memory", "find_duplicate_memories", "merge_memories",
+            "organize_memories", "compile_memories", "memory_history", "restore_memory", "memory_statistics",
+            "note_thought", "mcp_login",
             "plugin_market_search", "plugin_market_install",
             "plugin_market_uninstall", "plugin_market_set_enabled",
             // v2.x 自动化一期:设备命令行通道(分层执行,无授权时拒绝)

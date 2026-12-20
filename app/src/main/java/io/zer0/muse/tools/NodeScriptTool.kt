@@ -53,11 +53,11 @@ object NodeScriptTool {
         description = "执行 Node.js 代码。target=local 时按 CommonJS 环境求值，可用 require；result 是求值结果的 JSON 文本，" +
             "值是 Promise 时等待完成，console 和进程输出在 logs。需要 return 或 await 时用函数或 async IIFE。" +
             "target=cloud 时由云端 Node 使用 -e 执行，result 是 stdout；用 console.log 输出结果，模块语法取决于云端 Node。" +
-            "target=auto 默认优先在线云端电脑。返回 result、logs、error，默认超时 30 秒。",
+            "未指定执行位置时默认本机。返回 result、logs、error，默认超时 30 秒。",
         parameters = mapOf(
             "code" to "Node.js 源码。本机示例：1 + 2 或 (async () => { return await Promise.resolve(7); })()。云端示例：Promise.resolve(7).then(console.log)",
             "timeout_ms" to "超时毫秒数,默认 30000,最大 300000",
-            "target" to "执行位置:auto(默认,有在线云端电脑时优先云端)/local(本机 proot)/cloud(指定云端电脑)",
+            "target" to "执行位置:local(默认，本机 proot)/cloud(须明确授权云端电脑)/auto(沿用宿主授权)",
         ),
         required = setOf("code"),
         category = "built-in",
@@ -92,10 +92,8 @@ object NodeScriptTool {
         if (code.isBlank()) return errorJson("参数 code 缺失或为空")
         if (code.length > MAX_SCRIPT_CHARS) return errorJson("脚本超过最大长度($MAX_SCRIPT_CHARS 字符)")
         val hostTarget = executionTarget?.trim().orEmpty()
-        val requested = ComputeTargetRouter.normalizeTarget(
-            raw = hostTarget.ifBlank { args["target"].orEmpty() },
-            allowNode = hostTarget.isNotBlank(),
-        ) ?: return errorJson(if (hostTarget.isNotBlank()) "执行设备无效" else "target 只能是 auto、local 或 cloud")
+        val requested = scriptTarget(hostTarget, args["target"])
+            ?: return errorJson(if (hostTarget.isNotBlank()) "执行设备无效" else "target 只能是 auto、local 或 cloud")
         val remoteRuntime = remoteRuntimeOrNull()
         val computeTarget = try {
             if (remoteRuntime != null) {
@@ -129,6 +127,7 @@ object NodeScriptTool {
             Logger.w("NodeScriptTool", "解析算力目标失败: ${e.message}", e)
             return errorJson("云端电脑不可用: ${e.message}")
         }
+        if (!scriptTargetMatches(requested, computeTarget)) return errorJson("运行已绑定到其他设备，请确认执行位置。")
         if (computeTarget is ComputeTarget.RemoteNode) {
             val runtime = remoteRuntime ?: return errorJson("云端电脑未配置")
             return executeRemote(code, timeoutMs, computeTarget, runtime, onRemoteExecStarted)

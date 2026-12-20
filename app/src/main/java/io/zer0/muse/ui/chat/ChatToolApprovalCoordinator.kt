@@ -224,12 +224,22 @@ internal class ChatToolApprovalCoordinator(
         host.toolRegistry.screenAutomationBlock(toolName)?.let {
             return ToolApprovalState.Denied(it.message, source = DenySource.POLICY)
         }
+        if (host.toolRegistry.requiresFreshMcpApproval(toolName) &&
+            (!io.zer0.muse.data.plugin.PluginScheduleVisibility.isVisible() || host.currentSessionIdForApproval() != sessionId)
+        ) {
+            return ToolApprovalState.Denied(
+                host.appContext.getString(R.string.chat_approval_target_unavailable),
+                source = DenySource.POLICY,
+            )
+        }
         val localPolicy = assistantPolicy(sessionId, toolName)
         val resolved = resolveCurrentPolicy(sessionId, toolName, args, localPolicy)
         val isPluginInstall = toolName == TOOL_MARKET_INSTALL
         val needsUiConfirmation =
+            io.zer0.muse.tools.TaskActionPolicy.requiresApproval(toolName) ||
             io.zer0.muse.tools.AppUiVisibilityTool.isWrite(toolName, args["action"] as? String) ||
                 toolName == MemoryConfigTool.NAME_SET ||
+                toolName in io.zer0.muse.tools.MemoryActions.confirm ||
                 toolName == AssistantManageTools.NAME_UPDATE_PERSONA
         val autonomous = if ((isPluginInstall || confirmRetry || needsUiConfirmation) && resolved !is ToolApprovalState.Denied) {
             ToolApprovalState.Pending
@@ -698,6 +708,11 @@ internal class ChatToolApprovalCoordinator(
     suspend fun mayDispatchDeviceTool(sessionId: String, toolName: String, args: Map<String, Any?>, approval: ToolApprovalState): Boolean {
         if (host.settings.chatPreferencesFlow.first().pauseToolExecution) return false
         if (host.toolRegistry.screenAutomationBlock(toolName) != null) return false
+        if (host.toolRegistry.requiresFreshMcpApproval(toolName) &&
+            (!io.zer0.muse.data.plugin.PluginScheduleVisibility.isVisible() || host.currentSessionIdForApproval() != sessionId)
+        ) {
+            return false
+        }
         val local = assistantPolicy(sessionId, toolName)
         return when (resolveCurrentPolicy(sessionId, toolName, args, local)) {
             is ToolApprovalState.Denied, is ToolApprovalState.Answered -> false
@@ -749,7 +764,16 @@ internal class ChatToolApprovalCoordinator(
                 " | allowAllRun=${host.stateStore.state.value.appRunAllowAllTools}",
         )
         // v1.0.53: 传完整 args,参数化策略(open_url/execute_javascript)生效
-        val resolved = localPolicy.applyTo(ToolPermissionResolver.resolve(toolName, risk, mode, perToolPolicy, args))
+        val resolved = localPolicy.applyTo(
+            ToolPermissionResolver.resolveRegistered(
+                toolName,
+                risk,
+                mode,
+                perToolPolicy,
+                args,
+                host.toolRegistry.requiresFreshMcpApproval(toolName),
+            ),
+        )
         Logger.d(
             "ToolApproval",
             "resolved | tool=$toolName | state=$resolved",

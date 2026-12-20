@@ -1,5 +1,9 @@
 package io.zer0.muse.ui.agentbot
 
+import io.zer0.common.VerificationPrivacy
+import io.zer0.muse.ui.common.chat.TaskInquiry
+import io.zer0.muse.ui.common.chat.actionLabel
+import io.zer0.muse.ui.common.chat.taskFeedback
 import io.zer0.muse.ui.chat.withoutPendingReplyMarker
 import io.zer0.muse.data.agentbot.ForegroundReplyOwner
 import io.zer0.memory.runtime.ConversationMemoryAuthorization
@@ -216,6 +220,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -2453,6 +2458,7 @@ class AgentBotViewModel(
         val spoken = text.trim()
         if (expectedRecipient == null || composerRecipient() != expectedRecipient || spoken.isEmpty() ||
             _taskVoiceDraft.value != null) return false
+        if (inquiry(spoken, null)) return true
         if (botActionScreenActive && BotLiveFeatures.enabled(currentBotId)) {
             applySystemVoiceDraft(expectedRecipient, spoken)
             return true
@@ -3165,6 +3171,10 @@ class AgentBotViewModel(
         }
     }
     fun onComposerTextChange(text: String) {
+        if (VerificationPrivacy.refuseInput(text)) {
+            io.zer0.muse.ui.common.feedback.MuseToast.show(VerificationPrivacy.USER_ONLY)
+            return
+        }
         if (_agentTextDraftSaving.value) return
         if (composer.value.text.isEmpty() && text.isNotEmpty()) suppressComposerPrediction()
         val pending = pendingComposerSubmission
@@ -3294,6 +3304,9 @@ class AgentBotViewModel(
     }
 
     private fun enqueueAgentDraft(draft: AgentDraftWrite) {
+        if (VerificationPrivacy.refuseInput(draft.composer.text) ||
+            VerificationPrivacy.sensitive(draft.composer.quotedMessage?.text.orEmpty())
+        ) return
         val previous = composerDraftWrite
         failedDraft = null
         pendingDraft = draft
@@ -3347,6 +3360,10 @@ class AgentBotViewModel(
         val quote = if (message == null) null else {
             if (ui.composer.value.editingMessageId != null || ProcessWriteGate.restoring) return
             ui.transcript.value.firstOrNull { it.messageId == message.messageId && agentMessageExcerpt(it).isNotEmpty() } ?: return
+        }
+        if (VerificationPrivacy.sensitive(quote?.text.orEmpty())) {
+            io.zer0.muse.ui.common.feedback.MuseToast.show(VerificationPrivacy.USER_ONLY)
+            return
         }
         restoredQuote = null
         val changed = ui.composer.value.quotedMessage != quote
@@ -4521,6 +4538,60 @@ class AgentBotViewModel(
         }
     }
 
+    internal val taskNoteSpace = inputSpace.asStateFlow()
+    internal val taskNotes get() = sessions.taskNotes
+
+    private fun inquiry(text: String, submitted: AgentBotUiState.Composer?): Boolean {
+        if (TaskInquiry.parse(text) == null) return false
+        val draft = ui.composer.value
+        if (draft.pendingImages.isNotEmpty() || draft.quotedMessage != null || draft.editingMessageId != null ||
+            draft.fromPrediction || liveComposerAttachments.value.isNotEmpty() || pendingRefineTarget != null
+        ) return false
+        val recipient = composerRecipient() ?: return true
+        val bot = currentBotId
+        val session = currentSessionId
+        val space = liveInputSpaceId
+        val generation = ProcessWriteGate.generation
+        val epoch = botActionEpoch
+        fun question() = transcript.value.lastOrNull { it.role == AgentBotUiState.Role.USER }?.messageId
+        val last = question()
+        fun selected() = liveConversation.selectionFor(bot, session, space, generation)
+        val selection = selected()
+        fun current() = recipient == composerRecipient() && space == liveInputSpaceId && !restartingContext &&
+            session == boundSessionId.value && last == question() && selection == selected() &&
+            botActionEpoch == epoch && ui.composer.value == draft && liveComposerAttachments.value.isEmpty()
+        if (space == null || session.isBlank()) {
+            showPreferenceMessage(R.string.task_inquiry_unknown)
+            return true
+        }
+        viewModelScope.launch {
+            val missions = resultOf {
+                repository.inquiryMissions(bot, session, space, generation, null, selection, last)
+            }.onError { _, _ -> Logger.w("AgentBotVM", "Could not read task progress") }.getOrNull()
+            val note = taskNotes.observe(session, bot, space, true, generation).firstOrNull()?.get(last)
+            if (!current()) return@launch
+            val gate = botActionGate.pending.value?.takeIf { it.botId == bot && it.sessionId == session }
+            val stream = streaming.value
+            val pending = foregroundMcpApproval.value
+            val prompt = when {
+                gate != null -> R.string.task_inquiry_waiting
+                pending != null && ownsForeground(pending.owner, bot, session) -> R.string.agent_bot_status_waiting_approval
+                stream.active && ownsForeground(stream.owner, bot, session) -> R.string.task_inquiry_running
+                note?.result != null -> note.actionLabel()
+                note?.notificationMissed == true -> R.string.task_inquiry_notification
+                busy.value.sending && missions.isNullOrEmpty() -> R.string.task_inquiry_running
+                last != null && foregroundPresentation.value[last]?.needsVerification == true -> R.string.chat_restart_verify_result
+                last != null && foregroundPresentation.value[last]?.stopped == true -> R.string.bot_reply_stopped
+                else -> null
+            }
+            appContext?.let {
+                io.zer0.muse.ui.common.feedback.MuseToast.show(taskFeedback(it, missions, prompt, selection != null))
+            }
+            if (submitted != null && current()) onComposerTextChange("")
+        }
+        return true
+    }
+
     private fun submit(
         text: String,
         imageBase64List: List<String>,
@@ -4535,12 +4606,24 @@ class AgentBotViewModel(
         onPhotoAccepted: ((String) -> Unit)? = null,
     ) {
         if (restartingContext) return
+        if (VerificationPrivacy.refuseInput(text) ||
+            VerificationPrivacy.sensitive(submittedComposer?.quotedMessage?.text.orEmpty()) ||
+            attachments.any { VerificationPrivacy.sensitive(it.extractedText.orEmpty()) || VerificationPrivacy.sensitive(it.name) } ||
+            (VerificationPrivacy.active && (imageBase64List.isNotEmpty() || attachments.isNotEmpty()))
+        ) {
+            io.zer0.muse.ui.common.feedback.MuseToast.show(VerificationPrivacy.USER_ONLY)
+            return
+        }
         val rawTrimmedText = text.trim()
         val refineTarget = pendingRefineTarget
         val refineTag = refineTarget?.let { refineTagOf(it) }.orEmpty()
         val hasRefineTag = refineTag.isNotBlank() && rawTrimmedText.contains(refineTag)
         val trimmedText = if (hasRefineTag) rawTrimmedText.replace(refineTag, "").trim() else rawTrimmedText
         if (trimmedText.isBlank() && imageBase64List.isEmpty() && attachments.isEmpty()) return
+        if (userAuthoredText && explicitDelegation == null && choice == null && textDraftClaim == null &&
+            retryEcho == null && attachments.isEmpty() && imageBase64List.isEmpty() &&
+            inquiry(rawTrimmedText, submittedComposer)
+        ) return
         if (userAuthoredText && rawTrimmedText == AgentForegroundUserAction.DEMO_COMMAND &&
             imageBase64List.isEmpty() && attachments.isEmpty() && submittedComposer?.editingMessageId == null
         ) {
@@ -5953,7 +6036,12 @@ class AgentBotViewModel(
                 sourceUserText = userText,
                 userActionGate = botActionGate.takeIf { actionEligible },
                 userActionCurrent = actionCurrent,
-                userActionSessionCurrent = { isBotActionSession(identity.assistantId, identity.sessionId) },
+                userActionSessionCurrent = {
+                    isBotActionSession(identity.assistantId, identity.sessionId) &&
+                        repository.getBinding(identity.assistantId)?.let {
+                            it.enabled && it.assistantId == identity.assistantId && it.canonicalAgentSessionId == identity.sessionId
+                        } == true
+                },
                 userActionWebsiteText = userActionSource?.text.orEmpty(),
                 deferDispatchReply = allowTaskTools && nativeLiveScope != null,
                 allowTaskTools = allowTaskTools,
@@ -6076,7 +6164,12 @@ class AgentBotViewModel(
             if (outcome.replyFailure != null && isCurrentScope()) {
                 updateForegroundPresentation(identity.requestId) { it.copy(replyFailure = outcome.replyFailure) }
             }
-            if (outcome.replyFailure == AgentReplyFailure.BLOCKED) return null
+            if (outcome.replyFailure == AgentReplyFailure.BLOCKED) {
+                if (outcome.streamError == "checkpoint_unavailable" && isCurrentScope()) {
+                    showPreferenceMessage(R.string.common_save_failed)
+                }
+                return null
+            }
             val dispatchReceiptId = if (outcome.dispatchReplyDeferred && nativeLiveScope != null) {
                 val dispatch = outcome.dispatches.singleOrNull()?.takeIf {
                     (it.assigneeBotId.isBlank() || it.assigneeBotId == identity.assistantId) &&

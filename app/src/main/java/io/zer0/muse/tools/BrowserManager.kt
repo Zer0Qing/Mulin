@@ -1,5 +1,6 @@
 package io.zer0.muse.tools
 
+import io.zer0.common.VerificationPrivacy
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -98,6 +99,37 @@ class BrowserManager private constructor(
 
     // ── StateFlows(供 UI / AI 观察当前页状态)─────────────────────────────
 
+    internal val manualAccess = BrowserManualAccess()
+    private var manualOrigin: BotWebsiteOrigin? = null
+
+    internal suspend fun withManualPage(show: suspend () -> Boolean) {
+        manualAccess.manual {
+            if (manualOrigin == null) {
+                manualOrigin = webViewRef?.url?.let { botWebsiteOrigin(it, allowPageParameters = true) }
+            }
+            _currentScreenshot.value = null
+            _currentHtml.value = ""
+            protectBotPage = true
+            webViewRef?.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            show()
+        }
+    }
+
+    internal suspend fun confirmHandBack(): Boolean {
+        val view = webViewRef ?: return false
+        val url = view.url ?: return false
+        val origin = manualOrigin ?: return false
+        if (view.parent == null || !view.isShown || !view.hasWindowFocus() ||
+            botWebsiteOrigin(url, allowPageParameters = false) != origin || _isLoading.value ||
+            SsrfGuard.cachedVerdictOrNull(origin.url) != false
+        ) return false
+        committedBotOrigin = origin
+        committedBotUrl = url
+        if (!inspectBotPage(view, TOOL_PAGE_ALLOWED_JS) || !view.hasWindowFocus()) return false
+        manualOrigin = null
+        return true
+    }
+
     private val navigationLock = kotlinx.coroutines.sync.Mutex()
     private var pageGeneration = 0L
     private var protectBotPage = false
@@ -163,7 +195,11 @@ class BrowserManager private constructor(
      * @return Result<Unit> — 成功或失败(超时/异常)
      */
     suspend fun navigate(url: String): Result<Unit> = navigationLock.withLock {
-        navigateLocked(url)
+        if (manualAccess.paused) restrictedPage() else navigateLocked(url)
+    }
+
+    internal suspend fun navigateManually(url: String): Result<Unit> = navigationLock.withLock {
+        if (!manualAccess.paused) restrictedPage() else navigateLocked(url)
     }
 
     private suspend fun navigateLocked(url: String): Result<Unit> {
@@ -312,7 +348,7 @@ class BrowserManager private constructor(
             } catch (e: Exception) {
                 botNavigationStarted = false
                 _isLoading.value = false
-                Logger.e(TAG, "navigate 异常: ${e.message}", e)
+                Logger.w(TAG, "navigate 未完成")
                 Result.failure(e)
             }
         }
@@ -327,10 +363,19 @@ class BrowserManager private constructor(
     suspend fun evaluateJs(script: String): Result<String> = withContext(Dispatchers.Main) {
         try {
             val webView = ensureWebView()
+            if (manualAccess.paused) return@withContext restrictedPage()
             val generation = pageGeneration
             val url = webView.url
+            val privacyGeneration = VerificationPrivacy.generation
+            if (VerificationPrivacy.active || VerificationPrivacy.refuseTool(script)) return@withContext restrictedPage()
             val guarded = protectBotPage
+            if (!guarded && !inspectBotPage(webView, TOOL_PAGE_ALLOWED_JS, requireCommit = false)) {
+                return@withContext restrictedPage()
+            }
             if (guarded && !hasCommittedBotPage(webView)) return@withContext restrictedPage()
+            if (privacyGeneration != VerificationPrivacy.generation || generation != pageGeneration || webView.url != url) {
+                return@withContext restrictedPage()
+            }
             val evaluatedScript = if (guarded) {
                 """(function() {
                     if (!($TOOL_PAGE_ALLOWED_JS)) return null;
@@ -352,6 +397,7 @@ class BrowserManager private constructor(
                     java.util.concurrent.TimeoutException("evaluateJs 超时(${DEFAULT_TIMEOUT_MS}ms)"),
                 )
             }
+            if (manualAccess.paused || VerificationPrivacy.active || VerificationPrivacy.sensitive(raw)) return@withContext restrictedPage()
             if (!guarded) return@withContext Result.success(raw)
             if (pageGeneration != generation || webView.url != url || !hasCommittedBotPage(webView)) {
                 return@withContext restrictedPage()
@@ -362,7 +408,7 @@ class BrowserManager private constructor(
             // B-16b: 协程取消必须原样重抛,不能当作普通异常吞掉,否则破坏结构化并发。
             throw e
         } catch (e: Exception) {
-            Logger.e(TAG, "evaluateJs 异常: ${e.message}", e)
+            Logger.w(TAG, "evaluateJs 未完成")
             Result.failure(e)
         }
     }
@@ -443,7 +489,11 @@ class BrowserManager private constructor(
     suspend fun captureScreenshot(): Result<String> = withContext(Dispatchers.Main) {
         try {
             val webView = ensureWebView()
-            if (protectBotPage && !inspectBotPage(webView, TOOL_PAGE_ALLOWED_JS)) return@withContext restrictedPage()
+            if (manualAccess.paused || VerificationPrivacy.active) return@withContext restrictedPage()
+            val generation = VerificationPrivacy.generation
+            if (!inspectBotPage(webView, TOOL_PAGE_ALLOWED_JS, requireCommit = protectBotPage) ||
+                manualAccess.paused || generation != VerificationPrivacy.generation
+            ) return@withContext restrictedPage()
             val width = webView.width.coerceAtLeast(1)
             val height = webView.height.coerceAtLeast(1)
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -458,7 +508,7 @@ class BrowserManager private constructor(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            Logger.e(TAG, "captureScreenshot 异常: ${e.message}", e)
+            Logger.w(TAG, "captureScreenshot 未完成")
             Result.failure(e)
         }
     }
@@ -493,7 +543,7 @@ class BrowserManager private constructor(
             if (hasPage() || _isLoading.value) {
                 Result.success(Unit)
             } else {
-                navigate("about:blank")
+                if (manualAccess.paused) navigateManually("about:blank") else navigate("about:blank")
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -596,6 +646,8 @@ class BrowserManager private constructor(
      * 必须在主线程操作 WebView;非主线程调用会 post 到主线程。
      */
     fun close() {
+        manualAccess.closed()
+        manualOrigin = null
         _isActive.value = false
         _isLoading.value = false
         val webView = webViewRef ?: return
@@ -796,7 +848,7 @@ class BrowserManager private constructor(
         val view = webViewRef
         val generation = pageGeneration
         return ssrfGate.isBlockedNow(url) {
-            if (view === webViewRef && generation == pageGeneration && _isActive.value) {
+            if (!manualAccess.paused && view === webViewRef && generation == pageGeneration && _isActive.value) {
                 view?.loadUrl(url)
             }
         }
@@ -857,10 +909,15 @@ class BrowserManager private constructor(
     }
 
     private fun refreshHtml(view: WebView?) {
-        if (protectBotPage) return
+        if (manualAccess.paused || protectBotPage || VerificationPrivacy.active) return
         val generation = pageGeneration
-        view?.evaluateJavascript(GET_OUTER_HTML_JS) { raw ->
-            if (view === webViewRef && generation == pageGeneration && view.url == _currentUrl.value) {
+        val script = "($TOOL_PAGE_ALLOWED_JS) ? ${GET_OUTER_HTML_JS.removeSuffix(";")} : null"
+        view?.evaluateJavascript(script) { raw ->
+            if (VerificationPrivacy.active || raw == "null" || VerificationPrivacy.sensitive(raw)) {
+                _currentHtml.value = ""
+                return@evaluateJavascript
+            }
+            if (!manualAccess.paused && view === webViewRef && generation == pageGeneration && view.url == _currentUrl.value) {
                 updateCurrentHtmlFromEvaluation(raw)
             }
         }
@@ -887,8 +944,10 @@ class BrowserManager private constructor(
     private fun hasCommittedBotPage(view: WebView): Boolean =
         _isActive.value && !_isLoading.value && view === webViewRef && view.url != null && view.url == committedBotUrl
 
-    private suspend fun inspectBotPage(view: WebView, script: String): Boolean {
-        if (!hasCommittedBotPage(view)) return false
+    private suspend fun inspectBotPage(view: WebView, script: String, requireCommit: Boolean = true): Boolean {
+        val url = view.url
+        fun current() = if (requireCommit) hasCommittedBotPage(view) else view === webViewRef && view.url == url
+        if (!current()) return false
         val generation = pageGeneration
         val found = try {
             withTimeoutOrNull(PAGE_INSPECTION_TIMEOUT_MS) {
@@ -902,7 +961,7 @@ class BrowserManager private constructor(
             Logger.w(TAG, "页面已无法访问，忽略本次检测")
             false
         }
-        return found == true && generation == pageGeneration && hasCommittedBotPage(view)
+        return found == true && generation == pageGeneration && current()
     }
 
     internal suspend fun currentLoginPage(): BrowserLoginPage? = withContext(Dispatchers.Main.immediate) {

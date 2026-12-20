@@ -2,6 +2,8 @@
 
 package io.zer0.muse.ui.chat
 
+import io.zer0.muse.ui.common.chat.TaskInquiry
+
 import android.view.KeyEvent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -275,6 +277,9 @@ internal fun InputBar(
     var isSlideCancelling by remember(recordingAmplitudes) { mutableStateOf(false) }
     var voiceCancelApproach by remember(recordingAmplitudes) { mutableFloatStateOf(0f) }
     val voiceStatusActive = asrStatus.showsVoiceStatus(isRecording)
+    val streamingInquiry = usesConversationTools && state.isStreaming && host.stopProgressLabel == null && !isQueueSaving &&
+        !isDrawMode && !voiceStatusActive && pendingImages.isEmpty() && pendingDocuments.isEmpty() &&
+        pendingVideo == null && replyingTo == null && replyQuoteOverride == null && TaskInquiry.parse(text) != null
     val canSend = drawingInputReady && hasSendableContent && !isStreaming && !voiceStatusActive && !isQueueSaving && host.sendEnabled
     LaunchedEffect(asrStatus, asrErrorMessage) {
         if (asrStatus == ASRStatus.Error) {
@@ -1074,8 +1079,8 @@ internal fun InputBar(
                         visible = !voiceStatusActive,
                         onFocusChanged = { composerFocused.value = it },
                         placeholderColor = placeholderColor,
-                        canSend = canSend,
-                        isStreaming = isStreaming,
+                        canSend = canSend || streamingInquiry,
+                        isStreaming = isStreaming && !streamingInquiry,
                         enabled = host.inputEnabled || isQueueSaving,
                         readOnly = isQueueSaving,
                         caretAtEndTick = host.caretAtEndTick,
@@ -1086,7 +1091,7 @@ internal fun InputBar(
                         mentionTransform = if (usesConversationTools) mentionTransform else VisualTransformation.None,
                         onTextChanged = onTextChanged,
                         onTextEdit = ::editText,
-                        onSend = onSend,
+                        onSend = if (streamingInquiry) onInterject else onSend,
                         onNavigateInputHistory = onNavigateInputHistory,
                         onExpand = { expanded = true },
                     )

@@ -133,8 +133,10 @@ private fun AssistantToolsStatus(onBack: () -> Unit, content: @Composable (Modif
 private fun AssistantToolDraft(assistant: AssistantEntity, repository: AssistantRepository, registry: ToolRegistry, onBack: () -> Unit) {
     var showAssistantPolicies by rememberSaveable(assistant.id, assistant.createdAt) { mutableStateOf(false) }
     val initialIds = repository.parseToolIds(assistant).distinct()
+    val damaged = ToolConfigStore.UNREADABLE in initialIds
+    val editable = initialIds - ToolConfigStore.UNREADABLE
     var baseline by rememberSaveable(assistant.id, assistant.createdAt) { mutableStateOf(assistant.toolIdsJson) }
-    var selected by rememberSaveable(assistant.id, assistant.createdAt) { mutableStateOf(ArrayList(initialIds)) }
+    var selected by rememberSaveable(assistant.id, assistant.createdAt) { mutableStateOf(ArrayList(editable)) }
     var useDefault by rememberSaveable(assistant.id, assistant.createdAt) { mutableStateOf(initialIds.isEmpty()) }
     var query by rememberSaveable(assistant.id, assistant.createdAt) { mutableStateOf("") }
     var showPermissions by rememberSaveable(assistant.id, assistant.createdAt) { mutableStateOf(false) }
@@ -150,7 +152,7 @@ private fun AssistantToolDraft(assistant: AssistantEntity, repository: Assistant
     val policies by toolConfig.policiesFlow.collectAsStateWithLifecycle(initialValue = null)
     val unreadablePolicies = policies?.containsKey(ToolConfigStore.UNREADABLE) == true
     val visible = remember(catalog, query, useDefault, assistant.mcpServerIdsJson) {
-        val criteria = ToolSchemaRules.criteriaFor(assistant).copy(configuredToolIds = emptySet())
+        val criteria = ToolSchemaRules.criteriaFor(assistant.copy(toolIdsJson = "[]"))
         catalog.filterTools(query).filter { !useDefault || ToolSchemaRules.localSelected(it.tool.name, criteria) }
     }
     val availableIds = remember(catalog) { catalog.mapTo(mutableSetOf()) { it.tool.name } }
@@ -267,13 +269,7 @@ private fun AssistantToolDraft(assistant: AssistantEntity, repository: Assistant
                     trailingContent = { ChevronRight() },
                 )
             }
-            if (unreadablePolicies) {
-                Text(
-                    text = stringResource(R.string.tools_policy_unreadable),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
+            AssistantToolReadErrors(unreadablePolicies, damaged)
             if (stale) {
                 Text(stringResource(R.string.assistant_tool_changed), style = MaterialTheme.typography.bodyMedium)
                 MuseCapsuleButton(
@@ -282,7 +278,7 @@ private fun AssistantToolDraft(assistant: AssistantEntity, repository: Assistant
                     fillWidth = false,
                     onClick = {
                         baseline = assistant.toolIdsJson
-                        selected = ArrayList(initialIds)
+                        selected = ArrayList(editable)
                         useDefault = initialIds.isEmpty()
                         rejected = false
                         saveFailed = false
@@ -350,6 +346,18 @@ private fun AssistantToolDraft(assistant: AssistantEntity, repository: Assistant
             }
         }
     }
+}
+
+@Composable
+private fun AssistantToolReadErrors(unreadablePolicies: Boolean, damaged: Boolean) {
+    if (unreadablePolicies) {
+        Text(
+            text = stringResource(R.string.tools_policy_unreadable),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+    if (damaged) Text(stringResource(R.string.common_load_failed), color = MaterialTheme.colorScheme.error)
 }
 
 private data class AssistantToolScopeChoice(val checked: Boolean, val onToggle: () -> Unit)

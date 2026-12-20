@@ -35,9 +35,19 @@ object ToolArgValidator {
         }
     }
 
-    /**
-     * @param def 工具定义；null 表示未注册，由调用方自行处理 not-found。
-     */
+    /** 解析器已剥去旧文本参数的一层引号，这里只校验一次。 */
+    internal fun matchesContainer(raw: String, type: String): Boolean = try {
+        val element = kotlinx.serialization.json.Json.parseToJsonElement(raw)
+        when (type) {
+            "object" -> element is kotlinx.serialization.json.JsonObject
+            "array" -> element is kotlinx.serialization.json.JsonArray
+            else -> false
+        }
+    } catch (invalid: IllegalArgumentException) {
+        io.zer0.common.Logger.w("ToolArgValidator", "结构参数无效：${invalid.javaClass.simpleName}")
+        false
+    }
+
     fun validate(name: String, args: Map<String, String>, def: ToolRegistry.ToolDef?): ValidationResult {
         if (def == null) {
             return ValidationResult.invalid(listOf("未知工具: $name"), args)
@@ -58,7 +68,7 @@ object ToolArgValidator {
         // 类型声明校验（非必填但传了值也要校验）
         def.parameterTypes.forEach { (param, typeName) ->
             val raw = args[param] ?: return@forEach
-            if (raw.isBlank()) return@forEach
+            if (raw.isBlank() && typeName !in setOf("object", "array")) return@forEach
             when (typeName.lowercase()) {
                 "integer", "int", "long" -> {
                     val normalized = raw.trim().trim('"')
@@ -88,9 +98,12 @@ object ToolArgValidator {
                         }
                     }
                 }
-                "array", "object", "json" -> {
-                    // 保持原样（执行器内部解析）；只做空值检查。
-                    coerced[param] = raw
+                "array", "object" -> {
+                    if (!matchesContainer(raw, typeName.lowercase())) {
+                        errors += "参数 $param 应为 JSON $typeName，不能重复包装或截断"
+                    } else {
+                        coerced[param] = raw
+                    }
                 }
                 else -> {
                     coerced[param] = raw

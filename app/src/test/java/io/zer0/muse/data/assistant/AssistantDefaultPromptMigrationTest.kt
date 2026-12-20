@@ -137,7 +137,7 @@ class AssistantDefaultPromptMigrationTest {
             context = context,
             settings = settings,
             memoryTicker = mockk(relaxed = true),
-            toolRegistry = mockk(relaxed = true),
+            toolRegistry = io.zer0.muse.tools.ToolRegistry(context),
             skillRepository = mockk(relaxed = true),
         )
         val repo = AssistantRepository(db.assistantDao(), context, settings, database = db)

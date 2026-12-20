@@ -2089,6 +2089,17 @@
     <string name="mcp_market_filter_apply">적용</string>
     <string name="mcp_install_runtime">실행 환경 설치</string>
     <string name="mcp_import_action">MCP 설정 가져오기</string>
+    <string name="mcp_login_prepare">로그인이 필요합니다. 계속해서 로그인 주소를 확인하세요.</string>
+    <string name="mcp_login_confirm">도메인과 권한을 확인하고 시스템 브라우저에서 로그인한 뒤 돌아오세요.</string>
+    <string name="mcp_login_scope">아래 권한이 필요합니다. 도메인과 권한을 확인하세요.</string>
+    <string name="mcp_login_refused">접근이 거부됐습니다. 공식 사이트에서 계정 권한을 확인하세요.</string>
+    <string name="mcp_login_manual">공식 사이트에서 로그인 방법을 확인하세요. 키는 MCP 연결 설정에서만 입력하세요.</string>
+    <string name="mcp_login_local">서비스 안내에 따라 MCP 설정에서 로컬 명령과 환경 변수를 확인하세요.</string>
+    <string name="mcp_login_external">다른 계정 연결 요청입니다. 전체 주소를 확인하고 시스템 브라우저에서 승인하세요.</string>
+    <string name="mcp_login_recheck">이전 작업 결과를 확인한 뒤 연결을 확인하세요.</string>
+    <string name="mcp_login_go">로그인</string>
+    <string name="mcp_login_verify">연결 확인</string>
+    <string name="mcp_login_takeover">직접 조작 중입니다. 시스템 브라우저에서만 로그인하세요. 페이지와 계정을 확인하고 제어권을 돌려주세요.</string>
     <string name="mcp_authorize_action">연결 승인</string>
     <string name="mcp_edit_server">연결 편집</string>
     <string name="settings_memory_about_you_title">내 정보 사용(사용자 프로필)</string>

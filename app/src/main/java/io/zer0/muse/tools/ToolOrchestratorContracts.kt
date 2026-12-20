@@ -49,6 +49,9 @@ internal object ToolExecutionTimeoutPolicy {
     fun forTool(toolName: String, argumentsJson: String, baseTimeoutMs: Long): Long {
         val args = runCatching { AppJson.parseToJsonElement(argumentsJson) as? JsonObject }.getOrNull()
             ?: return baseTimeoutMs
+        if (toolName == "mcp_login" || toolName.startsWith("mcp_") && "__" in toolName) {
+            return maxOf(baseTimeoutMs, io.zer0.muse.mcp.McpLoginPolicy.WAIT_MS + 120_000L)
+        }
         val derived = when (toolName) {
             "ui_agent" -> {
                 val steps = args.intOrNull("max_steps")?.coerceIn(3, 30) ?: 15
@@ -391,6 +394,8 @@ internal fun canInlineToolOutput(outputLength: Int, estimatedTokens: Int, inline
  */
 interface ToolLoopHost {
     fun wasToolOffered(name: String): Boolean = true
+    fun offeredToolNames(): Set<String>? = null
+
     /**
      * 执行一轮 LLM 流式请求并返回结果。
      *

@@ -16,6 +16,22 @@ import java.util.Locale
  * 在 JVM 单测里无法实例化,故不在本测试范围(需要 instrumented / Robolectric)。
  */
 class ConversationExporterTest {
+    @Test
+    fun verificationOnlyHiddenInExportCopies() {
+        val marker = "TEST-" + java.util.UUID.randomUUID()
+        val challenge = "验证码：$marker"
+        val messages = listOf(msg(MessageRole.USER, challenge), msg(MessageRole.ASSISTANT, "订单 203144", challenge))
+        listOf(
+            ConversationExporter.exportToMarkdown(messages, challenge),
+            ConversationExporter.exportToJson("fixture", messages, challenge),
+            ConversationExporter.exportToHtml(messages, challenge),
+        ).forEach {
+            assertFalse(it.contains(marker))
+            assertTrue(it.contains("203144"))
+        }
+        assertTrue(messages.first().content == challenge)
+    }
+
 
     private fun msg(role: MessageRole, content: String, reasoning: String? = null, createdAt: Long = 1_700_000_000_000L) =
         UIMessage(role = role, content = content, reasoning = reasoning, createdAt = createdAt)

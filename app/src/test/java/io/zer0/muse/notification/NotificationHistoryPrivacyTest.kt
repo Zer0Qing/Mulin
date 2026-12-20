@@ -22,6 +22,45 @@ import java.io.File
 @Config(sdk = [33])
 class NotificationHistoryPrivacyTest {
     @Test
+    fun challengesNeverEnterUnlockedHistoryOrExportsAndHandoffStopsCollection() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+        val component = ComponentName(context, MuseNotificationListenerService::class.java)
+        shadowOf(manager).setNotificationListenerAccessGranted(component, true)
+        val controller = Robolectric.buildService(MuseNotificationListenerService::class.java).create()
+        val listener = MuseNotificationListenerService
+        val pkg = "com.eg.android.AlipayGphone"
+        val marker = "TEST-" + java.util.UUID.randomUUID()
+        fun post(id: Int, title: String, text: String) {
+            val notification = Notification.Builder(context, "test").setContentTitle(title).setContentText(text).build()
+            controller.get().onNotificationPosted(
+                StatusBarNotification(pkg, pkg, id, marker, 1000, 0, 0, notification, Process.myUserHandle(), System.currentTimeMillis()),
+            )
+        }
+        try {
+            assertEquals(true, listener.setPackageUnlocked(pkg, false))
+            post(1, "OTP", marker)
+            assertEquals(true, listener.setPackageUnlocked(pkg, true))
+            post(2, "登录验证码", marker)
+            post(3, "订单", "203144")
+            assertFalse(listener.exportJson().contains(marker))
+            assertEquals("203144", listener.recentNotifications.value.single { it.title == "订单" }.text)
+            val before = listener.recentNotifications.value
+            io.zer0.common.VerificationPrivacy.enter().use {
+                post(4, "challenge", marker)
+                assertEquals(null, listener.getRecent(context))
+                assertEquals(null, listener.readAuthorizedHistory(context, 10))
+                assertEquals(before, listener.recentNotifications.value)
+            }
+            assertFalse(listener.exportJson().contains(marker))
+        } finally {
+            controller.destroy()
+            shadowOf(manager).setNotificationListenerAccessGranted(component, false)
+            listener.initialize(context)
+        }
+    }
+
+    @Test
     fun revokingPackageAccessHidesPreviouslyCapturedRecord() {
         val context: Context = ApplicationProvider.getApplicationContext()
         val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))

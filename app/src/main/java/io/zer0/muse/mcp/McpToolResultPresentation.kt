@@ -43,7 +43,8 @@ internal object McpToolResultPresentation {
             result.content.mapNotNullTo(this) { formatContentBlock(it) }
             result.structuredContent?.let { add(it.toString()) }
         }
-        return parts.joinToString("\n").ifBlank { "(MCP server returned no content)" }
+        val text = parts.joinToString("\n").ifBlank { "(MCP server returned no content)" }
+        return if (McpLoginPolicy.sensitiveResult(text)) McpLoginPolicy.UNKNOWN else text
     }
 
     private fun formatContentBlock(element: JsonElement): String {

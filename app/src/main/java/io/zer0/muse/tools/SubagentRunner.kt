@@ -295,7 +295,7 @@ class SubagentRunner(
             "screen_back", "screen_home", "screen_open_notifications", "screen_wait",
             "screen_permission_status", "screen_open_settings",
             "virtual_screen", "virtual_screen_input",
-        )
+        ) + MemoryActions.all + "mcp_login"
     }
 
     /** 子 agent 运行参数。 */
@@ -883,7 +883,7 @@ class SubagentRunner(
                         }
                         val preparedContext = prepareToolContext(params, tc, stepId, threadId, roundMessages, live)
                         val workflowContext = if (tc.name == FindToolsTool.TOOL_NAME || tc.name == ToolStatusTool.TOOL_NAME) {
-                            preparedContext?.copy(isSubagentContext = true)
+                            preparedContext?.copy(isSubagentContext = true, offeredToolNames = offeredToolNames?.toSet())
                         } else {
                             preparedContext
                         }
@@ -893,6 +893,7 @@ class SubagentRunner(
                             requestApproval,
                             stepId,
                             workflowContext,
+                            sourceRestricted = TaskActionPolicy.restricted(params.task),
                             routeSnapshot = agentCapabilities?.snapshot,
                             allowedNamesOverride = if (agentCapabilities == null || continuing != null) {
                                 allowedNamesSet
@@ -1241,7 +1242,7 @@ class SubagentRunner(
                 stepId = stepId,
                 mayExecute = {
                     live.check()
-                    true
+                    host.mayExecute?.invoke() != false
                 },
                 onProgress = null,
                 pollSteeringInstructions = null,
@@ -1465,6 +1466,7 @@ class SubagentRunner(
         requireLocalRoute: Boolean = false,
         live: LiveRun? = null,
         liveBrowserRoute: Boolean = false,
+        sourceRestricted: Boolean = false,
     ): ToolExecOutcome {
         val allowedNames = allowedNamesOverride ?: allowedToolNamesForSubagent(access)
         if (tc.name !in allowedNames) {
@@ -1502,6 +1504,13 @@ class SubagentRunner(
         }
         // 审批闸门:结论不是「放行」就把拒绝原因交回主 agent,让它改用其他合法工具
         // 或向用户说明需手动处理。判定入口是 [ToolPermissionResolver],与会话审批链同一条。
+        val action = TaskAction(
+            tc, toolExecutionContext, routeSnapshot,
+            sourceRestricted = sourceRestricted,
+            noReplay = !toolExecutionContext?.taskId.isNullOrBlank() &&
+                (tc.name == "generate_qr_code" || toolRegistry.getToolRiskLevel(tc.name) != ToolRiskLevel.SAFE),
+        )
+        action.refusal()?.let { return ToolExecOutcome(it, success = false, approvalFailure = it) }
         val mayExecute = toolExecutionContext?.mayExecute
         if (mayExecute?.invoke() == false) return withdrawnToolAccess()
         val assistantId = toolExecutionContext?.takeIf { it.taskId != null }?.assistantId
@@ -1520,6 +1529,12 @@ class SubagentRunner(
             }
         }
         live?.check()
+        if (tc.name == "notify" && route !is ToolRouteSnapshot.Route.Skill) {
+            val priority = ToolArgsParser.parse(tc.arguments, tc.name)["priority"]
+            NotifyTool.preflight(priority, toolRegistry.toolAlertAvailable)?.let {
+                return ToolExecOutcome(it.message, success = false)
+            }
+        }
         gateToolCall(tc, onApprovalRequired, stepId, live, assistantId) { hasDurableApproval = true }?.let { return it }
         if (mayExecute?.invoke() == false || !assistantApprovalCurrent()) return withdrawnToolAccess()
         var deviceWorkflowId: String? = null
@@ -1556,10 +1571,16 @@ class SubagentRunner(
         }
         val progressCapture = if (tc.name == DEVICE_WORKFLOW_TOOL) ToolProgressCapture(tc.name) else null
         return try {
+            val authorizedContext = if (!action.needsApproval) observedContext else observedContext?.copy(
+                mayExecute = {
+                    observedContext.mayExecute?.invoke() != false && assistantApprovalCurrent() &&
+                        action.authorizationCurrent(observedContext)
+                },
+            )
             val context = if (live == null) {
-                observedContext
+                authorizedContext
             } else {
-                observedContext?.copy(
+                authorizedContext?.copy(
                     expectedRegistration = registration,
                     toolCallId = tc.id,
                 )
@@ -1593,11 +1614,20 @@ class SubagentRunner(
                     }
                 }
             }
-            val result = if (live == null) {
-                invoke()
-            } else {
-                dispatchLiveTool(live, tc, route, registration, initialPolicy, liveBrowserRoute, invoke)
+            val result = action.dispatch(tc, context, hasDurableApproval, current = {
+                live?.check()
+                mayExecute?.invoke() != false && assistantApprovalCurrent() &&
+                    (snapshot == null || toolRegistry.currentSnapshotRoute(snapshot, tc.name, context))
+            }) {
+                if (live == null) {
+                    invoke()
+                } else {
+                    dispatchLiveTool(live, tc, route, registration, initialPolicy, liveBrowserRoute, invoke)
+                }
             }
+            if (result == TaskActionPolicy.UNVERIFIED || result == TaskActionPolicy.ALREADY_SENT ||
+                result == TaskActionPolicy.RESTRICTED || result == TaskActionPolicy.STALE
+            ) return ToolExecOutcome(result, success = false, approvalFailure = result)
             live?.check()
             // P2-22: 成败判定复用生产共享判定器 ToolResultJudge(与任务卡同一实现),
             // 替代本地中文子串清单,避免"子代理判成功、任务卡判失败"的判定漂移
@@ -1609,6 +1639,10 @@ class SubagentRunner(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (action.enteredExecutor) {
+                Logger.w(TAG, "Task tool dispatch receipt unavailable")
+                return ToolExecOutcome(TaskActionPolicy.UNVERIFIED, success = false, approvalFailure = TaskActionPolicy.UNVERIFIED)
+            }
             if (live != null) {
                 live.check()
                 Logger.w(TAG, "Task tool failed: ${e.javaClass.simpleName}")
@@ -1725,7 +1759,8 @@ class SubagentRunner(
     ): ApprovalResolution {
         if (onApprovalRequired == null) return ApprovalResolution.Continue
         val resolved = toolCallGate.resolveLocalState(tc.name, tc.arguments, assistantId = assistantId)
-        val requiresExactApproval = live != null && tc.name == io.zer0.muse.data.agentbot.BOT_LIVE_TERMINAL_START
+        val requiresExactApproval = TaskActionPolicy.requiresApproval(tc.name) ||
+            live != null && tc.name == io.zer0.muse.data.agentbot.BOT_LIVE_TERMINAL_START
         val policy = if (requiresExactApproval && resolved !is ToolApprovalState.Denied) ToolApprovalState.Pending else resolved
         return when (val preResolved = policy) {
             is ToolApprovalState.Auto, is ToolApprovalState.Approved -> ApprovalResolution.Continue

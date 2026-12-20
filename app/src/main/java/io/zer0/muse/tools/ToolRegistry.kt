@@ -4,7 +4,10 @@ import android.content.Context
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.common.VerificationPrivacy
 import io.zer0.common.resultOf
+import io.zer0.memory.runtime.FactToolException
+import io.zer0.memory.runtime.withMemoryExecutionGuard
 import io.zer0.muse.R
 import io.zer0.muse.automation.core.AutomationAction
 import io.zer0.muse.automation.core.AutonomousAccessibilityApproval
@@ -85,7 +88,14 @@ class ToolRegistry(
     internal suspend fun hasDirectoryBinding(sessionId: String?): Boolean =
         !sessionId.isNullOrBlank() && workspaceBindings.allowedMountIds(sessionId) != null
 
-    data class McpToolOrigin(val serverId: String, val toolName: String, val description: String)
+    data class McpToolOrigin(
+        val serverId: String,
+        val toolName: String,
+        val description: String,
+        val requiresFreshApproval: Boolean = false,
+    )
+
+    internal fun requiresFreshMcpApproval(name: String): Boolean = registrations[name]?.definition?.mcpOrigin?.requiresFreshApproval == true
 
     /** 工具定义(UI 展示用,parameters 是参数名 → 描述)。
      *
@@ -144,6 +154,19 @@ class ToolRegistry(
 
     // M-TR2: 改用 ConcurrentHashMap,保证 register/unregister/execute 并发安全
     private val tools = ConcurrentHashMap<String, ToolFn>()
+    internal fun memoryReceipts() = MemoryReceipts(context)
+
+    internal var memoryFacts: MemoryFactTools? = null
+        private set
+
+    internal fun registerMemoryFacts(useCases: io.zer0.memory.runtime.MemoryUseCases) {
+        val actions = MemoryFactTools(useCases)
+        memoryFacts = actions
+        (MemoryActions.definitions() + DeleteMemoryTool.toolDef()).forEach { definition ->
+            registerWithContext(definition) { args, execution -> actions.execute(definition.name, args, execution) }
+        }
+    }
+
     private val contextTools = ConcurrentHashMap<String, ContextToolFn>()
     private val outcomeContextTools = ConcurrentHashMap<String, OutcomeContextFn>()
 
@@ -221,6 +244,9 @@ class ToolRegistry(
      */
     @Volatile
     var permissionStatusProvider: (() -> ToolPermissionStatus)? = null
+    internal var toolAlertAvailable: ((io.zer0.muse.notification.ToolAlertPriority) -> Boolean)? = null
+    internal var catalogChecks: (suspend (Map<String, io.zer0.muse.data.skill.SkillEntity>, Set<String>) -> CatalogChecks)? = null
+    internal var catalogPermissions: (() -> Map<ToolRequirements.Channel, Boolean>)? = null
 
     /**
      * v2.x 工具瘦身阶段4:技能发现通道。
@@ -321,6 +347,9 @@ class ToolRegistry(
         val definitions: List<ToolDef>,
         val criteria: ToolSchemaRules.Criteria?,
         val loaded: Set<String>,
+        val registered: Map<String, ToolDef>,
+        val skills: Map<String, io.zer0.muse.data.skill.SkillEntity>,
+        val offered: Set<String>?,
         private val load: (Collection<ToolDef>) -> Set<String>,
     ) {
         fun loadMatches(definitions: Collection<ToolDef>): Set<String> = load(definitions)
@@ -340,14 +369,15 @@ class ToolRegistry(
         val names = visibility?.names
         // 执行端以当前助手策略为准，同时保留登记时的会话技能收窄（只收窄，不扩大）。
         val skillCriteria = ToolSchemaRules.applySavedSessionSkills(current ?: ToolSchemaRules.Criteria(), visibility?.criteria)
+        val sources = synchronized(registerLock) { registrations.toMap() }
         val skills = (visibility?.searchableSkills ?: searchableSkills(key)).filter { skill ->
-            (names == null || skill.name in names) &&
-                ToolSchemaRules.skillSelected(skill.name, registrations.keys, skillCriteria)
+            skill.name !in criteria?.deniedToolNames.orEmpty() && (names == null || skill.name in names) &&
+                ToolSchemaRules.skillSelected(skill.name, sources.keys, skillCriteria)
         }
-        val sources = registrations.toMap()
-        val locals = listTools().filter { def ->
+        val registered = sources.mapValues { it.value.definition }
+        val locals = registered.values.filter { def ->
             val name = def.name
-            !def.hiddenFromSchema && sources[name]?.definition === def && (visibility == null ||
+            !def.hiddenFromSchema && name !in criteria?.deniedToolNames.orEmpty() && (visibility == null ||
                 (name in visibility.names && visibility.registrations[name] === sources[name])) &&
                 (current == null || ToolSchemaRules.localSelected(name, current.copy(allowsAppUiVisibility = true)))
         }
@@ -359,7 +389,8 @@ class ToolRegistry(
             SessionToolLoadRegistry.retain(key, liveNames)
             SessionToolLoadRegistry.loadedFor(key)
         }
-        return ToolCatalog(definitions, criteria, loaded) { matches ->
+        val scopedSkills = visibility?.skills.orEmpty().filterKeys { it in liveNames }
+        return ToolCatalog(definitions, criteria, loaded, registered, scopedSkills, execution.offeredToolNames) { matches ->
             synchronized(visibilityLock) {
                 if (key == null || visibleToolsBySession[key] !== visibility) return@synchronized emptySet()
                 val matchingNames = matches.filter { candidate ->
@@ -535,12 +566,17 @@ class ToolRegistry(
         }
     }
 
+    private fun rejectGenericRegistration(def: ToolDef): Boolean =
+        def.name == "mcp_login" || def.mcpOrigin?.requiresFreshApproval == true ||
+            def.mcpOrigin != null && def.name in MemoryActions.all
+
     /**
      * Phase 8.8: 注册工具(动态扩展点,后续 MCP server 加载用)。
      * @param def 工具定义
      * @param fn 执行函数
      */
     fun register(def: ToolDef, fn: ToolFn) {
+        if (rejectGenericRegistration(def)) return
         synchronized(registerLock) {
             tools[def.name] = fn
             contextTools.remove(def.name)
@@ -553,6 +589,7 @@ class ToolRegistry(
 
     /** Outcome + 上下文版注册：结构化返回，同时能拿到宿主上下文（进度回调等）。 */
     fun registerOutcomeWithContext(def: ToolDef, fn: OutcomeContextFn) {
+        if (rejectGenericRegistration(def)) return
         synchronized(registerLock) {
             outcomeContextTools[def.name] = fn
             tools.remove(def.name)
@@ -565,6 +602,7 @@ class ToolRegistry(
 
     /** 注册需要宿主会话 scope/space 边界的工具。 */
     fun registerWithContext(def: ToolDef, fn: ContextToolFn) {
+        if (rejectGenericRegistration(def)) return
         synchronized(registerLock) {
             contextTools[def.name] = fn
             tools.remove(def.name)
@@ -580,6 +618,7 @@ class ToolRegistry(
      * 优先于旧 String 通道;同名的 String 注册会覆盖回旧通道。
      */
     fun registerOutcome(def: ToolDef, fn: ToolOutcomeFn) {
+        if (rejectGenericRegistration(def)) return
         synchronized(registerLock) {
             outcomeTools[def.name] = fn
             tools.remove(def.name)
@@ -598,9 +637,19 @@ class ToolRegistry(
      */
     internal fun registerJson(def: ToolDef, fn: JsonToolFn): Boolean = registerScopedJson(def) { args, _ -> fn(args) }
 
-    internal fun registerScopedJson(def: ToolDef, fn: suspend (JsonObject, ToolExecutionContext?) -> String): Boolean {
+    internal fun registerScopedJson(def: ToolDef, fn: suspend (JsonObject, ToolExecutionContext?) -> String): Boolean =
+        def.name != "mcp_login" && installScopedJson(def, fn)
+
+    internal fun registerMcpLogin(def: ToolDef, fn: suspend (JsonObject, ToolExecutionContext?) -> String): Boolean =
+        def.name == "mcp_login" && def.category == "mcp" && def.mcpOrigin == null &&
+            def.riskLevel == ToolRiskLevel.SAFE && def.rawParametersJsonSchema == null &&
+            def.parameters.keys.all { it == "server_id" } && def.required.isEmpty() && installScopedJson(def, fn)
+
+    private fun installScopedJson(def: ToolDef, fn: ScopedJsonToolFn): Boolean {
         synchronized(registerLock) {
+            if (def.name in MemoryActions.all) return false
             val previous = toolDefs[def.name]
+            if (def.name == "mcp_login" && previous != null) return false
             if (def.mcpOrigin != null && previous != null &&
                 (
                     previous.mcpOrigin?.serverId != def.mcpOrigin.serverId ||
@@ -663,7 +712,10 @@ class ToolRegistry(
     fun listTools(): List<ToolDef> = toolDefs.values.toList()
 
     internal fun defaultAssistantToolIds(): List<String> = listTools()
-        .filter { it.category == "built-in" && !it.hiddenFromSchema }
+        .filter {
+            !it.hiddenFromSchema && it.mcpOrigin == null &&
+                (it.category == "built-in" || it.name == "mcp_login" && it.category == "mcp")
+        }
         .map { it.name }
         .sorted()
 
@@ -826,6 +878,26 @@ class ToolRegistry(
         executionContext: ToolExecutionContext?,
         block: suspend () -> ToolOutcome,
     ): ToolOutcome {
+        val generation = VerificationPrivacy.generation
+        if (VerificationPrivacy.active) return ToolOutcome.error(VerificationPrivacy.USER_ONLY)
+        return withDevicePolicy(name, executionContext) {
+            if (generation != VerificationPrivacy.generation) return@withDevicePolicy ToolOutcome.error(VerificationPrivacy.USER_ONLY)
+            val result = block()
+            if ((generation != VerificationPrivacy.generation && name != "mcp_login") ||
+                VerificationPrivacy.sensitive(result.content) || VerificationPrivacy.sensitive(result.progressSummary.orEmpty())
+            ) {
+                ToolOutcome.error(VerificationPrivacy.USER_ONLY).copy(resultUnconfirmed = true)
+            } else {
+                result
+            }
+        }
+    }
+
+    private suspend fun withDevicePolicy(
+        name: String,
+        executionContext: ToolExecutionContext?,
+        block: suspend () -> ToolOutcome,
+    ): ToolOutcome {
         if (!isScreenAutomationTool(name)) return withDeviceInteractionLock(name, block)
         val admitted = screenAuthorization()
         if (!admitted.enabled) return DeviceDispatchDenied(DeviceDispatchBlock.SWITCH_OFF, 0).outcome()
@@ -834,7 +906,10 @@ class ToolRegistry(
             val dispatch = DeviceAutomationDispatch(
                 authorization = ::screenAuthorization,
                 admittedRevocation = admitted.revocation,
-                authorized = { executionContext?.mayExecute?.invoke() != false && autonomous?.isCurrent?.invoke() != false },
+                authorized = {
+                    !VerificationPrivacy.active && executionContext?.mayExecute?.invoke() != false &&
+                        autonomous?.isCurrent?.invoke() != false
+                },
             )
             try {
                 kotlinx.coroutines.withContext(dispatch) {
@@ -862,7 +937,57 @@ class ToolRegistry(
         executionContext: ToolExecutionContext?,
         cancellationToken: () -> Boolean,
     ): ToolOutcome = withDeviceDispatch(name, executionContext) {
-        executeInternalUnlocked(name, args, executionContext, cancellationToken)
+        if (args.any { (key, value) -> VerificationPrivacy.refuseTool("$key=$value") }) {
+            return@withDeviceDispatch ToolOutcome.error(VerificationPrivacy.USER_ONLY)
+        }
+        if (name !in MemoryActions.all) {
+            executeInternalUnlocked(name, args, executionContext, cancellationToken)
+        } else if (executionContext == null) {
+            ToolOutcome.error("Error: Conversation required.")
+        } else {
+            dispatchMemory(name, args, executionContext, cancellationToken)
+        }
+    }
+
+    private suspend fun dispatchMemory(
+        name: String,
+        args: Map<String, String>,
+        execution: ToolExecutionContext,
+        cancelled: () -> Boolean,
+    ): ToolOutcome {
+        val denied = ToolOutcome.error("Error: Memory authorization changed. Verify the outcome before retrying.")
+        val generation = VerificationPrivacy.generation
+        val original = registrations[name] ?: return denied
+        val key = toolScopeKey(execution.sessionId, execution)
+        val saved = key?.let { visibleToolsBySession[it] }
+        if (execution.isSubagentContext || execution.assistantId.isNullOrBlank() || execution.sessionId.isNullOrBlank()) return denied
+        if ((name in MemoryActions.writes || catalogPolicy != null) && execution.mayExecute == null) return denied
+        suspend fun current(): Boolean {
+            if (cancelled() || generation != VerificationPrivacy.generation || VerificationPrivacy.active) return false
+            if (!MemoryActions.canDispatch(name, execution)) return false
+            if (!accessPermits(name, execution, saved)) return false
+            return registrations[name] === original && key?.let { visibleToolsBySession[it] } === saved
+        }
+        return try {
+            withMemoryExecutionGuard(::current) {
+                executeInternalUnlocked(name, args, execution, cancelled)
+            }
+        } catch (rejected: FactToolException) {
+            Logger.w("ToolRegistry", "Memory execution declined: " + rejected.code)
+            denied
+        }
+    }
+
+    private suspend fun accessPermits(name: String, execution: ToolExecutionContext, saved: Visibility?): Boolean {
+        val active = catalogPolicy?.invoke(execution.assistantId)
+        fun allowed(criteria: ToolSchemaRules.Criteria): Boolean =
+            (criteria.assistantId == null || criteria.assistantId == execution.assistantId) &&
+                ToolSchemaRules.localSelected(name, criteria)
+        val selected = saved == null || (
+            name in saved.names && saved.registrations[name] === registrations[name] &&
+                sameAssistant(saved.criteria, active) && allowed(saved.criteria)
+            )
+        return selected && (active == null || allowed(active))
     }
 
     private suspend fun executeInternalUnlocked(
@@ -875,7 +1000,9 @@ class ToolRegistry(
             return ToolOutcome.error(it, mapOf("errorType" to "workspace_directory_scope"))
         }
         synchronized(registerLock) {
-            if (registrationMismatch(name, executionContext)) {
+            if (registrationMismatch(name, executionContext) ||
+                requiresFreshMcpApproval(name) && executionContext?.expectedRouteRegistration == null
+            ) {
                 return ToolOutcome.error(context.getString(R.string.tools_retry_context_changed))
             }
             jsonTools[name]
@@ -903,6 +1030,12 @@ class ToolRegistry(
                 detail,
                 mapOf("errorType" to ToolArgValidator.ERROR_TYPE, "tool" to name, "errors" to validation.errors),
             )
+        }
+        if (name in MemoryActions.all) {
+            MemoryActions.blocked(name, executionContext?.memoryUserText)?.let { return ToolOutcome.error(it) }
+            if (args.keys.any { it.lowercase().replace("_", "") in setOf("scope", "owner", "assistantid", "spaceid", "sessionid") }) {
+                return ToolOutcome.error("Error: Memory scope is controlled by the host.")
+            }
         }
         val validArgs = validation.coercedArgs
         // v2.x: 运行环境权限预检 — 所需通道未就绪时快速失败并给结构化错误,
@@ -946,7 +1079,9 @@ class ToolRegistry(
                     sanitizedErr = sanitizeToolException(t, msg)
                 }
                 .getOrNull()
-            return okText?.let { ToolOutcome.ok(it) } ?: sanitizedOutcome(sanitizedErr)
+            return okText?.let {
+                if (name in MemoryActions.all && it.startsWith("Error:")) ToolOutcome.error(it) else ToolOutcome.ok(it)
+            } ?: sanitizedOutcome(sanitizedErr)
         }
         // Outcome + 上下文通道（ui_agent 这类需要进度的长任务）
         handlers.outcomeContext?.let { fn ->
@@ -1003,17 +1138,21 @@ class ToolRegistry(
         executeFromJsonInternal(name, argumentsJson, executionContext)
 
     private suspend fun executeFromJsonInternal(name: String, argumentsJson: String, executionContext: ToolExecutionContext?): String {
+        if (ToolDataPrivacy.rejectsArguments(name, argumentsJson)) return "Error: Invalid or protected arguments."
         // M-TR1: 改用 resultOf{}(正确重抛 CancellationException)
+        val strictObject = name in setOf("show_card", "update_card_data", "render_data", WorkspaceDocumentTool.NAME)
         val obj =
             resultOf {
-                parseArgumentsLenient(argumentsJson)
-            }.onError { msg, _ ->
-                Logger.w(
-                    "ToolRegistry",
-                    "executeFromJson 参数解析失败: $msg " +
-                        ToolDataPrivacy.safeArgumentsForPreview(name, argumentsJson),
-                )
-            }.getOrNull() ?: return context.getString(
+                if (strictObject) {
+                    kotlinx.serialization.json.Json.decodeFromString(JsonObject.serializer(), argumentsJson)
+                } else {
+                    parseArgumentsLenient(argumentsJson)
+                }
+            }.onError { _, _ ->
+                Logger.w("ToolRegistry", "Invalid tool arguments")
+            }.getOrNull() ?: return if (strictObject) {
+                "Error: 参数必须是单个完整 JSON 对象。"
+            } else context.getString(
                 R.string.tool_param_parse_failed,
                 ToolDataPrivacy.safeArgumentsForPreview(name, argumentsJson),
             )
@@ -1037,7 +1176,9 @@ class ToolRegistry(
 
     internal suspend fun executeObject(name: String, arguments: JsonObject, executionContext: ToolExecutionContext?): ToolOutcome {
         synchronized(registerLock) {
-            if (registrationMismatch(name, executionContext)) {
+            if (registrationMismatch(name, executionContext) ||
+                requiresFreshMcpApproval(name) && executionContext?.expectedRouteRegistration == null
+            ) {
                 return ToolOutcome.error(context.getString(R.string.tools_retry_context_changed))
             }
             jsonTools[name]
@@ -1056,6 +1197,16 @@ class ToolRegistry(
         execution?.expectedRegistration?.let { it !== toolDefs[name] } == true ||
             execution?.expectedRouteRegistration?.let { it !== registrations[name] } == true
 
+    private suspend fun loginAllowed(args: JsonObject, execution: ToolExecutionContext?): Boolean {
+        if (execution == null || execution.isSubagentContext || execution.mayExecute?.invoke() != true) return false
+        if (!io.zer0.muse.mcp.McpLoginPolicy.validLoginArguments(args)) return false
+        val saved = toolScopeKey(execution.sessionId, execution)?.let { visibleToolsBySession[it] }
+        if (!accessPermits("mcp_login", execution, saved)) return false
+        val active = catalogPolicy?.invoke(execution.assistantId) ?: saved?.criteria
+        val id = (args["server_id"] as? JsonPrimitive)?.content
+        return active != null && active.assistantId == execution.assistantId && (id == null || id in active.mcpServerIds)
+    }
+
     private suspend fun executeJson(
         name: String,
         rawArgs: JsonObject,
@@ -1063,6 +1214,10 @@ class ToolRegistry(
         fn: ScopedJsonToolFn,
         cancellationToken: () -> Boolean = { false },
     ): ToolOutcome {
+        if (ToolDataPrivacy.rejectsArguments(name, rawArgs.toString())) return ToolOutcome.error("Invalid or protected MCP arguments.")
+        if (name == "mcp_login" && !loginAllowed(rawArgs, executionContext)) {
+            return ToolOutcome.error("MCP login is unavailable in this turn.")
+        }
         val stringArgs = rawArgs.entries.associate { (k, v) -> k to jsonArgValue(v) }
         ContentSafetyRules.checkArgs(name, stringArgs)?.let { rule ->
             Logger.w("ToolRegistry", "内容安全规则命中: ${rule.ruleId} (tool=$name)")
@@ -1106,14 +1261,32 @@ class ToolRegistry(
         if (synchronized(registerLock) { registrationMismatch(name, executionContext) }) {
             return ToolOutcome.error(context.getString(R.string.tools_retry_context_changed))
         }
+        return invokeJsonHandler(name, rawArgs, executionContext, fn)
+    }
+
+    private suspend fun invokeJsonHandler(
+        name: String,
+        rawArgs: JsonObject,
+        executionContext: ToolExecutionContext?,
+        fn: ScopedJsonToolFn,
+    ): ToolOutcome {
+        if (requiresFreshMcpApproval(name) && !McpCallApproval.consume(name, rawArgs, executionContext)) {
+            return ToolOutcome.error("Fresh approval required for this MCP call.")
+        }
         return try {
-            ToolOutcome.ok(observeRunningTool(name) { fn(rawArgs, executionContext) })
+            val result = observeRunningTool(name) { fn(rawArgs, executionContext) }
+            if (name.startsWith("mcp_") && io.zer0.muse.mcp.McpLoginPolicy.sensitiveResult(result)) {
+                ToolOutcome.error(VerificationPrivacy.USER_ONLY).copy(resultUnconfirmed = true)
+            } else {
+                ToolOutcome.ok(result)
+            }
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (denied: DeviceDispatchDenied) {
             throw denied
         } catch (e: Exception) {
-            Logger.w("ToolRegistry", "JSON 工具 $name 执行异常: ${e.message}")
+            Logger.w("ToolRegistry", "JSON tool invocation failed: " + e.javaClass.simpleName)
+            if (name.startsWith("mcp_")) return sanitizedOutcome(null)
             sanitizedOutcome(sanitizeToolException(e, e.message))
         }
     }
@@ -1319,7 +1492,7 @@ class ToolRegistry(
                 // 在 resolveToolsAndModel 阶段就被过滤掉，模型完全看不到这个工具,
                 // 只能去 shell/Node 里找解释器（用户实测反复空转）。
                 "execute_python_script",
-            )
+            ).plus(MemoryActions.names).plus("mcp_login").plus("note_thought").distinct()
 
         /** parseDateTime 尝试的所有格式(线程安全列表,内部 SimpleDateFormat 通过 ThreadLocal 隔离)。 */
         private val PARSE_FORMATS_PATTERNS =

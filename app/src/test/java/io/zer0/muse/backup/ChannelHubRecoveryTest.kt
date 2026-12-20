@@ -22,6 +22,7 @@ import io.zer0.muse.data.channelChoice
 import io.zer0.memory.fact.FactDb
 import io.zer0.memory.summary.MemoryDb
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.SettingsSnapshotPolicy
 import io.zer0.muse.data.session.MessageFtsDdl
 import io.zer0.muse.data.session.MessageFtsRuntime
 import io.zer0.muse.data.session.MessageImageStore
@@ -172,6 +173,21 @@ class ChannelHubRecoveryTest {
         settings.saveThemeMode("dark")
     }
 
+    private val editsKey = SettingsSnapshotPolicy.STRING_SET_PREFIX + SettingsSnapshotPolicy.EXPLICIT_ASSISTANT_TOOLS
+
+    private suspend fun chooseDefault() {
+        val repo = AssistantRepository(db.assistantDao(), context, settings, database = db)
+        repo.selectDefault("two")
+        assertTrue(repo.updateToolIdsIfCurrent("two", "[]", listOf("calculator")))
+        assertLocalDefault()
+    }
+
+    private suspend fun assertLocalDefault() {
+        assertEquals("two", settings.getDefaultAssistantId())
+        assertEquals("""["calculator"]""", db.assistantDao().getById("two")?.toolIdsJson)
+        assertTrue(editsKey in settings.exportSettingsSnapshot())
+    }
+
     private suspend fun checkChoices(retained: Boolean) {
         owners.forEach { owner ->
             settings.saveCurrentSpaceId("space-${owner.id}")
@@ -193,13 +209,14 @@ class ChannelHubRecoveryTest {
         owners.forEach { assertFalse(text.contains(it.openingOwner.channelChoice)) }
     }
 
-    private fun legacy(snapshot: Map<String, String>, includeSession: Boolean = true): Uri {
+    private fun legacy(snapshot: Map<String, String>, includeSession: Boolean = true, restored: List<AssistantEntity> = emptyList()): Uri {
         val backup = BackupService.Backup(
             version = 3,
             exportedAt = 1L,
             sessions = if (includeSession) listOf(SessionEntity("new", "New", 1, 2)) else emptyList(),
             messages = emptyList(),
             settingsSnapshot = snapshot,
+            assistants = restored,
         )
         return Uri.fromFile(File(archives, "legacy.json").apply {
             writeText(AppJson.encodeToString(BackupService.Backup.serializer(), backup))
@@ -209,6 +226,7 @@ class ChannelHubRecoveryTest {
     @Test fun indexFailureRollsBackAllSpacesAndSurvivesReopen() = runBlocking {
         prepare()
         val target = portable()
+        chooseDefault()
         failure = IOException("fixture index")
         val error = runCatching { service.import(context, target) }.exceptionOrNull()
         assertEquals("fixture index", error?.message)
@@ -217,6 +235,7 @@ class ChannelHubRecoveryTest {
         closeStores()
         openStores()
         checkChoices(true)
+        assertLocalDefault()
     }
 
     private class SimulatedStop : Error()
@@ -224,6 +243,7 @@ class ChannelHubRecoveryTest {
     @Test fun interruptedLegacyImportReplaysLocalRecoveryAfterReopen() = runBlocking {
         prepare()
         val target = legacy(settings.exportSettingsSnapshot())
+        chooseDefault()
         failure = SimulatedStop()
         val error = runCatching { service.import(context, target) }.exceptionOrNull()
         assertTrue(error is SimulatedStop)
@@ -234,6 +254,7 @@ class ChannelHubRecoveryTest {
         assertTrue(service.recoverIncompleteRestore())
         assertFalse(service.recoverIncompleteRestore())
         checkChoices(true)
+        assertLocalDefault()
     }
 
     @Test fun portableOverwriteClearsBothChoicesAndDoesNotExportLocalState() = runBlocking {
@@ -248,13 +269,54 @@ class ChannelHubRecoveryTest {
 
     @Test fun oldReplacementWithoutSettingsClearsBothChoices() = runBlocking {
         prepare()
+        chooseDefault()
         service.import(context, legacy(emptyMap()))
+        assertEquals("default", settings.getDefaultAssistantId())
+        assertFalse(editsKey in settings.exportSettingsSnapshot())
         checkChoices(false)
+    }
+
+    @Test fun oldReplacementCannotReuseSameIdAndCreationOrForeignEditMarker() = runBlocking {
+        prepare()
+        chooseDefault()
+        val row = owners.last().copy(memoryEnabled = false, toolIdsJson = """["search_memory"]""")
+        val snapshot = mapOf("language" to "en", "default_assistant_id" to row.id, editsKey to "[]")
+        service.import(context, legacy(snapshot, restored = listOf(AssistantEntity("default", "Main"), row)))
+        assertEquals("default", settings.getDefaultAssistantId())
+        assertFalse(editsKey in settings.exportSettingsSnapshot())
+        assertEquals(row, db.assistantDao().getById(row.id))
+        assertEquals("en", settings.exportSettingsSnapshot()["language"])
+    }
+
+    @Test fun mergeKeepsTargetChoiceEvenWhenSnapshotSelectsAnotherAssistant() = runBlocking {
+        prepare()
+        val uri = portable()
+        chooseDefault()
+        service.import(context, uri, mode = BackupImportMode.MERGE)
+        assertLocalDefault()
+    }
+
+    @Test fun fullRestoreTravelsWithAnExplicitSelectionAndItsMarker() = runBlocking {
+        prepare()
+        chooseDefault()
+        val uri = portable()
+        settings.saveDefaultAssistantId("one")
+        db.assistantDao().upsert(owners.last())
+        service.import(context, uri)
+        assertLocalDefault()
     }
 
     @Test fun providerOnlyAndSelectedPreferencesKeepLocalChoices() = runBlocking {
         prepare()
-        service.import(context, legacy(mapOf("providers_json" to "[]"), includeSession = false))
+        chooseDefault()
+        val partial = mapOf(
+            "providers_json" to "[]",
+            SettingsSnapshotPolicy.PORTABLE_CONTENT to "1",
+            "default_assistant_id" to "one",
+            editsKey to "[]",
+        )
+        service.import(context, legacy(partial, includeSession = false))
+        assertLocalDefault()
         checkChoices(true)
         val file = File(archives, "scoped.ndjson").apply { createNewFile() }
         val uri = Uri.fromFile(file)
@@ -267,6 +329,7 @@ class ChannelHubRecoveryTest {
         val selected = SelectiveRestore(mapOf(category to difference), useBackup = true)
         service.importPrepared(context, prepared, BackupRestoreChoice(BackupImportMode.MERGE, selected))
         assertEquals("dark", settings.exportSettingsSnapshot()["theme_mode"])
+        assertLocalDefault()
         checkChoices(true)
     }
 }

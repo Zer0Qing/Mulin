@@ -246,7 +246,8 @@ class ToolCallGate(
         }
         val allowedThisSession = sessionId != null && sessionPermissionStore?.isAllowedThisSession(sessionId, toolName) == true
         return try {
-            val existing = ToolPermissionResolver.resolve(
+            val existing = ToolPermissionResolver.resolveRegistered(
+                requiresFreshApproval = toolRegistry.requiresFreshMcpApproval(toolName),
                 toolName = toolName,
                 risk = gateRiskLevel(toolName),
                 mode = mode,
@@ -282,6 +283,9 @@ class ToolCallGate(
         explicit: Boolean,
         scope: ToolApprovalScope? = null,
     ): Outcome {
+        if (toolRegistry.requiresFreshMcpApproval(toolName)) {
+            return denied(toolName, "Reopen this action in its original foreground conversation.")
+        }
         val approval = withTimeoutOrNull(APPROVAL_TIMEOUT_MS) {
             if (scope == null) {
                 approvalRouter.request(
@@ -330,7 +334,8 @@ class ToolCallGate(
         val perToolPolicy = effectivePerToolPolicy(configuredPolicy, allowedThisSession)
         val mode = localPermissionMode(sessionId)
         val resolved = try {
-            ToolPermissionResolver.resolve(
+            ToolPermissionResolver.resolveRegistered(
+                requiresFreshApproval = toolRegistry.requiresFreshMcpApproval(toolName),
                 toolName = toolName,
                 risk = gateRiskLevel(toolName),
                 mode = mode,
@@ -366,7 +371,7 @@ class ToolCallGate(
     }
 
     private fun confirmSensitiveWrite(toolName: String, state: ToolApprovalState): ToolApprovalState =
-        if (toolName == MemoryConfigTool.NAME_SET &&
+        if ((toolName == MemoryConfigTool.NAME_SET || toolName in MemoryActions.confirm) &&
             state !is ToolApprovalState.Denied &&
             state !is ToolApprovalState.Answered
         ) {

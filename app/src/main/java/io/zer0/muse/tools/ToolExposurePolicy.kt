@@ -38,25 +38,28 @@ object ToolExposurePolicy {
     }
 
     fun shouldRequireTool(userText: String, tools: List<ToolDefinition>): Boolean {
-        if (tools.isEmpty() || shouldDisableTools(userText)) return false
         val normalized = userText.trim().lowercase()
-        if (normalized.isBlank()) return false
+        if (tools.isEmpty() || normalized.isBlank() || shouldDisableTools(userText)) return false
+        val memory = MemoryActions.preferred(normalized)
+        if (memory != null) return tools.any { it.name == memory && MemoryActions.blocked(memory, normalized) == null }
         // v2.6.2（工具审计）: 强发 required 前先确认存在匹配能力的工具 ——
         // 旧实现只看关键词，相关工具被白名单/收窄过滤后会强迫模型从无关工具中选一个，
         // 增加无意义 tool call。这里要求至少有一个暴露工具命中同一族（或存在 MCP 工具）。
         if (normalized.containsAny(EXPLICIT_TOOL_KEYWORDS)) {
             return hasMatchingExposedTool(normalized, tools)
         }
-        val hasMcpTools = tools.any { it.name.startsWith("mcp_") }
+        val hasMcpTools = tools.any { remoteMcp(it.name) }
         return hasMcpTools &&
             !normalized.containsAny(QUESTION_KEYWORDS) &&
             normalized.containsAny(MCP_ACTION_KEYWORDS)
     }
 
     /** 暴露工具中是否存在与用户意图匹配的能力（同族命中 / 存在 MCP 工具）。 */
+    private fun remoteMcp(name: String) = name.startsWith("mcp_") && "__" in name && !name.startsWith("mcp_mgmt_")
+
     private fun hasMatchingExposedTool(normalized: String, tools: List<ToolDefinition>): Boolean {
         val names = tools.mapTo(mutableSetOf()) { it.name }
-        if (names.any { it.startsWith("mcp_") }) return true
+        if (names.any(::remoteMcp)) return true
         return TOOL_FAMILIES
             .filter { family -> family.keywords.any { normalized.contains(it) } }
             .any { family -> family.toolNames.any { it in names } }
@@ -73,7 +76,7 @@ object ToolExposurePolicy {
         val normalized = userText.trim().lowercase()
         if (normalized.isBlank()) return false
         if (normalized.containsAny(EXPLICIT_TOOL_KEYWORDS)) return true
-        val hasMcpTools = tools.any { it.name.startsWith("mcp_") }
+        val hasMcpTools = tools.any { remoteMcp(it.name) }
         return hasMcpTools &&
             !normalized.containsAny(QUESTION_KEYWORDS) &&
             normalized.containsAny(MCP_ACTION_KEYWORDS)
@@ -109,7 +112,9 @@ object ToolExposurePolicy {
     ): List<ToolDefinition> {
         val deferred = onDemandMcpNames(tools.map { it.name })
         val normalized = userText.trim().lowercase()
-        val available = if (deferred.isEmpty()) tools else tools.filter { tool ->
+        val readOnly = MemoryActions.readOnly(userText)
+        val available = tools.filter { tool ->
+            if (readOnly && tool.name in MemoryActions.writes) return@filter false
             tool.name !in deferred || tool.name in loadedToolNames || tool.name in authorizedToolNames ||
                 tool.name.lowercase() in normalized
         }
@@ -118,6 +123,7 @@ object ToolExposurePolicy {
         } else {
             val matched = TOOL_FAMILIES.filter { family -> family.keywords.any { normalized.contains(it) } }
             val familyAllowed = matched.flatMapTo(mutableSetOf()) { it.toolNames }
+            if (MemoryActions.preferred(userText) != null) familyAllowed += MemoryActions.all
             val dynamicAllowed = familyAllowed + stickyToolNames + authorizedToolNames + loadedToolNames + alwaysIncludeToolNames
             available.filter { tool ->
                 if (tool.name in alwaysIncludeToolNames) return@filter true
@@ -288,6 +294,8 @@ object ToolExposurePolicy {
             ),
             ToolFamily(
                 keywords = setOf(
+                    "记得", "记一下", "记下", "纠错", "纠正", "记错", "重复项", "去重", "冲突", "恢复记忆",
+                    "memories", "remember", "duplicate", "合并记忆", "编译记忆", "整理记忆",
                     "记忆", "记住", "记住这个", "回忆", "经验", "memory", "忘掉", "忘记", "forget",
                     "置顶", "取消置顶", "删除记忆", "pin", "unpin",
                     // v2.6.7 fix (AUDIT F4): 用户提长期要求（“以后别…”）应能带出偏好沉淀工具。
@@ -304,7 +312,11 @@ object ToolExposurePolicy {
                     "save_memory",
                     "delete_memory",
                     "remember_preference",
-                ),
+                ) + MemoryActions.names,
+            ),
+            ToolFamily(
+                keywords = setOf("mcp", "登录", "登陆", "授权", "oauth", "login", "sign in"),
+                toolNames = setOf("mcp_login"),
             ),
             ToolFamily(
                 keywords = setOf("记忆配置", "记忆设置", "memory config"),

@@ -1,5 +1,6 @@
 package io.zer0.memory.ai
 
+import io.zer0.common.VerificationPrivacy
 import io.zer0.ai.core.Model
 import io.zer0.common.Logger
 import io.zer0.memory.fact.FactDbProvider
@@ -97,7 +98,8 @@ class NotificationMemoryDigest(
         isAuthorized: () -> Boolean = { true },
     ): DigestResult = mutex.withLock {
         if (!isAuthorized()) return@withLock DigestResult(skipped = true, reason = "记忆已暂停", gated = true)
-        if (notifications.isEmpty()) return@withLock DigestResult(skipped = true, reason = "无通知")
+        val eligible = notifications.filterNot { VerificationPrivacy.privateNotification("${it.title}\n${it.text}") }
+        if (VerificationPrivacy.active || eligible.isEmpty()) return@withLock DigestResult(skipped = true, reason = "无通知")
         val owner = assistantId.ifBlank { "default" }
         val factScope = scope.ifBlank { "main" }
         val factSpace = spaceId.ifBlank { "default" }
@@ -108,7 +110,7 @@ class NotificationMemoryDigest(
         }
         // 去重按 owner/space:同一批通知在不同助手/空间下是不同库的不同事实,
         // 用全局指纹会让第二个库永远收不到这批通知。
-        val fingerprint = fingerprintOf(notifications, owner, factScope, factSpace)
+        val fingerprint = fingerprintOf(eligible, owner, factScope, factSpace)
         synchronized(processedFingerprints) {
             if (processedFingerprints.containsKey(fingerprint)) {
                 return@withLock DigestResult(skipped = true, reason = "该批通知已梳理")
@@ -121,7 +123,7 @@ class NotificationMemoryDigest(
         val existingPreview = runCatching {
             factStore.getByScopeAndSpace(factScope, factSpace)
                 .take(MAX_EXISTING_PREVIEW)
-                .joinToString("\n") { "- ${it.fact.take(60)}" }
+                .joinToString("\n") { "- ${VerificationPrivacy.forOutput(it.fact).take(60)}" }
                 .takeIf { it.isNotBlank() }
         }.getOrNull()
 
@@ -131,7 +133,7 @@ class NotificationMemoryDigest(
             withContext(Dispatchers.IO) {
                 llmClient.callText(
                     systemPrompt = buildSystemPrompt(locale, existingPreview),
-                    userContent = buildUserContent(notifications, locale),
+                    userContent = buildUserContent(eligible, locale),
                     model = model,
                     temperature = 0.3f,
                     maxTokens = DIGEST_MAX_TOKENS,
@@ -154,7 +156,7 @@ class NotificationMemoryDigest(
             return@withLock DigestResult(skipped = true, reason = "无可记内容")
         }
         val entries = parsed.facts
-            .filter { it.isNotBlank() }
+            .filter { it.isNotBlank() && !VerificationPrivacy.sensitive(it) }
             .take(MAX_FACTS_PER_BATCH)
             .map { text ->
                 FactStore.Fact(
@@ -181,7 +183,7 @@ class NotificationMemoryDigest(
             return@withLock DigestResult(skipped = true, reason = "记忆已暂停", gated = true)
         }
         markProcessed(fingerprint)
-        Logger.i(TAG, "通知梳理完成: 输入 ${notifications.size} 条 → 落库 $inserted 条")
+        Logger.i(TAG, "通知梳理完成: 输入 ${eligible.size} 条 → 落库 $inserted 条")
         DigestResult(extracted = inserted)
     }
 

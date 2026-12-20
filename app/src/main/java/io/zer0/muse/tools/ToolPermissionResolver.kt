@@ -8,7 +8,7 @@ package io.zer0.muse.tools
  *  2. 工具自身的 [ToolRiskLevel]
  *  3. 用户针对该工具单独设置的 [ToolApprovalPolicy]
  *
- * 优先级:单工具 ALWAYS_DENY / 参数硬拒绝 > 会话 TRUSTED > 参数化策略 >
+ * 优先级:单工具 ALWAYS_DENY / 参数硬拒绝 > 本次重审 > 会话 TRUSTED > 参数化策略 >
  * 单工具 AUTO_REVIEW > 会话 STRICT > 单工具 ALWAYS_ALLOW > 会话 ASK 默认风险策略。
  *
  * v1.0.52: ShellSandboxTool 保留独立规则型硬边界([isUnsafeCommand])。
@@ -136,6 +136,23 @@ object ToolPermissionResolver {
         mode: SessionPermissionMode,
         perToolPolicy: ToolApprovalPolicy?,
         args: Map<String, Any?> = emptyMap(),
+    ): ToolApprovalState = resolveRegistered(
+        toolName,
+        risk,
+        mode,
+        perToolPolicy,
+        args,
+        // Callers without a registration cannot attest the current remote authorization.
+        requiresFreshApproval = toolName.startsWith("mcp_") && "__" in toolName,
+    )
+
+    internal fun resolveRegistered(
+        toolName: String,
+        risk: ToolRiskLevel?,
+        mode: SessionPermissionMode,
+        perToolPolicy: ToolApprovalPolicy?,
+        args: Map<String, Any?>,
+        requiresFreshApproval: Boolean,
     ): ToolApprovalState {
         // 第三方动态工具不接受「台账里写 SAFE」这一条:注册台账的缺省值就是 SAFE,
         // 第三方工具一旦漏声明就会被当成免审工具,所以 SAFE 一律回落 NORMAL。
@@ -155,49 +172,21 @@ object ToolPermissionResolver {
         if (paramState is ToolApprovalState.Denied) {
             return paramState
         }
-        if (perToolPolicy == ToolApprovalPolicy.ASK_EVERY_TIME) return ToolApprovalState.Pending
+        if (requiresFreshApproval || perToolPolicy == ToolApprovalPolicy.ASK_EVERY_TIME) return ToolApprovalState.Pending
 
-        // v1.x: TRUSTED = 用户明确选择所有工具免逐次确认。
-        // 保留上方显式禁用与参数硬拒绝；执行器自己的沙箱和权限检查不受影响。
-        if (mode == SessionPermissionMode.TRUSTED) {
-            return ToolApprovalState.Auto
-        }
-
-        // v1.0.53: 参数化策略(返回非 null 时采用,覆盖静态风险判定)
-        // P0-8: 优先级修正 — 会话模式(STRICT)优先于"参数化 Auto":STRICT 下参数策略
-        // 只能收紧(Denied),不能放宽(Auto)。否则 open_url 的 http/https → Auto 会先于
-        // 模式判定返回,旁路 STRICT 的"外链一律审批"。参数化 Denied 仍最优先(收紧)。
-        // 优先级总序:ALWAYS_DENY > 参数化 Denied > STRICT 模式 > 参数化 Auto > 其他。
-        if (paramState != null && !(mode == SessionPermissionMode.STRICT && paramState is ToolApprovalState.Auto)) {
-            return paramState
-        }
-
-        // v2.x: AUTO_REVIEW 由本地规则复核器给出结论。
-        // 放在 STRICT 之前：用户显式选择自动复核时，只读与工作区内安全写入允许直接通过，
-        // 其余无法证明安全的调用回落 Pending，仍由审批卡承接。
-        if (perToolPolicy == ToolApprovalPolicy.AUTO_REVIEW) {
-            return ToolAutoReviewer.resolveState(toolName, args, effectiveRisk)
-        }
-
-        // 2. 严格模式:安全工具之外全部审批;安全工具中若涉及外部应用/网络也审批
-        //    注:显式 ALWAYS_ALLOW 在下方优先于 STRICT 判定(用户显式放行的工具不再询问)
-        if (mode == SessionPermissionMode.STRICT && perToolPolicy != ToolApprovalPolicy.ALWAYS_ALLOW) {
-            return if (effectiveRisk == ToolRiskLevel.SAFE && toolName in STRICT_SAFE_ALLOWLIST) {
+        val parameterDecision = paramState?.takeUnless { mode == SessionPermissionMode.STRICT && it is ToolApprovalState.Auto }
+        return when {
+            mode == SessionPermissionMode.TRUSTED -> ToolApprovalState.Auto
+            parameterDecision != null -> parameterDecision
+            perToolPolicy == ToolApprovalPolicy.AUTO_REVIEW -> ToolAutoReviewer.resolveState(toolName, args, effectiveRisk)
+            perToolPolicy == ToolApprovalPolicy.ALWAYS_ALLOW -> ToolApprovalState.Auto
+            mode == SessionPermissionMode.STRICT && effectiveRisk == ToolRiskLevel.SAFE && toolName in STRICT_SAFE_ALLOWLIST ->
                 ToolApprovalState.Auto
-            } else {
-                ToolApprovalState.Pending
-            }
+            else -> defaultDecision(mode, effectiveRisk)
         }
+    }
 
-        // 3. 用户显式允许某工具时,任何模式下都直接放行。
-        //    v1.x 修复:原实现 ASK/STRICT 模式无视 ALWAYS_ALLOW,导致"始终允许工具"
-        //    勾选/按钮后下次调用仍弹审批卡(用户反馈不生效)。
-        //    显式策略是最强信号,优先级高于会话模式。
-        if (perToolPolicy == ToolApprovalPolicy.ALWAYS_ALLOW) {
-            return ToolApprovalState.Auto
-        }
-
-        // 4. 默认策略(按会话模式 + risk)
+    private fun defaultDecision(mode: SessionPermissionMode, effectiveRisk: ToolRiskLevel): ToolApprovalState {
         return when (mode) {
             SessionPermissionMode.TRUSTED -> ToolApprovalState.Auto
             SessionPermissionMode.ASK -> when (effectiveRisk) {
@@ -455,6 +444,17 @@ object ToolPermissionResolver {
         // 长期记忆 / 跨助手 / 通讯 归 HIGH
         "pin_memory" to ToolRiskLevel.HIGH,
         "unpin_memory" to ToolRiskLevel.HIGH,
+        "mcp_login" to ToolRiskLevel.SAFE,
+        "list_memories" to ToolRiskLevel.SAFE,
+        "get_memory" to ToolRiskLevel.SAFE,
+        "memory_statistics" to ToolRiskLevel.SAFE,
+        "memory_history" to ToolRiskLevel.SAFE,
+        "find_duplicate_memories" to ToolRiskLevel.SAFE,
+        "merge_memories" to ToolRiskLevel.HIGH,
+        "organize_memories" to ToolRiskLevel.HIGH,
+        "compile_memories" to ToolRiskLevel.HIGH,
+        "restore_memory" to ToolRiskLevel.HIGH,
+        "update_memory" to ToolRiskLevel.HIGH,
         "save_memory" to ToolRiskLevel.HIGH,
         "delete_memory" to ToolRiskLevel.HIGH,
         "subagent_task" to ToolRiskLevel.HIGH,

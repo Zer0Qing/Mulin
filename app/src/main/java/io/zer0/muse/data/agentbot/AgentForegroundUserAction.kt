@@ -1,7 +1,6 @@
 package io.zer0.muse.data.agentbot
 
 import io.zer0.ai.core.ToolDefinition
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -14,7 +13,6 @@ import java.util.Locale
 internal object AgentForegroundUserAction {
     const val NAME = "request_user_action"
     const val DEMO_COMMAND = "/表单示例"
-    private const val TIMEOUT_MS = 5 * 60_000L
 
     val tool = ToolDefinition(
         name = NAME,
@@ -110,7 +108,10 @@ internal object AgentForegroundUserAction {
     }.toString()
 
     suspend fun await(gate: BotActionGate, request: BotActionRequest): BotActionAnswer =
-        withTimeoutOrNull(TIMEOUT_MS) { gate.await(request) } ?: BotActionAnswer(completed = false)
+        await(gate, request) {}
+
+    internal suspend fun await(gate: BotActionGate, request: BotActionRequest, timeout: () -> Unit): BotActionAnswer =
+        gate.await(request, timeout)
 
     fun statusText(kind: BotActionKind?, completed: Boolean, language: String = Locale.getDefault().language): String =
         if (language == "zh") {

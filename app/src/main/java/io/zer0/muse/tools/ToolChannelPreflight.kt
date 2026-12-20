@@ -153,6 +153,7 @@ object ToolChannelPreflight {
         ToolRequirements.Channel.ROOT -> "Root 权限"
         ToolRequirements.Channel.TERMUX -> "Termux 外部命令权限"
         ToolRequirements.Channel.USAGE_STATS -> "使用情况访问（设置 → 应用 → 特殊权限）"
+        ToolRequirements.Channel.NOTIFICATION_POST -> "发布通知（应用及对应优先级的渠道）"
         ToolRequirements.Channel.NOTIFICATION_LISTENER -> "通知使用权（设置 → 通知 → 通知使用权）"
         ToolRequirements.Channel.CONTACTS -> "联系人权限"
         ToolRequirements.Channel.SMS -> "短信权限"

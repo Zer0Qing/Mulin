@@ -4,9 +4,7 @@ import android.content.Context
 import android.os.BatteryManager
 import io.zer0.muse.ui.theme.MuseDateFormats
 import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
 
 /**
  * current_status 工具。
@@ -18,11 +16,6 @@ object CurrentStatusTool {
 
     private const val DAY_BOUNDARY_HOUR = 4
 
-    /**
-     * v1.131: SimpleDateFormat 改为 ThreadLocal 缓存,避免每次 current_status 工具调用都新建。
-     * time provider 内的 fmt 需要修改 timeZone,故单独一个 ThreadLocal(隔离可变状态)。
-     */
-    private val FMT_FULL_TZ = ThreadLocal.withInitial { SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL_TZ, Locale.getDefault()) }
     private val FMT_DATE = ThreadLocal.withInitial { SimpleDateFormat(MuseDateFormats.DATE_ONLY, Locale.getDefault()) }
 
     data class StatusProvider(
@@ -32,13 +25,8 @@ object CurrentStatusTool {
     )
 
     private fun getProviders(): List<StatusProvider> = listOf(
-        StatusProvider("time", "Current time with timezone.") { ctx ->
-            val tz = TimeZone.getDefault()
-            // v1.131: 复用 ThreadLocal 缓存的 formatter(此 fmt 仅在本线程的 time provider 内被设置 timeZone,
-            // 不会与其他 provider 交叉,可安全复用)。
-            val fmt = FMT_FULL_TZ.get() ?: SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL_TZ, Locale.getDefault())
-            fmt.timeZone = tz
-            "time: ${fmt.format(Date())} | timezone: ${tz.id} | utcOffset: ${tz.getOffset(System.currentTimeMillis()) / 3600000}"
+        StatusProvider("time", "Device time and offset. Never infer a service deadline without its time and zone.") { _ ->
+            deviceTimeStatus(java.time.Instant.now(), java.time.ZoneId.systemDefault())
         },
         StatusProvider("logical_date", "Logical date (day starts at 04:00).") { _ ->
             val cal = java.util.Calendar.getInstance()
@@ -46,6 +34,7 @@ object CurrentStatusTool {
                 cal.add(java.util.Calendar.DAY_OF_MONTH, -1)
             }
             val fmt = FMT_DATE.get() ?: SimpleDateFormat(MuseDateFormats.DATE_ONLY, Locale.getDefault())
+            fmt.timeZone = cal.timeZone
             "logical_date: ${fmt.format(cal.time)} | dayBoundaryHour: $DAY_BOUNDARY_HOUR"
         },
         StatusProvider("device", "Device brand, model, Android version.") { _ ->
@@ -69,6 +58,7 @@ object CurrentStatusTool {
             "先用 action=list 查看可用的键,再 action=get 取具体值。",
         parameters = mapOf(
             "action" to "Required. 'list' returns available keys; 'get' returns one key's value.",
+            "timezone" to "Optional for time. Use an IANA zone or offset only when known. Default is the device zone.",
             "key" to "Required when action=get. The status key to query (time/logical_date/device/battery/display).",
         ),
         required = setOf("action"),
@@ -94,10 +84,28 @@ object CurrentStatusTool {
                     ?: return "Error: key parameter is required when action=get."
                 val provider = providers.find { it.key == key }
                     ?: return "Error: unknown key '$key'. Call action=list to see available keys."
-                provider.get(context)
+                if (key == "time" && "timezone" in args) {
+                    val zone = try {
+                        java.time.ZoneId.of(args.getValue("timezone").trim())
+                    } catch (invalid: java.time.DateTimeException) {
+                        io.zer0.common.Logger.w("CurrentStatusTool", "时区无法确认：${invalid.javaClass.simpleName}")
+                        null
+                    }
+                    deviceTimeStatus(java.time.Instant.now(), zone)
+                } else {
+                    provider.get(context)
+                }
             }
 
             else -> "Error: action must be 'list' or 'get'."
         }
     }
+}
+
+/** 只描述同一瞬间的本机时钟。外部服务缺少时区或只有日期时，不补本地午夜。 */
+internal fun deviceTimeStatus(instant: java.time.Instant, zone: java.time.ZoneId?): String {
+    val local = zone?.let { instant.atZone(it) }
+    val offset = local?.offset?.id?.let { if (it == "Z") "+00:00" else it } ?: "unknown"
+    return "time: ${local?.toLocalDateTime() ?: instant} | timezone: ${zone?.id ?: "unknown"} | utcOffset: $offset | " +
+        "instant: $instant | 仅表示当前时刻。服务时区或截止时刻未知时，不能推定已过期。"
 }

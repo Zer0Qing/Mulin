@@ -12,6 +12,23 @@ import io.zer0.muse.notification.ToolAlertPriority
  */
 object NotifyTool {
 
+    internal const val UNAVAILABLE = "[失败] [notify_unavailable] 不能发布系统通知，请在原任务查看待处理事项。"
+
+    fun needsTaskFollowUp(result: String): Boolean = result == UNAVAILABLE
+
+    internal fun preflight(priority: String?, check: ((ToolAlertPriority) -> Boolean)?): ToolChannelPreflight.Result.Blocked? {
+        val level = ToolAlertPriority.entries.firstOrNull { it.name.equals(priority?.trim() ?: "normal", ignoreCase = true) }
+            ?: return ToolChannelPreflight.Result.Blocked(emptySet(), "Error: priority must be urgent, normal or low.")
+        if (check == null) return null
+        if (available(level, check) == true) return null
+        return ToolChannelPreflight.Result.Blocked(setOf(ToolRequirements.Channel.NOTIFICATION_POST), UNAVAILABLE)
+    }
+
+    internal fun available(level: ToolAlertPriority, check: ((ToolAlertPriority) -> Boolean)?): Boolean? =
+        io.zer0.common.resultOf { check?.invoke(level) }
+            .onError { _, _ -> io.zer0.common.Logger.w("NotifyTool", "无法确认通知发布渠道") }
+            .getOrNull()
+
     fun toolDef() = ToolRegistry.ToolDef(
         name = "notify",
         description = "立即向用户发送一条系统通知（由系统决定展示方式；定时/延后提醒请用 schedule_reminder）。" +
@@ -38,15 +55,12 @@ object NotifyTool {
         val priority = args["priority"]?.trim()?.lowercase() ?: "normal"
         val level = ToolAlertPriority.entries.firstOrNull { it.name.equals(priority, ignoreCase = true) }
             ?: return "Error: priority must be urgent, normal or low."
-        return try {
+        return io.zer0.common.resultOf {
             if (notificationManager.postToolAlert(title, body, level)) {
-                "Notification submitted to the system (priority: $priority)."
+                "Notification submitted to the system (priority: $priority). Delivery and read status unknown."
             } else {
-                "[失败] Notification permission or channel unavailable."
+                UNAVAILABLE
             }
-        } catch (e: RuntimeException) {
-            io.zer0.common.Logger.w("NotifyTool", "系统通知提交失败", e)
-            "[失败] Could not submit notification."
-        }
+        }.onError { _, _ -> io.zer0.common.Logger.w("NotifyTool", "系统通知提交失败") }.getOrNull() ?: UNAVAILABLE
     }
 }

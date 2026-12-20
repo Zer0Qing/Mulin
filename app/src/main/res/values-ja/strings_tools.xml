@@ -2088,6 +2088,17 @@
     <string name="mcp_market_filter_apply">適用</string>
     <string name="mcp_install_runtime">ランタイムをインストール</string>
     <string name="mcp_import_action">MCP 設定を読み込む</string>
+    <string name="mcp_login_prepare">ログインが必要です。続けてログイン先を確認します。</string>
+    <string name="mcp_login_confirm">ドメインと権限を確認し、システムブラウザでログインして戻ってください。</string>
+    <string name="mcp_login_scope">次の権限が必要です。ドメインと権限を確認してください。</string>
+    <string name="mcp_login_refused">アクセスが拒否されました。公式サイトでアカウントの権限を確認してください。</string>
+    <string name="mcp_login_manual">ログイン方法は公式サイトで確認し、キーは MCP 接続設定でのみ入力してください。</string>
+    <string name="mcp_login_local">サービスの手順に従い、MCP 設定でローカルコマンドと環境変数を確認してください。</string>
+    <string name="mcp_login_external">別のアカウントとの連携が求められています。下の URL 全体を確認し、システムブラウザで許可してください。</string>
+    <string name="mcp_login_recheck">前の操作の結果を確認してから接続を確認してください。</string>
+    <string name="mcp_login_go">ログインへ</string>
+    <string name="mcp_login_verify">接続を確認</string>
+    <string name="mcp_login_takeover">手動操作中です。ログインはシステムブラウザで行い、ページとアカウントを確認して操作を返してください。</string>
     <string name="mcp_authorize_action">接続を許可</string>
     <string name="mcp_edit_server">接続を編集</string>
     <string name="settings_memory_about_you_title">「あなたについて」を有効にする（ユーザープロフィール）</string>

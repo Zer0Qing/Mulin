@@ -379,7 +379,7 @@ internal class SelectiveBackupRestore(private val db: MuseDb) {
 
 internal suspend fun readScopedRecords(file: File, consume: suspend (String, JsonObject) -> Unit) {
     val coroutine = currentCoroutineContext()
-    file.inputStream().backupReader().use { reader ->
+    file.validatedBackupInput().backupReader().use { reader ->
         while (true) {
             coroutine.ensureActive()
             val line = reader.readLine() ?: break

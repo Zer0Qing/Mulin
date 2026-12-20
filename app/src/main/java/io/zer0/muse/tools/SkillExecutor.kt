@@ -32,13 +32,13 @@ import okhttp3.OkHttpClient
  *
  * 根据 [SkillEntity.implementationKotlin] 路由到预定义的 Kotlin 函数执行。
  * 当前支持 4 个内置 skill:
- *  - read_file — 读取应用沙盒内文件
- *  - write_file — 写入应用沙盒内文件
+ *  - read_file — 读取主工作区与工具输出内的文件
+ *  - write_file — 写入主工作区内的文件
  *  - http_get — HTTP GET 请求
  *  - http_post — HTTP POST 请求
  *
  * 设计原则:
- *  - 文件操作限定在应用沙盒(filesDir/cacheDir),避免越权读写
+ *  - 文件操作限定在当前主工作区与只读工具输出,不读取应用私有记录或缓存
  *  - HTTP 请求设 30s 超时,响应体最大 1MB
  *  - 所有 IO 在 IO Dispatcher 执行
  *
@@ -151,6 +151,60 @@ class SkillExecutor(
         }
     }
 
+    internal suspend fun catalogChecks(skills: Map<String, SkillEntity>, names: Set<String>): CatalogChecks {
+        val installed = if (skills.isEmpty()) emptyMap() else skillRepository?.listEnabledByIds(skills.keys.toList())?.associateBy { it.id }
+        val blocked = skills.mapNotNull { (name, skill) ->
+            skillBlock(skill, if (skillRepository == null) skill else installed?.get(name))?.let { name to it }
+        }.toMap()
+        val runtime = buildMap {
+            if (PythonScriptTool.TOOL_NAME in names) {
+                val status = when (io.zer0.muse.runtime.PythonRuntime.availability(context)) {
+                    is io.zer0.muse.runtime.PythonRuntime.Availability.Available -> "已就绪"
+                    is io.zer0.muse.runtime.PythonRuntime.Availability.Unavailable -> "不可用"
+                    io.zer0.muse.runtime.PythonRuntime.Availability.RuntimeNotInstalled -> "未安装"
+                }
+                put(PythonScriptTool.TOOL_NAME, status)
+            }
+            if (NodeScriptTool.TOOL_NAME in names) {
+                put(NodeScriptTool.TOOL_NAME, if (io.zer0.muse.runtime.NodeLauncher.isAvailable(context)) "已就绪" else "未安装或不可用")
+            }
+        }
+        val cloud = runtime.takeIf { it.isNotEmpty() }?.let {
+            val router = org.koin.core.context.GlobalContext.getOrNull()?.getOrNull<io.zer0.muse.computenode.ComputeTargetRouter>()
+            router?.let {
+                io.zer0.muse.computenode.ExecutionLocationMapper.catalog(it.allNodes(), it.snapshots())
+                    .filter { view -> view.place is io.zer0.muse.data.computenode.ExecutionPlace.PairedComputer }
+                    .map { view -> view.readiness }
+            }
+        }
+        return CatalogChecks(blocked, runtime, cloud)
+    }
+
+    private suspend fun skillBlock(skill: SkillEntity, current: SkillEntity?): String? {
+        if (!skill.enabled || current != skill) return "技能已停用、移除或版本变化，请重新选择。"
+        val impl = skill.implementationKotlin
+        val configured = when (impl) {
+            "read_file", "write_file", "list_dir", "delete_file", "file_exists", "file_download",
+            "read_public_file", "save_to_downloads", "list_public_files",
+            -> fileTools != null
+            "web_search" -> searchTools?.searchEnabled() == true
+            "web_fetch", "http_get", "http_post", "arxiv_search", "knowledge_search" -> searchTools != null
+            "translate" -> translateTools != null
+            "author_plugin" -> pluginAuthoringTools != null
+            "list_stickers", "send_sticker", "generate_image", "generate_qr", "execute_javascript" -> mediaTools != null
+            "install_skill", "list_skills", "uninstall_skill", "enable_skill", "disable_skill",
+            "update_skill", "skill_resource",
+            -> managementTools != null
+            "delegate_agent" -> delegateTools != null
+            else -> when {
+                SkillImporter.isPromptSkill(impl) -> managementTools != null
+                impl.startsWith("plugin:") -> mediaTools != null && pluginManager != null
+                else -> impl in ROUTABLE_SKILL_IMPL && agentTools != null
+            }
+        }
+        return if (configured) null else "技能实现或所需服务未配置。"
+    }
+
     private suspend fun executeRecorded(
         skill: SkillEntity,
         argumentsJson: String,
@@ -162,6 +216,12 @@ class SkillExecutor(
         run: ExtensionRunHistory.Recording,
     ): String {
         run.step(ExtensionStage.ACCESS)
+        val current = if (skillRepository == null) skill else skillRepository.listEnabledByIds(listOf(skill.id)).singleOrNull()
+        val blocked = skillBlock(skill, current)
+        if (blocked != null || executionContext?.mayExecute?.invoke() == false) {
+            run.finish(ExtensionFailure.DENIED)
+            return "Error: " + (blocked ?: "当前任务授权已变化。")
+        }
         WorkspaceToolScope.refusal(skill.implementationKotlin, sessionId, workspaceBindings)?.let {
             run.finish(ExtensionFailure.DENIED)
             return it
@@ -173,7 +233,7 @@ class SkillExecutor(
             when (skill.implementationKotlin) {
                 "read_file" -> fileTools?.execReadFile(args) ?: context.getString(R.string.skill_impl_not_configured)
                 "write_file" -> fileTools?.execWriteFile(args) ?: context.getString(R.string.skill_impl_not_configured)
-                "http_get" -> searchTools?.let { search -> observeRunningTool(skill.id) { search.execHttpGet(args, turnKey) } }
+                "http_get" -> searchTools?.let { search -> observeRunningTool(skill.id) { search.execHttpGet(args) } }
                     ?: context.getString(R.string.skill_impl_not_configured)
                 "http_post" -> searchTools?.let { search -> observeRunningTool(skill.id) { search.execHttpPost(args) } }
                     ?: context.getString(R.string.skill_impl_not_configured)
@@ -185,7 +245,7 @@ class SkillExecutor(
                 }
                 "web_fetch" -> {
                     onProgress(context.getString(R.string.skill_progress_fetching))
-                    searchTools?.let { search -> observeRunningTool(skill.id) { search.execWebFetch(args, turnKey) } }
+                    searchTools?.let { search -> observeRunningTool(skill.id) { search.execWebFetch(args) } }
                         ?: context.getString(R.string.skill_impl_not_configured)
                 }
                 "knowledge_search" -> searchTools?.let { search ->
@@ -316,7 +376,7 @@ class SkillExecutor(
 
     // ── 内置 skill 实现 ──────────────────────────────────────────────────────
 
-    /** 读取应用沙盒内文件(限定 filesDir / cacheDir 子路径)。 */
+    /** 文件操作限定在当前主工作区与只读工具输出。 */
     private fun validatePublicUrl(url: String): Boolean {
         val uri =
             try {
@@ -350,8 +410,6 @@ class SkillExecutor(
             true
         }
     }
-
-    /** HTTP GET 请求。失败时(404/超时/连接失败)降级到搜索摘要;401/403 等业务错误不降级。 */
 
     /**
      * install_skill — LLM 自己生成 skill 定义并入库(Phase 2 自我扩展)。
@@ -529,7 +587,9 @@ class SkillExecutor(
                 SkillEntity(
                     id = "read_file",
                     name = "读取文件",
-                    description = "读取应用沙盒内的文本文件（相对 filesDir）。超 1MB 自动分段，用 offset_chars/length_chars 续读。",
+                    description = "读取当前主工作区或工具输出内的文本文件。相对路径落在主工作区；" +
+                        "工具输出用 tool_outputs:/文件名。不读取应用私有记录、缓存或公共 Download。" +
+                        "超 1MB 自动分段，用 offset_chars/length_chars 续读。",
                     parametersJson =
                     buildJsonObject {
                         put("type", "object")
@@ -540,7 +600,7 @@ class SkillExecutor(
                                     "path",
                                     buildJsonObject {
                                         put("type", "string")
-                                        put("description", "相对于 filesDir 的文件路径,如 'notes/todo.txt'")
+                                        put("description", "主工作区相对路径(如 'notes/todo.txt')或工具输出引用(如 'tool_outputs:/结果.txt')")
                                     },
                                 )
                                 put(
@@ -589,7 +649,7 @@ class SkillExecutor(
                 SkillEntity(
                     id = "write_file",
                     name = "写入文件",
-                    description = "写入文本到应用沙盒内的文件。路径相对于 filesDir。",
+                    description = "写入文本到当前主工作区。路径相对于主工作区根目录；工具输出目录只读。",
                     parametersJson =
                     buildJsonObject {
                         put("type", "object")
@@ -600,7 +660,7 @@ class SkillExecutor(
                                     "path",
                                     buildJsonObject {
                                         put("type", "string")
-                                        put("description", "相对于 filesDir 的文件路径")
+                                        put("description", "相对于主工作区的文件路径,如 'notes/todo.txt'")
                                     },
                                 )
                                 put(
@@ -660,8 +720,8 @@ class SkillExecutor(
                                 put(
                                     "headers",
                                     buildJsonObject {
-                                        put("type", "string")
-                                        put("description", "请求头 JSON,如 {\"Authorization\":\"Bearer xxx\"}")
+                                        put("type", "object")
+                                        put("description", "请求头对象，值必须是字符串")
                                     },
                                 )
                                 put(
@@ -716,8 +776,8 @@ class SkillExecutor(
                                 put(
                                     "headers",
                                     buildJsonObject {
-                                        put("type", "string")
-                                        put("description", "请求头 JSON")
+                                        put("type", "object")
+                                        put("description", "请求头对象，值必须是字符串")
                                     },
                                 )
                                 put(
@@ -810,8 +870,8 @@ class SkillExecutor(
                                 put(
                                     "headers",
                                     buildJsonObject {
-                                        put("type", "string")
-                                        put("description", "请求头 JSON")
+                                        put("type", "object")
+                                        put("description", "请求头对象，值必须是字符串")
                                     },
                                 )
                             },
@@ -1347,7 +1407,8 @@ class SkillExecutor(
                 SkillEntity(
                     id = "list_dir",
                     name = "列出目录",
-                    description = "列出应用沙盒内指定目录下的文件和子目录。每行一个条目,文件夹前缀 [D],文件前缀 [F],末尾标注文件大小。路径相对于 filesDir。",
+                    description = "列出当前主工作区内指定目录下的文件和子目录。每行一个条目,文件夹前缀 [D],文件前缀 [F]," +
+                        "末尾标注文件大小。路径相对于主工作区；工具输出可用 tool_outputs:/ 列为目录。",
                     parametersJson =
                     buildJsonObject {
                         put("type", "object")
@@ -1358,7 +1419,7 @@ class SkillExecutor(
                                     "path",
                                     buildJsonObject {
                                         put("type", "string")
-                                        put("description", "相对于 filesDir 的目录路径,如 'notes' 或 ''(根目录)")
+                                        put("description", "相对于主工作区的目录路径,如 'notes' 或 ''(根目录)")
                                     },
                                 )
                             },
@@ -1372,7 +1433,7 @@ class SkillExecutor(
                 SkillEntity(
                     id = "delete_file",
                     name = "删除文件",
-                    description = "删除应用沙盒内的文件或空目录。路径相对于 filesDir。删除非空目录会失败。支持批量删除(传 paths)。",
+                    description = "删除当前主工作区内的文件或空目录。路径相对于主工作区；工具输出只读。删除非空目录会失败。支持批量删除(传 paths)。",
                     parametersJson =
                     buildJsonObject {
                         put("type", "object")
@@ -1383,7 +1444,7 @@ class SkillExecutor(
                                     "path",
                                     buildJsonObject {
                                         put("type", "string")
-                                        put("description", "相对于 filesDir 的文件或空目录路径(单个,与 paths 二选一)")
+                                        put("description", "相对于主工作区的文件或空目录路径(单个,与 paths 二选一)")
                                     },
                                 )
                                 put(
@@ -1404,7 +1465,7 @@ class SkillExecutor(
                 SkillEntity(
                     id = "file_exists",
                     name = "判断文件存在",
-                    description = "判断应用沙盒内指定路径的文件或目录是否存在。返回 exists 或 not_exists。路径相对于 filesDir。",
+                    description = "判断当前主工作区或工具输出内指定路径的文件或目录是否存在。返回 exists 或 not_exists。路径相对于主工作区。",
                     parametersJson =
                     buildJsonObject {
                         put("type", "object")
@@ -1415,7 +1476,7 @@ class SkillExecutor(
                                     "path",
                                     buildJsonObject {
                                         put("type", "string")
-                                        put("description", "相对于 filesDir 的路径")
+                                        put("description", "相对于主工作区的路径,或 tool_outputs:/文件名")
                                     },
                                 )
                             },
@@ -1430,7 +1491,7 @@ class SkillExecutor(
                 SkillEntity(
                     id = "file_download",
                     name = "下载文件",
-                    description = "从 URL 下载文件到应用沙盒。支持指定超时时间(默认 60 秒)。下载的文件保存在 filesDir 下指定相对路径,自动创建父目录。",
+                    description = "从 URL 下载文件到当前主工作区。支持指定超时时间(默认 60 秒)。下载的文件保存在主工作区下指定相对路径,自动创建父目录。",
                     parametersJson =
                     buildJsonObject {
                         put("type", "object")
@@ -1448,7 +1509,7 @@ class SkillExecutor(
                                     "path",
                                     buildJsonObject {
                                         put("type", "string")
-                                        put("description", "保存到沙盒的相对路径(相对于 filesDir),如 'downloads/file.zip'")
+                                        put("description", "保存到主工作区的相对路径,如 'downloads/file.zip'")
                                     },
                                 )
                                 put(
@@ -1512,7 +1573,7 @@ class SkillExecutor(
                 SkillEntity(
                     id = "save_to_downloads",
                     name = "保存到下载目录",
-                    description = "保存文本内容或本地沙盒文件到系统 Download 目录。传 file_path 时支持二进制文件转存，无需先读再写。",
+                    description = "保存文本内容或主工作区/工具输出里的文件到系统 Download 目录。传 file_path 时支持二进制文件转存，无需先读再写。",
                     parametersJson =
                     buildJsonObject {
                         put("type", "object")
@@ -1530,7 +1591,7 @@ class SkillExecutor(
                                     "file_path",
                                     buildJsonObject {
                                         put("type", "string")
-                                        put("description", "沙盒内源文件路径(相对 filesDir),直接转存到 Download,支持二进制。与 content 二选一")
+                                        put("description", "主工作区内源文件路径(相对主工作区),直接转存到 Download,支持二进制。与 content 二选一")
                                     },
                                 )
                                 put(

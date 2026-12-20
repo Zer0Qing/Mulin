@@ -173,6 +173,7 @@ internal fun validatePortableRecords(
     require(allowEmpty || manifest.counts.values.any { it > 0 }) { "空备份文件，已拒绝导入" }
     val actual = mutableMapOf<String, Int>()
     val paths = mutableSetOf<String>()
+    val legacyFiles = BackupBinaryFiles.Buffer()
     val digest = BackupRecordDigest()
     digest.add(firstLine)
     copyLine(firstLine)
@@ -210,7 +211,10 @@ internal fun validatePortableRecords(
             "binaryFile" -> {
                 val path = record.requiredText("path")
                 require(BackupBinaryFiles.isAllowedPath(path) && paths.add("binary:$path")) { "备份附件路径无效或重复" }
-                Base64.getDecoder().decode(record.requiredText("content"))
+                val encoded = record.requiredText("content")
+                Base64.getDecoder().decode(encoded)
+                legacyFiles.offer(path, encoded)
+                check(legacyFiles.stats.skippedFiles == 0) { "备份附件超出恢复限制，已停止导入。" }
             }
             BackupStreamFiles.START -> require(paths.add("binary:${record.requiredText("path")}")) { "备份附件路径重复" }
             BackupStreamFiles.CHUNK, BackupStreamFiles.END -> Unit

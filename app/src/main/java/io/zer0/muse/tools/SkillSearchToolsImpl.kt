@@ -2,7 +2,6 @@ package io.zer0.muse.tools
 
 import io.zer0.muse.knowledge.retrieval.allowsAssistantLookup
 import android.content.Context
-import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
@@ -121,7 +120,7 @@ class SkillSearchToolsImpl(
                 throw RedirectRejected("重定向目标指向内网地址,已拒绝: $hopStr")
             }
             // 每个 hop 都新建 followRedirects=false 的 client(复用共享 client 的连接配置与超时覆盖)
-            val hopClient = clientBuilder.followRedirects(false).build()
+            val hopClient = clientBuilder.followRedirects(false).retryOnConnectionFailure(false).build()
             val resp = hopClient.newCall(redirectReq.build()).execute()
             // location 为局部 val,下方 if 早退后 Kotlin 可智能转为非空
             val location = resp.header("Location")
@@ -146,14 +145,12 @@ class SkillSearchToolsImpl(
     }
 
     private companion object {
-        const val WEB_FETCH_PARSE_PREVIEW_CHARS = 1_000_000
-
         /** 手动跟随重定向的最大跳数(防无限重定向环)。 */
         const val MAX_REDIRECTS = 10
     }
 
-    /** HTTP GET 请求。失败时(404/超时/连接失败)降级到搜索摘要;401/403 等业务错误不降级。 */
-    suspend fun execHttpGet(args: Map<String, String>, turnKey: String = "default"): String {
+    /** HTTP GET 保留原始状态，不向搜索服务转发目标。 */
+    suspend fun execHttpGet(args: Map<String, String>): String {
         val url = args["url"] ?: return context.getString(R.string.skill_missing_param_url)
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             return context.getString(R.string.skill_url_invalid_scheme)
@@ -161,18 +158,15 @@ class SkillSearchToolsImpl(
         // SSRF 防护:初始 URL 校验由 executeWithHopGuard 的逐跳校验覆盖(首跳即校验)
         val timeoutSec = args["timeout"]?.toLongOrNull()?.coerceIn(1L, 300L) ?: 30L
         val req = Request.Builder().url(url).get()
-        args["headers"]?.let { applyHeaders(req, it) }
+        if (args["headers"]?.let { !applyHeaders(req, it) } == true) {
+            return "Error: headers must be a JSON object with string values."
+        }
         // 复用连接池,仅覆盖 callTimeout 与 followRedirects=false(逐跳 SSRF 校验,见 A-07)
         val timeoutClient =
             client.newBuilder()
                 .callTimeout(timeoutSec, TimeUnit.SECONDS)
         return try {
             executeWithHopGuard(req, timeoutClient).use { resp ->
-                // 降级条件:仅 404(资源不存在,搜索可能有相关摘要);401/403 等业务错误不降级
-                if (resp.code == 404) {
-                    val degraded = degradeToSearchSummary(url, resp.code, turnKey = turnKey)
-                    if (degraded != null) return@use degraded
-                }
                 val body = resp.body.byteStream().bufferedReader(Charsets.UTF_8).use { reader ->
                     captureTextStream(
                         reader = reader,
@@ -184,10 +178,6 @@ class SkillSearchToolsImpl(
                 formatSkillHttpResponse(resp.code, body.reference)
             }
         } catch (e: java.io.IOException) {
-            // 超时/连接失败均降级到搜索摘要;若降级不可用则返回原错误
-            val degraded = if (e is RedirectRejected) null else degradeToSearchSummary(url, -1, e.message ?: "", turnKey)
-            if (degraded != null) return degraded
-            // v2.2.1: 失败反馈带地址与阶段(超时/解析/TLS),替代纯 e.message
             ToolFailureText.httpFailure("HTTP GET", url, e)
         }
     }
@@ -213,7 +203,9 @@ class SkillSearchToolsImpl(
         val req =
             Request.Builder().url(url)
                 .post(body.toRequestBody(contentType.toMediaType()))
-        args["headers"]?.let { applyHeaders(req, it) }
+        if (args["headers"]?.let { !applyHeaders(req, it) } == true) {
+            return "Error: headers must be a JSON object with string values."
+        }
         // 复用连接池,仅覆盖 callTimeout(followRedirects=false 由 executeWithHopGuard 设置,见 A-07)
         val timeoutClient =
             client.newBuilder()
@@ -236,19 +228,7 @@ class SkillSearchToolsImpl(
         }
     }
 
-    /** 解析沙盒路径(限定 filesDir / cacheDir 下,防止路径穿越)。 */
-
-    // H-SE1: 改用 resultOf{}(正确重抛 CancellationException)
-    fun applyHeaders(req: Request.Builder, headersJson: String) {
-        resultOf {
-            val obj = AppJson.decodeFromString(JsonObject.serializer(), headersJson)
-            obj.forEach { (k, v) ->
-                (v as? JsonPrimitive)?.content?.let { req.header(k, it) }
-            }
-        }.onError { msg, _ ->
-            Logger.w("SkillExecutor", "applyHeaders 解析失败: $msg(原始: $headersJson)")
-        }
-    }
+    internal suspend fun searchEnabled(): Boolean = webSearchService != null && webSearchPolicyProvider().enabled
 
     // ── v0.24: 搜索与信息获取 ──────────────────────────────────────────────
 
@@ -483,9 +463,9 @@ class SkillSearchToolsImpl(
 
     /**
      * web_fetch — 抓取指定 URL 的网页正文(用 Jsoup 解析 HTML,移除噪声元素后取 body 纯文本)。
-     * HTTP 失败或非 2xx 时降级:用 webSearchService 搜索该 URL 域名,返回前 3 条结果摘要。
+     * 原站明确允许公开协商时，仅为原 URL 尝试一次文本表示。
      */
-    suspend fun execWebFetch(args: Map<String, String>, turnKey: String = "default"): String {
+    suspend fun execWebFetch(args: Map<String, String>): String {
         val url = args["url"] ?: return context.getString(R.string.skill_missing_param_url)
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             return context.getString(R.string.skill_url_invalid_scheme)
@@ -494,155 +474,44 @@ class SkillSearchToolsImpl(
         val req =
             Request.Builder().url(url).get()
                 .header("User-Agent", "Mozilla/5.0 (Android LLM client)")
-        args["headers"]?.let { applyHeaders(req, it) }
+        if (args["headers"]?.let { !applyHeaders(req, it) } == true) {
+            return "Error: headers must be a JSON object with string values."
+        }
         // 复用连接池,仅覆盖 callTimeout(约束:HTTP 请求 30 秒超时);followRedirects=false 由逐跳 guard 设置
         val timeoutClient =
             client.newBuilder()
                 .callTimeout(30, TimeUnit.SECONDS)
+        var firstError: String? = null
         return try {
-            executeWithHopGuard(req, timeoutClient).use { resp ->
-                if (!resp.isSuccessful) {
-                    // 降级:搜索该站点域名,返回前 3 条结果摘要
-                    val degraded = degradeToSearchSummary(url, resp.code, turnKey = turnKey)
-                    if (degraded != null) return@use degraded
-                    return@use "HTTP ${resp.code}"
+            val first = executeWithHopGuard(req, timeoutClient)
+            val alternate = publicTextRepresentation(req.build(), first, client, args)
+            val response = if (alternate == null) {
+                first
+            } else {
+                first.close()
+                firstError = "HTTP 406，原址协商 text/plain"
+                kotlin.coroutines.coroutineContext.ensureActive()
+                if (!validatePublicUrl(url)) throw RedirectRejected("目标未通过复核")
+                timeoutClient.followRedirects(false).retryOnConnectionFailure(false)
+                    .cookieJar(okhttp3.CookieJar.NO_COOKIES).authenticator(okhttp3.Authenticator.NONE)
+                    .build().newCall(alternate).execute()
+            }
+            response.use { resp ->
+                val sourceUrl = resp.request.url.newBuilder().username("").password("").query(null).fragment(null).build().toString()
+                val prefix = firstError?.let { "首次读取失败：$it。\n" }.orEmpty()
+                if (!resp.isSuccessful || !validRepresentation(alternate, resp)) {
+                    return@use prefix + "读取失败（未取得原网页正文） HTTP ${resp.code} | $sourceUrl"
                 }
-                val captured = resp.body.byteStream().bufferedReader(Charsets.UTF_8).use { reader ->
-                    captureTextStream(
-                        reader = reader,
-                        outputDirectory = File(context.filesDir, TOOL_OUTPUTS_DIR),
-                        filePrefix = "web_fetch",
-                        previewLimitChars = WEB_FETCH_PARSE_PREVIEW_CHARS,
-                    )
-                }
-                // 用 Jsoup 解析,移除噪声元素后取 body 纯文本
-                val fetchedAt = System.currentTimeMillis()
-                val doc = Jsoup.parse(captured.preview, url)
-                doc.select("script, style, noscript, nav, footer, header, aside").remove()
-                val bodyEl = doc.body()
-                val text = bodyEl.text()
-                // 折叠连续空白
-                val cleaned = text.replace(Regex("\\s{3,}"), "\n\n").trim()
-                // H70: HTTP 200 但正文是付费墙/登录墙或几乎为空时，不能当「已读正文」，按读取失败降级。
-                val readability = io.zer0.muse.web.WebSnapshotContract.classifyBody(cleaned)
-                if (readability is io.zer0.muse.web.WebBodyReadability.Unusable) {
-                    val reasonLabel = when (readability.reason) {
-                        io.zer0.muse.web.WebBodyUnusableReason.PAYWALL -> "正文付费墙/登录墙（HTTP ${resp.code}）"
-                        io.zer0.muse.web.WebBodyUnusableReason.EMPTY -> "正文为空（HTTP ${resp.code}）"
-                    }
-                    val degraded = degradeToSearchSummary(url, resp.code, turnKey = turnKey, degradedFrom = reasonLabel)
-                    if (degraded != null) return@use degraded
-                    return@use io.zer0.muse.web.WebSnapshotContract.renderEvidence(
-                        io.zer0.muse.web.WebEvidence(
-                            source = io.zer0.muse.web.WebEvidenceSource.READ_FAILED,
-                            url = url,
-                            observedAtMs = fetchedAt,
-                            degradedFrom = reasonLabel,
-                        ),
-                        "HTTP ${resp.code}（未取得可用正文）",
-                    )
-                }
-                buildString {
-                    append(
-                        io.zer0.muse.web.WebSnapshotContract.evidenceHeader(
-                            io.zer0.muse.web.WebEvidence(
-                                source = io.zer0.muse.web.WebEvidenceSource.PAGE_BODY,
-                                url = url,
-                                observedAtMs = fetchedAt,
-                            ),
-                        ),
-                    )
-                    append("\n")
-                    append(formatWebFetchResult(resp.code, cleaned))
-                    if (captured.savedFile != null) {
-                        if (captured.totalChars > WEB_FETCH_PARSE_PREVIEW_CHARS) {
-                            append("\n\n[网页正文解析仅覆盖前 $WEB_FETCH_PARSE_PREVIEW_CHARS 个字符;")
-                        } else {
-                            append("\n\n[完整网页源码已保存;")
-                        }
-                        append("完整源码可通过 read_file 分段读取]\n")
-                        append(captured.reference)
-                    }
-                }
+                renderWebBody(resp, sourceUrl, prefix, context, alternate != null)
             }
         } catch (e: java.io.IOException) {
-            // 网络异常(超时/连接失败)降级到搜索摘要
-            val degraded = if (e is RedirectRejected) null else degradeToSearchSummary(url, -1, e.message ?: "", turnKey)
-            if (degraded != null) return degraded
-            throw e
-        }
-    }
-
-    /**
-     * 网页抓取/请求失败降级:用 webSearchService 搜索 URL 的域名,返回前 3 条结果摘要。
-     *
-     * @param url 原始请求 URL(用于提取域名作为搜索词)
-     * @param httpCode HTTP 状态码(>0 表示收到响应,<0 表示网络异常)
-     * @param errorMsg 网络异常时的错误信息(httpCode < 0 时使用)
-     * @return 降级摘要文本;若搜索服务未配置、搜索失败或无结果,返回 null(由调用方返回原错误)
-     */
-    suspend fun degradeToSearchSummary(
-        url: String,
-        httpCode: Int,
-        errorMsg: String = "",
-        turnKey: String = "default",
-        degradedFrom: String? = null,
-    ): String? {
-        kotlin.coroutines.coroutineContext.ensureActive()
-        val service = webSearchService ?: return null
-        val policy = resultOf { webSearchPolicyProvider() }
-            .onError { _, _ -> Logger.w("SkillExecutor", "Search policy unavailable, keeping fetch error") }
-            .getOrNull() ?: return null
-        if (!policy.enabled || httpCode == 401 || httpCode == 403) return null
-        val domain =
-            resultOf { java.net.URI(url).host }
-                .onError { msg, _ -> Logger.w("SkillExecutor", "降级搜索域名解析失败: $msg") }
-                .getOrNull()?.takeIf { it.isNotBlank() } ?: return null
-        val results =
-            resultOf {
-                webSearchCoordinator?.search(
-                    WebSearchRequest(domain, minOf(3, policy.maxResults)),
-                    turnKey,
-                    policy,
-                )?.results ?: service.search(domain, minOf(3, policy.maxResults))
+            val cause = when (e) {
+                is RedirectRejected -> "目标或重定向被拒绝"
+                is java.io.InterruptedIOException -> "请求超时或中断"
+                else -> "网络读取失败"
             }
-                .onError { msg, t ->
-                    // search-rate-limiter: 降级搜索被限速时仅记录日志，返回 null 让调用方展示原抓取错误
-                    if (t is SearchRateLimitException) {
-                        Logger.w("SkillExecutor", "降级搜索被限速: ${t.retryAfterMs}ms")
-                    } else {
-                        Logger.w("SkillExecutor", "降级搜索失败: $msg")
-                    }
-                }
-                .getOrNull() ?: return null
-        if (results.isEmpty()) return null
-        val reason = degradedFrom?.takeIf { it.isNotBlank() } ?: when {
-            httpCode == 402 -> "HTTP 402 需要付费"
-            httpCode > 0 -> "HTTP $httpCode"
-            else -> errorMsg.ifBlank { "网络异常" }
+            "读取失败（未取得原网页正文） " + listOfNotNull(firstError, cause).joinToString("，")
         }
-        val fallbackMsg =
-            if (httpCode > 0) {
-                "网页抓取失败(HTTP $httpCode),以下是该站点相关搜索摘要(" + reason + "):"
-            } else {
-                "网页抓取失败: ${errorMsg.ifBlank { "网络异常" }},以下是该站点相关搜索摘要:"
-            }
-        val sb = StringBuilder(fallbackMsg)
-        results.forEachIndexed { idx, r ->
-            sb.appendLine("[${idx + 1}] ${r.title} - ${r.url}")
-            sb.appendLine("    ${r.snippet}")
-        }
-        // H70: 降级结果统一标成「读取失败 + 仅搜索摘要」，带失败原因与时间。
-        return io.zer0.muse.web.WebSnapshotContract.renderEvidence(
-            io.zer0.muse.web.WebEvidence(
-                source = io.zer0.muse.web.WebEvidenceSource.READ_FAILED,
-                url = url,
-                observedAtMs = System.currentTimeMillis(),
-                provider = webSearchService?.name,
-                degradedFrom = reason,
-            ),
-            sb.toString().trimEnd(),
-        )
     }
 
     /** Resolve product help separately so it never widens the user's private document scope. */
@@ -1011,4 +880,109 @@ internal fun redirectedWebRequest(previous: Request, target: okhttp3.HttpUrl, st
         builder.method(previous.method, previous.body)
     }
     return builder
+}
+
+private fun pageReadability(doc: org.jsoup.nodes.Document, text: String): io.zer0.muse.web.WebBodyReadability =
+    if (doc.selectFirst("input[type=password]") != null) {
+        io.zer0.muse.web.WebBodyReadability.Unusable(io.zer0.muse.web.WebBodyUnusableReason.PAYWALL)
+    } else {
+        io.zer0.muse.web.WebSnapshotContract.classifyBody(text)
+    }
+
+private fun validRepresentation(alternate: Request?, response: okhttp3.Response): Boolean {
+    if (alternate == null) return true
+    val type = response.body.contentType() ?: return false
+    return response.request.url == alternate.url && type.type == "text" && type.subtype == "plain"
+}
+
+/** 只接受原站对匿名 HTTPS GET 的公开内容协商。不能更换目标或转交给搜索服务。 */
+internal fun publicTextRepresentation(
+    original: Request,
+    response: okhttp3.Response,
+    client: OkHttpClient,
+    args: Map<String, String>,
+): Request? {
+    val target = original.url
+    val cache = response.cacheControl
+    val resource = target.isHttps && original.method == "GET" && target == response.request.url
+    val bare = target.username.isEmpty() && target.password.isEmpty() && target.query == null && target.fragment == null
+    val anonymous = client.cookieJar === okhttp3.CookieJar.NO_COOKIES && client.authenticator === okhttp3.Authenticator.NONE
+    val headers = original.headers.names() + response.request.headers.names()
+    val custom = "headers" in args || headers.any { !it.equals("User-Agent", ignoreCase = true) }
+    val denied = listOf("Retry-After", "Set-Cookie", "WWW-Authenticate").any { response.header(it) != null }
+    val isPublic = cache.isPublic && !cache.isPrivate && !cache.noStore
+    val negotiable = response.code == 406 && response.header("Vary").equals("Accept", ignoreCase = true)
+    val eligible = resource && bare && anonymous && !custom
+    return if (eligible && !denied && isPublic && negotiable) {
+        original.newBuilder().header("Accept", "text/plain").build()
+    } else {
+        null
+    }
+}
+
+private fun applyHeaders(req: Request.Builder, headersJson: String): Boolean = try {
+    val obj = kotlinx.serialization.json.Json.decodeFromString(JsonObject.serializer(), headersJson)
+    val headers = obj.mapValues { (_, element) ->
+        val value = element as? JsonPrimitive
+        require(value != null && value.isString)
+        value.content
+    }
+    headers.forEach { (key, value) -> req.header(key, value) }
+    true
+} catch (invalid: IllegalArgumentException) {
+    Logger.w("SkillExecutor", "请求头无效：${invalid.javaClass.simpleName}")
+    false
+}
+
+private const val WEB_FETCH_PARSE_PREVIEW_CHARS = 1_000_000
+
+private fun renderWebBody(resp: okhttp3.Response, sourceUrl: String, prefix: String, context: Context, plainText: Boolean): String {
+    val captured = resp.body.byteStream().bufferedReader(Charsets.UTF_8).use { reader ->
+        captureTextStream(
+            reader = reader,
+            outputDirectory = File(context.filesDir, TOOL_OUTPUTS_DIR),
+            filePrefix = "web_fetch",
+            previewLimitChars = WEB_FETCH_PARSE_PREVIEW_CHARS,
+        )
+    }
+    // 用 Jsoup 解析,移除噪声元素后取 body 纯文本
+    val fetchedAt = System.currentTimeMillis()
+    val doc = Jsoup.parse(captured.preview, sourceUrl)
+    doc.select("script, style, noscript, nav, footer, header, aside").remove()
+    val bodyEl = doc.body()
+    val text = if (plainText) captured.preview else bodyEl.text()
+    // 折叠连续空白
+    val cleaned = text.replace(Regex("\\s{3,}"), "\n\n").trim()
+    // H70: HTTP 200 但正文是付费墙/登录墙或几乎为空时，不能当「已读正文」，按读取失败降级。
+    val readability = pageReadability(doc, cleaned)
+    if (readability is io.zer0.muse.web.WebBodyReadability.Unusable) {
+        val reasonLabel = when (readability.reason) {
+            io.zer0.muse.web.WebBodyUnusableReason.PAYWALL -> "正文付费墙/登录墙（HTTP ${resp.code}）"
+            io.zer0.muse.web.WebBodyUnusableReason.EMPTY -> "正文为空（HTTP ${resp.code}）"
+        }
+        return prefix + "读取失败（未取得原网页正文） | $sourceUrl | $reasonLabel | $fetchedAt"
+    }
+    return buildString {
+        append(prefix)
+        append(
+            io.zer0.muse.web.WebSnapshotContract.evidenceHeader(
+                io.zer0.muse.web.WebEvidence(
+                    source = io.zer0.muse.web.WebEvidenceSource.PAGE_BODY,
+                    url = sourceUrl,
+                    observedAtMs = fetchedAt,
+                ),
+            ),
+        )
+        append("\n")
+        append(formatWebFetchResult(resp.code, cleaned))
+        if (captured.savedFile != null) {
+            if (captured.totalChars > WEB_FETCH_PARSE_PREVIEW_CHARS) {
+                append("\n\n[网页正文解析仅覆盖前 $WEB_FETCH_PARSE_PREVIEW_CHARS 个字符;")
+            } else {
+                append("\n\n[完整网页源码已保存;")
+            }
+            append("完整源码可通过 read_file 分段读取]\n")
+            append(captured.reference)
+        }
+    }
 }

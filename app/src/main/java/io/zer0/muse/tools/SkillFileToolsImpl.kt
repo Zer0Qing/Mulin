@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import io.zer0.muse.R
+import io.zer0.muse.workspace.WorkspaceLocation
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Dns
 import okhttp3.OkHttpClient
@@ -21,11 +22,11 @@ import java.io.File
  */
 class SkillFileToolsImpl(private val context: Context, private val client: OkHttpClient) {
 
-    /** 读取应用沙盒内文件(限定 filesDir / cacheDir 子路径)。 */
+    /** 读取当前主工作区与工具输出内的文件。 */
     fun execReadFile(args: Map<String, String>): String {
         val path = args["path"] ?: return context.getString(R.string.skill_missing_param_path)
         val file = resolveSandboxFile(path) ?: return context.getString(R.string.skill_path_violation, path)
-        if (!file.exists()) return context.getString(R.string.skill_file_not_found, path)
+        if (!file.exists() || !file.isFile) return context.getString(R.string.skill_file_not_found, path)
         // v1.52: 二进制文件检测 — 读取前 1024 字节,若含 NUL 字节或 UTF-8 替换字符占比过高则判定为二进制
         // v1.52 修订: 空文件直接返回空串;使用实际读入字节数判断,避免 read 未读满导致尾部 NUL 误判
         // 探测只读文件头;后续按需走全文读取或有界字符分页。
@@ -88,14 +89,15 @@ class SkillFileToolsImpl(private val context: Context, private val client: OkHtt
         requestedLength = requestedLength,
     )
 
-    /** 写入应用沙盒内文件。 */
+    /** 写入当前主工作区内的文件。 */
     fun execWriteFile(args: Map<String, String>): String {
         val path = args["path"] ?: return context.getString(R.string.skill_missing_param_path)
         val content = args["content"] ?: return context.getString(R.string.skill_missing_param_content)
         val append = args["append"]?.toBoolean() ?: false
         // create_dirs: 默认 true,自动创建父目录
         val createDirs = args["create_dirs"]?.toBoolean() ?: true
-        val file = resolveSandboxFile(path) ?: return context.getString(R.string.skill_path_violation, path)
+        val file = writableSandboxFile(path) ?: return context.getString(R.string.skill_path_violation, path)
+        if (file.isDirectory) return context.getString(R.string.skill_path_violation, path)
         if (createDirs) {
             file.parentFile?.mkdirs()
         } else {
@@ -206,16 +208,19 @@ class SkillFileToolsImpl(private val context: Context, private val client: OkHtt
         return false
     }
 
-    /** HTTP GET 请求。失败时(404/超时/连接失败)降级到搜索摘要;401/403 等业务错误不降级。 */
+    private fun writableSandboxFile(path: String): File? {
+        val target = resolveSandboxFile(path) ?: return null
+        val output = File(context.filesDir, TOOL_OUTPUTS_DIR).canonicalFile
+        return target.takeUnless { it.toPath().startsWith(output.toPath()) }
+    }
+
+    /**
+     * 相对路径只落在当前主工作区；`tool_outputs:/文件` 与旧式 `tool_outputs/文件`
+     * 只落在 filesDir/tool_outputs 的真实输出根。应用私有记录、datastore、缓存与
+     * 其他 filesDir 子目录不是技能文件工具的默认根。
+     */
     fun resolveSandboxFile(path: String): File? {
-        val filesDir = context.filesDir.canonicalPath
-        val cacheDir = context.cacheDir.canonicalPath
-        val target = File(context.filesDir, path).canonicalFile
-        val targetPath = target.canonicalPath
-        val inside = { root: String ->
-            targetPath == root || targetPath.startsWith(root + File.separator)
-        }
-        return if (inside(filesDir) || inside(cacheDir)) target else null
+        return resolveToolSandboxPath(path, WorkspaceLocation.resolve(context), context.filesDir)
     }
 
     // H-SE1: 改用 resultOf{}(正确重抛 CancellationException)
@@ -233,7 +238,7 @@ class SkillFileToolsImpl(private val context: Context, private val client: OkHtt
         }
     }
 
-    /** delete_file — 删除文件或空目录(沙盒内)。支持单个 path 或批量 paths。 */
+    /** delete_file — 删除主工作区内的文件或空目录。支持单个 path 或批量 paths。 */
     fun execDeleteFile(args: Map<String, String>): String {
         // v1.47: 支持 paths 批量删除(逗号或换行分隔),兼容旧的单 path 参数
         val paths = args["paths"]?.takeIf { it.isNotBlank() }
@@ -243,7 +248,7 @@ class SkillFileToolsImpl(private val context: Context, private val client: OkHtt
             ?: listOfNotNull(args["path"]?.takeIf { it.isNotBlank() })
         if (paths.isEmpty()) return context.getString(R.string.skill_missing_param_path_or_paths)
         val results = paths.map { p ->
-            val file = resolveSandboxFile(p) ?: return@map context.getString(R.string.skill_delete_path_violation, p)
+            val file = writableSandboxFile(p) ?: return@map context.getString(R.string.skill_delete_path_violation, p)
             if (!file.exists()) return@map context.getString(R.string.skill_delete_not_exist, p)
             val ok = file.delete()
             if (ok) context.getString(R.string.skill_delete_success, p) else context.getString(R.string.skill_delete_failed, p)
@@ -252,7 +257,7 @@ class SkillFileToolsImpl(private val context: Context, private val client: OkHtt
         return context.getString(R.string.skill_batch_delete_result, okCount, paths.size) + results.joinToString("\n")
     }
 
-    /** file_exists — 判断文件是否存在(沙盒内)。 */
+    /** file_exists — 判断文件是否存在于主工作区或工具输出。 */
     fun execFileExists(args: Map<String, String>): String {
         val path = args["path"] ?: return context.getString(R.string.skill_missing_param_path)
         val file = resolveSandboxFile(path) ?: return context.getString(R.string.skill_path_violation, path)
@@ -261,7 +266,7 @@ class SkillFileToolsImpl(private val context: Context, private val client: OkHtt
 
     // ── 公共目录与文件传输 ──────────────────────────────────────────────
 
-    /** file_download — 从 URL 下载文件到应用沙盒(限定 filesDir 下)。 */
+    /** file_download — 从 URL 下载文件到当前主工作区。 */
     suspend fun execFileDownload(args: Map<String, String>): String {
         val url = args["url"] ?: return "error: missing url"
         // H-SE4: 校验 url scheme,防止 SSRF/本地文件读取(file:// 协议)
@@ -273,7 +278,7 @@ class SkillFileToolsImpl(private val context: Context, private val client: OkHtt
         // 这里不再单独预解析一次(否则与 downloadWithHopGuard 内解析构成 TOCTOU 二次解析窗口)。
         val path = args["path"] ?: return "error: missing path"
         // H-SE3: 改用 resolveSandboxFile 校验路径,防止路径穿越(如 path="../../databases/main.db")
-        val file = resolveSandboxFile(path) ?: return context.getString(R.string.skill_path_violation_err)
+        val file = writableSandboxFile(path) ?: return context.getString(R.string.skill_path_violation_err)
         // M-SE8: timeout 限制在 1..300 秒,防止无上限阻塞
         val timeoutSec = args["timeout"]?.toIntOrNull()?.coerceIn(1, 300) ?: 60
 
@@ -403,7 +408,7 @@ class SkillFileToolsImpl(private val context: Context, private val client: OkHtt
         val filename = filenameArg.replace(Regex("[^A-Za-z0-9._-]"), "_")
             .takeIf { it.isNotBlank() } ?: "download_${System.currentTimeMillis()}.txt"
         val mimeType = args["mime_type"] ?: "text/plain"
-        // v1.47: 支持 file_path 参数 — 直接从沙盒读取文件转存到 Download,无需先 read_file 再写文本
+        // v1.47: 支持 file_path 参数 — 直接从主工作区/工具输出读取文件转存到 Download,无需先 read_file 再写文本
         val filePath = args["file_path"]?.takeIf { it.isNotBlank() }
         val content = args["content"]
 
@@ -521,7 +526,7 @@ class SkillFileToolsImpl(private val context: Context, private val client: OkHtt
             MediaStore.MediaColumns.DATE_MODIFIED,
         )
         // M-SE7: 用 selectionArgs 参数化绑定 directory,避免 SQL 注入;
-        // 转义 LIKE 通配符(% _ \)并加 ESCAPE '\' 子句
+        // 转义 LIKE 通配符(% _ \)并加 ESCAPE '\\' 子句
         val escapedDir = directory.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\'"

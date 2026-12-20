@@ -163,7 +163,7 @@ object McpOAuthFlow {
                         Logger.w(TAG, "Token exchange failed: HTTP ${resp.code}")
                         return@resultOf null
                     }
-                    parseTokenResponse(body)
+                    parseTokenResponse(body, config.scopes)?.copy(resource = config.resource)
                 }
         }.onError { _, _ ->
             Logger.w(TAG, "Token exchange failed")
@@ -189,8 +189,10 @@ object McpOAuthFlow {
             Logger.w(TAG, "Token endpoint is invalid or unsafe; refusing token refresh")
             return@withContext null
         }
+        val granted = McpLoginPolicy.scopes(config.scopes) ?: return@withContext null
         val form = FormBody.Builder()
             .add("grant_type", "refresh_token")
+            .apply { if (granted.isNotEmpty()) add("scope", granted) }
             .add("refresh_token", refreshToken)
             .add("client_id", config.clientId)
             .apply { if (config.resource.isNotBlank()) add("resource", config.resource) }
@@ -211,9 +213,10 @@ object McpOAuthFlow {
                         return@resultOf null
                     }
                     // refresh 响应可能不含新 refresh_token,沿用旧的;server 轮换 refresh_token 时用新的
-                    parseTokenResponse(body)?.let { token ->
+                    parseTokenResponse(body, granted)?.let { token ->
                         token.copy(
                             refreshToken = token.refreshToken.ifBlank { refreshToken },
+                            resource = config.resource,
                         )
                     }
                 }
@@ -233,7 +236,7 @@ object McpOAuthFlow {
         if (expectedPrefix != null) {
             val prefix = expectedPrefix.substringBefore('?')
             if (redirectUri.substringBefore('?') != prefix) {
-                Logger.w(TAG, "OAuth 回调 URI 前缀不匹配: expected=$prefix, got=${redirectUri.substringBefore('?')}")
+                Logger.w(TAG, "OAuth 回调 URI 前缀不匹配")
                 return null
             }
         }
@@ -247,6 +250,7 @@ object McpOAuthFlow {
 
         val code = params["code"] ?: return null
         val state = params["state"] ?: return null
+        if (code.isBlank() || state.isBlank()) return null
         return code to state
     }
 
@@ -256,14 +260,20 @@ object McpOAuthFlow {
         return decodeCallbackQuery(redirectUri)?.get("state")
     }
 
+    internal fun matchesIssuer(uri: String, config: McpOAuthConfig): Boolean {
+        val query = decodeCallbackQuery(uri) ?: return false
+        val issuer = query["iss"] ?: return !config.requireIssuer
+        return issuer.isNotBlank() && issuer == config.issuer
+    }
+
     private fun decodeCallbackQuery(redirectUri: String): Map<String, String>? {
         val query = redirectUri.substringAfter('?', "")
-        if (query.isBlank() || query.length > 8192) return null
+        if ('#' in redirectUri || query.isBlank() || query.length > 8192) return null
         return runCatching {
             buildMap {
                 query.split('&').forEach { item ->
                     val index = item.indexOf('=')
-                    if (index < 1) return@forEach
+                    if (index < 1) return null
                     val key = urlDecode(item.substring(0, index))
                     if (containsKey(key)) return null
                     put(key, urlDecode(item.substring(index + 1)))
@@ -304,7 +314,19 @@ object McpOAuthFlow {
     }
 
     /** 解析 token 端点 JSON 响应为 [McpTokenInfo]。 */
-    private fun parseTokenResponse(body: String): McpTokenInfo? {
+    private fun parseTokenResponse(body: String, requested: String): McpTokenInfo? {
+        // Omission inherits the request. Null, blank, non-string and expanded scopes fail closed.
+        val fields = runCatching { AppJson.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return null
+        val limit = McpLoginPolicy.scopes(requested) ?: return null
+        val actual = if ("scope" in fields) {
+            val field = fields["scope"] as? JsonPrimitive ?: return null
+            if (!field.isString || field.content.isBlank()) return null
+            val granted = McpLoginPolicy.scopes(field.content) ?: return null
+            if (!limit.split(' ').containsAll(granted.split(' '))) return null
+            granted
+        } else {
+            limit
+        }
         val resp = runCatching {
             AppJson.decodeFromString(TokenResponse.serializer(), body)
         }.getOrNull() ?: run {
@@ -333,7 +355,7 @@ object McpOAuthFlow {
             accessToken = resp.access_token,
             refreshToken = resp.refresh_token.orEmpty(),
             expiresAt = expiresAt,
-            scope = resp.scope.orEmpty(),
+            scope = actual,
         )
     }
 

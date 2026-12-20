@@ -110,6 +110,8 @@ object WorkspaceTool {
         parameters = mapOf(
             "path" to "目录路径,空串或 \"/\" 表示默认工作区根目录",
             "cursor" to "上一页返回的下一页首项标识；插入/删除其他文件后仍从同一项继续",
+            "name" to "按文件名精确过滤，区分大小写。续页请保留相同的 path 和 name。",
+            "limit" to "每页条数，默认 30，最多 200。续页时保持相同的条数。",
             "anchor" to "回到目标文件用的资源标识（listKey）；返回目标附近的一页",
         ),
         required = emptySet(),
@@ -480,7 +482,7 @@ object WorkspaceTool {
             resourceScopeError(name, routed, resourceScope, mountIds)?.let { return@runBlocking "Error: $it" }
         }
         when (name) {
-            NAME_MOUNTS -> renderMounts(manager.mounts())
+            NAME_MOUNTS -> renderMounts(manager.mounts().filter { !it.removalPending && (scope == null || it.id in scope) })
             NAME_LIST -> executeList(routed, manager, scope)
             NAME_READ -> executeRead(routed, manager, scope)
             NAME_WRITE -> executeWrite(routed, manager, scope, sessionId, stepId, stageWorkspaceArtifact)
@@ -549,10 +551,17 @@ object WorkspaceTool {
     /** workspace_list 的执行体。 */
     private suspend fun executeList(args: Map<String, String>, manager: WorkspaceManager, scope: Set<String>?): String {
         val path = args["path"]?.trim() ?: ""
+        val limit = args["limit"]?.let { raw ->
+            raw.toIntOrNull()?.takeIf { it in 1..io.zer0.muse.workspace.WorkspaceListContract.MAX_ENTRIES }
+                ?: return "Error: limit 必须是 1 到 200 的整数。"
+        } ?: 30
+        val name = args["name"]?.takeIf { it.isNotEmpty() }
         return when (val r = manager.listDir(path, scope)) {
             is WorkspaceManager.ListResult.Success -> {
                 // 按资源标识分页：目录变动（插入/删除）后游标与锚点仍指同一项，不整库重排重载。
-                val entries = r.entries.map { e ->
+                val entries = r.entries.filter { entry ->
+                    name == null || entry.name == name
+                }.map { e ->
                     val type = if (e.isDirectory) "dir" else "file"
                     io.zer0.muse.workspace.WorkspaceListContract.Entry(
                         key = e.listKey,
@@ -561,10 +570,11 @@ object WorkspaceTool {
                 }
                 val page = io.zer0.muse.workspace.WorkspaceListContract.page(
                     entries = entries,
+                    maxEntries = limit,
                     cursor = args["cursor"]?.takeIf { it.isNotBlank() },
                     anchor = args["anchor"]?.takeIf { it.isNotBlank() },
                 )
-                io.zer0.muse.workspace.WorkspaceListContract.renderPage(page).text
+                io.zer0.muse.workspace.WorkspaceListContract.renderPage(page, limit).text
             }
             is WorkspaceManager.ListResult.Error -> "Error: ${r.message}"
         }

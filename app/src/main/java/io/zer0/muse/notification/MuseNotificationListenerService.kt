@@ -1,5 +1,6 @@
 package io.zer0.muse.notification
 
+import io.zer0.common.VerificationPrivacy
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
@@ -109,19 +110,6 @@ class MuseNotificationListenerService : NotificationListenerService() {
         private val _recentNotifications = MutableStateFlow<List<NotificationRecord>>(emptyList())
         val recentNotifications = _recentNotifications.asStateFlow()
 
-        /**
-         * v2.6.2（用户反馈）: 通知正文不再做 PII 脱敏。
-         *
-         * 背景: Muse 是本地应用，数据不经开发者服务器；通知正文是否外发取决于
-         * 用户自己配置的 Provider（BYOK），风险由用户自担，应用侧只做风险告知。
-         * 旧实现在采集时把验证码/卡号等替换为 [REDACTED]，导致助手无法记住
-         * 通知里的具体内容（如验证码、金额、地址），与“助手要能知道通知”相悖。
-         *
-         * 注: 高敏包（微信/支付宝/短信等）的“默认不采集正文”仍然保留，
-         * 由用户在通知页逐包开启（消息桥授权）；本函数只管采集后的文本处理。
-         */
-        private fun scrubText(text: String): String = text
-
         // 是否已连接(用户已授权)
         @Volatile
         private var connected = false
@@ -141,8 +129,13 @@ class MuseNotificationListenerService : NotificationListenerService() {
 
         fun shouldHideBody(pkg: String): Boolean = pkg in SENSITIVE_PACKAGES && !isPackageUnlocked(pkg)
 
-        fun visibleRecord(record: NotificationRecord): NotificationRecord = if (shouldHideBody(record.packageName)) {
-            record.copy(title = "[敏感通知]", text = "(已隐藏正文,来源: ${record.packageName})")
+        fun visibleRecord(record: NotificationRecord): NotificationRecord = if (
+            shouldHideBody(record.packageName) || VerificationPrivacy.privateNotification(record.title + "\n" + record.text)
+        ) {
+            record.copy(
+                title = "[敏感通知]", text = "(已隐藏正文,来源: ${record.packageName})",
+                channelId = null, category = null, groupKey = null,
+            )
         } else {
             record
         }
@@ -202,7 +195,7 @@ class MuseNotificationListenerService : NotificationListenerService() {
         }
 
         private fun acceptsRefresh(service: MuseNotificationListenerService, generation: Long): Boolean =
-            serviceInstance === service && connected && generation == _refreshGeneration.value &&
+            !VerificationPrivacy.active && serviceInstance === service && connected && generation == _refreshGeneration.value &&
                 verifyListenerAccess(service.applicationContext)
 
         /** 在同一连接和授权代次内读取、提交、报告。旧批次不得标记当前通知为失效。 */
@@ -223,6 +216,7 @@ class MuseNotificationListenerService : NotificationListenerService() {
                         check(acceptsRefresh(service, generation))
                         _recentNotifications.value
                     }
+                    check(!VerificationPrivacy.active)
                     val active = checkNotNull(service.activeNotifications)
                     val keys = active.mapTo(mutableSetOf(), ::sourceKey)
                     val records = active.mapNotNull { service.prepareNotification(it) }
@@ -241,7 +235,11 @@ class MuseNotificationListenerService : NotificationListenerService() {
         }
 
         /** 根据系统对象构建跨进程稳定键。 */
-        private fun sourceKey(sbn: StatusBarNotification): String = "${sbn.key}|${sbn.id}|${sbn.tag.orEmpty()}"
+        private fun sourceKey(sbn: StatusBarNotification): String {
+            val key = "${sbn.key}|${sbn.id}|${sbn.tag.orEmpty()}"
+            // Android embeds the app-supplied tag in the key. Keep a stable opaque ID for tagged posts.
+            return if (sbn.tag.isNullOrEmpty()) key else postId(key, 0L)
+        }
 
         /** 初始化持久化存储;可由 UI 先调用,不必等系统绑定监听服务。 */
         fun initialize(context: Context) {
@@ -352,6 +350,7 @@ class MuseNotificationListenerService : NotificationListenerService() {
         ): List<NotificationRecord>? = synchronized(stateLock) {
             initialize(context)
             if (!verifyListenerAccess(context)) return@synchronized null
+            if (VerificationPrivacy.active) return@synchronized null
             val normalizedQuery = query?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
             val records = _recentNotifications.value
                 .map(::visibleRecord)
@@ -368,6 +367,7 @@ class MuseNotificationListenerService : NotificationListenerService() {
         }
 
         fun readAuthorizedHistory(context: Context, limit: Int): List<NotificationHistoryStore.Entry>? = synchronized(stateLock) {
+            if (VerificationPrivacy.active) return@synchronized null
             initialize(context)
             if (!verifyListenerAccess(context)) return@synchronized null
             val store = historyStore(context)
@@ -625,7 +625,7 @@ class MuseNotificationListenerService : NotificationListenerService() {
         val pkg = sbn.packageName
 
         // 过滤掉系统 UI 和自身通知,避免噪音
-        if (pkg in IGNORED_PACKAGES) return null
+        if (pkg in IGNORED_PACKAGES || VerificationPrivacy.active) return null
 
         val rawTitle = firstNonBlank(
             extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString(),
@@ -641,11 +641,18 @@ class MuseNotificationListenerService : NotificationListenerService() {
 
         // 高敏包名默认只记来源不记正文;用户显式开启"消息桥"授权后,
         // 该包正文经 PII 遮蔽保留(未授权仍隐藏)。其余通知正文一律过 PII 遮蔽。
-        val bodyHidden = shouldHideBody(pkg)
+        // The collapsed title can supply the only label for a code in expanded text.
+        val fields = listOf(
+            rawTitle, rawText, extras.getCharSequence(Notification.EXTRA_TITLE),
+            extras.getCharSequence(Notification.EXTRA_TEXT), extras.getCharSequence(Notification.EXTRA_SUB_TEXT),
+            notification.channelId, notification.category, sbn.tag, sbn.groupKey,
+            extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.joinToString("\n"),
+        )
+        val bodyHidden = shouldHideBody(pkg) || VerificationPrivacy.privateNotification(fields.filterNotNull().joinToString("\n"))
         val (safeTitle, safeText) = if (bodyHidden) {
             "[敏感通知]" to "(已隐藏正文,来源: $pkg)"
         } else {
-            scrubText(rawTitle) to scrubText(rawText)
+            rawTitle to rawText
         }
         val appLabel = runCatching {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
@@ -659,9 +666,9 @@ class MuseNotificationListenerService : NotificationListenerService() {
             text = safeText,
             timestamp = sbn.postTime,
             sourceKey = sourceKey(sbn),
-            channelId = notification.channelId,
-            category = notification.category,
-            groupKey = sbn.groupKey,
+            channelId = notification.channelId.takeUnless { bodyHidden },
+            category = notification.category.takeUnless { bodyHidden },
+            groupKey = sbn.groupKey.takeUnless { bodyHidden || !sbn.tag.isNullOrEmpty() },
             priority = notification.priority,
             visibility = notification.visibility,
             isGroupSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0,

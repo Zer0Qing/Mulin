@@ -2,6 +2,7 @@ package io.zer0.memory.pin
 
 import io.zer0.common.Logger
 import io.zer0.memory.runtime.MemoryScopeKey
+import io.zer0.memory.runtime.checkMemoryExecution
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -91,33 +92,40 @@ class PinnedMemoryStore(
     }
 
     /** 添加一条置顶记忆。相同内容去重。返回 entry id。 */
-    suspend fun add(content: String, assistantId: String? = null): String =
-        addEntry(content, assistantId?.trim()?.takeIf { it.isNotEmpty() }, null, null)
-
-    internal suspend fun add(content: String, key: MemoryScopeKey, isAuthorized: () -> Boolean = { true }): String =
-        addEntry(content, key.assistantId, key.scope, key.spaceId, isAuthorized)
-
-    private suspend fun addEntry(
-        content: String,
-        assistantId: String?,
-        scope: String?,
-        spaceId: String?,
-        isAuthorized: () -> Boolean = { true },
-    ): String = withContext(Dispatchers.IO) {
+    suspend fun add(content: String, assistantId: String? = null): String = withContext(Dispatchers.IO) {
         writeLock.withLock {
             val trimmed = content.trim()
             if (trimmed.isEmpty()) return@withLock ""
             val existing = loadEntries()
-            val owner = Triple(assistantId, scope, spaceId)
-            existing.firstOrNull { it.content == trimmed && it.owner == owner }?.let { return@withLock it.id }
+            val owner = assistantId?.trim()?.takeIf { it.isNotEmpty() }
+            existing.firstOrNull { it.isLegacy && it.content == trimmed && it.assistantId == owner }?.let { return@withLock it.id }
             val now = Instant.now().toString()
-            val entry = PinnedEntry(UUID.randomUUID().toString(), trimmed, now, now, assistantId, scope, spaceId)
-            if (!isAuthorized()) return@withLock ""
+            val entry = PinnedEntry(UUID.randomUUID().toString(), trimmed, now, now, owner)
             writeBoth(existing + entry)
-            Logger.d(TAG, "pinned memory added: ${entry.id}")
             entry.id
         }
     }
+
+    private fun scopedFiles() = ScopedPinFiles(jsonFile, mdFile, json, ::parseMarkdown, ::renderEntry)
+
+    internal suspend fun add(content: String, key: MemoryScopeKey, isAuthorized: () -> Boolean = { true }): String =
+        withContext(Dispatchers.IO) {
+            writeLock.withLock {
+                checkMemoryExecution()
+                val trimmed = content.trim()
+                if (trimmed.isEmpty() || !isAuthorized()) return@withLock ""
+                val files = scopedFiles()
+                val matches = files.entries.filter { it.content == trimmed && it.belongsTo(key) }
+                if (matches.size > 1) return@withLock ""
+                val now = Instant.now().toString()
+                val target = matches.singleOrNull() ?: PinnedEntry(
+                    UUID.randomUUID().toString(), trimmed, now, now, key.assistantId, key.scope, key.spaceId,
+                )
+                storageDir.mkdirs()
+                cachedEntries = null
+                if (files.apply(target, add = true, isAuthorized) && isAuthorized()) target.id else ""
+            }
+        }
 
     /** 按 id 删除。返回是否成功。 */
     suspend fun removeById(id: String): Boolean = withContext(Dispatchers.IO) {
@@ -382,28 +390,27 @@ class PinnedMemoryStore(
         }
     }
 
-    suspend fun getForScope(
-        key: MemoryScopeKey,
-        includeGlobal: Boolean,
-        requireCompleteRead: Boolean = false,
-    ): List<PinnedEntry> = withContext(Dispatchers.IO) {
-        val entries = if (requireCompleteRead) {
-            // Management reports unreadable data and retries from disk, including after a partial cached read.
-            writeLock.withLock { mergeByNewest(readJson(strict = true), readMarkdown(strict = true)) }
-        } else {
-            loadEntries()
+    suspend fun getForScope(key: MemoryScopeKey, includeGlobal: Boolean, requireCompleteRead: Boolean = false): List<PinnedEntry> =
+        withContext(Dispatchers.IO) {
+            // A strict read retries both files even after a partial cached read.
+            val entries = if (requireCompleteRead) writeLock.withLock { completeEntries() } else loadEntries()
+            entries.filter { entry -> entry.belongsTo(key) || entry.isLegacyVisibleTo(key.assistantId, includeGlobal) }
         }
-        entries.filter { entry -> entry.belongsTo(key) || entry.isLegacyVisibleTo(key.assistantId, includeGlobal) }
-    }
 
+    private fun completeEntries() = mergeByNewest(readJson(strict = true), readMarkdown(strict = true))
+
+    /** Return the exact identifier, including when the request used a prefix or unique keyword. */
     internal suspend fun removeInScope(
         key: MemoryScopeKey,
         id: String?,
         keyword: String?,
         isAuthorized: () -> Boolean = { true },
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): String? = withContext(Dispatchers.IO) {
         writeLock.withLock {
-            val scoped = loadEntries().filter { it.belongsTo(key) }
+            checkMemoryExecution()
+            if (!isAuthorized()) return@withLock null
+            val files = scopedFiles()
+            val scoped = files.entries.filter { it.belongsTo(key) }
             val target = when {
                 !id.isNullOrBlank() -> scoped.singleOrNull { it.id.startsWith(id) }
                 !keyword.isNullOrBlank() -> {
@@ -413,7 +420,9 @@ class PinnedMemoryStore(
                 }
                 else -> null
             }
-            target != null && isAuthorized() && removeByIdLocked(target.id)
+            if (target == null || !isAuthorized()) return@withLock null
+            cachedEntries = null
+            if (files.apply(target, add = false, isAuthorized) && isAuthorized()) target.id else null
         }
     }
 
@@ -587,6 +596,10 @@ class PinnedMemoryStore(
             Logger.w(TAG, "readMarkdown failed: ${it.message}")
             return emptyList()
         }
+        return parseMarkdown(lines)
+    }
+
+    private fun parseMarkdown(lines: List<String>): List<PinnedEntry> {
         val entries = mutableListOf<PinnedEntry>()
         var pendingContent: String? = null
         var pendingMeta: Map<String, String> = emptyMap()
@@ -655,6 +668,17 @@ class PinnedMemoryStore(
         }
     }
 
+    private fun renderEntry(e: PinnedEntry): String {
+        val displayedContent = if (e.isLegacy) e.content else e.content.lineSequence().joinToString(" ")
+        val owner = if (e.isLegacy) {
+            "| assistant: ${e.assistantId.orEmpty()}"
+        } else {
+            "| owner: ${encodeBinding(e.assistantId)} | scope: ${encodeBinding(e.scope)} " +
+                "| space: ${encodeBinding(e.spaceId)} | body: ${encodeBinding(e.content)}"
+        }
+        return "- $displayedContent\n  <!-- id: ${e.id} | created: ${e.createdAt} | updated: ${e.updatedAt} $owner -->"
+    }
+
     private fun writeBoth(entries: List<PinnedEntry>) {
         // C-04: 写入后显式失效缓存(同毫秒写入可能 mtime 不变,不能只靠 mtime)
         cachedEntries = null
@@ -667,15 +691,7 @@ class PinnedMemoryStore(
             appendLine("# Pinned Memories")
             appendLine()
             for (e in entries) {
-                val displayedContent = if (e.isLegacy) e.content else e.content.lineSequence().joinToString(" ")
-                val owner = if (e.isLegacy) {
-                    "| assistant: ${e.assistantId.orEmpty()}"
-                } else {
-                    "| owner: ${encodeBinding(e.assistantId)} | scope: ${encodeBinding(e.scope)} " +
-                        "| space: ${encodeBinding(e.spaceId)} | body: ${encodeBinding(e.content)}"
-                }
-                appendLine("- $displayedContent")
-                appendLine("  <!-- id: ${e.id} | created: ${e.createdAt} | updated: ${e.updatedAt} $owner -->")
+                appendLine(renderEntry(e))
                 appendLine()
             }
         }

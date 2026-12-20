@@ -199,9 +199,9 @@ internal fun BackupSection(
                         locale = Locale.getDefault(),
                     )
                 withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { output ->
-                        output.write(json.toByteArray(Charsets.UTF_8))
-                    } ?: error(resources.getString(R.string.backup_cannot_write, uri))
+                    json.byteInputStream(Charsets.UTF_8).use { source ->
+                        backupService.publishArchive(context.applicationContext, uri, source)
+                    }
                 }
                 receipt = resources.getString(R.string.settings_backup_export_session_success, messages.size)
             }.onError { _, t ->

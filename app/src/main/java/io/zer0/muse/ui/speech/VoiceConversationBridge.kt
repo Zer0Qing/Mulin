@@ -15,6 +15,7 @@ internal interface VoiceConversationBridge {
     fun isGeneratingReply(): Boolean
 
     /** Returns the assistant message id assigned by the send queue. */
+    fun handleInquiry(text: String): Boolean = false
     fun sendVoiceUtterance(text: String): String?
 
     fun stopGeneration(replyId: String)

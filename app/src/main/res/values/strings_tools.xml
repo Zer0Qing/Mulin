@@ -1469,6 +1469,17 @@
     <string name="mcp_auth_browser_return">在浏览器完成授权后返回 Mulin。</string>
     <string name="mcp_auth_problem">授权未完成。可以重新授权。</string>
     <string name="mcp_auth_waiting">正在等待浏览器授权</string>
+    <string name="mcp_login_prepare">此服务需要登录。继续以核对登录地址。</string>
+    <string name="mcp_login_confirm">请核对域名和权限。在系统浏览器登录后返回。</string>
+    <string name="mcp_login_scope">此操作需要以下权限。请核对域名和权限再继续。</string>
+    <string name="mcp_login_refused">服务拒绝了访问。请在服务官网核对账号权限。</string>
+    <string name="mcp_login_manual">请在服务官网确认登录方式。密钥只填在 MCP 连接设置中。</string>
+    <string name="mcp_login_local">请按服务说明在 MCP 设置中检查本地命令和环境变量。</string>
+    <string name="mcp_login_external">服务请求连接其他账号。请核对下面的完整网址，在系统浏览器完成授权。</string>
+    <string name="mcp_login_recheck">完成后再检查连接。请先核对之前的操作结果。</string>
+    <string name="mcp_login_go">前往登录</string>
+    <string name="mcp_login_verify">检查连接</string>
+    <string name="mcp_login_takeover">你正在接管网页。请只在系统浏览器登录。核对页面和账号后，再交还助手。</string>
     <string name="mcp_authorize_action">授权连接</string>
     <string name="mcp_authorize_failed">无法启动授权。检查服务地址或向服务方确认登录方式。</string>
     <string name="mcp_authorizing">正在准备授权</string>

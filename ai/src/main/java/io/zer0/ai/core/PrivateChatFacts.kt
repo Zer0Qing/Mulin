@@ -1,5 +1,6 @@
 package io.zer0.ai.core
 
+import io.zer0.common.VerificationPrivacy
 import io.zer0.common.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -11,7 +12,7 @@ import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 
 internal suspend fun ChatRequest.withPrivateFacts(): ChatRequest? {
-    val facts = privateFacts?.invoke()?.takeIf { it.isNotBlank() } ?: return null
+    val facts = privateFacts?.invoke()?.takeIf { it.isNotBlank() && !VerificationPrivacy.sensitive(it) } ?: return null
     val first = messages.firstOrNull()
     val withFacts = if (first?.role == MessageRole.SYSTEM) {
         listOf(first.copy(content = "${first.content}\n\n<device_context>\n$facts\n</device_context>")) + messages.drop(1)
@@ -98,11 +99,20 @@ private suspend fun Provider.prepareAuthorizedRequest(request: ChatRequest, auth
     })
 }
 
-private fun Provider.streamWithOptionalPrivateFacts(request: ChatRequest): Flow<ChatStreamEvent> =
-    if (request.privateFacts == null) streamChat(request) else streamWithPrivateFacts(request)
+private fun ChatRequest.safeForModel(): ChatRequest {
+    val clean = messages.map(UIMessage::withoutVerificationValues)
+    return if (clean.indices.all { clean[it] === messages[it] }) this else copy(messages = clean)
+}
 
-private suspend fun Provider.completeWithOptionalPrivateFacts(request: ChatRequest): ChatCompletion =
-    if (request.privateFacts == null) completeText(request) else completeWithPrivateFacts(request)
+private fun Provider.streamWithOptionalPrivateFacts(request: ChatRequest): Flow<ChatStreamEvent> {
+    val safe = request.safeForModel()
+    return if (safe.privateFacts == null) streamChat(safe) else streamWithPrivateFacts(safe)
+}
+
+private suspend fun Provider.completeWithOptionalPrivateFacts(request: ChatRequest): ChatCompletion {
+    val safe = request.safeForModel()
+    return if (safe.privateFacts == null) completeText(safe) else completeWithPrivateFacts(safe)
+}
 
 internal fun Provider.streamWithPrivateFacts(request: ChatRequest): Flow<ChatStreamEvent> = channelFlow {
     val privateRequest = request.withPrivateFacts()

@@ -4,8 +4,10 @@ import io.zer0.common.Logger
 import io.zer0.memory.fact.FactStore
 import io.zer0.memory.pin.PinnedMemoryStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 data class MemorySearchRequest(
@@ -113,9 +115,10 @@ interface MemoryUseCases {
     suspend fun toggleFactPinned(scope: MemoryScopeKey, factId: Long): FactPinResult
 }
 
-class DefaultMemoryUseCases(
-    private val factStoreProvider: (assistantId: String) -> FactStore,
+class DefaultMemoryUseCases @JvmOverloads constructor(
+    internal val factStoreProvider: (assistantId: String) -> FactStore,
     private val pinnedMemoryStore: PinnedMemoryStore,
+    internal val projectionDb: io.zer0.memory.summary.MemoryDb? = null,
 ) : MemoryUseCases {
 
     /**
@@ -127,11 +130,17 @@ class DefaultMemoryUseCases(
      */
     private val scopeLocks = ConcurrentHashMap<String, Mutex>()
 
-    private fun lockFor(scope: MemoryScopeKey): Mutex = scopeLocks.computeIfAbsent(
+    internal fun lockFor(scope: MemoryScopeKey): Mutex = scopeLocks.computeIfAbsent(
         "${scope.assistantId}\u0000${scope.scope}\u0000${scope.spaceId}",
     ) { Mutex() }
 
+    // Release the partition lock and finish commit publication before dispatching back to the caller.
+    internal suspend fun <T> withScopeLock(scope: MemoryScopeKey, block: suspend () -> T): T = withContext(Dispatchers.IO) {
+        lockFor(scope).withLock { block() }
+    }
+
     override suspend fun search(request: MemorySearchRequest): MemorySearchResult {
+        checkMemoryExecution()
         val normalized = normalizeScope(request.scope) ?: return MemorySearchResult.Empty
         val store = factStoreProvider(normalized.assistantId)
         val limit = request.limit.coerceIn(1, 100)
@@ -157,6 +166,7 @@ class DefaultMemoryUseCases(
             }
             val visible = if (request.includeSuppressed) current else current.filter { it.suppressedAt == null }
             if (unbounded || visible.size >= limit || facts.size < window || window >= limit * 8) {
+                checkMemoryExecution()
                 return if (visible.isEmpty()) MemorySearchResult.Empty else MemorySearchResult.Found(visible.take(limit))
             }
             window *= 2
@@ -167,10 +177,29 @@ class DefaultMemoryUseCases(
         val normalized = normalizeScope(request.scope) ?: return SaveMemoryResult.Rejected("invalid scope")
         return try {
             val store = factStoreProvider(normalized.assistantId)
-            val id = store.add(request.fact, normalized.scope, normalized.spaceId, request.isAuthorized)
-            if (id > 0) SaveMemoryResult.Saved(id) else SaveMemoryResult.Rejected("memory was not stored")
+            val gate = DefaultMemoryWriteGate.shared
+            val fence = gate.fence()
+            val allowed = {
+                store.assistantId == normalized.assistantId && !gate.blocksWrite(normalized, fence) &&
+                    store.sourceVersion(normalized.scope, normalized.spaceId).authorizes(request.isAuthorized)
+            }
+            val id = withScopeLock(normalized) {
+                checkMemoryExecution()
+                store.add(request.fact, normalized.scope, normalized.spaceId, allowed)
+            }
+            checkMemoryExecution()
+            val saved = if (id > 0 && allowed()) store.getById(id) else null
+            val explicit = request.fact.sessionId != null && request.fact.source == "user_explicit"
+            val matches = !explicit || saved?.fact == io.zer0.memory.pii.PiiGuard.scrub(request.fact.fact).cleaned
+            if (saved?.scope == normalized.scope && saved.spaceId == normalized.spaceId && matches && allowed()) {
+                SaveMemoryResult.Saved(id)
+            } else {
+                SaveMemoryResult.Rejected("memory was not stored")
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (denied: FactToolException) {
+            throw denied
         } catch (error: Exception) {
             SaveMemoryResult.Rejected(error.message ?: "storage error")
         }
@@ -179,21 +208,36 @@ class DefaultMemoryUseCases(
     override suspend fun delete(request: DeleteMemoryRequest): DeleteMemoryResult {
         val normalized = normalizeScope(request.scope) ?: return DeleteMemoryResult.Rejected("invalid scope")
         val store = factStoreProvider(normalized.assistantId)
-        return lockFor(normalized).withLock {
-            val fact = store.getById(request.factId) ?: return@withLock DeleteMemoryResult.Missing
+        return withScopeLock(normalized) {
+            val gate = DefaultMemoryWriteGate.shared
+            val fence = gate.fence()
+            val allowed = {
+                store.assistantId == normalized.assistantId && !gate.blocksWrite(normalized, fence) &&
+                    store.sourceVersion(normalized.scope, normalized.spaceId).authorizes(request.isAuthorized)
+            }
+            checkMemoryExecution()
+            if (!allowed()) return@withScopeLock DeleteMemoryResult.Rejected("memory authorization changed")
+            val fact = store.getById(request.factId) ?: return@withScopeLock DeleteMemoryResult.Missing
             if (fact.scope != normalized.scope || fact.spaceId != normalized.spaceId) {
-                return@withLock DeleteMemoryResult.Rejected("memory belongs to another space")
+                return@withScopeLock DeleteMemoryResult.Rejected("memory belongs to another space")
             }
             val removed = try {
-                store.runAuthorizedMutation(request.isAuthorized) {
+                store.runAuthorizedMutation(allowed) {
+                    if (store.getById(request.factId) != fact) return@runAuthorizedMutation false
                     store.delete(request.factId, normalized.assistantId, normalized.scope, normalized.spaceId)
-                } ?: return@withLock DeleteMemoryResult.Rejected("memory authorization changed")
+                } ?: return@withScopeLock DeleteMemoryResult.Rejected("memory authorization changed")
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (denied: FactToolException) {
+                throw denied
             } catch (error: Exception) {
-                return@withLock DeleteMemoryResult.Rejected(error.message ?: "storage error")
+                return@withScopeLock DeleteMemoryResult.Rejected(error.message ?: "storage error")
             }
-            if (!removed) return@withLock DeleteMemoryResult.Missing
+            checkMemoryExecution()
+            if (!removed) return@withScopeLock DeleteMemoryResult.Missing
+            if (store.getById(request.factId) != null || !allowed()) {
+                return@withScopeLock DeleteMemoryResult.Rejected("memory authorization changed")
+            }
             // 删掉的若是一条旧路径置顶,固定记忆文件里的副本会变成“删了还在 prompt 里”的幽灵。
             // 只在它确实带置顶标记时清理,避免无条件按内容匹配。
             if (fact.pinnedAt != null) clearLegacyPinnedResidue(fact.fact, normalized.assistantId)
@@ -201,18 +245,46 @@ class DefaultMemoryUseCases(
         }
     }
 
+    private fun pinAccess(key: MemoryScopeKey, authorized: () -> Boolean): () -> Boolean {
+        val gate = DefaultMemoryWriteGate.shared
+        val fence = gate.fence()
+        return {
+            !gate.blocksWrite(key, fence) && factStoreProvider(key.assistantId)
+                .sourceVersion(key.scope, key.spaceId).authorizes(authorized)
+        }
+    }
+
+    private suspend fun scopedPins(key: MemoryScopeKey) =
+        pinnedMemoryStore.getForScope(key, includeGlobal = false, requireCompleteRead = true).filter { it.belongsTo(key) }
+
     override suspend fun pin(request: PinMemoryRequest): PinMemoryResult {
-        val normalized = normalizeScope(request.scope) ?: return PinMemoryResult.Rejected("invalid scope")
-        val id = pinnedMemoryStore.add(request.content, normalized, request.isAuthorized)
-        return if (id.isEmpty()) PinMemoryResult.Rejected("failed to pin") else PinMemoryResult.Pinned(id)
+        val key = normalizeScope(request.scope) ?: return PinMemoryResult.Rejected("invalid scope")
+        val allowed = pinAccess(key, request.isAuthorized)
+        return withScopeLock(key) {
+            checkMemoryExecution()
+            if (!allowed()) return@withScopeLock PinMemoryResult.Rejected("memory authorization changed")
+            val id = pinnedMemoryStore.add(request.content, key, allowed)
+            val actual = if (id.isNotBlank() && allowed()) scopedPins(key).singleOrNull { it.id == id } else null
+            if (actual?.content == request.content.trim() && allowed()) {
+                PinMemoryResult.Pinned(id)
+            } else {
+                PinMemoryResult.Rejected("pin not verified")
+            }
+        }
     }
 
     override suspend fun unpin(request: UnpinMemoryRequest): UnpinMemoryResult {
-        val normalized = normalizeScope(request.scope) ?: return UnpinMemoryResult.Missing
-        return if (pinnedMemoryStore.removeInScope(normalized, request.id, request.keyword, request.isAuthorized)) {
-            UnpinMemoryResult.Removed
-        } else {
-            UnpinMemoryResult.Missing
+        val key = normalizeScope(request.scope) ?: return UnpinMemoryResult.Missing
+        val allowed = pinAccess(key, request.isAuthorized)
+        return withScopeLock(key) {
+            checkMemoryExecution()
+            if (!allowed()) return@withScopeLock UnpinMemoryResult.Missing
+            val id = pinnedMemoryStore.removeInScope(key, request.id, request.keyword, allowed)
+            if (id != null && allowed() && scopedPins(key).none { it.id == id } && allowed()) {
+                UnpinMemoryResult.Removed
+            } else {
+                UnpinMemoryResult.Missing
+            }
         }
     }
 
@@ -232,11 +304,11 @@ class DefaultMemoryUseCases(
     override suspend fun toggleFactPinned(scope: MemoryScopeKey, factId: Long): FactPinResult {
         val normalized = normalizeScope(scope) ?: return FactPinResult.Rejected("invalid scope")
         val store = factStoreProvider(normalized.assistantId)
-        return lockFor(normalized).withLock {
-            val fact = store.getById(factId) ?: return@withLock FactPinResult.Missing
+        return withScopeLock(normalized) {
+            val fact = store.getById(factId) ?: return@withScopeLock FactPinResult.Missing
             // 裸 id 在分库/多 Space 下会撞号:行不归这个键管就不改,而不是改错行。
             if (fact.scope != normalized.scope || fact.spaceId != normalized.spaceId) {
-                return@withLock FactPinResult.Rejected("memory belongs to another space")
+                return@withScopeLock FactPinResult.Rejected("memory belongs to another space")
             }
             val target = fact.pinnedAt == null
             val changed = try {
@@ -244,9 +316,9 @@ class DefaultMemoryUseCases(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                return@withLock FactPinResult.Rejected(error.message ?: "storage error")
+                return@withScopeLock FactPinResult.Rejected(error.message ?: "storage error")
             }
-            if (!changed) return@withLock FactPinResult.Missing
+            if (!changed) return@withScopeLock FactPinResult.Missing
             if (!target) clearLegacyPinnedResidue(fact.fact, normalized.assistantId)
             FactPinResult.Changed(target)
         }
@@ -259,7 +331,7 @@ class DefaultMemoryUseCases(
      * 内容里含着同一段文字的其它独立置顶。
      * 失败只记日志、不回滚事实行:回滚会把刚成功的置顶操作变成假失败。
      */
-    private suspend fun clearLegacyPinnedResidue(content: String, assistantId: String) {
+    internal suspend fun clearLegacyPinnedResidue(content: String, assistantId: String) {
         try {
             pinnedMemoryStore.removeByContentExactForAssistant(
                 content = content,

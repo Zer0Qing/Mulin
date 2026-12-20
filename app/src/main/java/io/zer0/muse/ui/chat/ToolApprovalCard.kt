@@ -187,7 +187,9 @@ fun ToolApprovalCard(
     var submitted by remember(identity) { mutableStateOf(false) }
     var confirmAlwaysAllow by remember(identity) { mutableStateOf(false) }
     var lastDecisionMs by remember(identity) { mutableStateOf(0L) }
-    val memoryApproval = toolName == io.zer0.muse.data.plugin.ToolPkgMemoryPolicy.APPROVAL
+    val oneTimeOnly = io.zer0.muse.tools.ToolIdentityBinding.isMcpTool(toolName)
+    val memoryCall = toolName in io.zer0.muse.tools.MemoryActions.all
+    val memoryApproval = memoryCall || toolName == io.zer0.muse.data.plugin.ToolPkgMemoryPolicy.APPROVAL
     val appUiApproval = toolName == io.zer0.muse.tools.AppUiVisibilityTool.NAME
     val terminalState = decisionState != ToolApprovalCardState.PENDING &&
         decisionState != ToolApprovalCardState.SAVING &&
@@ -457,6 +459,7 @@ fun ToolApprovalCard(
             // 预览文本和「省略了多少字符」用同一组数字,避免提示和预览各说各话。
             val previewTotalChars = approvalContent?.length ?: rawArguments.length
             val previewText = when {
+                memoryCall -> io.zer0.muse.tools.ToolDataPrivacy.redactText(argumentsPreview)
                 appUiApproval -> argumentsPreview
                 approvalContent != null ->
                     if (showFullArguments) approvalContent else approvalContent.take(APPROVAL_CONTENT_PREVIEW_CHARS)
@@ -615,7 +618,7 @@ fun ToolApprovalCard(
                         fillWidth = false,
                         labelMaxLines = 2,
                     )
-                    if (!memoryApproval && !appUiApproval) {
+                    if (!memoryApproval && !appUiApproval && !oneTimeOnly) {
                         MuseCapsuleButton(
                             text = stringResource(R.string.action_more),
                             onClick = { showMoreOptions = !showMoreOptions },
@@ -640,7 +643,7 @@ fun ToolApprovalCard(
 
             // 次级操作(折叠区):本会话允许 / 始终允许
             AnimatedVisibility(
-                visible = showMoreOptions && showActions && !memoryApproval && !appUiApproval,
+                visible = showMoreOptions && showActions && !memoryApproval && !appUiApproval && !oneTimeOnly,
                 enter = MuseMotion.expandFadeEnter(),
                 exit = MuseMotion.expandFadeExit(),
             ) {
@@ -1077,16 +1080,17 @@ internal fun sanitizeApprovalEntries(toolName: String, entries: List<Pair<String
     }.toString()
     val sanitized = runCatching {
         org.json.JSONObject(ToolDataPrivacy.safeArgumentsForPersistence(toolName, json))
-    }.getOrNull() ?: return entries.map { (key, value) -> key to sanitizeApprovalValue(key, value) }
-    return entries.map { (key, value) ->
+    }.getOrNull() ?: return emptyList()
+    return entries.map { (key, _) ->
         val clean = sanitized.optString(key)
-        key to sanitizeApprovalValue(key, if (clean.isNotEmpty() || value.isEmpty()) clean else value)
+        key to sanitizeApprovalValue(key, clean)
     }
 }
 
 internal fun sanitizeApprovalPreview(toolName: String, preview: String): String {
+    if (ToolDataPrivacy.rejectsArguments(toolName, preview)) return ToolDataPrivacy.safeArgumentsForPersistence(toolName, preview)
     val obj = runCatching { org.json.JSONObject(preview) }.getOrNull()
-        ?: return ToolDataPrivacy.redactText(preview)
+        ?: return ToolDataPrivacy.safeArgumentsForPersistence(toolName, preview)
     val entries = obj.keys().asSequence().map { key -> key to obj.optString(key) }.toList()
     val out = org.json.JSONObject()
     sanitizeApprovalEntries(toolName, entries).forEach { (key, value) ->
@@ -1096,9 +1100,10 @@ internal fun sanitizeApprovalPreview(toolName: String, preview: String): String 
 }
 
 internal fun sanitizeApprovalJson(toolName: String, raw: String): String {
-    if (runCatching { org.json.JSONObject(raw) }.isFailure) return ToolDataPrivacy.redactText(raw)
+    if (ToolDataPrivacy.rejectsArguments(toolName, raw)) return ToolDataPrivacy.safeArgumentsForPersistence(toolName, raw)
+    if (runCatching { org.json.JSONObject(raw) }.isFailure) return ToolDataPrivacy.safeArgumentsForPersistence(toolName, raw)
     val sanitized = runCatching {
         org.json.JSONObject(ToolDataPrivacy.safeArgumentsForPersistence(toolName, raw)).toString(2)
-    }.getOrNull() ?: return ToolDataPrivacy.redactText(raw)
+    }.getOrNull() ?: return ToolDataPrivacy.safeArgumentsForPersistence(toolName, raw)
     return sanitized
 }

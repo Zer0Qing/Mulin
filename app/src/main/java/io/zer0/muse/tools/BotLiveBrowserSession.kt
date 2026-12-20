@@ -1,5 +1,6 @@
 package io.zer0.muse.tools
 
+import io.zer0.common.VerificationPrivacy
 import android.os.SystemClock
 import android.view.ViewGroup
 import androidx.annotation.MainThread
@@ -57,6 +58,7 @@ internal class BotLiveBrowserSession(
     private var verifiedAccount = false
     /** 接管只针对当前会话明确受控的那个页面（授权落地页），不拿 runId 充当标签 ID。 */
     private val takeoverGuard = BrowserTakeoverSessionGuard()
+    private var privacy: AutoCloseable? = null
     private val takeoverTabId: String get() = grant.landing.toString()
     /** 最近一次真实把预览快照内容交给视图的时刻（未展示过预览则为 0）。 */
     private var lastPreviewCapturedAtMillis: Long = 0L
@@ -454,6 +456,15 @@ internal class BotLiveBrowserSession(
     }
 
     private fun change(phase: BotLiveBrowserPhase, hasPreview: Boolean = false, humanPageCommitted: Boolean = false) {
+        when (phase) {
+            BotLiveBrowserPhase.NEEDS_HUMAN, BotLiveBrowserPhase.DRAINING, BotLiveBrowserPhase.HUMAN,
+            BotLiveBrowserPhase.RECHECKING, BotLiveBrowserPhase.SYSTEM_BROWSER ->
+                if (privacy == null) privacy = VerificationPrivacy.enter()
+            BotLiveBrowserPhase.AUTOMATIC, BotLiveBrowserPhase.CLOSED, BotLiveBrowserPhase.PAUSED -> {
+                privacy?.close()
+                privacy = null
+            }
+        }
         // 图片时间以真实截图为准：只有真的展示过预览快照时才带时间。
         val capturedAt = if (hasPreview) lastPreviewCapturedAtMillis else 0L
         browserState.value = browserState.value.let {
