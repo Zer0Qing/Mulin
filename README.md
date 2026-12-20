@@ -8,14 +8,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Muse/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Muse?style=flat-square&label=release" alt="Latest release"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Mulin?style=flat-square&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square" alt="License: GPL v3"></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-brightgreen?style=flat-square" alt="Android 8.0+">
 </p>
 <p align="center">
   <a href="https://qm.qq.com/q/905451314"><img src="https://img.shields.io/badge/QQ群-905451314-0366CC?style=for-the-badge&logo=qq&logoColor=white" alt="QQ群"></a>
-  <a href="https://museai.ltd"><img src="https://img.shields.io/badge/官网-museai.ltd-blueviolet?style=for-the-badge" alt="官网"></a>
-  <a href="https://museai.ltd/download/"><img src="https://img.shields.io/badge/Download-APK-brightgreen?style=for-the-badge&logo=android" alt="Download"></a>
+  <a href="https://getmulin.com"><img src="https://img.shields.io/badge/官网-getmulin.com-blueviolet?style=for-the-badge" alt="官网"></a>
+  <a href="https://getmulin.com/download/"><img src="https://img.shields.io/badge/Download-APK-brightgreen?style=for-the-badge&logo=android" alt="Download"></a>
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@
 
 ## 下载安装
 
-最新公开版为 **v2.7.22**，支持 **Android 8.0（API 26）及以上**。
+最新公开版为 **v2.9.1**，支持 **Android 8.0（API 26）及以上**。
 
 | 你的设备 | 选择的 APK |
 | --- | --- |
@@ -51,8 +51,8 @@
 | 较旧的 32 位 ARM 设备 | `armeabi-v7a` |
 | 不确定架构，或使用 x86/x86_64 模拟器 | `universal`（体积较大） |
 
-- [GitHub Releases](https://github.com/Zer0Qing/Muse/releases/latest)
-- [官网下载安装包](https://museai.ltd/download/)
+- [GitHub Releases](https://github.com/Zer0Qing/Mulin/releases/latest)
+- [官网下载安装包](https://getmulin.com/download/)
 
 从上方任一官方入口下载。已有正式版时，安装同签名的新版 APK 即可覆盖升级，建议先备份本地数据。
 

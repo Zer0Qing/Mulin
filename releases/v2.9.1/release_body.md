@@ -114,6 +114,9 @@
 - 助手跟进胶囊、计划卡和输入栏保持一致宽度。
 - 首页牵挂小笺改为轻量排版，减少突兀的白色卡片。
 - 今日拾光底层叠纸阴影会跟随当前主题色变化。
+- 首次启动欢迎页只有底部继续按钮可以推进，减少整页误触跳过引导的情况。
+- 移除聊天壁纸下快捷按钮和消息“更多”按钮的反差衬底，让按钮直接融入壁纸。
+- 新增发送前模型提示开关，默认显示提示。模型缺失和授权失效等必要错误不受该开关影响。
 
 ## 问题反馈更可靠
 
@@ -242,6 +245,9 @@ This update makes it easier to continue working from an existing message. It als
 - Assistant follow-up pills, plan cards and the composer keep the same width.
 - The home care note now uses a lighter layout with less visual weight from white cards.
 - Daily Highlights corner layers follow the current theme accent color.
+- The first-run welcome screen now advances only from its bottom Continue button, reducing accidental skips.
+- Quick actions and the message More button no longer use a contrasting backing over chat wallpapers.
+- Added a setting to show the model disclosure before sending. It is enabled by default. Required errors such as a missing model or expired authorization remain visible.
 
 ## More reliable feedback reporting
 

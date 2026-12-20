@@ -21,7 +21,7 @@ Mulin 是 Android 原生、本地优先 AI 应用。普通对话、常驻 Agent�
 - **双平面黑白灰主骨架**：页面根底色 `background`（浅 `#F6F6F5` / 深 `#0A0A0C`）承托纯净卡片与浮岛 `surface`（浅 `#FFFFFF` / 深 `#161619`）；次级胶囊、抽屉置顶卡与 3-Tab 选中滑块使用 `surfaceContainer`（浅 `#ECECEB` / 深 `#222226`）；主操作按钮与用户气泡使用高反差 `primary`（浅 `#18181B` / 深 `#F4F4F6`）。
 - **≤ 5% 点睛色解耦**：通过 `MaterialTheme.accentColors`（[MuseAccentColors.kt](app/src/main/java/io/zer0/muse/ui/theme/MuseAccentColors.kt)）独立提供六套同源点睛色（纯墨 / 森木 / 岩蓝 / 暖珀 / 烟梅 / 陶红），用于开关开启态、细进度条、在线圆点及选择项的细描边和勾选，严禁大面积彩色铺底。
 - **单一色板入口**：所有颜色由 [Theme.kt](app/src/main/java/io/zer0/muse/ui/theme/Theme.kt)、[Color.kt](app/src/main/java/io/zer0/muse/ui/theme/Color.kt) 与 [PresetTheme.kt](app/src/main/java/io/zer0/muse/ui/theme/PresetTheme.kt) 统一注入；严禁页面局部覆写主题色板，高对比度模式由 `toHighContrast()` 独立保证 ≥ 7:1 可读性。
-- 改动任何设计令牌必须同步 [测试基线](app/src/test/resources/design/tokens.json) 并通过 `DesignTokenParityTest`。
+- 改动设计令牌必须同步[测试镜像](app/src/test/resources/design/tokens.json)，通过 `DesignTokenParityTest`。不得为消除失败调整镜像或检查基线。
 
 ## Typography & Quote Rules
 
@@ -39,7 +39,7 @@ Mulin 是 Android 原生、本地优先 AI 应用。普通对话、常驻 Agent�
   - 悬浮顶栏圆岛：`42dp` 圆钮 / `42dp` 胶囊（`MuseFloatingIslandSizes`）；
   - 助手聊天头部使用 `52dp` 头像和下叠 `8dp` 的名字胶囊，名字胶囊最低 `28dp`，名字最多两行。详情采用 `76dp` 头像，环境舞台最小高 `160dp`、圆角 `22dp`，环境入口最小高 `48dp`，三列能力卡最小高 `92dp`、圆角 `18dp`。尺寸取自 `MuseBotHeaderSizes`。
   - 抽屉模式：`84%` 屏宽、`40dp` 功能导航行、`18dp` 置顶 Agent 卡与 Logo 下方条件式每日总结卡、`44dp` 「新对话」胶囊（`MuseDrawerSizes`）；
-  - 3-Tab 经典底栏使用最小高度 `48dp` 的导航胶囊和默认 `72dp × 42dp` 的新建胶囊。窄屏缩短新建胶囊并保留至少 `48dp × 48dp` 的触控区。两块岛面独立绘制，对话和群聊列表滑过周围的留空区域，列表末尾预留滚出胶囊的空间。尺寸取自 `MuseBottomDockSizes`。
+  - 3-Tab 经典底栏使用高度 `56dp` 的导航胶囊和默认 `72dp × 48dp` 的新建胶囊。导航胶囊内边距为 `0dp`，单一选中底跟随翻页，首尾贴合胶囊内缘。按住标签仅改变图标与文字明暗，跨页取消未完成的新建按压。窄屏缩短新建胶囊并保留至少 `48dp × 48dp` 的触控区。两块岛面独立绘制，对话和群聊列表滑过周围的留空区域，列表末尾预留滚出胶囊的空间。尺寸取自 `MuseBottomDockSizes`。
   - 普通对话：用户和助手气泡的默认宽度上限分别为 `80%` 和 `88%`。输入胶囊最小高度 `52dp`。加号面板用 `96dp` 媒体块、`60dp` 双宽功能胶囊和 `44dp` 横向工具胶囊；
   - 更多菜单双轨规范。列表和局部动作使用宽 `196dp–248dp` 的轻量锚定浮卡。普通对话、BOT 和经典三栏首页的右上角更多统一用 `ChatMoreActionSheet`。共用快选格、分组操作行、开关，以及点击遮罩、返回与拖动关闭行为。窄屏或大字号时快选格改为两列，各页面按实际场景提供动作。
 
@@ -74,7 +74,7 @@ Mulin 是 Android 原生、本地优先 AI 应用。普通对话、常驻 Agent�
   5. **动作 / 危险行**（危险操作独立成组置底，`error` 前景色，点击必须二次确认）。
 - **分组头、分隔线与页脚**：分组标题放卡片外上方（`labelMediumStrong` + `onSurfaceVariant`，上 `16dp` / 下 `8dp`）；组内 `0.5dp` 发丝分隔线在含图标组缩进 `46dp`、无图标组缩进 `14dp`，末行不画线；补充后果说明放卡片外下方 `8dp`（`bodySmall` + `onSurfaceVariant`）。
 
-- **设置入口**：页首保留账户身份。「我」位于「数据」与「关于与帮助」之间。界面语言直接打开单选，表情包库位于「记忆与知识」下方。助手资源并入助手页，全局 Agent 设置与单助手详情各有自己的入口。
+- **设置入口**以 [SettingsScreen](app/src/main/java/io/zer0/muse/ui/settings/SettingsScreen.kt) 渲染的 [SettingsDirectory.home](app/src/main/java/io/zer0/muse/ui/settings/SettingsDirectory.kt) 为准。当前为 7 组 25 行，页首账户和搜索另计。界面语言直接打开单选。全局设置与单助手详情分开。[SettingsCatalog](app/src/main/java/io/zer0/muse/ui/settings/SettingsCatalog.kt) 的 13 个分类标识服务于兼容路由与检索，首页验收按可见目录逐行核对。
 - **设置搜索**：设置页右上角打开独立搜索页，与首页搜索共用搜索栏、返回和结果行。设置搜索仅查设置项，返回结果列表时保留查询和滚动位置。
 - **消息圆角**：保留四种形状，并提供「无气泡」作为第五个单选项。根据可用宽度和实际字号换行，选择无气泡时继续保存用户气泡形状。
 - **气泡颜色**：聊天外观可分别设置自己的气泡和助手气泡颜色。恢复默认后沿用当前主题或皮肤。自选颜色适用于普通对话、助手和群聊的消息气泡，正文和链接随底色调整，高对比度启用时使用主题的高对比配色。
@@ -90,7 +90,7 @@ Mulin 是 Android 原生、本地优先 AI 应用。普通对话、常驻 Agent�
 
 - 普通卡片零阴影，靠画布与卡片明度差 + `0.5dp` 发丝线分层；仅悬浮顶底栏、输入胶囊、锚定菜单与弹层使用柔和漫反射阴影。
 - 液态玻璃（[GlassMaterial.kt](app/src/main/java/io/zer0/muse/ui/theme/GlassMaterial.kt)、[LiquidGlass.kt](app/src/main/java/io/zer0/muse/ui/theme/LiquidGlass.kt)）默认关闭，开启后**仅作用于浮动导航、浮动输入胶囊与弹层控件**；普通内容卡片（`GlassRole.SURFACE`）始终保持纯净实色。模式只在「液态玻璃」专页调整，「显示与配色」提供入口。
-- 按压反馈统一使用弹性微缩（`scale = 0.97f`），不恢复整行大灰圆 Ripple；系统开启“减少动态效果”时自动降级。
+- 按压反馈按[组件规范](UI组件库维护规范.md#按压反馈)使用轮廓内压感。已有弹性微缩（`scale = 0.97f`）的控件避免叠加反馈，系统开启“减少动态效果”时自动降级。
 
 - **设置展开**：定时切换在时间行下原位展开编辑，保留触发项和滚动锚点。桌宠的快捷项从靠边位置朝屏幕内布局；快捷项可按需配置，点击桌宠时仍有动作反馈。
 

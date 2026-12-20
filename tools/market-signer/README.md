@@ -46,7 +46,7 @@ python sign.py catalog \
   --packages-dir app/build/market-signing/out/packages \
   --key "C:/Users/21192/.muse-market/keys/catalog-key.pem" \
   --key-id museai-catalog-1 \
-  --base-url "https://museai.ltd/muse-market/packages" \
+  --base-url "https://getmulin.com/muse-market/packages" \
   --catalog-id museai-official \
   --out app/build/market-signing/out/signed-catalog.json
 ```
@@ -77,7 +77,7 @@ python tools/market-signer/sign.py catalog \
   --packages-dir "$OUT/packages" \
   --key "$KEYS/catalog-key.pem" \
   --key-id museai-catalog-1 \
-  --base-url "https://museai.ltd/muse-market/packages" \
+  --base-url "https://getmulin.com/muse-market/packages" \
   --catalog-id museai-official \
   --out "$OUT/signed-catalog.json"
 ```
@@ -89,11 +89,11 @@ ssh -i <你的SSH私钥> root@117.72.212.102 'mkdir -p /var/www/muse-market/pack
 scp -i <你的SSH私钥> "$OUT/signed-catalog.json" root@117.72.212.102:/var/www/muse-market/
 scp -i <你的SSH私钥> "$OUT/packages"/*.muse-plugin root@117.72.212.102:/var/www/muse-market/packages/
 
-curl -sS --compressed https://museai.ltd/muse-market/signed-catalog.json | sha256sum
+curl -sS --compressed https://getmulin.com/muse-market/signed-catalog.json | sha256sum
 sha256sum "$OUT/signed-catalog.json"
 ```
 
-服务器 nginx 已把 `/muse-market/` 别名到 `/var/www/muse-market/`（见 `museai.ltd` 站点配置）。
+服务器 nginx 已把 `/muse-market/` 别名到 `/var/www/muse-market/`（见 `museai.ltd` 仓库的站点配置）。
 App 侧内置了同一个地址与信任根（`PluginMarketDefaults`），用户开箱即用、无需配置。
 
 ## 每次发布前的验收（务必先跑）

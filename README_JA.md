@@ -8,14 +8,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Muse/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Muse?style=flat-square&label=release" alt="Latest release"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Mulin?style=flat-square&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square" alt="License: GPL v3"></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-brightgreen?style=flat-square" alt="Android 8.0+">
 </p>
 <p align="center">
   <a href="https://qm.qq.com/q/905451314"><img src="https://img.shields.io/badge/QQ群-905451314-0366CC?style=for-the-badge&logo=qq&logoColor=white" alt="QQ グループ"></a>
-  <a href="https://museai.ltd"><img src="https://img.shields.io/badge/官网-museai.ltd-blueviolet?style=for-the-badge" alt="公式サイト"></a>
-  <a href="https://museai.ltd/download/"><img src="https://img.shields.io/badge/Download-APK-brightgreen?style=for-the-badge&logo=android" alt="Download"></a>
+  <a href="https://getmulin.com"><img src="https://img.shields.io/badge/官网-getmulin.com-blueviolet?style=for-the-badge" alt="公式サイト"></a>
+  <a href="https://getmulin.com/download/"><img src="https://img.shields.io/badge/Download-APK-brightgreen?style=for-the-badge&logo=android" alt="Download"></a>
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@
 
 ## ダウンロード
 
-最新の公開版は **v2.7.22** です。**Android 8.0（API 26）以降**で利用できます。
+最新の公開版は **v2.9.1** です。**Android 8.0（API 26）以降**で利用できます。
 
 | 端末 | 選ぶ APK |
 | --- | --- |
@@ -51,8 +51,8 @@
 | 旧型の 32 ビット ARM 端末 | `armeabi-v7a` |
 | アーキテクチャが不明、または x86/x86_64 エミュレーター | `universal`（容量大） |
 
-- [GitHub リリース](https://github.com/Zer0Qing/Muse/releases/latest)
-- [公式ダウンロードページ](https://museai.ltd/download/)
+- [GitHub リリース](https://github.com/Zer0Qing/Mulin/releases/latest)
+- [公式ダウンロードページ](https://getmulin.com/download/)
 
 上記の公式リンクから入手してください。更新時は、先にローカルデータをバックアップしてから、既存の公開版と同じ署名の APK を上書きインストールしてください。
 

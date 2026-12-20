@@ -8,14 +8,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Muse/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Muse?style=flat-square&label=release" alt="Latest release"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Mulin?style=flat-square&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square" alt="License: GPL v3"></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-brightgreen?style=flat-square" alt="Android 8.0+">
 </p>
 <p align="center">
   <a href="https://qm.qq.com/q/905451314"><img src="https://img.shields.io/badge/QQ%20Group-905451314-0366CC?style=for-the-badge&logo=qq&logoColor=white" alt="QQ Group"></a>
-  <a href="https://museai.ltd"><img src="https://img.shields.io/badge/Website-museai.ltd-blueviolet?style=for-the-badge" alt="Website"></a>
-  <a href="https://museai.ltd/download/"><img src="https://img.shields.io/badge/Download-APK-brightgreen?style=for-the-badge&logo=android" alt="Download"></a>
+  <a href="https://getmulin.com"><img src="https://img.shields.io/badge/Website-getmulin.com-blueviolet?style=for-the-badge" alt="Website"></a>
+  <a href="https://getmulin.com/download/"><img src="https://img.shields.io/badge/Download-APK-brightgreen?style=for-the-badge&logo=android" alt="Download"></a>
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@
 
 ## Download
 
-The latest public release is **v2.7.22**, for **Android 8.0 (API 26) or later**.
+The latest public release is **v2.9.1**, for **Android 8.0 (API 26) or later**.
 
 | Your device | APK to choose |
 | --- | --- |
@@ -51,8 +51,8 @@ The latest public release is **v2.7.22**, for **Android 8.0 (API 26) or later**.
 | Older 32-bit ARM devices | `armeabi-v7a` |
 | Unsure, or using an x86/x86_64 emulator | `universal` (larger download) |
 
-- [GitHub Releases](https://github.com/Zer0Qing/Muse/releases/latest)
-- [Official download page](https://museai.ltd/download/)
+- [GitHub Releases](https://github.com/Zer0Qing/Mulin/releases/latest)
+- [Official download page](https://getmulin.com/download/)
 
 Use either official source above. To upgrade, install an APK signed with the same key over your existing release. Back up your local data first.
 

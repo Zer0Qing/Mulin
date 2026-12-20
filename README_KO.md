@@ -8,14 +8,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Muse/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Muse?style=flat-square&label=release" alt="최신 릴리스"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Mulin?style=flat-square&label=release" alt="최신 릴리스"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square" alt="라이선스: GPL v3"></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-brightgreen?style=flat-square" alt="Android 8.0+">
 </p>
 <p align="center">
   <a href="https://qm.qq.com/q/905451314"><img src="https://img.shields.io/badge/QQ群-905451314-0366CC?style=for-the-badge&logo=qq&logoColor=white" alt="QQ 그룹"></a>
-  <a href="https://museai.ltd"><img src="https://img.shields.io/badge/官网-museai.ltd-blueviolet?style=for-the-badge" alt="공식 웹사이트"></a>
-  <a href="https://museai.ltd/download/"><img src="https://img.shields.io/badge/Download-APK-brightgreen?style=for-the-badge&logo=android" alt="다운로드"></a>
+  <a href="https://getmulin.com"><img src="https://img.shields.io/badge/官网-getmulin.com-blueviolet?style=for-the-badge" alt="공식 웹사이트"></a>
+  <a href="https://getmulin.com/download/"><img src="https://img.shields.io/badge/Download-APK-brightgreen?style=for-the-badge&logo=android" alt="다운로드"></a>
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@
 
 ## 다운로드
 
-최신 공개 버전은 **v2.7.22**이며 **Android 8.0(API 26) 이상**에서 사용할 수 있습니다.
+최신 공개 버전은 **v2.9.1**이며 **Android 8.0(API 26) 이상**에서 사용할 수 있습니다.
 
 | 기기 | 선택할 APK |
 | --- | --- |
@@ -51,8 +51,8 @@
 | 구형 32비트 ARM 기기 | `armeabi-v7a` |
 | 아키텍처를 모르거나 x86/x86_64 에뮬레이터를 사용하는 경우 | `universal`(용량이 더 큼) |
 
-- [GitHub 릴리스](https://github.com/Zer0Qing/Muse/releases/latest)
-- [공식 다운로드 페이지](https://museai.ltd/download/)
+- [GitHub 릴리스](https://github.com/Zer0Qing/Mulin/releases/latest)
+- [공식 다운로드 페이지](https://getmulin.com/download/)
 
 위 공식 경로에서 내려받으세요. 업데이트하려면 로컬 데이터를 먼저 백업하고 기존 공개 버전과 동일한 서명의 APK를 덮어 설치하세요.
 

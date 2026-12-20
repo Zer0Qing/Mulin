@@ -8,14 +8,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Zer0Qing/Muse/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Muse?style=flat-square&label=release" alt="Latest release"></a>
+  <a href="https://github.com/Zer0Qing/Mulin/releases/latest"><img src="https://img.shields.io/github/v/release/Zer0Qing/Mulin?style=flat-square&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square" alt="License: GPL v3"></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B-brightgreen?style=flat-square" alt="Android 8.0+">
 </p>
 <p align="center">
   <a href="https://qm.qq.com/q/905451314"><img src="https://img.shields.io/badge/QQ群-905451314-0366CC?style=for-the-badge&logo=qq&logoColor=white" alt="QQ-группа"></a>
-  <a href="https://museai.ltd"><img src="https://img.shields.io/badge/官网-museai.ltd-blueviolet?style=for-the-badge" alt="Сайт"></a>
-  <a href="https://museai.ltd/download/"><img src="https://img.shields.io/badge/Download-APK-brightgreen?style=for-the-badge&logo=android" alt="Download"></a>
+  <a href="https://getmulin.com"><img src="https://img.shields.io/badge/官网-getmulin.com-blueviolet?style=for-the-badge" alt="Сайт"></a>
+  <a href="https://getmulin.com/download/"><img src="https://img.shields.io/badge/Download-APK-brightgreen?style=for-the-badge&logo=android" alt="Download"></a>
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@
 
 ## Загрузка
 
-Последняя общедоступная версия — **v2.7.22**. Требуется **Android 8.0 (API 26) или новее**.
+Последняя общедоступная версия — **v2.9.1**. Требуется **Android 8.0 (API 26) или новее**.
 
 | Устройство | APK |
 | --- | --- |
@@ -51,8 +51,8 @@
 | Старые 32-битные устройства ARM | `armeabi-v7a` |
 | Неизвестная архитектура или эмулятор x86/x86_64 | `universal` (файл большего размера) |
 
-- [Релизы на GitHub](https://github.com/Zer0Qing/Muse/releases/latest)
-- [Официальная страница загрузки](https://museai.ltd/download/)
+- [Релизы на GitHub](https://github.com/Zer0Qing/Mulin/releases/latest)
+- [Официальная страница загрузки](https://getmulin.com/download/)
 
 Скачайте APK по одной из официальных ссылок выше. Перед обновлением сохраните резервную копию и установите APK с той же подписью поверх текущей общедоступной версии.
 

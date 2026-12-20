@@ -28,6 +28,6 @@ python tools/model-catalog/build_catalog.py --check app/src/main/assets/model-ca
 
 ## 发布
 
-内置目录随 APK 分发。已发布客户端在启动时从 [云端目录](https://museai.ltd/api/model-catalog.json) 检查更新，按 `publishedAt` 判断内容是否变更，拉取失败时使用已缓存目录或内置目录。
+内置目录随 APK 分发。已发布客户端在启动时从 [云端目录](https://getmulin.com/api/model-catalog.json) 检查更新，按 `publishedAt` 判断内容是否变更，拉取失败时使用已缓存目录或内置目录。
 
 发布前核对远端现有文件、候选文件以及回滚副本的 SHA-256。使用生产目录的同级临时文件校验并原子替换，随后从 HTTPS 回读并比对字节哈希与代表性线路字段。生产目录由网站 API 静态位置提供。

@@ -9,16 +9,18 @@
 | 删除、清除、简单确认 | `MuseDialog` |
 | 1-4 个字段的短表单 | `MuseFormDialog` |
 | 长表单、选择列表、工具参数 | `MuseBottomSheet` |
+| 时间选择、锚定动作 | `MuseTimePickerDialog`、`MuseAnchoredMenu` 与 `MuseActionSheetRow` |
+| 对话心情与思考 | `MuseMoodCard`、`MuseThinkingPanel`，核单聊、助手与群聊变体 |
 | 表单下拉框、紧凑筛选 | `MuseDropdown`。自定义触发器与小手机共用 `MuseDropdownMenu` 和 `MuseDropdownOption`，菜单与按钮间留白，浅底圆角选中行，右侧预留勾选位。当前项按稳定值匹配，空列表禁用。 |
 | 供应商、模型、语言等浏览型选择 | `MuseSelectionSheet` |
 | 多步骤编辑、复杂预览、浏览器/媒体 | 独立页面或专用全屏 `Dialog` |
 | 页面顶部返回与标题 | `MuseTopBar` |
-| 页面与设置分组 | `MusePageScaffold`、`SettingsFormScaffold`、`CardGroup`、`MuseDivider` |
+| 页面与设置分组 | `MusePageScaffold`、`SettingsSubPageScaffold`、`SettingsFormScaffold`、`CardGroup`、`MuseDivider` |
 | 普通行、开关行与勾选 | `CardGroup` 的 `item`、`switchItem`，普通列表用 `MuseListItem`，多选/单选用 `MuseCheckbox`、`MuseRadioIndicator` |
 | 文本、搜索和凭据输入 | `MuseTextField`、`MuseSearchField`、`MuseSecretTextField` |
 | 短暂成功/失败反馈 | `MuseToast` 或 `MuseSnackbar` |
 | 空态、错误、加载 | `MuseEmptyState`、`MuseErrorStateBox`、`MuseLoadingState` |
-| 图标操作 | `MuseIcons` + `MuseTactileButton` 或已有图标操作组件，交互图标提供 `contentDescription` |
+| 图标和胶囊按钮 | `MuseIcons`、`MuseTactileButton`、`MuseCapsuleButton`，图标操作提供可读 `contentDescription` |
 
 ## 约束
 
@@ -37,6 +39,8 @@
 - `CardGroup` 分组标题对齐卡片内侧 16dp，不用假定图标宽度的 56dp 缩进；`SectionLabel` 与 `CardGroup` 标题保留前一模块后的 20dp 留白。
 - 可进入详情的管理行整行可点，右侧有「更多」时不再并列放右箭头；状态/检测结果放标题下方，可换行的辅助区不得挤压标题。
 - 多图网格使用统一正方形缩略图并固定 6dp 间距，点开预览看完整原图；单图继续完整比例显示。
+- 竞争宽度的文字列用 `weight` 或有限宽度。标题和摘要按需换行或省略，正文、错误详情和编辑内容保留完整阅读途径。超过两个图标操作收进菜单。
+- 纵向滚动必须有有限高度，`MuseDialog` 内避免再嵌同向滚动。弹层统一处理状态栏、导航栏与 IME，长内容和固定操作始终可达。图片保留加载与失败状态，不按最大原图高度占位。
 
 ## 迁移顺序
 
@@ -46,7 +50,7 @@
 
 ## 组件入口和校验
 
-- 短表单使用 `MuseFormDialog`，多条目浏览使用 `MuseSelectionSheet`。新增变体先核对设置搜索中的「组件画廊」。
+- 新增变体先从设置搜索「组件画廊」，核对现有组件和同源调用，按语义命名。
 - 快速记录设置：使用 `MuseBottomSheet`。
 - 长按菜单：单聊与群聊使用 `MusePopover`，优先按压点定位，空间不足时自动翻转。
 - 保留独立 `Dialog`：命令面板、全屏媒体、浏览器查看器、桌面右键菜单、委派修改确认等明确窗口场景。
@@ -81,9 +85,11 @@
 
 `ci/script/check_horizontal_inset.py` 拦截显式清零：`horizontalPadding = 0.dp`、`padding(horizontal = 0.dp)`、`PaddingValues(horizontal = 0.dp)`、`contentPadding = 0.dp`。确需贴边的行尾加 `// inset-guard: allow` 并说明原因，否则 CI 直接失败。
 
-## 文案与图标语义（2026-11 实机走查后新增）
+## 文案与图标语义
 
-这些条目都是"静态扫不出来、只有真机肉眼可见"的类别，所以既立规则也配断言。
+- 主应用文案用资源键。Compose 使用 `stringResource`、`pluralStringResource`，回调捕获 `LocalResources.current` 快照，配置读取 `LocalConfiguration.current`。小手机独立核资源。
+- 可选语言由 [AppLocales.Language](app/src/main/java/io/zer0/muse/util/AppLocales.kt) 与 [locales_config.xml](app/src/main/res/xml/locales_config.xml) 定义。新增设置覆盖七语（中、英、日、韩、俄、西、巴西葡语）。新增键至少同步默认资源和严格英语 `values-en`，巴西葡语目录为 `values-pt-rBR`。
+- 改键、改名或语义变化时检索 `values*/strings*.xml` 的已有覆盖，包括 `values-zh`、`values-b+zh+Hant`、`values-de`、`values-fr`。局部译文不增加可选语言。核对调用、字面断言、格式参数类型与顺序、复数、本地化和翻译残留。验切换语言后的显示、拼接、长句、错误提示和读屏名称。修复对比度时保留状态点、描边和装饰图标的语义。
 
 | 规则 | 理由 | 护栏 |
 | --- | --- | --- |
@@ -109,9 +115,9 @@
 - 透明度分量一律继续走 tween（`ENTER_MS/EXIT_MS` 等时长令牌不变）——弹簧会让 alpha 越过 [0,1]，时长令牌仍有消费方。
 - 降级契约集中在 `MuseMotion.spring()/springSpec()`：系统动画缩放 ≤0 时统一 snap。业务组件不得再自带 `if (reducedMotion) snap() else spring(...)` 的局部特判。
 
-### 边缘凝光
+### 按压反馈
 
-- 按压反馈只有一种合法形态：沿组件轮廓的双层描边 + 触点方向偏置，**任何圆形扩散遮罩都不允许**（含自定义 ripple 变体）。
+- 按[全局指示器](app/src/main/java/io/zer0/muse/ui/theme/MuseEdgeGlow.kt)在轮廓内绘制整面压感，避免边缘光晕和触点热点。不得叠加圆形扩散遮罩。
 - 全局入口是 `Theme.kt` 的 `LocalIndication provides edgeGlowIndication()`；组件需要自己的轮廓时包 `MuseGlowShapeProvider(shape)`，不要自绘按压层。
 - 强度参数在 `MuseGlowTokens`（浅/深两套 peakAlpha 已入 `tokens.json` `colors.alpha.edgeGlow*` 并锁 parity）。
 - 保持 `indication = null` 的白名单只有：消息气泡（性能边界）与自绘反馈的 `MuseCardPress`（缩放+色彩已构成完整反馈，不叠加）。
@@ -127,6 +133,9 @@
 - 越界回弹交回平台默认效果（API 31+ 橡皮筋、更低版本硬停自然降级），不再全局禁用；如某滚动容器确需关闭，写行内注释说明原因。
 - 液态玻璃用 `GlassMaterial.kt` 按 `GlassRole` 四档（`NAVIGATION`、`COMPOSER`、`CONTROL`、`SURFACE`）生成导航、输入栏/弹层、轻量控件与内容承载面材质。`LiquidGlass.kt` 决定实色、色调表面及实时背景。维持 `LocalInsideBackdropRecorder` 的保护，无固定顶栏或自行管理内部 `LayerBackdrop` 的页面应在 `MusePageScaffold` 中传 `enableAutoBackdrop = false`，确保关闭、高对比度、满不透明、减少动效与背景不可用时均可阅读和操作。
 
-### 已知存量（不假装已经清完）
+## 验收矩阵
 
-按入口核对文字、图标和装饰的颜色角色。修复文字对比度时保留状态点、描边和装饰性图标的既有语义。主应用文案使用 Android 字符串资源；Compose 内读取 `LocalResources` 或 `LocalConfiguration`，按需把资源快照传入回调。
+- 局部改动从实际入口检查控件、返回、错误与无意写入。页面验收同场景对照浅深主题、窄屏和大字号，覆盖有数据、空态、进行中、失败重试、键盘开关与 TalkBack 可读语义。动效看运行画面并核快速反向、中断和减少动态。
+- 公共组件查全部同源调用和变体。最低矩阵含窄屏、普通屏、横屏、大字号、浅深主题、键盘开关、手势与三键导航、长标题、状态显隐、图片加载、失败和奇数张。按影响补大屏、焦点、异步、超长图与滚动。新增公共组件在画廊补典型及极端案例，保留同场景前后图。
+- 玻璃变更另验通透与柔雾、低内存、低系统版本、无硬件加速的降级，以及背景录制不自采样。保留 `BackdropRecursionGuardTest` 与 `LiquidGlassDeviceTest`。
+- 实编、布局测试、模拟器、真机分开记录。真机核手势条、遮挡、滚动、点击反馈、TalkBack 和实际观感，未验项保留。
