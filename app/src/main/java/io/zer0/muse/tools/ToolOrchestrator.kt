@@ -1172,7 +1172,6 @@ class ToolOrchestrator(
                                     messages.map { item ->
                                         if (item.id == currentAssistantId) {
                                             item.copy(
-                                                content = "",
                                                 reasoning = null,
                                                 mood = null,
                                                 reflection = null,
@@ -1248,7 +1247,11 @@ class ToolOrchestrator(
                 // 命中既有同 id 消息则原地替换,否则追加新消息。
                 accessor.updateMessages { list ->
                     if (list.any { it.id == finalAssistantMessage.id }) {
-                        list.map { if (it.id == finalAssistantMessage.id) finalAssistantMessage else it }
+                        list.map { item ->
+                            if (item.id == finalAssistantMessage.id && params.reuseReplyAcrossToolRounds && item.content.isNotBlank()) {
+                                item.copy(content = item.content + "\n\n" + reasonText)
+                            } else if (item.id == finalAssistantMessage.id) finalAssistantMessage else item
+                        }
                     } else {
                         list + finalAssistantMessage
                     }
@@ -2015,7 +2018,9 @@ class ToolOrchestrator(
                 }
                 publishToolEvent("tool_execution_started")
             }
-            val rawToolResultOrNull: String? =
+            val observation = currentCoroutineContext()[RunningToolReply]?.attempt(tc.name)
+            val dispatchContext = observation ?: kotlin.coroutines.EmptyCoroutineContext
+            val rawToolResultOrNull: String? = try {
                 if (preflight is ToolChannelPreflight.Result.Blocked) {
                     preflight.message
                 } else if (params.routeSnapshot != null && route == null) {
@@ -2026,7 +2031,7 @@ class ToolOrchestrator(
                         if (!permitted()) return@withTimeoutOrNull "Error: " + context.getString(R.string.tools_retry_context_changed)
                         recordDispatch()
                         val capture = DelegationCallObserver { observedDelegation = it }
-                        kotlinx.coroutines.withContext(capture) {
+                        kotlinx.coroutines.withContext(capture + dispatchContext) {
                             skillExecutor.execute(
                                 skill = skillToExecute,
                                 argumentsJson = effectiveArguments,
@@ -2046,9 +2051,10 @@ class ToolOrchestrator(
                     }
                 } else {
                     executeBlockingToolWithHardTimeout(effectiveToolTimeoutMs, tc.id) { gate ->
+                        observation?.bindDispatchLifetime { !gate.isAbandoned }
                         // 阻塞型工具在专用线程执行;顶层 suspend 的 executeFromJson 用 runBlocking
                         // 桥接为阻塞调用(与工具内部 runBlocking 同线程,中断可传递),超时可被真正中断
-                        kotlinx.coroutines.runBlocking {
+                        kotlinx.coroutines.runBlocking(dispatchContext) {
                             if (gate.isAbandoned || !permitted()) {
                                 return@runBlocking "Error: " + context.getString(R.string.tools_retry_context_changed)
                             }
@@ -2064,6 +2070,7 @@ class ToolOrchestrator(
                                     userApproved = (approvalState is ToolApprovalState.Approved || approvalState is ToolApprovalState.Auto) &&
                                         sessionBm === approvalBrowser,
                                     approvedOrigin = approvalOrigin,
+                                    observation = observation,
                                 )
                             } else {
                                 val approved = approvalState as? ToolApprovalState.Approved
@@ -2141,6 +2148,10 @@ class ToolOrchestrator(
                         }
                     }
                 }
+            } finally {
+                // A timed-out blocking handler might still be unwinding on its worker thread.
+                observation?.closeAttempt()
+            }
             val traceFinishedAt = traceDispatchAt.get()?.let { android.os.SystemClock.elapsedRealtime() }
             val executionFinishedAt = System.currentTimeMillis().coerceAtLeast(executionStartedAt)
             val durationMs = executionFinishedAt - executionStartedAt

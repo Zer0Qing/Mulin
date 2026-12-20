@@ -173,20 +173,26 @@ class SkillExecutor(
             when (skill.implementationKotlin) {
                 "read_file" -> fileTools?.execReadFile(args) ?: context.getString(R.string.skill_impl_not_configured)
                 "write_file" -> fileTools?.execWriteFile(args) ?: context.getString(R.string.skill_impl_not_configured)
-                "http_get" -> searchTools?.execHttpGet(args, turnKey) ?: context.getString(R.string.skill_impl_not_configured)
-                "http_post" -> searchTools?.execHttpPost(args) ?: context.getString(R.string.skill_impl_not_configured)
+                "http_get" -> searchTools?.let { search -> observeRunningTool(skill.id) { search.execHttpGet(args, turnKey) } }
+                    ?: context.getString(R.string.skill_impl_not_configured)
+                "http_post" -> searchTools?.let { search -> observeRunningTool(skill.id) { search.execHttpPost(args) } }
+                    ?: context.getString(R.string.skill_impl_not_configured)
                 // v0.24: 搜索与信息获取类
                 "web_search" -> {
                     onProgress(context.getString(R.string.skill_progress_searching))
-                    searchTools?.execWebSearch(args, turnKey) ?: context.getString(R.string.skill_impl_not_configured)
+                    searchTools?.let { search -> observeRunningTool(skill.id) { search.execWebSearch(args, turnKey) } }
+                        ?: context.getString(R.string.skill_impl_not_configured)
                 }
                 "web_fetch" -> {
                     onProgress(context.getString(R.string.skill_progress_fetching))
-                    searchTools?.execWebFetch(args, turnKey) ?: context.getString(R.string.skill_impl_not_configured)
+                    searchTools?.let { search -> observeRunningTool(skill.id) { search.execWebFetch(args, turnKey) } }
+                        ?: context.getString(R.string.skill_impl_not_configured)
                 }
-                "knowledge_search" -> searchTools?.execKnowledgeSearch(args, executionContext, onKnowledgeUserResult)
+                "knowledge_search" -> searchTools?.let { search ->
+                    observeRunningTool(skill.id) { search.execKnowledgeSearch(args, executionContext, onKnowledgeUserResult) }
+                } ?: context.getString(R.string.skill_impl_not_configured)
+                "arxiv_search" -> searchTools?.let { search -> observeRunningTool(skill.id) { search.execArxivSearch(args) } }
                     ?: context.getString(R.string.skill_impl_not_configured)
-                "arxiv_search" -> searchTools?.execArxivSearch(args) ?: context.getString(R.string.skill_impl_not_configured)
                 // v0.24: 自我扩展(install_skill = LLM 生成 skill 定义入库)
                 "install_skill" -> {
                     onProgress(context.getString(R.string.skill_progress_installing))
@@ -225,7 +231,8 @@ class SkillExecutor(
                 "delete_file" -> fileTools?.execDeleteFile(args) ?: context.getString(R.string.skill_impl_not_configured)
                 "file_exists" -> fileTools?.execFileExists(args) ?: context.getString(R.string.skill_impl_not_configured)
                 // 公共目录与文件传输类
-                "file_download" -> fileTools?.execFileDownload(args) ?: context.getString(R.string.skill_impl_not_configured)
+                "file_download" -> fileTools?.let { file -> observeRunningTool(skill.id) { file.execFileDownload(args) } }
+                    ?: context.getString(R.string.skill_impl_not_configured)
                 "read_public_file" -> fileTools?.execReadPublicFile(args) ?: context.getString(R.string.skill_impl_not_configured)
                 "save_to_downloads" -> fileTools?.execSaveToDownloads(args) ?: context.getString(R.string.skill_impl_not_configured)
                 "list_public_files" -> fileTools?.execListPublicFiles(args) ?: context.getString(R.string.skill_impl_not_configured)
@@ -243,7 +250,8 @@ class SkillExecutor(
                 // 新增工具
                 "generate_image" -> {
                     onProgress(context.getString(R.string.skill_progress_generating_image))
-                    mediaTools?.execGenerateImage(args) ?: context.getString(R.string.skill_impl_not_configured)
+                    mediaTools?.let { media -> observeRunningTool(skill.id) { media.execGenerateImage(args) } }
+                        ?: context.getString(R.string.skill_impl_not_configured)
                 }
                 "translate" -> translateTools?.execTranslate(args) ?: context.getString(R.string.skill_impl_not_configured)
                 "generate_qr" -> mediaTools?.execGenerateQr(args) ?: context.getString(R.string.skill_impl_not_configured)

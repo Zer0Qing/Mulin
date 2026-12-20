@@ -1371,4 +1371,5 @@
     <string name="chat_process_summary_thinking">Razonamientos: %1$d</string>
     <string name="settings_chat_show_composer_send_disclosure">Mostrar información del modelo antes de enviar</string>
     <string name="settings_chat_show_composer_send_disclosure_desc">Muestra el modelo que se usará y los servicios auxiliares encima del cuadro de texto. Los mensajes de error necesarios siguen visibles.</string>
+    <string name="chat_running_tool_reply">Sigo trabajando en este paso. Continuaré cuando llegue el resultado.</string>
 </resources>

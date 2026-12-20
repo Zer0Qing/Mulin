@@ -224,6 +224,7 @@ class AgentBotUiState {
         val citationUrls: List<String> = emptyList(),
         val replyPublished: Boolean = false,
         val owner: ForegroundReplyOwner? = null,
+        val runningToolReply: Boolean = false,
     )
 
     /** 任务看板上的一行。只放用户需要知道的部分，不放子 Agent 与工具流水。 */
@@ -476,6 +477,14 @@ class AgentBotUiState {
     internal fun updateForegroundDraft(owner: ForegroundReplyOwner, next: StreamingBubble) {
         _streaming.update { current ->
             if (current.active && !current.replyPublished && current.owner === owner && next.owner === owner) next else current
+        }
+    }
+
+    internal fun updateRunningToolReply(owner: ForegroundReplyOwner, show: Boolean) {
+        _streaming.update { current ->
+            if (!current.active || current.replyPublished || current.owner !== owner || (show && current.text.isNotBlank())) {
+                current
+            } else current.copy(runningToolReply = show)
         }
     }
 

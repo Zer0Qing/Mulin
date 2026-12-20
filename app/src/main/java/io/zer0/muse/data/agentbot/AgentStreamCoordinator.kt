@@ -7,6 +7,8 @@ import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ToolCall
+import io.zer0.muse.ui.common.chat.CONVERSATION_PROGRESS_PROMPT
+import io.zer0.muse.ui.common.chat.ConversationProgress
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.ai.core.ToolResultRequestObserver
 import io.zer0.ai.core.UIMessage
@@ -47,7 +49,9 @@ import io.zer0.muse.tools.ToolRouteSnapshot
 import io.zer0.muse.tools.ToolSchemaRules
 import io.zer0.muse.tools.isProductHelpSearch
 import io.zer0.muse.transformer.InternalMarkupSanitizer
+import io.zer0.muse.tools.RunningToolReply
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -384,6 +388,7 @@ class AgentStreamCoordinator(
         val wakeSource: WakeSource = WakeSource.USER_QUESTION,
         val wakeOutcome: WakeDeliveryOutcome = WakeDeliveryOutcome.DELIVERED,
         val wakeWriteFailure: Boolean = false,
+        val progressText: String = "",
     ) {
         val hasAnyAction: Boolean
             get() = text.isNotBlank() ||
@@ -470,6 +475,7 @@ class AgentStreamCoordinator(
         allowTaskTools: Boolean = true,
         continuation: BotCasualContinuation? = null,
         foregroundOwner: ForegroundReplyOwner? = null,
+        onRunningToolReply: (Boolean) -> Unit = {},
     ): TurnOutcome {
         val identityError = identity.validate()
         if (identityError != null) {
@@ -514,6 +520,16 @@ class AgentStreamCoordinator(
         suspend fun appUiCurrent(): Boolean = actionGate != null &&
             io.zer0.muse.data.plugin.PluginScheduleVisibility.isVisible() && isActionCurrent()
         val hostToolset = buildHostToolset(identity.sessionId, assistant, localSearchConfigured && !useNativeSearch, appUiCurrent())
+        val progress = ConversationProgress(relayEvent == null && foregroundOwner != null, sourceUserText)
+        val localProgress = progress.allowsProgress
+        val runningToolReply = RunningToolReply(
+            scope = CoroutineScope(currentCoroutineContext()),
+            current = {
+                localProgress && foregroundCurrent() && isMissionLedgerCurrent(restoreGeneration) &&
+                    (!memoryIncluded || memorySourcesCurrent())
+            },
+            show = onRunningToolReply,
+        )
         val totalTextBuilder = StringBuilder()
         val totalReasoningBuilder = StringBuilder()
         val publicSummary = StringBuilder()
@@ -539,6 +555,7 @@ class AgentStreamCoordinator(
         var usedLocalBrowser = false
         var validToolDeltas = true
         var finalRoundText = ""
+        var lastRoundContinuesTools = false
 
         val currentUserMessage = UIMessage(
             role = MessageRole.USER,
@@ -565,8 +582,11 @@ class AgentStreamCoordinator(
         val knowledgeGeneration = io.zer0.common.ProcessWriteGate.generation
         val knowledge = buildAgentRagSystemMessage(assistant, userText, identity.sessionId, knowledgeAccess)
         val systemMessages = buildList {
-            if (systemPrompt.isNotBlank()) {
-                add(UIMessage(role = MessageRole.SYSTEM, content = systemPrompt.trim()))
+            if (systemPrompt.isNotBlank() || localProgress) {
+                val prompt = if (localProgress) {
+                    listOf(systemPrompt.trim(), CONVERSATION_PROGRESS_PROMPT).filter(String::isNotEmpty).joinToString("\n\n")
+                } else systemPrompt.trim()
+                add(UIMessage(role = MessageRole.SYSTEM, content = prompt))
             }
             if (dynamicBlock.isNotBlank()) {
                 add(UIMessage(role = MessageRole.SYSTEM, content = dynamicBlock))
@@ -602,9 +622,10 @@ class AgentStreamCoordinator(
                 if (isMissionLedgerCurrent(restoreGeneration)) checkpoint?.clear()
                 return TurnOutcome(requestSuperseded = true)
             }
+            runningToolReply.close()
             onUserActionStarted()
             checkpoint?.clear()
-            onDraft(StreamingDraft())
+            onDraft(StreamingDraft(text = progress.text))
             val gate = actionGate ?: return TurnOutcome(requestSuperseded = true)
             val eligible = request?.takeIf {
                 it.botId == identity.assistantId && it.sessionId == identity.sessionId && it.questionId == identity.requestId
@@ -657,6 +678,7 @@ class AgentStreamCoordinator(
                 }
             }
             if (!isActionCurrent()) return TurnOutcome(requestSuperseded = true)
+            replyText = progress.present(replyText)
             val published = resultOf {
                 publication.publish(
                     botId = identity.assistantId,
@@ -698,7 +720,7 @@ class AgentStreamCoordinator(
             val summary = visibleSummary()
             val origin = timer.liveOriginMs.takeIf { summary.isNotBlank() }
             return StreamingDraft(
-                text = AgentReplyCompletion.displayText(rawText),
+                text = progress.present(AgentReplyCompletion.displayText(rawText), streaming = true),
                 reasoning = summary,
                 reasoningStartedAtMs = origin,
                 reasoningDurationMs = timer.frozenMs.takeIf { summary.isNotBlank() },
@@ -709,6 +731,7 @@ class AgentStreamCoordinator(
         }
 
         fun publishDraft(draft: StreamingDraft) {
+            if (draft.text.isNotBlank()) runningToolReply.close()
             lastDraft = draft
             onDraft(draft)
         }
@@ -725,10 +748,11 @@ class AgentStreamCoordinator(
             val now = System.currentTimeMillis()
             val due = force || pendingDraftChars >= DRAFT_CHAR_THRESHOLD || now - lastDraftEmitAtMs >= DRAFT_INTERVAL_MS
             // A summary or hidden reasoning frame can start the throttle before any reply text is visible.
-            val mayBeFirstBody = rawText.isNotBlank() && lastDraft?.text.isNullOrBlank()
+            val mayBeFirstBody = rawText.isNotBlank() && (lastDraft?.text.isNullOrBlank() ||
+                lastDraft?.text == progress.text)
             if (!due && !mayBeFirstBody) return
             val draft = buildSanitizedDraft(rawText, rawReasoning)
-            if (!due && draft.text.isBlank()) return
+            if (!due && (draft.text.isBlank() || draft.text == lastDraft?.text)) return
             lastDraftEmitAtMs = now
             pendingDraftChars = 0
             publishDraft(draft)
@@ -761,7 +785,8 @@ class AgentStreamCoordinator(
                         }
                     }
                     executedTool = true
-                    val checkpointText = AgentReplyCompletion.displayText(totalTextBuilder.toString())
+                    val checkpointText = if (localProgress) progress.text
+                    else AgentReplyCompletion.displayText(totalTextBuilder.toString())
                     if (!isMissionLedgerCurrent(restoreGeneration) ||
                         checkpoint?.write(checkpointText, pendingTool = tc.id, force = true) == false
                     ) {
@@ -814,6 +839,7 @@ class AgentStreamCoordinator(
                                     onMcpApproval = onMcpApproval,
                                     knowledgeAccess = knowledgeAccess,
                                     knowledgeEvidence = knowledgeCall,
+                                    observation = runningToolReply.attempt(tc.name),
                                 )
                             }
                             else -> "Error: Tool unavailable in this turn."
@@ -895,7 +921,8 @@ class AgentStreamCoordinator(
             var roundEnded = false
             var roundInterrupted = false
             val toolAccumulators = linkedMapOf<Int, ToolCallAccumulator>()
-            val baseTextPrefix = if (totalTextBuilder.isNotEmpty()) {
+            lastRoundContinuesTools = false
+            val baseTextPrefix = if (!localProgress && totalTextBuilder.isNotEmpty()) {
                 totalTextBuilder.toString() + "\n\n"
             } else {
                 ""
@@ -1110,6 +1137,7 @@ class AgentStreamCoordinator(
             if (!roundEnded || roundInterrupted || AgentReplyCompletion.failureFor(finishReason, streamError) != null) break@loop
             val actionCall = roundToolCalls.firstOrNull { it.name == AgentForegroundUserAction.NAME }
             if (actionCall != null) {
+                progress.rememberToolBody(finalRoundText)
                 if (!isActionCurrent()) {
                     if (isMissionLedgerCurrent(restoreGeneration)) checkpoint?.clear()
                     return TurnOutcome(requestSuperseded = true)
@@ -1134,6 +1162,11 @@ class AgentStreamCoordinator(
                 break@loop
             }
             collectedMetaCalls.removeAll { it.name == ForegroundCoordinator.TOOL_SAY }
+            lastRoundContinuesTools = true
+            if (localProgress) {
+                progress.rememberToolBody(finalRoundText)
+                publishDraft(buildSanitizedDraft("", totalReasoningBuilder.toString()))
+            }
             val roundSignature = execCalls.joinToString("|") { "${it.name}:${it.arguments}" }
             if (roundSignature == lastToolCallSignature) {
                 Logger.w(TAG, "第 ${round + 1} 轮检测到连续重复工具调用，提前结束前台循环")
@@ -1166,7 +1199,11 @@ class AgentStreamCoordinator(
             val upstreamFailure = AgentReplyCompletion.failureFor(finishReason, streamError)
             val parsed = parseToolCalls(
                 toolCalls = collectedMetaCalls.takeUnless { upstreamFailure == AgentReplyFailure.BLOCKED }.orEmpty(),
-                fallbackText = if (executedTool) finalRoundText else totalTextBuilder.toString(),
+                fallbackText = when {
+                    localProgress && lastRoundContinuesTools -> ""
+                    localProgress || executedTool -> finalRoundText
+                    else -> totalTextBuilder.toString()
+                },
                 mentionTarget = mentionTarget,
             )
             val finalReactions = parsed.reactions.toMutableList()
@@ -1296,6 +1333,10 @@ class AgentStreamCoordinator(
                 if (isMissionLedgerCurrent(restoreGeneration)) checkpoint?.clear()
                 return TurnOutcome(requestSuperseded = true)
             }
+            val cleanedCandidate = AgentReplyCompletion.displayText(rawReplyText)
+            if (!hasVisiblePayload && cleanedCandidate.isNotBlank() && progress.newBody(cleanedCandidate).isBlank()) {
+                needsAnswer = true
+            }
             val stoppedForSafety = failure == AgentReplyFailure.BLOCKED
             val visibleRefusal = stoppedForSafety && finishReason.equals("refusal", ignoreCase = true) && !needsAnswer
             if (stoppedForSafety) images.clear()
@@ -1305,7 +1346,7 @@ class AgentStreamCoordinator(
                 null
             }
             if (replyFailure != null) rawReplyText = ""
-            val cleanReplyText = AgentReplyCompletion.displayText(rawReplyText)
+            val cleanReplyText = progress.newBody(AgentReplyCompletion.displayText(rawReplyText))
             val evidence = toolKnowledgeEvidence.select(cleanReplyText, requestToolResults.takeIf { completedAnswerRound }.orEmpty())
             val effectiveText = when {
                 visibleRefusal -> evidence.answer
@@ -1333,7 +1374,9 @@ class AgentStreamCoordinator(
                 return TurnOutcome(requestSuperseded = true)
             }
             val canReplace = identity.retry == null || (streamError == null && replyFailure == null && !stoppedForSafety)
-            if (canReplace && !needsDispatchReceipt && (effectiveText.isNotBlank() || images.isNotEmpty())) {
+            val displayText = progress.present(effectiveText)
+            val hasTerminalReply = effectiveText.isNotBlank() || images.isNotEmpty()
+            if (canReplace && !needsDispatchReceipt && (hasTerminalReply || progress.text.isNotEmpty())) {
                 val publishResult = runCatching {
                     publication.publish(
                         relayEvent = relayEvent,
@@ -1342,13 +1385,13 @@ class AgentStreamCoordinator(
                         causeEventIds = identity.requestId,
                         requestRevision = identity.requestRevision,
                         taskRevision = 1,
-                        items = listOf(PublicationService.Item(PublicationKind.TEXT, effectiveText, images.toList())),
+                        items = listOf(PublicationService.Item(PublicationKind.TEXT, displayText, images.toList())),
                         currentRequestRevision = currentRequestRevision(),
-                        reasoningByItem = listOf(finalReasoning.ifBlank { null }),
-                        reasoningDurationMsByItem = listOf(finalReasoningDurationMs),
-                        reasoningReceiptJson = reasoningMetadata,
-                        moodByItem = listOf(finalMood.ifBlank { null }),
-                        citationsByItem = listOf(finalCitations),
+                        reasoningByItem = listOf(finalReasoning.takeIf { hasTerminalReply && it.isNotBlank() }),
+                        reasoningDurationMsByItem = listOf(finalReasoningDurationMs.takeIf { hasTerminalReply }),
+                        reasoningReceiptJson = reasoningMetadata.takeIf { hasTerminalReply },
+                        moodByItem = listOf(finalMood.takeIf { hasTerminalReply && it.isNotBlank() }),
+                        citationsByItem = listOf(finalCitations.takeIf { hasTerminalReply }.orEmpty()),
                         knowledgeCitationsByItem = listOf(evidence.citations),
                         modelId = requestCapture.route()?.modelId ?: model?.id,
                         completedCheckpointId = checkpoint?.id.takeUnless { streamError == "checkpoint_unavailable" },
@@ -1373,7 +1416,7 @@ class AgentStreamCoordinator(
             }
             val verdict = BotConversationRecoveryContract.wakeDeliveryVerdict(
                 source = wakeSource,
-                delivered = publishedMessageId.isNotBlank() && replyFailure == null && !stoppedForSafety,
+                delivered = publishedMessageId.isNotBlank() && hasTerminalReply && replyFailure == null && !stoppedForSafety,
                 followUpAttempted = followUpTried,
                 hasCompletedToolResults = executedTool && requestToolResults.isNotEmpty(),
                 hasBody = effectiveText.isNotBlank() || images.isNotEmpty(),
@@ -1402,20 +1445,20 @@ class AgentStreamCoordinator(
             }
 
             return TurnOutcome(
-                text = effectiveText,
+                text = displayText,
                 rawText = rawReplyText,
-                reasoning = finalReasoning,
-                reasoningDurationMs = finalReasoningDurationMs,
-                reasoningReceiptJson = reasoningMetadata,
+                reasoning = finalReasoning.takeIf { hasTerminalReply || needsDispatchReceipt }.orEmpty(),
+                reasoningDurationMs = finalReasoningDurationMs.takeIf { hasTerminalReply || needsDispatchReceipt },
+                reasoningReceiptJson = reasoningMetadata.takeIf { hasTerminalReply || needsDispatchReceipt },
                 imageUrls = images.toList(),
                 replyFailure = finalFailure,
-                mood = finalMood,
-                citationUrls = finalCitations,
+                mood = finalMood.takeIf { hasTerminalReply || needsDispatchReceipt }.orEmpty(),
+                citationUrls = finalCitations.takeIf { hasTerminalReply }.orEmpty(),
                 ragCitations = bindKnowledgeCitations(
                     evidence.citations,
                     identity.sessionId,
                     publishedMessageId,
-                    effectiveText,
+                    displayText,
                 ),
                 reactions = finalReactions,
                 dispatches = finalDispatches,
@@ -1430,6 +1473,7 @@ class AgentStreamCoordinator(
                 wakeSource = wakeSource,
                 wakeOutcome = wakeOutcome,
                 wakeWriteFailure = wakeWriteFailure,
+                progressText = progress.text,
                 streamError = if (effectiveText.isBlank() && finalDispatches.isEmpty() && finalReactions.isEmpty()) {
                     streamError
                 } else {
@@ -1437,6 +1481,7 @@ class AgentStreamCoordinator(
                 },
             )
         }
+        runningToolReply.close()
         return completeTurn()
     }
 
@@ -1690,6 +1735,7 @@ class AgentStreamCoordinator(
         onMcpApproval: (suspend (ForegroundMcpApproval) -> Boolean)?,
         knowledgeAccess: KnowledgeReadAccess,
         knowledgeEvidence: KnowledgeTurnEvidence.Call?,
+        observation: RunningToolReply.Attempt?,
     ): String {
         var settingsPreview: SettingsProposalOutcome.Proposal? = null
         return try {
@@ -1720,10 +1766,15 @@ class AgentStreamCoordinator(
                     }
                     val context = preparation.executionContext
                     if (plans != null && context.mayExecute?.invoke() != true) return "Error: Plan call is no longer authorized."
-                    executePreparedForegroundTool(tc, hostToolset, preparation.copy(executionContext = context.copy(botTaskPlans = plans)))
+                    withContext(observation ?: kotlin.coroutines.EmptyCoroutineContext) {
+                        executePreparedForegroundTool(
+                            tc, hostToolset, preparation.copy(executionContext = context.copy(botTaskPlans = plans)),
+                        )
+                    }
                 }
             }
         } finally {
+            observation?.closeAttempt()
             settingsPreview?.discard()
         }
     }

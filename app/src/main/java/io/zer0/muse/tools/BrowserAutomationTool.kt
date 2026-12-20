@@ -203,7 +203,16 @@ object BrowserAutomationTool {
         userApproved: Boolean = false,
         /** 审批前由宿主从同一浏览器实例读取并固定的页面域名；只用于比对，不接受模型参数。 */
         approvedOrigin: String? = null,
-    ): String = runBlocking {
+    ): String = executeFromArgs(toolName, args, browserManager, userApproved, approvedOrigin, observation = null)
+
+    internal fun executeFromArgs(
+        toolName: String,
+        args: Map<String, String>,
+        browserManager: BrowserManager,
+        userApproved: Boolean = false,
+        approvedOrigin: String? = null,
+        observation: RunningToolReply.Attempt?,
+    ): String = runBlocking(observation ?: kotlin.coroutines.EmptyCoroutineContext) {
         val runtime = runtimeFor(browserManager)
         browserManager.browserSettings.withAutomationAccess(
             onDenied = { buildResult(success = false, error = it) },
@@ -211,7 +220,7 @@ object BrowserAutomationTool {
                 // H72：在原有自动化开关拦截之上，再核对「当前页面域名 + 动作 + 本次真实审批」。
                 syncSiteActionConsent(runtime, browserManager)
                 val siteBlocked = siteActionBlock(toolName, args, browserManager, runtime, userApproved, approvedOrigin)
-                if (siteBlocked != null) siteBlocked else executeAuthorized(toolName, args, browserManager)
+                siteBlocked ?: observeRunningTool(toolName) { executeAuthorized(toolName, args, browserManager) }
             },
         )
     }

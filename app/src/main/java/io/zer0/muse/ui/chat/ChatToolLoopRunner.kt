@@ -59,6 +59,9 @@ import io.zer0.muse.transformer.InternalMarkupSanitizer
 import io.zer0.muse.transformer.TransformContext
 import io.zer0.muse.ui.artifact.RichCardArtifacts
 import io.zer0.muse.ui.chat.render.mergeFinalAssistantMedia
+import io.zer0.muse.tools.RunningToolReply
+import io.zer0.muse.ui.common.chat.CONVERSATION_PROGRESS_PROMPT
+import io.zer0.muse.ui.common.chat.ConversationProgress
 import io.zer0.muse.ui.common.chat.VisibleReplyPolicy
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.util.ErrorMessages
@@ -287,6 +290,12 @@ internal class ChatToolLoopRunner(
         val sourceUserMessage = inputQuestion?.takeIf {
             it.id.toString() == rootQuestionId || it.variantGroupId == rootQuestionId
         }
+        val supportsProgress = !state.briefingContinuation && !state.inputState.isAgentMode &&
+            state.session?.let { !it.isAgentSession && !it.isMiniPhone && !it.externalA2aSession } == true
+        val progress = ConversationProgress(supportsProgress, inputQuestion?.content.orEmpty())
+        fun storeInterruptedBody(text: String) {
+            state.builder.clear().append(state.piiMask?.protectText(text) ?: text)
+        }
         var lastReasoningRound = 0
         val rateLimitRetryBudget = ChatRateLimitRetryBudget()
         var rateLimitSeen = false
@@ -315,6 +324,21 @@ internal class ChatToolLoopRunner(
                 ids.any { it.id == assistantId } && sourceUserMessage?.let { question -> ids.any { it.id == question.id } } == true &&
                 (!state.memoryPromptIncluded || state.canUseMemory()) && state.checkpointAuthorization?.isCurrent() != false
         }
+        val replyRequestId = sourceUserMessage?.id?.toString()
+        val runningToolReply = RunningToolReply(
+            scope = CoroutineScope(currentCoroutineContext()),
+            current = {
+                progress.allowsProgress && replyRequestId != null &&
+                    ownsGeneration() && !host.generationController.isSessionWritesSuppressed(sessionId) &&
+                    !ProcessWriteGate.restoring && ProcessWriteGate.generation == state.storageGeneration &&
+                    (!state.memoryPromptIncluded || state.canUseMemory()) && state.checkpointAuthorization?.isCurrent() != false
+            },
+            show = { active ->
+                host.chatGenerationManager.setRunningToolReply(
+                    sessionId, state.generationIdentity.generationId, replyRequestId.takeIf { active },
+                )
+            },
+        )
         val submittedImages = inputQuestion?.imageBase64List.orEmpty().isNotEmpty()
         val imageFeedback = chatImageFeedback(
             host.appContext,
@@ -650,7 +674,7 @@ internal class ChatToolLoopRunner(
                         sessionId = sessionId,
                         userMessageId = checkpointUserMessageId,
                         assistantMessageId = params.currentAssistantId.toString(),
-                        content = InternalMarkupSanitizer.stripForDisplay(unmaskPii(params.builder.toString())),
+                        content = progress.present(InternalMarkupSanitizer.stripForDisplay(unmaskPii(params.builder.toString()))),
                         createdAt = checkpointCreatedAt,
                         // 删除 outbox 只发生在 helper 确认 checkpoint 成功之后。
                     )
@@ -859,7 +883,20 @@ internal class ChatToolLoopRunner(
                             addBriefingRequestContext(params.history, state.briefingRequestContext?.invoke()),
                             state.toolPkgToolPrompt,
                         )
-                        val requestHistory = state.piiMask?.protect(history) ?: history
+                        val historyWithProgress = if (progress.allowsProgress &&
+                            !params.forceFinalResponse && (standardRequestTools.isNotEmpty() || nativeSearchForRound)
+                        ) {
+                            val systemIndex = history.indexOfLast { it.role == MessageRole.SYSTEM }
+                            if (systemIndex < 0) {
+                                listOf(UIMessage(role = MessageRole.SYSTEM, content = CONVERSATION_PROGRESS_PROMPT)) + history
+                            } else {
+                                history.toMutableList().apply {
+                                    val system = this[systemIndex]
+                                    this[systemIndex] = system.copy(content = system.content + "\n\n" + CONVERSATION_PROGRESS_PROMPT)
+                                }
+                            }
+                        } else history
+                        val requestHistory = state.piiMask?.protect(historyWithProgress) ?: historyWithProgress
                         dispatchedHistory = requestHistory
                         val requestContext = toolResultObserver + imageFeedback +
                             (state.requestMemoryProjection() ?: kotlin.coroutines.EmptyCoroutineContext)
@@ -1065,9 +1102,10 @@ internal class ChatToolLoopRunner(
                                 } else {
                                     minOf(computeAdaptiveSlice(params.builder.length), pendingBuilder.length)
                                 }
+                            if (publishFirstBody) runningToolReply.close()
                             params.builder.append(pendingBuilder.substring(0, sliceLength))
                             pendingBuilder.delete(0, sliceLength)
-                            val body = unmaskPii(params.builder.toString())
+                            val body = progress.present(unmaskPii(params.builder.toString()), streaming = true)
                             publishProgress(body)
                             host.updateAssistantWithVisualTransform(
                                 params.currentAssistantId,
@@ -1102,7 +1140,7 @@ internal class ChatToolLoopRunner(
                         lastPersistChars = params.builder.length
                         lastPersistAt = now
                         val received = pendingFlushMutex.withLock { params.builder.toString() + pendingBuilder }
-                        val unmaskedContent = InternalMarkupSanitizer.stripForDisplay(unmaskPii(received))
+                        val unmaskedContent = progress.present(InternalMarkupSanitizer.stripForDisplay(unmaskPii(received)))
                         val unmaskedReasoning = unmaskPii(params.reasoningBuilder.toString()).ifBlank { null }
                         val persistMsg =
                             host.stateStore.messages.value
@@ -1405,7 +1443,7 @@ internal class ChatToolLoopRunner(
                                             ) {
                                                 val flushStartedAt = System.nanoTime()
 
-                                                val body = unmaskPii(params.builder.toString())
+                                                val body = progress.present(unmaskPii(params.builder.toString()), streaming = true)
                                                 val reasoning = unmaskPii(params.reasoningBuilder.toString())
                                                 publishProgress(body, reasoning)
                                                 host.updateAssistant(
@@ -1442,7 +1480,7 @@ internal class ChatToolLoopRunner(
                                             if (event.imageBase64.isNotBlank()) imageAccumulator.add(event.imageBase64)
                                             val now = System.currentTimeMillis()
                                             if (now - lastUiUpdateAt >= STREAM_UI_TIME_THRESHOLD_MS) {
-                                                val body = unmaskPii(params.builder.toString())
+                                                val body = progress.present(unmaskPii(params.builder.toString()), streaming = true)
                                                 val reasoning = unmaskPii(params.reasoningBuilder.toString())
                                                 val images = imageAccumulator.toList()
                                                 publishProgress(body, reasoning, images)
@@ -1585,7 +1623,11 @@ internal class ChatToolLoopRunner(
                         params.builder.append(pendingBuilder)
                         pendingBuilder.clear()
                         if (streamToUi) {
-                            host.updateAssistant(params.currentAssistantId, unmaskPii(params.builder.toString()), isStreaming = true)
+                            host.updateAssistant(
+                                params.currentAssistantId,
+                                progress.present(unmaskPii(params.builder.toString()), streaming = true),
+                                isStreaming = true,
+                            )
                             lastUiUpdateChars = params.builder.length
                             lastUiUpdateAt = System.currentTimeMillis()
                         }
@@ -1794,7 +1836,9 @@ internal class ChatToolLoopRunner(
                                 host.appContext.getString(R.string.err_chat_rate_limited) + " (${retryAfterSeconds}s)"
                             else -> ErrorMessages.resolve(host.appContext, it)
                         }
-                        val partialContent = InternalMarkupSanitizer.stripForDisplay(unmaskPii(params.builder.toString()))
+                        val partialContent = progress.present(
+                            InternalMarkupSanitizer.stripForDisplay(unmaskPii(params.builder.toString())),
+                        )
                         val partialReasoning = unmaskPii(params.reasoningBuilder.toString())
                         val resumable = state.isReplyContinuation || state.recoveredTools != null || params.round > 1 ||
                             partialContent.isNotBlank() || partialReasoning.isNotBlank() || imageAccumulator.isNotEmpty()
@@ -1861,8 +1905,7 @@ internal class ChatToolLoopRunner(
                         host.clearStreamingStateIfLatest(state, finalPhase = ChatStreamPhase.FAILED)
                         // B-02: 出口同步最后已知流式内容 — 中断 catch 块只读 state.builder,
                         // 逐轮 params.builder 是局部对象,不同步则停止时部分回复无法构造
-                        state.builder.setLength(0)
-                        state.builder.append(state.piiMask?.protectText(partialContent) ?: partialContent)
+                        storeInterruptedBody(partialContent)
                         state.reasoningBuilder.setLength(0)
                         state.reasoningBuilder.append(params.reasoningBuilder)
                         return StreamRoundResult.Error(type, displayMsg, partialContent, partialReasoning)
@@ -1911,12 +1954,19 @@ internal class ChatToolLoopRunner(
                             )
                     if (unexpectedToolCalls) toolCallAccumulator.clear()
                     val hasToolCalls = toolCallAccumulator.isNotEmpty()
+                    val rawRoundBody = unmaskPii(params.builder.toString())
+                    val cleanRoundBody = InternalMarkupSanitizer.stripForDisplay(rawRoundBody)
+                    val priorProgressBody = progress.present(rawRoundBody)
+                    if (VisibleReplyPolicy.hasText(cleanRoundBody)) runningToolReply.close()
+                    if (hasToolCalls && !toolCallsTruncated && progress.allowsProgress) {
+                        progress.rememberToolBody(cleanRoundBody)
+                    }
 
                     // v1.0.54: 先判断本轮是否为工具轮,再推 UI —
                     //   工具轮(有 toolCalls)的思考过程不显示(出戏),最终回复轮正常显示。
                     host.updateAssistant(
                         params.currentAssistantId,
-                        unmaskPii(params.builder.toString()),
+                        if (hasToolCalls && progress.text.isNotEmpty()) progress.text else priorProgressBody,
                         if (exposeRoundThinking) unmaskPii(params.reasoningBuilder.toString()).ifBlank { null } else null,
                         imageAccumulator.toList().takeIf { it.isNotEmpty() },
                         isStreaming = false,
@@ -1942,8 +1992,7 @@ internal class ChatToolLoopRunner(
                             UIMessage(
                                 id = params.currentAssistantId,
                                 role = MessageRole.ASSISTANT,
-                                content = finalizedAssistant?.content
-                                    ?: InternalMarkupSanitizer.stripForDisplay(unmaskPii(params.builder.toString())),
+                                content = if (progress.text.isNotEmpty()) cleanRoundBody else finalizedAssistant?.content ?: cleanRoundBody,
                                 // v2.6.15: 工具轮重建同样要带上产出模型戳 —— 带思考块的恰恰是这类消息。
                                 modelId = roundAssistantModelId(roundModel, finalizedAssistant),
                                 reasoning = if (exposeRoundThinking) {
@@ -1980,8 +2029,9 @@ internal class ChatToolLoopRunner(
                                 },
                             )
                         } else {
+                            val answerBody = cleanRoundBody
                             val finalAssistant =
-                                finalizedAssistant?.let {
+                                finalizedAssistant?.let { if (progress.text.isEmpty()) it else it.copy(content = answerBody) }?.let {
                                     if (safetyStopped && !doneFinishReason.equals("refusal", ignoreCase = true)) {
                                         it.copy(content = "", reasoning = null, imageBase64List = emptyList())
                                     } else {
@@ -1990,7 +2040,7 @@ internal class ChatToolLoopRunner(
                                 } ?: UIMessage(
                                     id = params.currentAssistantId,
                                     role = MessageRole.ASSISTANT,
-                                    content = InternalMarkupSanitizer.stripForDisplay(unmaskPii(params.builder.toString())),
+                                    content = answerBody,
                                     reasoning = unmaskPii(params.reasoningBuilder.toString()).ifBlank { null },
                                     thinkingSignature = thinkingSignature,
                                     thinkingEncryptedContent = thinkingEncryptedContent,
@@ -2101,8 +2151,9 @@ internal class ChatToolLoopRunner(
                                     params.builder.clear().append(state.piiMask?.protectText(evidence.answer) ?: evidence.answer)
                                 }
                             }
-                            missingVisibleReply = mainChatNeedsVisibleReply(evidence.answer, userText, reactionEmoji != null, hasPayload)
-                            val visibleAnswer = evidence.answer.takeIf(VisibleReplyPolicy::hasText).orEmpty()
+                            val terminalAnswer = progress.newBody(evidence.answer)
+                            missingVisibleReply = mainChatNeedsVisibleReply(terminalAnswer, userText, reactionEmoji != null, hasPayload)
+                            val visibleAnswer = terminalAnswer.takeIf(VisibleReplyPolicy::hasText).orEmpty()
                             state.toolReplySettledWithoutText = !missingVisibleReply && visibleAnswer.isEmpty()
                             val finalContent = when {
                                 missingVisibleReply -> MessageMarkers.NO_VISIBLE_REPLY
@@ -2110,7 +2161,7 @@ internal class ChatToolLoopRunner(
                                     visibleAnswer + MessageMarkers.truncatedSuffix
                                 else -> visibleAnswer
                             }
-                            selectedKnowledge = finalAssistant.id to evidence
+                            selectedKnowledge = finalAssistant.id to evidence.copy(answer = terminalAnswer)
                             val withCitations =
                                 finalAssistant.copy(
                                     content = finalContent,
@@ -2139,9 +2190,9 @@ internal class ChatToolLoopRunner(
                     }
 
                     // B-02: 出口同步最后已知流式内容(同上,供中断 catch 构造部分回复)
-                    state.builder.setLength(0)
                     val terminalBody = if (missingVisibleReply) "" else assistantMessage.content
-                    state.builder.append(state.piiMask?.protectText(terminalBody) ?: terminalBody)
+                    val snapshotBody = if (hasToolCalls && progress.text.isNotEmpty()) progress.text else progress.present(terminalBody)
+                    storeInterruptedBody(snapshotBody)
                     state.reasoningBuilder.setLength(0)
                     state.reasoningBuilder.append(params.reasoningBuilder)
                     val result = StreamRoundResult.Success(
@@ -2184,7 +2235,7 @@ internal class ChatToolLoopRunner(
                             return handoff
                         }
                         selectedKnowledge = null
-                        state.builder.clear().append(state.piiMask?.protectText(assistantMessage.content) ?: assistantMessage.content)
+                        storeInterruptedBody(progress.present(assistantMessage.content))
                         state.reasoningBuilder.clear().append(assistantMessage.reasoning.orEmpty())
                     }
                     return result
@@ -2302,7 +2353,7 @@ internal class ChatToolLoopRunner(
             (resultOf { host.settings.getToolLoopMaxRounds() }.getOrNull() ?: MAX_TOOL_ROUNDS)
                 .takeIf { it > 0 } ?: 0
 
-        val toolLoopResult =
+        val runToolLoop = suspend {
             host.toolOrchestrator.runLoop(
                 params =
                 ToolLoopParams(
@@ -2349,6 +2400,12 @@ internal class ChatToolLoopRunner(
                 },
                 taskCardCoordinator = host.taskCardCoordinator,
             )
+        }
+        val toolLoopResult = try {
+            withContext(runningToolReply) { runToolLoop() }
+        } finally {
+            runningToolReply.close()
+        }
 
         state.round = toolLoopResult.round
         state.totalCharCount = toolLoopResult.totalCharCount
@@ -2446,14 +2503,18 @@ internal class ChatToolLoopRunner(
             val selected = selectedKnowledge?.takeIf { (id, answer) ->
                 id == finalAssistant.id && answer.answer == finalAssistant.content && ownsGeneration()
             }?.second?.citations.orEmpty()
+            val displayBody = if (missingVisibleReply && progress.text.isNotEmpty()) {
+                MessageMarkers.markInterrupted(progress.text)
+            } else progress.present(artifactMessage.content)
             val withArtifacts = artifactMessage.copy(
+                content = displayBody,
                 reasoningReceiptJson = if (state.recoveredTools == null) artifactMessage.reasoningReceiptJson
                 else MessageMarkers.clearRestartInterruption(artifactMessage.reasoningReceiptJson),
                 ragCitations = bindKnowledgeCitations(
                     selected,
                     sessionId,
                     artifactMessage.id.toString(),
-                    artifactMessage.content,
+                    displayBody,
                 ),
             )
             // 富卡片自动同步进产物中心：渲染侧把 svg/html/chart 围栏块当卡片，但过去只有
@@ -2508,6 +2569,7 @@ internal class ChatToolLoopRunner(
                                 regeneratedReplyId = regeneratedReplyId,
                                 editedQuestionId = state.editedQuestionId?.toString(),
                                 expectedWriteGeneration = state.storageGeneration,
+                                missingVisibleReply = missingVisibleReply,
                             ),
                         )
                     if (commitResult is io.zer0.muse.data.chat.rewrite.MessageCommitResult.Rejected) {

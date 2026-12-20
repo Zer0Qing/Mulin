@@ -1398,4 +1398,5 @@
     <string name="chat_motion_handoff_return">Returning to the conversation…</string>
     <string name="chat_motion_group_errors">%1$d alerts · %2$s</string>
     <string name="chat_image_gen_prompt_prefix">[Image] %1$s</string>
+    <string name="chat_running_tool_reply">I’m still working on this step. I’ll continue when the result comes back.</string>
 </resources>

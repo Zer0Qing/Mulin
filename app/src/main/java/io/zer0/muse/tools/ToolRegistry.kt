@@ -524,7 +524,10 @@ class ToolRegistry(
                 // 无宿主会话的单次任务不能继承其他任务的页面。
                 val manager = id?.let(browserRegistry::getForSession) ?: browserManager ?: BrowserManager(context)
                 try {
-                    ToolOutcome.ok(BrowserAutomationTool.executeFromArgs(def.name, args, manager))
+                    ToolOutcome.ok(BrowserAutomationTool.executeFromArgs(
+                        def.name, args, manager,
+                        observation = kotlinx.coroutines.currentCoroutineContext()[RunningToolReply.AttemptKey],
+                    ))
                 } finally {
                     if (id == null && browserManager == null) manager.close()
                 }
@@ -936,7 +939,7 @@ class ToolRegistry(
                 executionContext
                     ?: return ToolOutcome.error("工具 $name 需要会话执行上下文")
             var sanitizedErr: String? = null
-            val okText = resultOf { fn(validArgs, executionContext) }
+            val okText = resultOf { observeRunningTool(name) { fn(validArgs, executionContext) } }
                 .onError { msg, t ->
                     if (t is DeviceDispatchDenied) throw t
                     Logger.w("ToolRegistry", "工具 $name 执行异常: $msg")
@@ -948,7 +951,11 @@ class ToolRegistry(
         // Outcome + 上下文通道（ui_agent 这类需要进度的长任务）
         handlers.outcomeContext?.let { fn ->
             var sanitizedErr: String? = null
-            val out = resultOf { fn(validArgs, executionContext) }
+            val out = resultOf {
+                // Browser calls report from their own post-consent boundary.
+                if (name.startsWith("browser_")) fn(validArgs, executionContext)
+                else observeRunningTool(name) { fn(validArgs, executionContext) }
+            }
                 .onError { msg, t ->
                     if (t is DeviceDispatchDenied) throw t
                     Logger.w("ToolRegistry", "工具 $name 执行异常: $msg")
@@ -960,7 +967,7 @@ class ToolRegistry(
         // v1.0.53: 优先结构化通道
         handlers.outcome?.let { fn ->
             var sanitizedErr: String? = null
-            val out = resultOf { fn(validArgs) }
+            val out = resultOf { observeRunningTool(name) { fn(validArgs) } }
                 .onError { msg, t ->
                     if (t is DeviceDispatchDenied) throw t
                     Logger.w("ToolRegistry", "工具 $name 执行异常: $msg")
@@ -974,7 +981,7 @@ class ToolRegistry(
                 ?: return ToolOutcome.error(context.getString(R.string.tool_not_found, name, tools.keys.joinToString(", ")))
         // M-TR1: 改用 resultOf{}(正确重抛 CancellationException)
         var sanitizedErr: String? = null
-        val okText = resultOf { fn(validArgs) }
+        val okText = resultOf { observeRunningTool(name) { fn(validArgs) } }
             .onError { msg, t ->
                 if (t is DeviceDispatchDenied) throw t
                 Logger.w("ToolRegistry", "工具 $name 执行异常: $msg")
@@ -1100,7 +1107,7 @@ class ToolRegistry(
             return ToolOutcome.error(context.getString(R.string.tools_retry_context_changed))
         }
         return try {
-            ToolOutcome.ok(fn(rawArgs, executionContext))
+            ToolOutcome.ok(observeRunningTool(name) { fn(rawArgs, executionContext) })
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (denied: DeviceDispatchDenied) {

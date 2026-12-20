@@ -266,4 +266,5 @@
     <string name="favorite_retained">Gespeicherte Originale</string>
     <string name="favorite_retained_empty">Keine Originale ohne Stern</string>
     <string name="favorite_legacy_copy">Dieses Original stammt aus Mini Phone. Der Chat ist nicht mehr verfügbar.</string>
+    <string name="chat_running_tool_reply">Dieser Schritt läuft noch. Sobald ein Ergebnis vorliegt, mache ich weiter.</string>
 </resources>

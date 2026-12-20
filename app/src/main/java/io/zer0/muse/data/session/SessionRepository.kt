@@ -2547,7 +2547,7 @@ class SessionRepository(
                 ?: return@withTransaction MessageCommitResult.Rejected
             if (turn.sessionId != request.sessionId) return@withTransaction MessageCommitResult.Rejected
             if (turn.finishedAt != null) return@withTransaction MessageCommitResult.AlreadyCommitted
-            val missingReply = request.message.content == MessageMarkers.NO_VISIBLE_REPLY
+            val missingReply = request.missingVisibleReply || request.message.content == MessageMarkers.NO_VISIBLE_REPLY
             val terminalPhase = if (missingReply) "FAILED" else "COMPLETED"
             val finished = database.conversationTurnDao().finishIfOpen(
                 turnId = request.turnId,

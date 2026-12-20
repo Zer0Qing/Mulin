@@ -1024,4 +1024,5 @@
     <string name="chat_motion_handoff_check">Проверяем данные поручения…</string>
     <string name="chat_motion_handoff_return">Возвращаемся в чат…</string>
     <string name="chat_motion_group_errors">Уведомления (%1$d) · %2$s</string>
+    <string name="chat_running_tool_reply">Этот шаг ещё выполняется. Я продолжу, когда будет результат.</string>
 </resources>

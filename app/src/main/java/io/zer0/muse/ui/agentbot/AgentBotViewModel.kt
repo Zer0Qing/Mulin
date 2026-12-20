@@ -5254,6 +5254,8 @@ class AgentBotViewModel(
     ): String? = inputAdmission.withLock {
         val owner = foregroundOwner?.takeIf { it.turn === identity } ?: return@withLock null
         if (!isCurrentForegroundTurn(identity) || !liveConversation.isCurrent(scope)) return@withLock null
+        fun withProgress(text: String): String = listOfNotNull(modelReply?.progressText?.takeIf { it.isNotBlank() }, text)
+            .joinToString("\n\n")
         val admission = dispatch?.let {
             resultOf {
                 val reply = botLiveReceiptText(
@@ -5262,13 +5264,15 @@ class AgentBotViewModel(
                 )
                 repository.acceptNativeLiveTask(it) {
                     check(BotLiveFeatures.enabled(identity.assistantId))
-                    recordBotLiveTaskReceipt(identity, sourceText.trim(), reply, scope.generation, mood, modelReply, owner)
+                    recordBotLiveTaskReceipt(identity, sourceText.trim(), withProgress(reply), scope.generation, mood, modelReply, owner)
                         .also { check(BotLiveFeatures.enabled(identity.assistantId)) }
                 }
             }.onError { _, error -> Logger.w("AgentBotVM", "Could not save a live task", error) }.getOrNull()
         }
         if (admission == null) {
-            publishLiveChatAnswer(identity, scope, botLiveCopy(failureResource), requestCurrent = { isCurrentForegroundTurn(identity) })
+            publishLiveChatAnswer(
+                identity, scope, withProgress(botLiveCopy(failureResource)), requestCurrent = { isCurrentForegroundTurn(identity) },
+            )
             return@withLock null
         }
         liveConversation.showReceiptAndWake(admission, scope) {
@@ -5999,6 +6003,11 @@ class AgentBotViewModel(
                         )
                     }
                 },
+                onRunningToolReply = { show ->
+                    if (owner != null && (!show || isCurrentScope() && job?.isActive == true)) {
+                        ui.updateRunningToolReply(owner, show)
+                    }
+                },
                 onForegroundToolStep = { step ->
                     if (isCurrentScope() && relayEvent == null &&
                         !ProcessWriteGate.restoring && ProcessWriteGate.generation == restoreGeneration
@@ -6129,7 +6138,8 @@ class AgentBotViewModel(
             if (outcome.publishedMessageId.isNotBlank()) {
                 // Agent 侧此前完全没接产物抽取：模型写一篇长报告，产物库永远是空的。
                 // 与单聊同一套判定（显式 <artifact> / 富卡片 / 长文交付物），只入库不改正文。
-                syncArtifactsForPublishedReply(
+                val publishedTerminalBody = outcome.progressText.isEmpty() || outcome.replyFailure == null
+                if (publishedTerminalBody) syncArtifactsForPublishedReply(
                     sessionId = identity.sessionId,
                     messageId = outcome.publishedMessageId,
                     content = outcome.text,
@@ -6152,8 +6162,8 @@ class AgentBotViewModel(
                             goalPlanDraftSource = relayEvent == null,
                         ),
                     )
-                    if (relayEvent == null && !ProcessWriteGate.restoring && ProcessWriteGate.generation == restoreGeneration &&
-                        predictionBindingAtRequest == modelRoutes.value.foreground
+                    if (publishedTerminalBody && relayEvent == null && !ProcessWriteGate.restoring &&
+                        ProcessWriteGate.generation == restoreGeneration && predictionBindingAtRequest == modelRoutes.value.foreground
                     ) {
                         suggestionRoute?.let { (provider, model) ->
                             predictionBinding = predictionBindingAtRequest

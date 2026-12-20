@@ -17,6 +17,7 @@ data class MessageCommitRequest(
     val regeneratedReplyId: String? = null,
     val editedQuestionId: String? = null,
     val expectedWriteGeneration: Long? = null,
+    val missingVisibleReply: Boolean = false,
 )
 
 sealed interface MessageCommitResult {

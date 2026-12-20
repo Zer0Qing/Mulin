@@ -1590,6 +1590,13 @@ internal fun AgentBotScreen(
                                             }
                                         }
                                     }
+                                    if (streaming.active && !streaming.replyPublished && streaming.runningToolReply && streaming.text.isBlank() &&
+                                        foregroundMcpApproval == null && !publishedTail
+                                    ) {
+                                        item(key = "running-tool-reply:$replyKey") {
+                                            io.zer0.muse.ui.common.chat.RunningToolReplyBody(chatPreferences)
+                                        }
+                                    }
                                     items(
                                         latestOutputs,
                                         key = { (task, output) -> "verified-output:${task.verifiedOutputKey(output)}" },

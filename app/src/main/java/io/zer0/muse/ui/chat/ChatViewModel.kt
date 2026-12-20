@@ -1767,6 +1767,11 @@ class ChatViewModel(
         java.util.Collections.synchronizedSet(mutableSetOf())
 
     private val stateStore = ChatStateStore()
+    internal val runningToolReplies = chatGenerationManager.activeGenerations.map { generations ->
+        generations.values.mapNotNull { generation ->
+            generation.runningToolReplyRequestId?.let { generation.sessionId to (generation.generationId to it) }
+        }.toMap()
+    }.distinctUntilChanged()
     private val quickMessagePins = QuickMessagePins(appContext)
     private val _state get() = stateStore.state
 

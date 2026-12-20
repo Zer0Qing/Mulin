@@ -51,6 +51,7 @@ class ChatGenerationManager(
         val lastUpdatedAt: Long = System.currentTimeMillis(),
         /** v2.5.0: 已生成字数(心跳线程与 UI 线程共用),供前台通知展示真实进度。 */
         val currentChars: Int = 0,
+        val runningToolReplyRequestId: String? = null,
         /** Monotonic time excludes deep sleep on Android. Wall clock remains available for display. */
         val heartbeatNanos: Long = System.nanoTime(),
     ) {
@@ -154,7 +155,11 @@ class ChatGenerationManager(
                     if (_activeGenerations.value[sessionId]?.generationId == generationId) {
                         _activeGenerations.value = _activeGenerations.value - sessionId
                         _activeGeneration.value = _activeGenerations.value.values.maxByOrNull { it.lastUpdatedAt }
-                            ?: generation.copy(isStreaming = false, lastUpdatedAt = System.currentTimeMillis())
+                            ?: generation.copy(
+                                isStreaming = false,
+                                runningToolReplyRequestId = null,
+                                lastUpdatedAt = System.currentTimeMillis(),
+                            )
                     }
                 }
             }
@@ -251,6 +256,16 @@ class ChatGenerationManager(
             val touched = current.copy(currentChars = chars, lastUpdatedAt = System.currentTimeMillis(), heartbeatNanos = System.nanoTime())
             _activeGenerations.value = _activeGenerations.value + (sessionId to touched)
             _activeGeneration.value = _activeGenerations.value.values.maxByOrNull { it.lastUpdatedAt }
+        }
+    }
+
+    internal fun setRunningToolReply(sessionId: String, generationId: String, requestId: String?) {
+        synchronized(lock) {
+            val current = _activeGenerations.value[sessionId] ?: return
+            if (current.generationId != generationId || current.runningToolReplyRequestId == requestId) return
+            val next = current.copy(runningToolReplyRequestId = requestId)
+            _activeGenerations.value = _activeGenerations.value + (sessionId to next)
+            if (_activeGeneration.value?.generationId == generationId) _activeGeneration.value = next
         }
     }
 

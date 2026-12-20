@@ -1018,4 +1018,5 @@
     <string name="chat_motion_handoff_check">Verificando os detalhes da delegação…</string>
     <string name="chat_motion_handoff_return">Voltando à conversa…</string>
     <string name="chat_motion_group_errors">Avisos (%1$d) · %2$s</string>
+    <string name="chat_running_tool_reply">Ainda estou trabalhando nesta etapa. Continuarei assim que sair o resultado.</string>
 </resources>

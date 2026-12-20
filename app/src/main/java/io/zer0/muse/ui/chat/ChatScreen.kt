@@ -1797,7 +1797,17 @@ fun ChatScreen(
             }
         }
     }
-    val latestRenderRowCount by rememberUpdatedState(renderRows.size)
+    val runningToolReplies by viewModel.runningToolReplies.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val runningToolReply = effectiveSessionId?.let(runningToolReplies::get)?.takeIf { (generationId, requestId) ->
+        val visibleProcessGeneration = state.streamState.replyProcessGenerationId.takeIf {
+            messages.any { message -> message.id == state.streamState.replyProcessOwnerId }
+        }
+        !isAgentMode && isStreaming && !changingConversation && !state.selectionMode &&
+            !io.zer0.common.ProcessWriteGate.restoring && (visibleProcessGeneration == null || visibleProcessGeneration == generationId) &&
+            requestId == messages.lastOrNull { it.role == MessageRole.USER }?.id?.toString() &&
+            state.pendingToolApprovals.none { approval -> approval.sessionId == effectiveSessionId }
+    }?.second
+    val latestRenderRowCount by rememberUpdatedState(renderRows.size + if (runningToolReply != null) 1 else 0)
     LaunchedEffect(listState, favoriteReturn, effectiveSessionId, pageSelection) {
         if (favoriteReturn != null) return@LaunchedEffect
         snapshotFlow {
@@ -4246,6 +4256,11 @@ fun ChatScreen(
                                                         )
                                                     }
                                                 }
+                                            }
+                                        }
+                                        if (runningToolReply != null) {
+                                            item(key = "running-tool-reply:$runningToolReply") {
+                                                io.zer0.muse.ui.common.chat.RunningToolReplyBody(messagePreferences)
                                             }
                                         }
                                         // P5-G: 图片生成中占位卡片(比纯文字 LoadingDots 更有反馈感)

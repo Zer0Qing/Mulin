@@ -1394,4 +1394,5 @@
     <string name="chat_motion_handoff_return">正在返回对话…</string>
     <string name="chat_motion_group_errors">%1$d 条提示 · %2$s</string>
     <string name="chat_image_gen_prompt_prefix">[绘图] %1$s</string>
+    <string name="chat_running_tool_reply">I’m still working on this step. I’ll continue when the result comes back.</string>
 </resources>

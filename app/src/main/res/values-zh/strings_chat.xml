@@ -4,4 +4,5 @@
     <string name="chat_attachment_send_unavailable">无法打开附件。请重试或重新选择文件。</string>
     <string name="chat_images_omitted">部分图片未能发给模型。</string>
     <string name="chat_images_unavailable">图片无法发给模型，已保留在对话中。</string>
+    <string name="chat_running_tool_reply">这一步还在进行，拿到结果后我会接着回复。</string>
 </resources>

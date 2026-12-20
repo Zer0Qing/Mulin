@@ -52,4 +52,5 @@
     <string name="favorite_retained">已保留的原件</string>
     <string name="favorite_retained_empty">沒有已取消收藏的原件</string>
     <string name="favorite_legacy_copy">這是小手機收藏原件。原私訊對話已下線。</string>
+    <string name="chat_running_tool_reply">這一步還在進行，拿到結果後我會接著回覆。</string>
 </resources>
