@@ -271,7 +271,7 @@ internal fun Modifier.chatMessageGap(): Modifier = layout { measurable, constrai
     layout(child.width, constraints.constrainHeight(child.height + gap)) { child.placeRelative(0, 0) }
 }
 
-private suspend fun androidx.compose.foundation.lazy.LazyListState.snapToAbsoluteBottom() {
+internal suspend fun androidx.compose.foundation.lazy.LazyListState.snapToAbsoluteBottom() {
     val lastIndex = (layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
     if (lastIndex > 0) {
         scrollToItem(index = lastIndex, scrollOffset = Int.MAX_VALUE / 2)
@@ -332,7 +332,7 @@ private fun UIMessage.hasRenderablePayload(showToolCallDetails: Boolean, prefere
         imageBase64List.isNotEmpty() ||
         !videoFileUri.isNullOrBlank() ||
         artifactIds.isNotEmpty() ||
-        citationUrls.isNotEmpty() ||
+        (role != MessageRole.ASSISTANT && citationUrls.isNotEmpty()) ||
         ragCitations.isNotEmpty() ||
         attachments.isNotEmpty() ||
         (preferences?.showMoodBlock != false && !mood.isNullOrBlank()) ||

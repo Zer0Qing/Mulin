@@ -5,6 +5,7 @@ import io.zer0.ai.core.UIMessage
 import io.zer0.muse.R
 import io.zer0.muse.chat.ToolRecoveryKey
 import io.zer0.muse.data.chat.delegationReceiptAnchor
+import io.zer0.muse.data.chat.isEmptyChatReply
 import io.zer0.muse.data.session.MessageMarkers
 
 private val continueCommands = setOf(
@@ -30,7 +31,8 @@ internal fun restartRecoveryTarget(messages: List<UIMessage>): RestartRecoveryTa
     val questionId = input.id.toString()
     val reply = messages.subList(question + 1, messages.size).lastOrNull {
         it.role == MessageRole.ASSISTANT && it.toolCallInfo == null && it.callReceipt == null &&
-            it.delegationReceiptAnchor == null && it.toolCalls.isNullOrEmpty()
+            it.delegationReceiptAnchor == null && it.toolCalls.isNullOrEmpty() &&
+            (it.citationUrls.isEmpty() || !it.copy(citationUrls = emptyList()).isEmptyChatReply())
     } ?: return null
     val interruption = MessageMarkers.restartInterruption(reply.reasoningReceiptJson) ?: return null
     if (interruption.questionId != null && interruption.questionId != questionId) return null
@@ -49,19 +51,27 @@ internal sealed interface RestartRecoveryDecision {
 
 internal fun RestartRecoveryTarget.recoveryDecision(summaries: List<ChatToolRecoverySummary>): RestartRecoveryDecision {
     val replyId = reply.id.toString()
+    val generationId = interruption.generationId?.takeIf(String::isNotBlank)
+    if (summaries.any { it.questionId == questionId && it.unknownResults > 0 }) {
+        return RestartRecoveryDecision.VerifyResult
+    }
     val relevant = summaries.filter {
-        it.assistantId == replyId || it.assistantId == null && (it.questionId == questionId || it.questionId == null)
+        (generationId != null && it.key.generationId == generationId) ||
+            it.assistantId == replyId || it.assistantId == null && (it.questionId == questionId || it.questionId == null)
     }
     val exact = relevant.singleOrNull()
     if (relevant.isNotEmpty() &&
-        (exact == null || exact.assistantId != replyId || exact.questionId != questionId || exact.unknownResults > 0)
+        (exact == null || generationId == null || exact.key.generationId != generationId ||
+            exact.assistantId != replyId || exact.questionId != questionId || exact.unknownResults > 0)
     ) return RestartRecoveryDecision.VerifyResult
-    val pendingCall = interruption.pendingCallId
+    val pendingCall = interruption.pendingCallId?.takeIf(String::isNotBlank)
     if (interruption.uncertainTool && (pendingCall == null || pendingCall !in exact?.verifiedCallIds.orEmpty())) {
         return RestartRecoveryDecision.VerifyResult
     }
     if (exact?.unhandledApproval == true) return RestartRecoveryDecision.NeedsApproval
-    if (interruption.spaceId.isNullOrBlank() || interruption.assistantId.isNullOrBlank() || interruption.questionId.isNullOrBlank()) {
+    if (interruption.spaceId.isNullOrBlank() || interruption.assistantId.isNullOrBlank() ||
+        interruption.questionId.isNullOrBlank()
+    ) {
         return RestartRecoveryDecision.MissingScope
     }
     return RestartRecoveryDecision.Continue(exact?.key)

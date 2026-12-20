@@ -41,6 +41,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -64,8 +67,16 @@ internal fun ChatStatusAnchor(
     switching: Boolean,
     presentation: ConversationStatusPresentation,
 ) {
-    val style = MaterialTheme.typography.labelSmall
-    val line = maxOf(MuseIconSizes.iconTiny, with(LocalDensity.current) { style.lineHeight.toDp() })
+    val style = MaterialTheme.typography.labelSmall.copy(platformStyle = PlatformTextStyle(includeFontPadding = true))
+    val measurer = rememberTextMeasurer()
+    // Use stable samples so showing an event never moves the conversation.
+    val title = stringResource(R.string.chat_status_title)
+    val remaining = pluralStringResource(R.plurals.chat_status_remaining, 1, 1)
+    val height = maxOf(
+        measurer.measure(title, style, maxLines = 1).size.height,
+        measurer.measure(remaining, style, maxLines = 1).size.height,
+    )
+    val line = maxOf(MuseIconSizes.iconTiny, with(LocalDensity.current) { height.toDp() })
     val capacity = if (line <= MuseIconSizes.iconMedium) 2 else 1
     Box(Modifier.fillMaxWidth().height(line * capacity + MuseSpacing.xxs * 2).clipToBounds()) {
         if (!switching) {
@@ -75,6 +86,7 @@ internal fun ChatStatusAnchor(
                     MuseSpacing.xxs,
                     line,
                     capacity,
+                    style,
                     Modifier.matchParentSize(),
                 )
             }
@@ -109,6 +121,7 @@ private fun StatusLines(
     first: Dp,
     line: Dp,
     capacity: Int,
+    style: TextStyle,
     modifier: Modifier,
 ) {
     val events = presentation.visible.distinctBy { it.id }
@@ -151,7 +164,7 @@ private fun StatusLines(
             if (reducedMotion) {
                 if (label != null) {
                     Box(row, contentAlignment = Alignment.Center) {
-                        StatusText(label, remaining, Modifier)
+                        StatusText(label, remaining, style)
                     }
                 }
             } else {
@@ -170,7 +183,7 @@ private fun StatusLines(
                         var last by remember { mutableStateOf(label) }
                         SideEffect { if (label != null) last = label }
                         val shown = label ?: last?.takeUnless { it in visible }
-                        if (shown != null) StatusText(shown, remaining, Modifier)
+                        if (shown != null) StatusText(shown, remaining, style)
                     }
                 }
             }
@@ -179,11 +192,10 @@ private fun StatusLines(
 }
 
 @Composable
-private fun StatusText(label: StatusLabel, extra: String?, modifier: Modifier) {
+private fun StatusText(label: StatusLabel, extra: String?, style: TextStyle) {
     val ink = MaterialTheme.colorScheme.onSurfaceVariant
-    val style = MaterialTheme.typography.labelSmall
     Row(
-        modifier = modifier.padding(horizontal = MusePaddings.screen),
+        modifier = Modifier.padding(horizontal = MusePaddings.screen),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
     ) {

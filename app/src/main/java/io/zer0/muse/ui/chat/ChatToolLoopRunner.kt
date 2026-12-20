@@ -1140,7 +1140,7 @@ internal class ChatToolLoopRunner(
                         lastPersistChars = params.builder.length
                         lastPersistAt = now
                         val received = pendingFlushMutex.withLock { params.builder.toString() + pendingBuilder }
-                        val unmaskedContent = progress.present(InternalMarkupSanitizer.stripForDisplay(unmaskPii(received)))
+                        val unmaskedContent = progress.snapshotForPersistence(unmaskPii(received))
                         val unmaskedReasoning = unmaskPii(params.reasoningBuilder.toString()).ifBlank { null }
                         val persistMsg =
                             host.stateStore.messages.value
@@ -1609,7 +1609,8 @@ internal class ChatToolLoopRunner(
                                 midStreamPersistJob?.join()
                                 // Cancellation skips the normal drain below. Keep the already received suffix.
                                 if (!this@coroutineScope.isActive) {
-                                    state.builder.clear().append(params.builder).append(pendingBuilder)
+                                    val received = unmaskPii(params.builder.toString() + pendingBuilder)
+                                    storeInterruptedBody(progress.snapshotForPersistence(received))
                                     state.reasoningBuilder.clear().append(params.reasoningBuilder)
                                 }
                             }

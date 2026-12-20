@@ -5,6 +5,7 @@ import io.zer0.muse.R
 import io.zer0.muse.chat.PendingToolCallStore
 import io.zer0.muse.chat.PendingToolCallStore.PendingToolCall
 import io.zer0.muse.chat.ToolRecoveryKey
+import io.zer0.muse.chat.recoveryKey
 import io.zer0.muse.data.session.MessageMarkers
 import io.zer0.muse.tools.ToolApprovalState
 import io.zer0.muse.tools.ToolDataPrivacy
@@ -24,7 +25,7 @@ internal data class RecoveredChatTools(
     fun retrySnapshot(reply: io.zer0.ai.core.UIMessage): io.zer0.ai.core.UIMessage = reply.copy(
         reasoningReceiptJson = MessageMarkers.markRestartInterrupted(
             reply.reasoningReceiptJson, interruption.uncertainTool, interruption.pendingCallId, interruption.spaceId,
-            interruption.assistantId, interruption.questionId,
+            interruption.assistantId, interruption.questionId, interruption.generationId,
         ),
     )
 }
@@ -80,7 +81,15 @@ internal class ChatToolResumeCoordinator(private val host: ChatToolApprovalHostB
             RestartRecoveryDecision.NeedsApproval -> return notify(R.string.chat_restart_needs_approval)
             RestartRecoveryDecision.MissingScope -> return notify(R.string.chat_restart_missing_scope)
         }
-        val calls = batches.singleOrNull { it.summary.key == key }?.calls.orEmpty()
+        val calls = if (key == null) emptyList() else {
+            val generationId = target.interruption.generationId?.takeIf(String::isNotBlank)
+            val batch = batches.singleOrNull { it.summary.key == key }
+            if (generationId == null || key.generationId != generationId ||
+                batch == null || batch.calls.isEmpty() ||
+                batch.calls.any { it.generationId?.takeIf(String::isNotBlank) != generationId }
+            ) return notify(R.string.chat_restart_verify_result)
+            batch.calls
+        }
         val install = calls.singleOrNull { it.awaitsInstallApproval() }
         val recovered = if (install != null) {
             val space = requireNotNull(target.interruption.spaceId)

@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -20,6 +21,7 @@ import io.zer0.ai.core.UIMessage
 import io.zer0.muse.R
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.perf.ChatMessageWindow
 import io.zer0.muse.ui.common.chat.LocalChatThinkingInHeader
 import io.zer0.muse.ui.common.chat.ReplyProcessEntry
 import io.zer0.muse.ui.common.chat.ReplyProcessTags
@@ -53,6 +55,46 @@ class ChatMessageIdentityTest {
         val identity = compose.onNodeWithText(assistant.name).fetchSemanticsNode().boundsInRoot
         val summary = compose.onNodeWithTag(ReplyProcessTags.HEADER).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue("identity=$identity summary=$summary", summary.top - identity.bottom in 0f..24f)
+    }
+
+    @Test
+    fun citationMetadataDoesNotConsumeAPageSlotOrTheFirstReplyIdentity() {
+        val citation = owner.copy(citationUrls = listOf("https://example.invalid/source"))
+        val question = UIMessage(role = MessageRole.USER, content = "Question")
+        val reply = UIMessage(role = MessageRole.ASSISTANT, content = "Real body")
+        val trailingCitation = citation.copy(id = kotlin.uuid.Uuid.random())
+        val prefs = ChatPreferences()
+        val messages = listOf(question, citation, reply, trailingCitation)
+        val trace = buildChatReplyTraceIndex(messages, true, true)
+        val window = ChatMessageWindow.project(messages, pageSize = 2, isRenderable = { message ->
+            isRenderableChatWindowMessage(message, true, true, emptySet(), trace, emptySet(), false) {
+                isRenderableChatMessage(message, true, prefs)
+            }
+        })
+        assertEquals(listOf(question, reply), window.visible)
+        assertEquals(2, window.allRenderableCount)
+        val longReply = reply.copy(content = "Paragraph of the answer.\n\n".repeat(600))
+        val rows = ChatMessageRenderRows.project(longReply, isStreaming = false, hasRichContent = false, messageIndex = 1)
+        val header = rows.single { it.kind == ChatMessageRenderRowKind.Header }
+        assertTrue(startsChatMessageGroup(window.visible[header.messageIndex - 1], longReply))
+        assertTrue(isRenderableChatMessage(reply.copy(citationUrls = citation.citationUrls), true, prefs))
+        compose.setContent {
+            MuseTheme {
+                Column {
+                    window.visible.forEachIndexed { index, message ->
+                        MessageBubble(
+                            msg = message, assistant = assistant, isStreaming = false, isLastAssistant = index == window.visible.lastIndex,
+                            isTranslating = false, showAvatar = startsChatMessageGroup(window.visible.getOrNull(index - 1), message),
+                            onEdit = null, onQuote = {}, onRegenerate = null, onTranslate = {},
+                        )
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText(reply.content).assertIsDisplayed()
+        compose.onAllNodesWithText(assistant.name).assertCountEquals(1)
+        val avatar = compose.activity.getString(R.string.common_avatar_cd, assistant.name)
+        compose.onAllNodesWithContentDescription(avatar, useUnmergedTree = true).assertCountEquals(1)
     }
 
     @Test

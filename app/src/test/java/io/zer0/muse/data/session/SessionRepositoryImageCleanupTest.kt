@@ -1,6 +1,7 @@
 package io.zer0.muse.data.session
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -12,8 +13,15 @@ import io.zer0.common.AppJson
 import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.chat.ConversationTree
 import io.zer0.muse.ui.chat.ChatInputDraft
+import io.zer0.muse.ui.chat.ChatEndRequest
+import io.zer0.muse.ui.chat.ChatLiveReply
 import io.zer0.muse.ui.chat.ChatOutboxPayload
+import io.zer0.muse.ui.chat.ChatStreamState
 import io.zer0.muse.ui.chat.PendingDocument
+import io.zer0.muse.ui.chat.RestartRecoveryDecision
+import io.zer0.muse.ui.chat.recoveryDecision
+import io.zer0.muse.ui.chat.restartRecoveryTarget
+import io.zer0.muse.ui.common.chat.ConversationProgress
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -48,7 +56,15 @@ class SessionRepositoryImageCleanupTest {
         context = ApplicationProvider.getApplicationContext()
         previousFtsMode = MessageFtsRuntime.useFts5
         MessageFtsRuntime.useFts5 = false
-        database = Room.inMemoryDatabaseBuilder(context, MuseDb::class.java)
+        database = openDatabase()
+        imageDirectory = File(context.cacheDir, "session-repository-images-${UUID.randomUUID()}")
+        imageStore = MessageImageStore(imageDirectory)
+        repository = makeRepository(database)
+    }
+
+    private fun openDatabase(name: String? = null): MuseDb =
+        (if (name == null) Room.inMemoryDatabaseBuilder(context, MuseDb::class.java)
+        else Room.databaseBuilder(context, MuseDb::class.java, name))
             .addCallback(
                 object : RoomDatabase.Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
@@ -61,16 +77,31 @@ class SessionRepositoryImageCleanupTest {
                 },
             )
             .build()
-        imageDirectory = File(context.cacheDir, "session-repository-images-${UUID.randomUUID()}")
-        imageStore = MessageImageStore(imageDirectory)
-        repository = SessionRepository(
+
+    private fun shortDatabaseFile(label: String): File {
+        val directory = File("build/tmp/chat152").apply {
+            check(isDirectory || mkdirs()) { "Cannot create short Room test directory" }
+        }
+        return File(directory, "$label-${UUID.randomUUID().toString().take(8)}.db")
+    }
+
+    private suspend fun withDatabase(name: String, block: suspend (MuseDb) -> Unit) {
+        val db = openDatabase(name)
+        try {
+            block(db)
+        } finally {
+            db.close()
+        }
+    }
+
+    private fun makeRepository(database: MuseDb) =
+        SessionRepository(
             sessionDao = database.sessionDao(),
             messageDao = database.messageDao(),
             database = database,
             context = context,
             messageImageStore = imageStore,
         )
-    }
 
     @After
     fun tearDown() {
@@ -124,11 +155,103 @@ class SessionRepositoryImageCleanupTest {
         assertEquals("space", interruption.spaceId)
         assertEquals("default", interruption.assistantId)
         assertEquals(question.id.toString(), interruption.questionId)
+        assertEquals("run", interruption.generationId)
         assertEquals(reply.content, saved.content)
         assertEquals("process", saved.reasoning)
         assertTrue(saved.favorite)
         assertTrue(repository.getPendingOutbox(sessionId).isEmpty())
         assertTrue(database.generationCheckpointDao().getBySession(sessionId).isEmpty())
+    }
+
+    @Test
+    fun coldStartPreservesTheOwningGenerationAcrossDiskReopen() = runTest {
+        val file = shortDatabaseFile("restart")
+        val name = file.absolutePath
+        val question = UIMessage(role = MessageRole.USER, content = "Q", createdAt = 2)
+        val questionId = question.id.toString()
+        val replyId = Uuid.random().toString()
+        val body = ChatCheckpointBody("default", "space", "Saved body", "original")
+        val citation = UIMessage(
+            role = MessageRole.ASSISTANT,
+            content = "",
+            citationUrls = listOf("https://example.invalid/source"),
+            parentGroupId = questionId,
+        )
+        try {
+            withDatabase(name) { db ->
+                db.sessionDao().insert(SessionEntity(sessionId, "Restore", 1, 1))
+                val writer = makeRepository(db)
+                writer.appendMessage(sessionId, question)
+                writer.upsertGenerationCheckpoint(sessionId, questionId, replyId, body.encode(sessionId, questionId, replyId, 3), 3)
+            }
+            withDatabase(name) { db ->
+                val restored = makeRepository(db)
+                restored.recoverInterruptedGenerations()
+                assertTrue(db.generationCheckpointDao().getBySession(sessionId).isEmpty())
+                restored.appendMessage(sessionId, citation)
+            }
+            withDatabase(name) { db ->
+                val reader = makeRepository(db)
+                val saved = requireNotNull(reader.getMessageAsUiMessage(sessionId, replyId))
+                val reference = requireNotNull(reader.getMessageAsUiMessage(sessionId, citation.id.toString()))
+                assertEquals(citation.citationUrls, reference.citationUrls)
+                val target = requireNotNull(restartRecoveryTarget(listOf(question, saved, reference)))
+                assertEquals(saved.id, target.reply.id)
+                assertEquals(body.body, saved.content)
+                assertEquals(body.generationId, target.interruption.generationId)
+                assertEquals(RestartRecoveryDecision.Continue(null), target.recoveryDecision(emptyList()))
+            }
+        } finally {
+            SQLiteDatabase.deleteDatabase(file)
+        }
+    }
+
+    @Test
+    fun interjectionReopensWithPreviousProgressFlushedTextAndPendingTailOnceEach() = runTest {
+        val file = shortDatabaseFile("interject")
+        val name = file.absolutePath
+        val question = UIMessage(role = MessageRole.USER, content = "Help me compare two files")
+        val questionId = question.id.toString()
+        val reply = UIMessage(role = MessageRole.ASSISTANT, content = "", parentGroupId = questionId)
+        val replyId = reply.id.toString()
+        val receipt = MessageMarkers.markRestartInterrupted(null, true, "old-call")
+        val progress = ConversationProgress(true, question.content)
+        val previous = "First verified finding."
+        val flushed = "Second result"
+        val tail = " received."
+        progress.rememberToolBody(previous)
+        val live = ChatLiveReply("current", 0, question.id, reply, ChatStreamState(isStreaming = true))
+        live.publish(reply.id, progress.present(flushed, streaming = true))
+        assertTrue(live.requestEnd("current", ChatEndRequest.INTERJECT))
+        val snapshot = progress.snapshotForPersistence(flushed + tail + MessageMarkers.interruptedSuffix)
+        val saved = live.settledPartial(reply.copy(content = snapshot, reasoningReceiptJson = receipt))
+        val waitingId = Uuid.random()
+        val waitingOnly = live.settledPartial(
+            reply.copy(id = waitingId, content = MessageMarkers.INTERRUPTED, reasoningReceiptJson = receipt),
+        )
+        assertNull(waitingOnly)
+        try {
+            withDatabase(name) { db ->
+                db.sessionDao().insert(SessionEntity(sessionId, "Interject", 1, 1))
+                val writer = makeRepository(db)
+                writer.appendMessage(sessionId, question)
+                for ((id, partial) in listOf(reply.id to saved, waitingId to waitingOnly)) {
+                    val checkpoint = ChatCheckpointBody("default", "space", "", "current")
+                    writer.upsertGenerationCheckpoint(sessionId, questionId, id.toString(), checkpoint.encode(sessionId, questionId, id.toString(), 3), 3)
+                    writer.finishChatStream(sessionId, partial, id.toString(), 3, ProcessWriteGate.generation, "current", endRequested = true)
+                }
+            }
+            withDatabase(name) { db ->
+                val reader = makeRepository(db)
+                reader.recoverInterruptedGenerations()
+                val reopened = requireNotNull(reader.getMessageAsUiMessage(sessionId, replyId))
+                assertEquals("$previous\n\n$flushed$tail", reopened.content)
+                assertNull(MessageMarkers.restartInterruption(reopened.reasoningReceiptJson))
+                assertNull(reader.getMessageAsUiMessage(sessionId, waitingId.toString()))
+            }
+        } finally {
+            SQLiteDatabase.deleteDatabase(file)
+        }
     }
 
     @Test

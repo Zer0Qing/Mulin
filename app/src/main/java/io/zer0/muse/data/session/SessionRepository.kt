@@ -3442,6 +3442,7 @@ class SessionRepository(
                     spaceId = origin?.spaceId,
                     assistantId = session.assistantId.takeIf { origin != null },
                     questionId = checkpoint.userMessageId.takeIf { origin != null },
+                    generationId = origin?.generationId,
                 ),
             )
         } else saved

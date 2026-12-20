@@ -27,6 +27,7 @@ object MessageMarkers {
         val spaceId: String?,
         val assistantId: String?,
         val questionId: String?,
+        val generationId: String?,
     )
 
     internal fun restartInterruption(receipt: String?): RestartInterruption? {
@@ -38,6 +39,7 @@ object MessageMarkers {
             spaceId = (value["spaceId"] as? JsonPrimitive)?.contentOrNull,
             assistantId = (value["assistantId"] as? JsonPrimitive)?.contentOrNull,
             questionId = (value["questionId"] as? JsonPrimitive)?.contentOrNull,
+            generationId = (value["generationId"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull,
         )
     }
 
@@ -48,6 +50,7 @@ object MessageMarkers {
         spaceId: String? = null,
         assistantId: String? = null,
         questionId: String? = null,
+        generationId: String? = null,
     ): String {
         val interruption = JsonObject(mapOf(
             "uncertainTool" to JsonPrimitive(uncertainTool),
@@ -55,6 +58,7 @@ object MessageMarkers {
             "spaceId" to JsonPrimitive(spaceId),
             "assistantId" to JsonPrimitive(assistantId),
             "questionId" to JsonPrimitive(questionId),
+            "generationId" to JsonPrimitive(generationId),
         ))
         val fields = receiptObject(receipt) ?: receipt?.let { mapOf("legacyReceipt" to JsonPrimitive(it)) }.orEmpty()
         return JsonObject(fields + (RESTART_KEY to interruption)).toString()

@@ -19,11 +19,15 @@ import io.zer0.muse.data.session.ToolRoundEntity
 import io.zer0.muse.ui.chat.ChatStateAccessor
 import io.zer0.muse.ui.chat.ChatStateStore
 import io.zer0.muse.ui.chat.ChatToolApprovalHostBridge
+import io.zer0.muse.ui.chat.ChatToolRecoveryBatch
 import io.zer0.muse.ui.chat.ChatToolResumeCoordinator
 import io.zer0.muse.ui.chat.ChatUiState
 import io.zer0.muse.ui.chat.RecoveredChatTools
+import io.zer0.muse.ui.chat.RestartRecoveryDecision
 import io.zer0.muse.ui.chat.loadChatToolRecovery
+import io.zer0.muse.ui.chat.recoveryDecision
 import io.zer0.muse.ui.chat.refreshChatToolRecovery
+import io.zer0.muse.ui.chat.restartRecoveryTarget
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
@@ -71,7 +75,9 @@ class PendingToolCallStoreTest {
         val reply = UIMessage(
             role = MessageRole.ASSISTANT,
             content = "Saved.",
-            reasoningReceiptJson = MessageMarkers.markRestartInterrupted(null, true, "in-flight", "test-space", "default", question.id.toString()),
+            reasoningReceiptJson = MessageMarkers.markRestartInterrupted(
+                null, true, "in-flight", "test-space", "default", question.id.toString(), "selected-generation",
+            ),
             parentGroupId = question.id.toString(),
         )
         val first = PendingToolCallStore.PendingToolCall(
@@ -83,6 +89,7 @@ class PendingToolCallStoreTest {
         val stale = first.copy(
             toolCallId = "earlier",
             turnId = "earlier-turn",
+            generationId = "earlier-generation",
             assistantMessageId = UIMessage(role = MessageRole.ASSISTANT, content = "").id.toString(),
         )
         PendingToolCallStore.saveAll(listOf(first, second, stale))
@@ -120,6 +127,86 @@ class PendingToolCallStoreTest {
         verify(exactly = 0) { bridge.routeGuard }
         assertEquals(3, PendingToolCallStore.getForChat(chat).size)
         PendingToolCallStore.clearForChat(chat)
+    }
+
+    @Test
+    fun restartingRejectsTheOnlyOldResultOrInstallForTheSameQuestionAndReply() = runBlocking {
+        val chat = "stale-recovery-chat"
+        val question = UIMessage(role = MessageRole.USER, content = "Synthetic request")
+        val questionId = question.id.toString()
+        val reply = UIMessage(role = MessageRole.ASSISTANT, content = "Saved body", parentGroupId = questionId)
+        val old = PendingToolCallStore.PendingToolCall(
+            chat, "previous", "read_file", "{}", 1, executionState = PendingToolCallStore.COMPLETED,
+            turnId = "old-turn", generationId = "old-generation", result = "previous result",
+            assistantMessageId = reply.id.toString(), questionMessageId = questionId,
+        )
+        val oldInstall = old.copy(
+            toolName = "plugin_market_install", executionState = PendingToolCallStore.APPROVAL_PENDING, result = null,
+            pluginEntry = PluginCatalogEntry(id = "fixture", version = "1", artifactSha256 = "fixture"),
+        )
+        val state = ChatStateStore()
+        val scope = this
+        val bridge = mockk<ChatToolApprovalHostBridge>(relaxed = true) {
+            every { stateStore } returns state
+            every { coroutineScope } returns scope
+        }
+        val coordinator = ChatToolResumeCoordinator(bridge)
+        try {
+            for ((generation, calls) in listOf(
+                "current" to listOf(old),
+                "current" to listOf(oldInstall),
+                null to listOf(old),
+                "current" to listOf(old.copy(generationId = null)),
+                "old-generation" to listOf(old, old.copy(toolCallId = "duplicate", turnId = "other-turn")),
+                "current" to listOf(old.copy(result = null, executionState = PendingToolCallStore.EXECUTING,
+                    assistantMessageId = "other-reply")),
+                "current" to listOf(old, old.copy(toolCallId = "current", turnId = "current-turn", generationId = "current")),
+                "current" to listOf(old.copy(generationId = "current", assistantMessageId = "other-reply")),
+                "current" to listOf(old.copy(generationId = "current", questionMessageId = "other-question")),
+            )) {
+                val restored = reply.copy(reasoningReceiptJson = MessageMarkers.markRestartInterrupted(
+                    null, false, spaceId = "test-space", assistantId = "default", questionId = questionId, generationId = generation,
+                ))
+                coEvery { bridge.sessionRepository.getMessageAsUiMessage(chat, reply.id.toString()) } returns restored
+                PendingToolCallStore.saveAll(calls)
+                state.messages.value = listOf(question, restored)
+                val target = requireNotNull(io.zer0.muse.ui.chat.restartRecoveryTarget(state.messages.value))
+                coordinator.resume(chat, target, { true }, { true }, { true }, {})
+                coroutineContext[Job]?.children?.toList()?.joinAll()
+                assertEquals(calls, PendingToolCallStore.getForChat(chat))
+                assertEquals("Saved body", state.messages.value.last().content)
+                PendingToolCallStore.clearForChat(chat)
+            }
+            coVerify(exactly = 0) { bridge.recheckApprovalForResume(any(), any()) }
+            verify(exactly = 0) { bridge.launchRecoveredToolReply(any(), any(), any()) }
+            verify(exactly = 0) { bridge.routeGuard }
+        } finally {
+            PendingToolCallStore.clearForChat(chat)
+        }
+    }
+
+    @Test
+    fun noToolReplyContinuesOnlyWithoutAnUnattributedToolBatch() {
+        val question = UIMessage(role = MessageRole.USER, content = "Synthetic request")
+        val questionId = question.id.toString()
+        val reply = UIMessage(role = MessageRole.ASSISTANT, content = "Saved body", parentGroupId = questionId)
+        val legacy = reply.copy(reasoningReceiptJson = MessageMarkers.markRestartInterrupted(
+            null, false, spaceId = "test-space", assistantId = "default", questionId = questionId,
+        ))
+        val target = requireNotNull(restartRecoveryTarget(listOf(question, legacy)))
+        assertEquals(RestartRecoveryDecision.Continue(null), target.recoveryDecision(emptyList()))
+
+        val old = PendingToolCallStore.PendingToolCall(
+            "stale-recovery-chat", "previous", "read_file", "{}", 1,
+            executionState = PendingToolCallStore.COMPLETED, turnId = "old-turn", generationId = "old-generation",
+            result = "previous result", assistantMessageId = reply.id.toString(), questionMessageId = questionId,
+        )
+        assertEquals(
+            RestartRecoveryDecision.VerifyResult,
+            target.recoveryDecision(listOf(ChatToolRecoveryBatch(listOf(old), reply.id.toString(), questionId).summary)),
+        )
+        val otherReply = ChatToolRecoveryBatch(listOf(old.copy(assistantMessageId = "other-reply")), "other-reply", questionId)
+        assertEquals(RestartRecoveryDecision.Continue(null), target.recoveryDecision(listOf(otherReply.summary)))
     }
 
     @Test

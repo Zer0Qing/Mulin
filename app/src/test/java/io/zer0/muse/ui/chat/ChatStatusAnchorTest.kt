@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -52,6 +53,7 @@ import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseTheme
 import java.io.File
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -75,6 +77,8 @@ class ChatStatusAnchorTest {
     private val scale = mutableStateOf(0f)
     private val jump = mutableStateOf(false)
     private val height = mutableStateOf(460.dp)
+    private val width = mutableStateOf(300.dp)
+    private val light = mutableStateOf(false)
     private val list = LazyListState()
     private var details = 0
     private var taps = 0
@@ -100,10 +104,11 @@ class ChatStatusAnchorTest {
             UIMessage(role = if (index % 2 == 0) MessageRole.USER else MessageRole.ASSISTANT, content = text)
         }
         compose.setContent {
-            MuseTheme(darkTheme = dark) {
+            MuseTheme(darkTheme = dark && !light.value) {
                 CompositionLocalProvider(LocalDensity provides Density(1f, font)) {
                     MuseMotion.WithAnimatorScale(scale.value) {
-                        Box(Modifier.width(300.dp).height(height.value)) {
+                        Box(Modifier.width(width.value).height(height.value)) {
+                            val scope = rememberCoroutineScope()
                             val installedPlacement = placementState.value
                             MusePageScaffold(
                                 enableAutoBackdrop = false,
@@ -161,7 +166,7 @@ class ChatStatusAnchorTest {
                                         ChatJumpToBottom(
                                             onClick = {
                                                 jumps++
-                                                list.requestScrollToItem(history.lastIndex)
+                                                scope.launch { list.snapToAbsoluteBottom() }
                                             },
                                             modifier = Modifier.align(Alignment.BottomCenter)
                                                 .padding(bottom = padding.calculateBottomPadding() + MusePaddings.screen),
@@ -275,6 +280,32 @@ class ChatStatusAnchorTest {
         assertEquals(top, rect("message-0").top, 0f)
         compose.onNodeWithText("请把周末行程按时间整理一下。").assertIsDisplayed()
         saveFrame("06-dark-large")
+        compose.runOnIdle { light.value = true }
+        assertEquals(top, rect("message-0").top, 0f)
+        saveFrame("07-light-large")
+        compose.runOnIdle {
+            statuses.value = emptyList()
+            width.value = 240.dp
+        }
+        val narrowTop = rect("message-0").top
+        compose.runOnIdle { statuses.value = listOf(activity, pending) }
+        assertEquals(narrowTop, rect("message-0").top, 0f)
+        assertTrue(line(pending.detail).fetchSemanticsNode().boundsInRoot.bottom <= narrowTop)
+        compose.onNode(hasText(pending.detail) and hasClickAction()).performTouchInput { click() }
+        compose.runOnIdle {
+            assertEquals(1, details)
+            list.requestScrollToItem(5)
+            jump.value = true
+        }
+        val button = compose.onNodeWithContentDescription(compose.activity.getString(R.string.chat_scroll_to_bottom_cd))
+        assertTrue(button.fetchSemanticsNode().boundsInRoot.bottom <= rect("composer").top)
+        button.performTouchInput { click() }
+        compose.onNodeWithText("行程已整理，你可以出发前再核对天气。").assertIsDisplayed()
+        button.assertDoesNotExist()
+        saveFrame("08-light-large-return-bottom")
+        compose.runOnIdle { light.value = false }
+        compose.onNodeWithText("行程已整理，你可以出发前再核对天气。").assertIsDisplayed()
+        saveFrame("09-dark-large-return-bottom")
     }
 
     private fun saveFrame(name: String) {

@@ -2,6 +2,7 @@ package io.zer0.muse.ui.chat
 
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
+import io.zer0.muse.data.chat.isEmptyChatReply
 import io.zer0.muse.data.session.MessageMarkers
 import kotlin.uuid.Uuid
 
@@ -45,8 +46,9 @@ internal class ChatLiveReply(
 
     fun settledPartial(partial: UIMessage?): UIMessage? = partial?.let {
         val receipt = MessageMarkers.clearRestartInterruption(it.reasoningReceiptJson)
-        val body = if (endRequest == ChatEndRequest.STOP) MessageMarkers.markInterrupted(it.content) else it.content
-        it.copy(content = body, reasoningReceiptJson = receipt)
+        val prefix = MessageMarkers.continuationPrefix(it.content) ?: it.content
+        val body = if (endRequest == ChatEndRequest.STOP) MessageMarkers.markInterrupted(prefix) else prefix
+        it.copy(content = body, reasoningReceiptJson = receipt).takeUnless(UIMessage::isEmptyChatReply)
     }
 
     @Volatile

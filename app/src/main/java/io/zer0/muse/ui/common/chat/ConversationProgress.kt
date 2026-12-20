@@ -39,6 +39,8 @@ internal class ConversationProgress(private val enabled: Boolean, private val us
         return text + "\n\n" + remainder.trimStart()
     }
 
+    fun snapshotForPersistence(body: String): String = present(InternalMarkupSanitizer.stripForDisplay(body))
+
     fun newBody(body: String): String {
         var remaining = body
         if (text.isNotEmpty() && remaining.startsWith("$text\n")) remaining = remaining.removePrefix(text).trimStart()
