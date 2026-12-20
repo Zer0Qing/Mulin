@@ -2844,7 +2844,9 @@ class OpenAIProvider(
         // "Store must be set to false"(真实用户实测)。
         val isCodex = isCodexBackend()
         val store = if (isCodex) false else null
-        val isGpt62Sol = effectiveModel.equals("gpt-6.2-sol", ignoreCase = true)
+        // A custom model is sent verbatim. Only the selected model goes through prefix stripping.
+        val overrideModel = (customBody["model"] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }
+        val isGpt62Sol = (overrideModel?.content ?: effectiveModel).equals("gpt-6.2-sol", ignoreCase = true)
 
         val functionTools = request.tools.takeIf { request.model.allowsToolCalling(compat.supportsToolCalling) }
             ?.mapNotNull { it.toOpenAISafely() }
