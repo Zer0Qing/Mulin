@@ -236,6 +236,93 @@ class AssistantDefaultPromptMigrationTest {
         assertEquals(restored.copy(name = "小聆"), repository.getById("default"))
     }
 
+    @Test
+    fun restoredDefaultLookingRenamesSurviveWithoutTheSourceDevicePreferences() = runBlocking {
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        val target = AssistantRepository(db.assistantDao(), context, settings, database = db)
+        for ((previous, chosen, language) in listOf(
+            Triple("小聆", "Default Assistant", "zh"),
+            Triple("小聆", "Xiaoling", "zh"),
+            Triple("Xiaoling", "小聆", "es"),
+        )) {
+            every { settings.getLanguageSync() } returns language
+            val original = defaultAssistant(name = previous)
+            val restored = original.copy(name = chosen)
+            db.assistantDao().deleteAll()
+            db.assistantDao().insertAll(listOf(restored))
+            db.assistantRoleRevisionDao().insert(
+                AssistantRoleRevision(
+                    assistantId = restored.id,
+                    replacedAt = restored.updatedAt,
+                    profileJson = AppJson.encodeToString(AssistantRoleProfile.serializer(), original.roleProfile()),
+                ),
+            )
+            target.reconcileAfterRestore("default")
+            assertEquals(restored, target.getById("default"))
+            repeat(2) { target.ensureDefaultExists() }
+            assertEquals(restored, target.getById("default"))
+        }
+    }
+
+    @Test
+    fun missingOrDamagedHistoryDoesNotAuthorizeRenamingAnUnverifiedRow() = runBlocking {
+        val seed = defaultAssistant(name = "Xiaoling").copy(createdAt = 10L, updatedAt = 10L)
+        for (row in listOf(
+            seed.copy(updatedAt = 20L),
+            seed.copy(avatarImageUrl = ""),
+            seed.copy(systemPrompt = "Synthetic custom prompt"),
+            seed.copy(personaDefinition = "Synthetic custom persona"),
+        )) {
+            db.assistantDao().upsert(row)
+            repository.reconcileAfterRestore("default")
+            repository.ensureDefaultExists()
+            assertEquals(row, repository.getById("default"))
+        }
+        db.assistantDao().upsert(seed)
+        db.assistantRoleRevisionDao().insert(AssistantRoleRevision(assistantId = "default", replacedAt = 20L, profileJson = "{}"))
+        repository.reconcileAfterRestore("default")
+        repository.ensureDefaultExists()
+        assertEquals(seed, repository.getById("default"))
+    }
+
+    @Test
+    fun noHistoryAccessOrPotentiallyTruncatedRevisionsCannotProveTheNameWasNeverEdited() = runBlocking {
+        val seed = defaultAssistant(name = "Xiaoling").copy(createdAt = 10L, updatedAt = 10L)
+        db.assistantDao().upsert(seed)
+        AssistantRepository(db.assistantDao(), context).ensureDefaultExists()
+        assertEquals(seed, repository.getById("default"))
+
+        val revisions = db.assistantRoleRevisionDao()
+        repeat(20) { index ->
+            val previous = seed.copy(summary = "Synthetic revision $index")
+            revisions.insert(
+                AssistantRoleRevision(
+                    assistantId = seed.id,
+                    replacedAt = 20L + index,
+                    profileJson = AppJson.encodeToString(AssistantRoleProfile.serializer(), previous.roleProfile()),
+                ),
+            )
+        }
+        repository.reconcileAfterRestore("default")
+        repository.ensureDefaultExists()
+        assertEquals(seed, repository.getById("default"))
+    }
+
+    @Test
+    fun untouchedSpanishSeedLocalizesAcrossRestartsWithoutEditingThePersona() = runBlocking {
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        every { settings.getLanguageSync() } returns "es"
+        val localized = AssistantRepository(db.assistantDao(), context, settings, database = db)
+        val original = checkNotNull(localized.getById(localized.ensureDefaultExists()))
+        assertEquals("Xiaoling", original.name)
+        every { settings.getLanguageSync() } returns "zh"
+        repeat(2) { localized.ensureDefaultExists() }
+        assertEquals(original.copy(name = "小聆"), localized.getById("default"))
+        every { settings.getLanguageSync() } returns "es"
+        repeat(2) { localized.ensureDefaultExists() }
+        assertEquals(original, localized.getById("default"))
+    }
+
     private fun defaultAssistant(id: String = "default", name: String): AssistantEntity = AssistantEntity(
         id = id,
         name = name,

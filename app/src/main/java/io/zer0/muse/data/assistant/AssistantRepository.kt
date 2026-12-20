@@ -408,7 +408,7 @@ class AssistantRepository(
                     profileJson = AppJson.encodeToString(AssistantRoleProfile.serializer(), previousProfile),
                 ),
             )
-            revisions.trim(assistant.id, 20)
+            revisions.trim(assistant.id, ROLE_HISTORY_LIMIT)
         }
         val memoryChanged = previous != null &&
             (previous.memoryEnabled != assistant.memoryEnabled || previous.useGlobalMemory != assistant.useGlobalMemory)
@@ -650,9 +650,12 @@ class AssistantRepository(
         reconcileBuiltInAssistant()
         val allSkillIds = SkillExecutor.BUILT_IN_SKILLS.map { it.id }
         if (dao.count() == 0) {
+            val createdAt = System.currentTimeMillis()
             dao.insertIgnore(
                 AssistantEntity(
                     id = BUILT_IN_ASSISTANT_ID,
+                    createdAt = createdAt,
+                    updatedAt = createdAt,
                     name = builtInDisplayName(),
                     avatarEmoji = "",
                     avatarImageUrl = "android.resource://${context.packageName}/$BUILT_IN_ASSISTANT_AVATAR_PATH",
@@ -721,18 +724,31 @@ class AssistantRepository(
             return
         }
 
-        // Role revisions also travel with backups. Only a non-default historical name is evidence of a user rename.
-        val profiles = database?.assistantRoleRevisionDao()?.profilesFor(current.id).orEmpty()
+        // The local edit flag does not travel with a backup. Even another shipped name can be a user choice.
+        val profiles = database?.assistantRoleRevisionDao()?.profilesFor(current.id) ?: return
+        if (profiles.size >= ROLE_HISTORY_LIMIT || profiles.isEmpty() && !isUntouchedDefaultSeed(current)) return
         if (profiles.any { encoded ->
-                val historicalName = resultOf { AppJson.decodeFromString<AssistantRoleProfile>(encoded).name }
-                    .onError { _, error -> Logger.w("AssistantRepo", "Unable to verify the previous assistant name", error) }
-                    .getOrNull()
-                historicalName == null || historicalName !in LEGACY_DEFAULT_NAMES
+                resultOf { AppJson.decodeFromString<AssistantRoleProfile>(encoded).name }
+                    .onError { _, _ -> Logger.w("AssistantRepo", "Unable to verify the previous assistant name") }
+                    .getOrNull() != current.name
             }
         ) {
             return
         }
         dao.renameUneditedDefault(current.name, current.createdAt, displayName)
+    }
+
+    private fun isUntouchedDefaultSeed(assistant: AssistantEntity): Boolean {
+        if (assistant.createdAt <= 0 || assistant.updatedAt != assistant.createdAt ||
+            assistant.avatarImageUrl != "android.resource://${context.packageName}/$BUILT_IN_ASSISTANT_AVATAR_PATH"
+        ) {
+            return false
+        }
+        val shippedPrompt = DefaultPersonaTemplate.entries.any { it.fallback == assistant.systemPrompt } ||
+            DefaultPersonaTemplate.matchLegacy(assistant.systemPrompt) != null
+        return shippedPrompt && assistant.summary.isEmpty() && assistant.avatarEmoji.isEmpty() &&
+            assistant.personaDefinition.isEmpty() && assistant.thinkingChain.isEmpty() &&
+            assistant.messageTemplate.isEmpty() && assistant.presetMessagesJson == "[]" && assistant.roleVoiceSettingsJson.isEmpty()
     }
 
     private fun builtInDisplayName(): String {
@@ -780,6 +796,7 @@ class AssistantRepository(
     }
 
     companion object {
+        private const val ROLE_HISTORY_LIMIT = 20
         private const val KEY_DEFAULT_CATALOG_CHECKED = "default_catalog_checked_creation"
 
         // Fingerprint ordered snapshots to leave partial and reordered selections alone.
