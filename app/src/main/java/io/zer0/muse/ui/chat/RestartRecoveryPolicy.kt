@@ -5,18 +5,11 @@ import io.zer0.ai.core.UIMessage
 import io.zer0.muse.R
 import io.zer0.muse.chat.ToolRecoveryKey
 import io.zer0.muse.data.ChatPreferences
+import io.zer0.muse.data.chat.ChatIntentRules
 import io.zer0.muse.data.chat.delegationReceiptAnchor
 import io.zer0.muse.data.session.MessageMarkers
 
-private val continueCommands = setOf(
-    "继续", "请继续", "繼續", "請繼續", "continue", "please continue",
-    "続けて", "続けてください", "계속", "계속해 주세요", "계속해주세요",
-    "продолжай", "пожалуйста, продолжай", "continúa", "por favor, continúa",
-    "continue, por favor", "continuer", "bitte weiter",
-)
-
-internal fun isRestartContinueCommand(text: String): Boolean =
-    text.trim().trimEnd { it in ".!?。！？…．" }.trimEnd().lowercase() in continueCommands
+internal fun isRestartContinueCommand(text: String): Boolean = ChatIntentRules.isContinueCommand(text)
 
 internal data class RestartRecoveryTarget(
     val reply: UIMessage,

@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.common.chat
 
+import io.zer0.muse.data.chat.ChatIntentRules
 import io.zer0.muse.data.session.ReplyTextKind
 import io.zer0.muse.data.session.classifyReplyText
 import io.zer0.muse.data.session.explicitlyAllowsNoText
@@ -24,7 +25,7 @@ internal const val CONVERSATION_PROGRESS_PROMPT =
 /** Presentation state owned by one generation. The provider and completion policy use the round body. */
 internal class ConversationProgress(private val enabled: Boolean, private val userText: String) {
     private val updates = linkedSetOf<String>()
-    val allowsProgress = enabled && !explicitlyAllowsNoText(userText) && !strictOutput.containsMatchIn(userText)
+    val allowsProgress = enabled && !explicitlyAllowsNoText(userText) && !ChatIntentRules.requestsStrictOutput(userText)
     var text = ""
         private set
 
@@ -58,10 +59,5 @@ internal class ConversationProgress(private val enabled: Boolean, private val us
 
     private companion object {
         val hiddenContainer = Regex("(?i)[<\\[]\\s*/?\\s*(analysis|reasoning|draft|scratchpad)\\b")
-        val strictOutput = Regex(
-            """(?i)\b(?:only|just|exactly|strict(?:ly)?)\b.{0,32}\b(?:JSON|CSV|XML|YAML|code)\b|""" +
-                """(?i)^\s*(?:please )?(?:reply|answer|respond) (?:only|just) with (?:an? |one )?emoji[.!]?\s*$|""" +
-                """(?i)\b(?:JSON|CSV|XML|YAML|code)\b.{0,16}\bonly\b|(?:仅|只|不要.{0,6}额外).{0,12}(?:JSON|CSV|XML|YAML|代码|正文)""",
-        )
     }
 }
