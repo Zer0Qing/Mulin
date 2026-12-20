@@ -266,6 +266,11 @@ internal class McpLogin(
         }
     }
 
+    sealed interface CallOutcome {
+        data class NotDispatched(val reason: String) : CallOutcome
+        data class Response(val result: McpToolCallResult?) : CallOutcome
+    }
+
     suspend fun call(
         serverId: String,
         client: McpClient,
@@ -274,11 +279,8 @@ internal class McpLogin(
         execution: ToolExecutionContext?,
         timeoutMs: Long,
         revision: Long? = registry.serverStatuses.value[serverId]?.catalogRevision,
-    ): McpToolCallResult? {
-        val denied = McpToolCallResult(
-            isError = true,
-            content = listOf(JsonObject(mapOf("type" to JsonPrimitive("text"), "text" to JsonPrimitive("MCP permission changed. Request not sent.")))),
-        )
+    ): CallOutcome {
+        val denied = CallOutcome.NotDispatched("MCP permission changed. Request not sent.")
         if (execution?.mayExecute == null) return denied
         val epoch = client.authEpoch
         val transport = client.transportEpoch
@@ -301,10 +303,7 @@ internal class McpLogin(
         }
         if (!allowed()) return denied
         if (McpLoginPolicy.sensitiveResult(args.toString())) {
-            return McpToolCallResult(
-                isError = true,
-                content = listOf(JsonObject(mapOf("type" to JsonPrimitive("text"), "text" to JsonPrimitive("Enter credentials only in settings.")))),
-            )
+            return CallOutcome.NotDispatched("Enter credentials only in settings.")
         }
         val result = withTimeoutOrNull(timeoutMs + McpLoginPolicy.WAIT_MS) {
             client.callInteractive(tool.name, args, maySend = ::allowed) { page, signal ->
@@ -321,6 +320,6 @@ internal class McpLogin(
         ) {
             request(owner, server, client)
         }
-        return result
+        return CallOutcome.Response(result)
     }
 }

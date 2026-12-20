@@ -316,6 +316,45 @@ class ReceiptSemanticsTest {
     }
 
     @Test
+    fun onlyHostProofOfNoDispatchReleasesMcpAction() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val registry = ToolRegistry(context)
+        val name = "mcp_fake__submit"
+        val definition = ToolRegistry.ToolDef(
+            name, "Synthetic provider action", emptyMap(),
+            category = "mcp", riskLevel = ToolRiskLevel.NORMAL,
+            mcpOrigin = ToolRegistry.McpToolOrigin("fake", "submit", "synthetic"),
+        )
+        val denied = "Error: MCP permission changed. Request not sent."
+        var hostDenied = true
+        var writes = 0
+        check(registry.registerScopedJson(definition) { _, _ ->
+            if (hostDenied) ToolResultSemantics.recordNotDispatched(name) else writes++
+            denied
+        })
+        val captured = registry.captureDefinitions()
+        val snapshot = RouteTable.snapshot(captured.definitions, emptyList(), captured.registrations)
+        val execution = ToolExecutionContext(
+            "main", "test-space", "assistant", "test-session", requestUserMessageId = "one",
+        )
+        suspend fun send(id: String, args: String): String {
+            val call = ToolCall(id, name, args)
+            return TaskAction(call, execution, snapshot).dispatch(call, execution, true, current = { true }) {
+                registry.executeFromJson(name, args, execution)
+            }
+        }
+
+        assertEquals(denied, send("denied", "{}"))
+        assertEquals(0, writes)
+        val previous = PendingToolCallStore.swapStorageDirectory(null)
+        PendingToolCallStore.swapStorageDirectory(previous)
+        hostDenied = false
+        assertEquals(TaskActionPolicy.UNVERIFIED, send("sent", "{}"))
+        assertEquals(TaskActionPolicy.UNVERIFIED, send("retry", """{"extra":true}"""))
+        assertEquals(1, writes)
+    }
+
+    @Test
     fun localEmptyResultWithStructuredCompletionKeepsDisplayReceipt() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val registry = ToolRegistry(context)

@@ -19,8 +19,10 @@ import io.zer0.muse.runtime.StartupStage
 import io.zer0.muse.tools.ToolApprovalPolicy
 import io.zer0.muse.tools.ToolConfigStore
 import io.zer0.muse.tools.ToolIdentityBinding
+import io.zer0.muse.tools.ToolOutcome
 import io.zer0.muse.tools.ToolPermissionResolver
 import io.zer0.muse.tools.ToolRegistry
+import io.zer0.muse.tools.ToolResultSemantics
 import io.zer0.muse.tools.ToolSchemaRules
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -843,22 +845,26 @@ class McpRegistry(
                         riskLevel = ToolPermissionResolver.riskLevelFor(registeredName),
                     ),
                 ) { args, execution ->
+                    suspend fun refuseBeforeDispatch(message: String): String {
+                        ToolResultSemantics.recordNotDispatched(registeredName)
+                        return "Error: $message"
+                    }
                     if (RuntimeRecovery.isSafeModeActive(context)) {
-                        return@registerScopedJson "Error: ${RuntimeRecovery.SAFE_MODE_MESSAGE}"
+                        return@registerScopedJson refuseBeforeDispatch(RuntimeRecovery.SAFE_MODE_MESSAGE)
                     }
                     val run = synchronized(connectionLock) {
-                        if (clients[serverId] !== client) return@registerScopedJson "Error: MCP 连接已更改，请重新选择工具。"
+                        if (clients[serverId] !== client) return@synchronized null
                         runHistory.start(
                             ExtensionRunHistory.key(serverId),
                             ExtensionOperation.MCP_CALL,
                             execution = execution,
                             target = ExtensionRunHistory.key(tool.name),
                         )
-                    }
+                    } ?: return@registerScopedJson refuseBeforeDispatch("MCP 连接已更改，请重新选择工具。")
                     run.step(ExtensionStage.ACCESS)
                     if (client.state.value != McpConnectionState.CONNECTED) {
                         run.finish(ExtensionFailure.DISCONNECTED)
-                        return@registerScopedJson "Error: MCP 连接已更改，请重新选择工具。"
+                        return@registerScopedJson refuseBeforeDispatch("MCP 连接已更改，请重新选择工具。")
                     }
                     val legacyName = McpToolName.legacyName(serverId, tool.name)
                     if (registeredName != legacyName &&
@@ -866,16 +872,22 @@ class McpRegistry(
                         toolConfigStore.getConfiguredPolicy(registeredName) == null
                     ) {
                         run.finish(ExtensionFailure.DENIED)
-                        return@registerScopedJson "Error: MCP 工具已被旧工具策略禁用。请在工具设置中确认新的工具名。"
+                        return@registerScopedJson refuseBeforeDispatch("MCP 工具已被旧工具策略禁用。请在工具设置中确认新的工具名。")
                     }
                     val timeoutMs = _servers.value.firstOrNull { it.id == serverId }
                         ?.requestTimeoutMs
                         ?.coerceIn(1_000L, 120_000L)
                         ?: 30_000L
                     try {
+                        val result = when (val call = login.call(serverId, client, tool, args, execution, timeoutMs, revision)) {
+                            is McpLogin.CallOutcome.NotDispatched -> {
+                                run.finish(ExtensionFailure.DENIED)
+                                return@registerScopedJson refuseBeforeDispatch(call.reason)
+                            }
+                            is McpLogin.CallOutcome.Response -> call.result
+                        }
                         run.step(ExtensionStage.DISPATCH)
                         run.step(ExtensionStage.RESPONSE)
-                        val result = login.call(serverId, client, tool, args, execution, timeoutMs, revision)
                         if (result == null) {
                             run.finish(ExtensionFailure.TIMEOUT)
                             // 超时不再静默：使用 server 配置的 requestTimeoutMs 回传失败原因
@@ -886,6 +898,7 @@ class McpRegistry(
                                 "$serverId / ${tool.name} (${timeoutMs / 1000}s)",
                             )
                         } else if (result.isError) {
+                            ToolResultSemantics.recordMcpReceipt(registeredName, result)
                             run.finish(ExtensionFailure.REMOTE_ERROR)
                             Logger.w(TAG, "MCP tool returned an error")
                             "Error: " + McpToolResultPresentation.formatToolResult(result)
@@ -907,7 +920,7 @@ class McpRegistry(
                             scope.launch {
                                 RuntimeRecovery.recordMinimalToolSuccess(context, "mcp:$serverId/${tool.name}")
                             }
-                            io.zer0.muse.tools.ToolResultSemantics.recordMcpReceipt(registeredName, result)
+                            ToolResultSemantics.recordMcpReceipt(registeredName, result)
                             McpToolResultPresentation.formatToolResult(result)
                         }
                     } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -1123,14 +1136,19 @@ class McpRegistry(
         ) { args ->
             bindServerToAssistant(args["server_id"].orEmpty().trim(), args["assistant_id"].orEmpty().trim().ifBlank { "default" })
         }
-        toolRegistry.register(def("mcp_mgmt_reconnect", "重新连接已配置的 MCP 服务器并刷新工具列表。", mapOf("id" to "MCP server id"), setOf("id"))) { args ->
+        toolRegistry.registerOutcome(
+            def("mcp_mgmt_reconnect", "重新连接已配置的 MCP 服务器并刷新工具列表。", mapOf("id" to "MCP server id"), setOf("id")),
+        ) { args ->
             val id = args["id"].orEmpty().trim()
-            if (_servers.value.none { it.id == id }) {
-                "找不到 MCP 服务器: $id"
-            } else if (reconnect(id)) {
-                "已开始重连 MCP 服务器 $id。"
+            val exists = _servers.value.any { it.id == id }
+            if (exists && reconnect(id)) {
+                return@registerOutcome ToolOutcome.ok("已开始重连 MCP 服务器 $id。")
+            }
+            ToolResultSemantics.recordNotDispatched("mcp_mgmt_reconnect")
+            if (!exists) {
+                ToolOutcome.error("找不到 MCP 服务器: $id")
             } else {
-                "无法重连 MCP 服务器 $id，请先启用并检查配置。"
+                ToolOutcome.error("无法重连 MCP 服务器 $id，请先启用并检查配置。")
             }
         }
     }

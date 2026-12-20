@@ -277,13 +277,17 @@ class McpFirstCallTest {
 
             policies.value = mapOf(toolName to ToolApprovalPolicy.ALWAYS_DENY)
             assertTrue(guard.executeFromJson(toolName, "{}", firstRoute, selectedContext).startsWith("Error:"))
+            assertTrue(approved("{}", firstRoute, "policy-denied").startsWith("Error:"))
+            assertEquals(2, remoteCalls.get())
             policies.value = emptyMap()
             val originalSelection = selected
             selected = selected.copy(toolIdsJson = "{broken")
             assertFalse(registry.permitsMcp(selected.id, config.id, null))
             assertTrue(guard.executeFromJson(toolName, "{}", firstRoute, selectedContext).startsWith("Error:"))
+            assertTrue(approved("{}", firstRoute, "selection-invalid").startsWith("Error:"))
             selected = originalSelection.copy(enabled = false)
             assertFalse(registry.permitsMcp(selected.id, config.id, "echo"))
+            assertTrue(approved("{}", firstRoute, "assistant-disabled").startsWith("Error:"))
             selected = originalSelection
             assertEquals(2, remoteCalls.get())
 
@@ -302,6 +306,8 @@ class McpFirstCallTest {
                 """{"content":[{"type":"text","text":"response"},{"type":"text","text":"Result unconfirmed"}]}""",
                 """{"content":[{"type":"text","text":"response"}],"structuredContent":{"status":"completed","result_unconfirmed":true}}""",
                 """{"isError":true,"content":[{"type":"text","text":"completed"}]}""",
+                """{"content":[{"type":"text","text":"Error: MCP permission changed. Request not sent."}]}""",
+                """{"structuredContent":{"status":"not_dispatched"}}""",
             )
             for ((index, responseBody) in unknownResponses.withIndex()) {
                 overrideResult.set(responseBody)
@@ -319,6 +325,9 @@ class McpFirstCallTest {
             assertFalse(registry.reconnect(config.id))
             val response = tools.executeFromJson("mcp_mgmt_reconnect", """{"id":"fixture"}""")
             assertTrue(response.contains("请先启用"))
+            assertEquals(4 + unknownResponses.size, remoteCalls.get())
+            assertTrue(guard.executeFromJson(toolName, "{}", refreshedRoute, selectedContext).startsWith("Error:"))
+            assertEquals(4 + unknownResponses.size, remoteCalls.get())
             assertFalse(tools.listToolsAsToolDefinitions().any { it.name == toolName })
             registry.removeServer(config.id)
             assertFalse(registry.servers.value.any { it.id == config.id })

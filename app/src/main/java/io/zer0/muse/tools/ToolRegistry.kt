@@ -1180,15 +1180,17 @@ class ToolRegistry(
             else -> ToolResultSemantics.Verdict.IGNORED
         }
         val trustedReceipt = wireReceipt == ToolResultSemantics.Verdict.CONFIRMED
+        val notDispatched = wireReceipt == ToolResultSemantics.Verdict.NOT_DISPATCHED
         val untrusted = outcome.resultUnconfirmed ||
-            !outcome.isError && (wireReceipt == ToolResultSemantics.Verdict.UNKNOWN ||
+            !notDispatched && !outcome.isError && (wireReceipt == ToolResultSemantics.Verdict.UNKNOWN ||
                 !localCompletion && (actionReceipt != null || receipt.provider != null) && !trustedReceipt ||
                 outcome.content.isBlank() && TaskActionPolicy.requiresTrustedReceipt(name, definition) &&
                 !trustedReceipt)
-        receipt.outcome = if (outcome.isError || untrusted) {
-            ToolResultSemantics.Verdict.UNKNOWN
-        } else {
-            ToolResultSemantics.Verdict.CONFIRMED
+        receipt.outcome = when {
+            untrusted -> ToolResultSemantics.Verdict.UNKNOWN
+            notDispatched -> ToolResultSemantics.Verdict.NOT_DISPATCHED
+            outcome.isError -> ToolResultSemantics.Verdict.UNKNOWN
+            else -> ToolResultSemantics.Verdict.CONFIRMED
         }
         val content = when {
             untrusted -> TaskActionPolicy.UNVERIFIED

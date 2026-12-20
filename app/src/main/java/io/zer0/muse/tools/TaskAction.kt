@@ -106,6 +106,9 @@ internal class TaskAction(
         // tool receipt does not certify a provider's balance, eligibility or completion.
         val receipt = ToolResultSemantics.Capture(call.name)
         val result = withContext(receipt) { execute() }
+        if (receipt.outcome == ToolResultSemantics.Verdict.NOT_DISPATCHED) {
+            return withContext(NonCancellable) { TaskActionJournal.withdraw(claim) ?: result }
+        }
         // A display result that requires verification cannot close the root as received.
         val received = !TaskActionPolicy.isUnknownOutcome(result, call.name, definition) &&
             TaskActionPolicy.received(

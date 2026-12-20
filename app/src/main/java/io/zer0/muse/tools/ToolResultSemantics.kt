@@ -19,7 +19,7 @@ import kotlinx.coroutines.currentCoroutineContext
  * result. Nested arbitrary payloads are treated as user content rather than metadata.
  */
 internal object ToolResultSemantics {
-    enum class Verdict { IGNORED, CONFIRMED, UNKNOWN }
+    enum class Verdict { IGNORED, CONFIRMED, UNKNOWN, NOT_DISPATCHED }
 
     private val explicitUnknownPrefixes = listOf(
         ToolResultJudge.UNKNOWN_OUTCOME_PREFIX,
@@ -111,6 +111,11 @@ internal object ToolResultSemantics {
 
     suspend fun recordProviderReceipt(toolName: String, metadata: JsonElement?) {
         currentCoroutineContext()[Capture]?.takeIf { it.toolName == toolName }?.provider = providerReceipt(metadata)
+    }
+
+    /** Host-owned preflight proof. Provider text and JSON are never mapped to this verdict. */
+    suspend fun recordNotDispatched(toolName: String) {
+        currentCoroutineContext()[Capture]?.takeIf { it.toolName == toolName }?.provider = Verdict.NOT_DISPATCHED
     }
 
     /** Called with the decoded response of the current MCP request, before presentation. */
