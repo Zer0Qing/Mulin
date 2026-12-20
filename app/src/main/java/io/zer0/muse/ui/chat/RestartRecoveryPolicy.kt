@@ -4,6 +4,7 @@ import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.muse.R
 import io.zer0.muse.chat.ToolRecoveryKey
+import io.zer0.muse.data.chat.delegationReceiptAnchor
 import io.zer0.muse.data.session.MessageMarkers
 
 private val continueCommands = setOf(

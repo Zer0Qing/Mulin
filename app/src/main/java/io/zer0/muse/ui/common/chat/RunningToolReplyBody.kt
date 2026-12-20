@@ -34,7 +34,7 @@ internal fun RunningToolReplyBody(preferences: ChatPreferences) {
             text = stringResource(R.string.chat_running_tool_reply),
             modifier = if (bubbleless) Modifier else Modifier.padding(MusePaddings.bubbleInner),
             style = ChatBodyTypography.style(
-                MaterialTheme.typography.bodyMedium, preferences.messageFontScale, preferences.messageLetterSpacingEm,
+                MaterialTheme.typography.bodyMedium, preferences,
             ),
         )
     }
