@@ -31,6 +31,11 @@ import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_AVATAR_PATH
 import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_ID
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.theme.DarkInk
+import io.zer0.muse.ui.theme.DarkSurface
+import io.zer0.muse.ui.theme.Ink
+import io.zer0.muse.ui.theme.LightSurface
+import io.zer0.muse.ui.theme.LocalIsDarkTheme
 import io.zer0.muse.ui.theme.MuseAvatarSize
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.menuOutline
@@ -75,9 +80,16 @@ fun AssistantAvatar(
     val colors = MaterialTheme.colorScheme
     var loadFailed by remember(imageUrl) { mutableStateOf(false) }
     val photo = imageUrl.isNotBlank() && imageUrl != silhouetteUrl && !loadFailed
+    val builtInPortrait = !photo && (builtIn || showBuiltInBotPortrait && imageUrl == silhouetteUrl)
+    val darkTheme = LocalIsDarkTheme.current
+    val background = when {
+        !builtInPortrait -> colors.surfaceContainer
+        darkTheme -> DarkSurface
+        else -> LightSurface
+    }
 
     Box(
-        modifier = modifier.size(avatarSize).clip(CircleShape).background(colors.surfaceContainer)
+        modifier = modifier.size(avatarSize).clip(CircleShape).background(background)
             .border(BorderStroke(MuseBorderWidth.hairline, colors.menuOutline), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
@@ -94,10 +106,10 @@ fun AssistantAvatar(
                     contentScale = ContentScale.Crop,
                 )
             }
-            builtIn || showBuiltInBotPortrait && imageUrl == silhouetteUrl -> Image(
+            builtInPortrait -> Image(
                 painter = painterResource(silhouetteRes),
                 contentDescription = avatarDescription,
-                colorFilter = ColorFilter.tint(colors.onSurface),
+                colorFilter = ColorFilter.tint(if (darkTheme) DarkInk else Ink),
                 modifier = Modifier.matchParentSize(),
                 contentScale = ContentScale.Fit,
             )

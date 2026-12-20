@@ -146,6 +146,7 @@ internal fun InputBar(
     callbacks: InputBarCallbacks = InputBarCallbacks(),
     host: ComposerHostOptions = ComposerHostOptions(),
     voiceAmplitudes: State<List<Float>>? = null,
+    useTonalContainer: Boolean = false,
 ) {
     val hapticFeedback = LocalHapticFeedback.current
     // B7-07: 从聚合状态/回调中解包,保持函数体原有逻辑不变
@@ -741,11 +742,18 @@ internal fun InputBar(
             )
         }
 
+        val colors = MaterialTheme.colorScheme
+        val containerColor = if (useTonalContainer) colors.surfaceContainer else colors.surface
         val glassEnabled = state.glassActive && state.glassConfig.enabled
+        val placeholderColor = when {
+            glassEnabled -> colors.onSurface
+            useTonalContainer -> colors.onSurfaceVariant
+            else -> colors.outline
+        }
         val islandModifier: Modifier = if (glassEnabled) {
             io.zer0.muse.ui.theme.glassSurfaceModifier(
                 shape = MuseShapes.composer,
-                surfaceColor = MaterialTheme.colorScheme.surface,
+                surfaceColor = containerColor,
                 config = state.glassConfig,
                 role = io.zer0.muse.ui.theme.GlassRole.COMPOSER,
             )
@@ -754,7 +762,7 @@ internal fun InputBar(
         }
         ComposerWidth(composerExpansion, voiceExpansion = voiceWidthExpansion) { width ->
             Surface(
-                color = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.surface,
+                color = if (glassEnabled) Color.Transparent else containerColor,
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 shape = MuseShapes.composer,
                 border = if (glassEnabled) null else BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
@@ -1065,7 +1073,7 @@ internal fun InputBar(
                         expansion = composerExpansion,
                         visible = !voiceStatusActive,
                         onFocusChanged = { composerFocused.value = it },
-                        placeholderColor = if (glassEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                        placeholderColor = placeholderColor,
                         canSend = canSend,
                         isStreaming = isStreaming,
                         enabled = host.inputEnabled || isQueueSaving,

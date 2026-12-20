@@ -106,6 +106,7 @@ internal fun RichInputBar(
     // 由输入胶囊统一消费键盘和导航栏内边距。
     InputBar(
         voiceAmplitudes = recordingAmplitudes,
+        useTonalContainer = true,
         host = ComposerHostOptions(sendEnabled = sendEnabled),
         state = MuseInputState(
             text = text,
