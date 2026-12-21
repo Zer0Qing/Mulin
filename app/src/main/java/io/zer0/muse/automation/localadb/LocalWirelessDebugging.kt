@@ -62,6 +62,15 @@ internal class LocalWirelessDebugging(
     scope: CoroutineScope,
 ) {
     enum class Status { DISCONNECTED, CONNECTED }
+    enum class ConnectionPhase {
+        NEEDS_PAIRING,
+        AUTHORIZED,
+        DISCOVERING,
+        CONNECTING,
+        CONNECTED,
+        RECONNECTING,
+        REQUIRES_INTERVENTION,
+    }
     enum class WirelessSetting { ON, OFF, UNKNOWN }
     enum class SetupResult {
         PAIRED,
@@ -69,6 +78,7 @@ internal class LocalWirelessDebugging(
         INVALID_INPUT,
         DEBUGGING_OFF,
         NO_IDENTITY,
+        IDENTITY_ERROR,
         SHELL_UNAVAILABLE,
         PAIR_FAILED,
         PAIR_REJECTED,
@@ -85,19 +95,32 @@ internal class LocalWirelessDebugging(
 
     private val mutex = Mutex()
     private val identityFile = AtomicFile(File(context.noBackupFilesDir, "muse-local-adb-key"))
+    private val lastPortFile = AtomicFile(File(context.noBackupFilesDir, "muse-local-adb-port"))
     private val packageName = context.packageName
     private var connection: MuseAdbConnection? = null
     private var observation: Observation? = null
     private val _status = MutableStateFlow(Status.DISCONNECTED)
     val status = _status.asStateFlow()
+    private val _phase = MutableStateFlow(ConnectionPhase.NEEDS_PAIRING)
+    val phase = _phase.asStateFlow()
+    private val _lastPort = MutableStateFlow<Int?>(null)
+    val lastPort = _lastPort.asStateFlow()
     private val _wirelessSetting = MutableStateFlow(WirelessSetting.UNKNOWN)
     val wirelessSetting = _wirelessSetting.asStateFlow()
 
     init {
+        _lastPort.value = readLastPort()
+        _phase.value = if (hasStoredIdentity()) ConnectionPhase.AUTHORIZED else ConnectionPhase.NEEDS_PAIRING
         if (supported) {
             val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
                 override fun onChange(selfChange: Boolean) {
-                    scope.launch { refresh() }
+                    scope.launch {
+                        val wasOff = _wirelessSetting.value == WirelessSetting.OFF
+                        refresh()
+                        if (wasOff && _wirelessSetting.value == WirelessSetting.ON && hasStoredIdentity()) {
+                            autoReconnect()
+                        }
+                    }
                 }
             }
             try {
@@ -138,10 +161,87 @@ internal class LocalWirelessDebugging(
     }
 
     suspend fun connect(port: Int?): SetupResult = mutex.withLock {
-        if (!supported || !validPort(port)) return@withLock SetupResult.INVALID_INPUT
+        connectLocked(port)
+    }
+
+    /**
+     * Bounded single-flight reconnection using the previously authorized identity:
+     * 1) verifies an existing live connection,
+     * 2) retries the last known connect port,
+     * 3) discovers the dynamic TLS connect port via mDNS/NSD.
+     *
+     * Never bypasses Android pairing consent; stops immediately on unauthorized,
+     * expired pairing, identity corruption, or disabled wireless debugging.
+     */
+    suspend fun autoReconnect(
+        maxAttempts: Int = AUTO_RECONNECT_MAX_ATTEMPTS,
+        backoffMs: List<Long> = AUTO_RECONNECT_BACKOFF_MS,
+        discoverPort: suspend () -> LocalAdbDiscovery.Result = {
+            LocalAdbDiscovery.find(context, LocalAdbDiscovery.CONNECT_SERVICE_TYPE, preferredPort = _lastPort.value)
+        },
+        delayFn: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+    ): SetupResult = mutex.withLock {
+        if (!supported) return@withLock SetupResult.CONNECT_FAILED
+        if (wirelessDebuggingOff()) {
+            closeConnection()
+            _phase.value = ConnectionPhase.REQUIRES_INTERVENTION
+            return@withLock SetupResult.DEBUGGING_OFF
+        }
+        val active = connection
+        if (active != null && active.isConnected && attempt("verify connection") { shell(active, "id -u")?.trim() } == SHELL_UID) {
+            _phase.value = ConnectionPhase.CONNECTED
+            return@withLock SetupResult.CONNECTED
+        }
+        if (!hasStoredIdentity()) {
+            _phase.value = ConnectionPhase.NEEDS_PAIRING
+            return@withLock SetupResult.NO_IDENTITY
+        }
+        _phase.value = ConnectionPhase.RECONNECTING
+        var lastResult = SetupResult.CONNECT_FAILED
+        val lastKnown = _lastPort.value
+        if (validPort(lastKnown)) {
+            lastResult = connectLocked(lastKnown)
+            if (lastResult == SetupResult.CONNECTED || shouldAbortReconnect(lastResult)) {
+                return@withLock lastResult
+            }
+        }
+        val attempts = maxAttempts.coerceIn(1, 5)
+        for (index in 0 until attempts) {
+            _phase.value = ConnectionPhase.DISCOVERING
+            val candidate = when (val discovered = discoverPort()) {
+                is LocalAdbDiscovery.Result.Found -> discovered.port
+                LocalAdbDiscovery.Result.NotFound,
+                LocalAdbDiscovery.Result.Failed,
+                -> null
+            }
+            if (candidate != null) {
+                lastResult = connectLocked(candidate)
+                if (lastResult == SetupResult.CONNECTED || shouldAbortReconnect(lastResult)) {
+                    return@withLock lastResult
+                }
+            }
+            if (index + 1 < attempts) {
+                val wait = backoffMs.getOrElse(index) { backoffMs.lastOrNull() ?: 1_000L }
+                if (wait > 0L) delayFn(wait)
+            }
+        }
+        _phase.value = if (lastResult == SetupResult.UNAUTHORIZED || lastResult == SetupResult.IDENTITY_ERROR) {
+            ConnectionPhase.REQUIRES_INTERVENTION
+        } else {
+            ConnectionPhase.AUTHORIZED
+        }
+        lastResult
+    }
+
+    private suspend fun connectLocked(port: Int?): SetupResult {
+        if (!supported || !validPort(port)) return SetupResult.INVALID_INPUT
         closeConnection()
-        if (wirelessDebuggingOff()) return@withLock SetupResult.DEBUGGING_OFF
-        attempt(
+        if (wirelessDebuggingOff()) {
+            _phase.value = ConnectionPhase.REQUIRES_INTERVENTION
+            return SetupResult.DEBUGGING_OFF
+        }
+        _phase.value = ConnectionPhase.CONNECTING
+        val result = attempt(
             "connect",
             onTimeout = { SetupResult.CONNECT_TIMED_OUT },
             onFailure = ::classifyConnectionFailure,
@@ -157,11 +257,25 @@ internal class LocalWirelessDebugging(
                 if (wirelessDebuggingOff()) return@attempt SetupResult.DEBUGGING_OFF
                 connection = client
                 _status.value = Status.CONNECTED
+                _phase.value = ConnectionPhase.CONNECTED
+                saveLastPort(requireNotNull(port))
                 SetupResult.CONNECTED
             } finally {
                 if (connection !== client) closeClient(client)
             }
         } ?: SetupResult.CONNECT_FAILED
+        if (result != SetupResult.CONNECTED) {
+            _phase.value = when (result) {
+                SetupResult.NO_IDENTITY -> ConnectionPhase.NEEDS_PAIRING
+                SetupResult.UNAUTHORIZED,
+                SetupResult.PAIRING_EXPIRED,
+                SetupResult.IDENTITY_ERROR,
+                SetupResult.DEBUGGING_OFF,
+                -> ConnectionPhase.REQUIRES_INTERVENTION
+                else -> ConnectionPhase.AUTHORIZED
+            }
+        }
+        return result
     }
 
     suspend fun refresh() = mutex.withLock {
@@ -189,10 +303,34 @@ internal class LocalWirelessDebugging(
         closeConnection()
         withContext(Dispatchers.IO) {
             identityFile.delete()
+            lastPortFile.delete()
+            _lastPort.value = null
+            _phase.value = ConnectionPhase.NEEDS_PAIRING
             val identityPath = identityFile.baseFile.path
             val keyFiles = listOf(identityPath, "$identityPath.bak", "$identityPath.new")
             if (keyFiles.any { File(it).exists() }) SetupResult.FORGET_FAILED else SetupResult.FORGOTTEN
         }
+    }
+
+    private fun hasStoredIdentity(): Boolean = identityFile.baseFile.exists()
+
+    private fun readLastPort(): Int? = runCatching {
+        lastPortFile.readFully().toString(Charsets.UTF_8).trim().toIntOrNull()
+    }.getOrNull()?.takeIf(::validPort)
+
+    private fun saveLastPort(port: Int) {
+        if (!validPort(port)) return
+        _lastPort.value = port
+        runCatching {
+            val stream = lastPortFile.startWrite()
+            try {
+                stream.write(port.toString().toByteArray(Charsets.UTF_8))
+                lastPortFile.finishWrite(stream)
+            } catch (e: IOException) {
+                lastPortFile.failWrite(stream)
+                throw e
+            }
+        }.onFailure { Logger.w(TAG, "Could not persist last local ADB port", it) }
     }
 
     suspend fun execute(sessionId: String, command: LocalAdbUiCommand): String = mutex.withLock {
@@ -389,6 +527,8 @@ internal class LocalWirelessDebugging(
             .joinToString(" ")
             .lowercase()
         return when {
+            "decrypt" in text || "credential" in text || "not encrypted" in text ||
+                "unexpected local debug" in text -> SetupResult.IDENTITY_ERROR
             "unauthor" in text || "not authorized" in text || "authentication" in text ||
                 "permission denied" in text -> SetupResult.UNAUTHORIZED
             "pair" in text && ("expire" in text || "invalid" in text || "reject" in text) -> SetupResult.PAIRING_EXPIRED
@@ -400,6 +540,18 @@ internal class LocalWirelessDebugging(
 
     companion object {
         val supported: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        internal fun shouldAbortReconnect(result: SetupResult): Boolean = when (result) {
+            SetupResult.DEBUGGING_OFF,
+            SetupResult.NO_IDENTITY,
+            SetupResult.IDENTITY_ERROR,
+            SetupResult.UNAUTHORIZED,
+            SetupResult.PAIRING_EXPIRED,
+            -> true
+            else -> false
+        }
+
+        internal const val AUTO_RECONNECT_MAX_ATTEMPTS = 3
+        internal val AUTO_RECONNECT_BACKOFF_MS: List<Long> = listOf(500L, 1_000L, 2_000L)
         internal fun classifyPairingFailure(error: Throwable): SetupResult {
             val causes = generateSequence(error) { it.cause }.toList()
             val pairingFailure = causes.filterIsInstance<BoundedAdbPairing.Failure>().firstOrNull()
