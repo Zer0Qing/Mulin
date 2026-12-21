@@ -133,7 +133,10 @@ object NodeScriptTool {
             return executeRemote(code, timeoutMs, computeTarget, runtime, onRemoteExecStarted)
         }
         return when {
-            !NodeLauncher.isAvailable(context) -> RuntimeMissing.toJson()
+            !NodeLauncher.isAvailable(context) -> {
+                ToolResultSemantics.recordNotDispatched(TOOL_NAME)
+                RuntimeMissing.toJson()
+            }
             else -> formatResultJson(evaluate(context, code, timeoutMs))
         }
     }
@@ -196,7 +199,10 @@ object NodeScriptTool {
         when {
             code.isBlank() -> SkillEngineResult.Error("参数 code 缺失或为空")
             code.length > MAX_SCRIPT_CHARS -> SkillEngineResult.Error("脚本超过最大长度($MAX_SCRIPT_CHARS 字符)")
-            !NodeLauncher.isAvailable(context) -> SkillEngineResult.Error(RuntimeMissing.toJson())
+            !NodeLauncher.isAvailable(context) -> {
+                ToolResultSemantics.recordNotDispatched(TOOL_NAME)
+                SkillEngineResult.Error(RuntimeMissing.toJson())
+            }
             else ->
                 ProcessSkillEngine(context).eval(
                     script = code,

@@ -136,9 +136,10 @@ object PythonScriptTool {
             return executeRemote(code, timeoutMs, computeTarget, runtime, onRemoteExecStarted)
         }
         return when {
-            PythonRuntime.availability(context) == PythonRuntime.Availability.RuntimeNotInstalled -> RuntimeMissing.toJson(
-                requiresPython = true,
-            )
+            PythonRuntime.availability(context) == PythonRuntime.Availability.RuntimeNotInstalled -> {
+                ToolResultSemantics.recordNotDispatched(TOOL_NAME)
+                RuntimeMissing.toJson(requiresPython = true)
+            }
             else -> formatResultJson(evaluate(context, code, timeoutMs))
         }
     }
@@ -192,8 +193,10 @@ object PythonScriptTool {
             code.length > MAX_SCRIPT_CHARS -> SkillEngineResult.Error("脚本超过最大长度($MAX_SCRIPT_CHARS 字符)")
             else -> {
                 when (val availability = PythonRuntime.availability(context)) {
-                    PythonRuntime.Availability.RuntimeNotInstalled ->
+                    PythonRuntime.Availability.RuntimeNotInstalled -> {
+                        ToolResultSemantics.recordNotDispatched(TOOL_NAME)
                         return@execute SkillEngineResult.Error(RuntimeMissing.toJson(requiresPython = true))
+                    }
                     is PythonRuntime.Availability.Unavailable ->
                         return@execute SkillEngineResult.Error(availability.reason)
                     is PythonRuntime.Availability.Available -> Unit

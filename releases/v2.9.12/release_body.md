@@ -233,6 +233,7 @@
 - 包含 Node.js 24.22.1 和 npm 11.19.1。
 - 提供 ARM64 和 x86_64 两种运行环境。
 - 修复旧版运行环境安装后提示「未找到 Python 3」的问题。
+- 本机缺少运行环境时，助手会提示安装。已经确认未启动的脚本不会再被标记为「结果未知」。
 - 提供多条外部下载线路，根据实际连接速度选择下载来源。
 - 改进线路超时、下载来源检查和安装包完整性校验。
 - 移除主应用中重复打包的旧版 Python 资源，运行环境继续按需下载安装。
@@ -525,6 +526,7 @@ This release adds and improves the following capabilities.
 - Includes Node.js 24.22.1 and npm 11.19.1.
 - Available for ARM64 and x86_64.
 - Fixed the “Python 3 not found” message seen after installing the previous runtime.
+- When the local runtime is missing, the assistant offers installation. Scripts confirmed to have never started are no longer reported as having an unknown outcome.
 - The app measures connection speeds to choose among several external download sources.
 - Improved route timeouts, download source checks and package integrity verification.
 - Removed redundant legacy Python assets from the main app. You can still install the runtime on demand.

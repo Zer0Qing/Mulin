@@ -9,6 +9,7 @@ import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.ToolCall
 import io.zer0.ai.core.UIMessage
+import io.zer0.muse.chat.PendingToolCallStore
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.data.skill.SkillRepository
@@ -125,6 +126,7 @@ class ToolOrchestratorReadOnlyParallelTest {
 
     private class FakeToolLoopHost(
         private val results: ArrayDeque<StreamRoundResult>,
+        private val invokeApprovalCallback: Boolean = false,
     ) : ToolLoopHost {
         override suspend fun streamRound(params: StreamRoundParams): StreamRoundResult = results.removeFirst()
 
@@ -134,6 +136,17 @@ class ToolOrchestratorReadOnlyParallelTest {
             argsPreview: String,
             args: Map<String, Any?>,
         ): ToolApprovalState = ToolApprovalState.Approved()
+
+        override suspend fun requestToolApproval(
+            toolName: String,
+            toolCallId: String,
+            argsPreview: String,
+            args: Map<String, Any?>,
+            onWaitingForUser: suspend () -> Unit,
+        ): ToolApprovalState {
+            if (invokeApprovalCallback) onWaitingForUser()
+            return ToolApprovalState.Approved()
+        }
 
         override fun onToolLoopError(type: ChatErrorType, message: String, recoverable: Boolean) = Unit
     }
@@ -228,7 +241,10 @@ class ToolOrchestratorReadOnlyParallelTest {
     @Test
     fun `read-only tools run with bounded parallelism when flag is enabled`() = runBlocking {
         val calls = (1..4).map { ToolCall("p$it", "get_current_time", """{"i":$it}""") }
-        val host = FakeToolLoopHost(ArrayDeque(listOf(toolRound(calls), finalRound())))
+        val host = FakeToolLoopHost(
+            ArrayDeque(listOf(toolRound(calls), finalRound())),
+            invokeApprovalCallback = true,
+        )
         val (_, maxActive) = trackConcurrency()
 
         val history = mutableListOf<UIMessage>()
@@ -381,7 +397,10 @@ class ToolOrchestratorReadOnlyParallelTest {
         val calls = listOf("same", "same", "tool_call_1_1").mapIndexed { index, id ->
             ToolCall(id, "get_current_time", """{"index":$index}""")
         }
-        val host = FakeToolLoopHost(ArrayDeque(listOf(toolRound(calls), finalRound())))
+        val host = FakeToolLoopHost(
+            ArrayDeque(listOf(toolRound(calls), finalRound())),
+            invokeApprovalCallback = true,
+        )
         coEvery { registry.executeFromJson("get_current_time", any()) } returns "ok"
         val history = mutableListOf<UIMessage>()
         val result = orchestrator(true).runLoop(params().copy(turnId = "unique"), history, host, accessor, coordinator)
@@ -396,20 +415,139 @@ class ToolOrchestratorReadOnlyParallelTest {
 
     @Test
     fun missingRuntimeIsAnUnexecutedScriptWithInstallGuidance() = runBlocking {
+        val directory = java.nio.file.Files.createTempDirectory("runtime-actions").toFile()
+        val previousDirectory = PendingToolCallStore.swapStorageDirectory(directory)
+        val previousCipher = PendingToolCallStore.persistenceCipher
+        PendingToolCallStore.persistenceCipher = object : io.zer0.muse.data.SecureKeyCipher {
+            override suspend fun encrypt(plain: String): String = "test:" + plain.reversed()
+            override suspend fun decrypt(stored: String): String = stored.removePrefix("test:").reversed()
+            override suspend fun decryptOrNull(stored: String): String? = decrypt(stored)
+        }
+        try {
         val calls = listOf(ToolCall("script", "execute_node_script", "{}"))
-        val host = FakeToolLoopHost(ArrayDeque(listOf(toolRound(calls), finalRound())))
+        val host = FakeToolLoopHost(
+            ArrayDeque(listOf(toolRound(calls), finalRound())),
+            invokeApprovalCallback = true,
+        )
         val payload = io.zer0.muse.runtime.RuntimeMissing.toJson()
-        coEvery { registry.executeFromJson("execute_node_script", any(), any<ToolExecutionContext>()) } returns "Error: $payload"
+        every { context.applicationContext } returns context
+        every { context.filesDir } returns directory
+        registry = ToolRegistry(context)
+        var hostNotDispatched = 0
+        registry.registerOutcomeWithContext(
+            ToolRegistry.ToolDef(
+                name = "execute_node_script",
+                description = "Synthetic missing-runtime fixture",
+                parameters = emptyMap(),
+                riskLevel = ToolRiskLevel.HIGH,
+            ),
+        ) { _, _ ->
+            hostNotDispatched++
+            ToolResultSemantics.recordNotDispatched("execute_node_script")
+            ToolOutcome.error(payload)
+        }
         var missing = 0
         val request = params().copy(
             turnId = "runtime",
-            toolExecutionContext = ToolExecutionContext("main", "default", onRuntimeMissing = { missing++ }),
+            toolExecutionContext = ToolExecutionContext(
+                scope = "main",
+                spaceId = "default",
+                sessionId = "session-1",
+                taskActionSourceId = "synthetic-runtime-request",
+                onRuntimeMissing = { missing++ },
+            ),
         )
         val history = mutableListOf<UIMessage>()
         val result = orchestrator(false).runLoop(request, history, host, accessor, coordinator)
+        println(
+            "[runtime-missing-diag] status=${result.toolRounds.single().status} missing=$missing " +
+                "hostNotDispatched=$hostNotDispatched result=${history.single { it.role == MessageRole.TOOL }.content}",
+        )
         assertEquals("FAILED", result.toolRounds.single().status)
         assertEquals(1, missing)
+        assertEquals(1, hostNotDispatched)
         assertTrue(history.single { it.role == MessageRole.TOOL }.content.contains("runtime_missing"))
+        } finally {
+            PendingToolCallStore.persistenceCipher = previousCipher
+            PendingToolCallStore.swapStorageDirectory(previousDirectory)
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `production node script runtime missing still expects host not dispatched proof`() = runBlocking {
+        val directory = java.nio.file.Files.createTempDirectory("node-script-runtime-missing").toFile()
+        val previousDirectory = PendingToolCallStore.swapStorageDirectory(directory)
+        val previousCipher = PendingToolCallStore.persistenceCipher
+        PendingToolCallStore.persistenceCipher = object : io.zer0.muse.data.SecureKeyCipher {
+            override suspend fun encrypt(plain: String): String = "test:" + plain.reversed()
+            override suspend fun decrypt(stored: String): String = stored.removePrefix("test:").reversed()
+            override suspend fun decryptOrNull(stored: String): String? = decrypt(stored)
+        }
+        try {
+            val filesDir = java.io.File(directory, "files").apply { mkdirs() }
+            val nativeLibDir = java.io.File(directory, "lib").apply { mkdirs() }
+            every { context.applicationContext } returns context
+            every { context.filesDir } returns filesDir
+            val applicationInfo = mockk<android.content.pm.ApplicationInfo>(relaxed = true)
+            applicationInfo.nativeLibraryDir = nativeLibDir.absolutePath
+            every { context.applicationInfo } returns applicationInfo
+
+            val raw = NodeScriptTool.execute(context, mapOf("code" to "1 + 1"))
+            val parsed = scriptToolOutcome(raw)
+            println(
+                "[node-script-production-diag] raw=$raw parsedError=${parsed.isError} " +
+                    "parsedContent=${parsed.content}",
+            )
+            assertTrue("真实 NodeScriptTool 应返回未安装提示", raw.contains("runtime_missing"))
+            assertTrue("scriptToolOutcome 应将未安装提示识别为错误", parsed.isError)
+            assertTrue("scriptToolOutcome 应保留 runtime_missing 引导", parsed.content.contains("runtime_missing"))
+
+            registry = ToolRegistry(context)
+            registry.registerOutcomeWithContext(NodeScriptTool.toolDef()) { args, executionContext ->
+                scriptToolOutcome(
+                    NodeScriptTool.execute(
+                        context,
+                        args,
+                        executionContext?.onRemoteExecStarted,
+                        executionContext?.sessionId,
+                        executionContext?.executionTarget,
+                        executionContext?.taskId,
+                        executionContext?.resourceScope,
+                    ),
+                )
+            }
+            val calls = listOf(ToolCall("script", "execute_node_script", """{"code":"1 + 1"}"""))
+            val host = FakeToolLoopHost(
+                ArrayDeque(listOf(toolRound(calls), finalRound())),
+                invokeApprovalCallback = true,
+            )
+            var missing = 0
+            val request = params().copy(
+                turnId = "production-runtime",
+                toolExecutionContext = ToolExecutionContext(
+                    scope = "main",
+                    spaceId = "default",
+                    sessionId = "session-1",
+                    taskActionSourceId = "synthetic-production-runtime-request",
+                    onRuntimeMissing = { missing++ },
+                ),
+            )
+            val history = mutableListOf<UIMessage>()
+            val result = orchestrator(false).runLoop(request, history, host, accessor, coordinator)
+            val content = history.single { it.role == MessageRole.TOOL }.content
+            println(
+                "[node-script-production-diag] status=${result.toolRounds.single().status} " +
+                    "missing=$missing content=$content",
+            )
+            assertEquals("FAILED", result.toolRounds.single().status)
+            assertEquals(1, missing)
+            assertTrue(content.contains("runtime_missing"))
+        } finally {
+            PendingToolCallStore.persistenceCipher = previousCipher
+            PendingToolCallStore.swapStorageDirectory(previousDirectory)
+            directory.deleteRecursively()
+        }
     }
 
     @Test
