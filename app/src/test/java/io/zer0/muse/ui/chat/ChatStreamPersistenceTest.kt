@@ -4,6 +4,7 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.zer0.ai.core.UIMessage
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.lorebook.LorebookRepository
@@ -33,7 +34,14 @@ class ChatStreamPersistenceTest {
         val writeStarted = CompletableDeferred<Unit>()
         val allowWriteToFinish = CompletableDeferred<Unit>()
         val message = UIMessage(role = io.zer0.ai.core.MessageRole.ASSISTANT, content = "partial")
-        coEvery { repository.upsertMessage("session", message, skipFts = true) } coAnswers {
+        coEvery {
+            repository.upsertMessage(
+                "session",
+                message,
+                skipFts = true,
+                expectedWriteGeneration = ProcessWriteGate.generation,
+            )
+        } coAnswers {
             writeStarted.complete(Unit)
             allowWriteToFinish.await()
         }

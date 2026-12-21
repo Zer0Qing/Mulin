@@ -42,6 +42,7 @@ class BrowserAutomationToolTest {
         val settings = BrowserSettingsStore.of(ApplicationProvider.getApplicationContext<FixtureApplication>())
         browser = mockk()
         every { browser.browserSettings } returns settings
+        every { browser.manualAccess } returns BrowserManualAccess()
         // H72：点击/输入需已知的当前页面域名 + 本次用户真实审批 + 审批前固定的域名；夹具统一给同域名并固定。
         every { browser.currentUrl } returns MutableStateFlow("https://page.example.test/")
     }

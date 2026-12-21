@@ -675,6 +675,7 @@ class BackupBinaryFilesTest {
             "writeNdJson",
             java.io.BufferedWriter::class.java,
             Boolean::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType,
             Continuation::class.java,
         ).apply { isAccessible = true }
         val sink = java.io.StringWriter()
@@ -689,7 +690,7 @@ class BackupBinaryFilesTest {
             }
         }
         try {
-            method.invoke(service, writer, false, inner)
+            method.invoke(service, writer, false, false, inner)
         } catch (error: InvocationTargetException) {
             outer.resumeWithException(error.targetException)
         } catch (error: Throwable) {

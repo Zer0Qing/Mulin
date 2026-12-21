@@ -36,7 +36,9 @@ class SystemPromptAssemblerMemoryTest {
         coEvery { stores.getFactStore("worker") } returns store
         coEvery { store.searchRelevantFacts("desk", "worker-scope", "work", 8, false, excluded) } returns facts
         coEvery { store.recordRelevantMemoryHits(facts) } returns Unit
-        val section = assembler(stores).buildRelevantMemorySection("desk", "worker", "worker-scope", "work", excluded)
+        val section = assembler(stores).buildRelevantMemorySection(
+            "desk", "worker", "worker-scope", "work", excluded, recordUsage = true,
+        )
         val clamped = ContextBudget().clampText(ContextSection.RELEVANT_MEMORY, "- ${facts.single().fact}")
         assertEquals(clamped, section.substringAfter("<relevant_memory>\n").substringBefore("\n</relevant_memory>"))
         coVerify(exactly = 1) { stores.getFactStore("worker") }

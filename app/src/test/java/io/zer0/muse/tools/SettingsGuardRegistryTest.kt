@@ -254,6 +254,7 @@ class SettingsGuardRegistryTest {
 
     private fun caller(callId: String) = ToolExecutionContext(
         "main", "fixture-space", "fixture-assistant", "fixture-session", toolCallId = callId,
+        mayExecute = { true },
     )
 
     private fun SettingsProposalOutcome.approved(caller: ToolExecutionContext): ToolExecutionContext =

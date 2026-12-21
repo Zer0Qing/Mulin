@@ -52,6 +52,21 @@ object VerificationPrivacy {
     private val bearer = Regex("""(?i)\bbearer[ \t]+([a-z0-9._~+/-]{8,})""")
     private val skToken = Regex("""(?i)(?<![a-z0-9])sk-[a-z0-9_-]{20,}""")
     private val bare = Regex("""(?:[\p{Nd}A-Za-z][ -]?){3,11}[\p{Nd}A-Za-z]""")
+    private val explicitFailureDescriptions = listOf(
+        Regex("""(?i)(bearer[ \t]+)(?<value>authentication)([ \t]+failed)"""),
+        Regex("""(?i)(api[ \t]+key[ \t]+为[ \t]*)(?<value>空)"""),
+    )
+    private val credentialFieldPrefix = Regex(
+        """(?i)(?:\b(?:authorization|proxy[_-]?authorization|x[_-]?api[_-]?key|api[ _-]?key|""" +
+            """x[_-]?goog[_-]?api[_-]?key|x[_-]?auth[_-]?token|x[_-]?subscription[_-]?token|""" +
+            """x[_-]?amz[_-]?security[_-]?token|client[ _-]?secret|client[ _-]?id|refresh[ _-]?token|""" +
+            """access[ _-]?token|id[ _-]?token|auth[ _-]?token|session[ _-]?token|secret[ _-]?key|""" +
+            """private[ _-]?key|set[ _-]?cookie|cookie|password|passwd|credentials?|token|secret|key|""" +
+            """signature|bearer)\b|密钥|密鑰|密码|密碼|口令|令牌)["']?""" +
+            """(?:[ \t]*[:=：][ \t]*["']?|[ \t]+)$""",
+    )
+    private const val DIAGNOSTIC_CONTEXT_CHARS = 96
+    private const val DIAGNOSTIC_BOUNDARIES = " \t\r\n，。；：！？、,.;:!?\"'()[]{}（）【】「」『』《》"
     private val automatic = Regex(
         """(?i)(?:重发|重新发送|获取|发送|代填|读取|自动填|索取|resend|send|enter|fill|fetch|read)[^。\n]{0,24}$LABEL""" +
             """|$LABEL[^。\n]{0,16}(?:重发|重新发送|代填|resend)""",
@@ -260,7 +275,41 @@ object VerificationPrivacy {
         return credentialOther.matchAt(source, index)?.range?.last?.plus(1)
     }
 
-    private fun credentialSpans(source: String, valuesOnly: Boolean = false): List<IntRange> {
+    private fun hasDiagnosticBoundaries(source: String, start: Int, end: Int): Boolean {
+        val before = start == 0 || source[start - 1].isWhitespace() ||
+            source[start - 1] in DIAGNOSTIC_BOUNDARIES
+        val after = end >= source.length || source[end].isWhitespace() ||
+            source[end] in DIAGNOSTIC_BOUNDARIES
+        return before && after
+    }
+
+    private fun hasCredentialFieldPrefix(source: String, start: Int): Boolean {
+        if (start <= 0) return false
+        val from = maxOf(0, start - DIAGNOSTIC_CONTEXT_CHARS)
+        return credentialFieldPrefix.containsMatchIn(source.substring(from, start))
+    }
+
+    private fun isExplicitFailureDescription(source: String, span: IntRange): Boolean {
+        val windowStart = maxOf(0, span.first - DIAGNOSTIC_CONTEXT_CHARS)
+        val windowEnd = minOf(source.length, span.last + 1 + DIAGNOSTIC_CONTEXT_CHARS)
+        val window = source.substring(windowStart, windowEnd)
+        val relativeSpan = (span.first - windowStart)..(span.last - windowStart)
+        for (pattern in explicitFailureDescriptions) {
+            val match = pattern.findAll(window).firstOrNull { it.groups["value"]?.range == relativeSpan } ?: continue
+            val start = windowStart + match.range.first
+            val end = windowStart + match.range.last + 1
+            if (hasDiagnosticBoundaries(source, start, end) && !hasCredentialFieldPrefix(source, start)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun credentialSpans(
+        source: String,
+        valuesOnly: Boolean = false,
+        preserveExplicitFailureDescriptions: Boolean = false,
+    ): List<IntRange> {
         val spans = mutableListOf<IntRange>()
         for (match in credentialHint.findAll(source)) {
             val end = credentialEnd(source, match.range.last + 1) ?: continue
@@ -283,7 +332,9 @@ object VerificationPrivacy {
         for (match in skToken.findAll(source)) {
             spans += match.range.first until match.range.last + 1
         }
-        return merged(spans)
+        val combined = merged(spans)
+        if (!valuesOnly || !preserveExplicitFailureDescriptions) return combined
+        return combined.filterNot { isExplicitFailureDescription(source, it) }
     }
 
     private fun merged(spans: List<IntRange>): List<IntRange> {
@@ -355,13 +406,19 @@ object VerificationPrivacy {
         credentialField: (String) -> Boolean = { false },
         credentialMarker: String = HIDDEN,
         scrubText: (String) -> String = { it },
+        preserveExplicitFailureDescriptions: Boolean = false,
     ): String {
         fun diagnosticText(input: String): String {
             val source = normalized(input)
             val withoutCodes = replaceSpans(input, source, verificationSpans(source), HIDDEN)
             val scrubbed = scrubText(withoutCodes)
             val normalizedScrubbed = normalized(scrubbed)
-            return replaceSpans(scrubbed, normalizedScrubbed, credentialSpans(normalizedScrubbed, valuesOnly = true), credentialMarker)
+            val spans = credentialSpans(
+                normalizedScrubbed,
+                valuesOnly = true,
+                preserveExplicitFailureDescriptions = preserveExplicitFailureDescriptions,
+            )
+            return replaceSpans(scrubbed, normalizedScrubbed, spans, credentialMarker)
         }
 
         fun project(value: JsonElement): JsonElement = when (value) {

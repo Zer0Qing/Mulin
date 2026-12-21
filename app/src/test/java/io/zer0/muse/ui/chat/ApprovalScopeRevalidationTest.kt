@@ -80,6 +80,7 @@ class ApprovalScopeRevalidationTest {
             every { host.settings.defaultSessionPermissionModeFlow } returns flowOf(mode)
             every { host.toolConfigStore } returns config
             every { host.toolRegistry } returns registry
+            coEvery { host.sessionPermissionStore.getMode(any(), any()) } returns mode
             every { host.sessionPermissionStore.isAllowedThisSession(any(), any()) } returns false
             every { host.sessionManager.runtime(any()) } returns null
             every { host.toolApprovalResults } returns results
@@ -88,6 +89,7 @@ class ApprovalScopeRevalidationTest {
             every { host.appInForeground } returns true
             every { host.coroutineScope } returns scope
             every { registry.getToolRiskLevel(toolName) } returns ToolRiskLevel.HIGH
+            every { registry.requiresFreshMcpApproval(toolName) } returns false
             coEvery { registry.screenAutomationBlock(any()) } returns null
             coEvery { config.getConfiguredPolicy(toolName) } coAnswers { policy }
         }

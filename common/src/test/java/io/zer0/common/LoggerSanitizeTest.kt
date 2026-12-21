@@ -202,6 +202,7 @@ class LoggerSanitizeTest {
             "authorization 流程说明",
             "cookie 政策已更新，点击查看",
             "Bearer authentication failed",
+            "API Key 为空,降级到本地关键词实现",
             """{"tokens":1500,"tokenizer":"cl100k","author":"张伟","keyboard":"us"}""",
         )
         benign.forEach { input -> assertEquals(input, Logger.sanitizePii(input)) }
@@ -218,6 +219,42 @@ class LoggerSanitizeTest {
             val twice = Logger.sanitizePii(once)
             assertEquals("重复清洗应保持幂等：$sample", once, twice)
             assertTrue("清洗结果应留下标记：$once", once.contains("[已脱敏]"))
+        }
+    }
+
+    @Test
+    fun `明确失败描述保留但不放行请求头字段相邻凭据与粘连值`() {
+        val header = Logger.sanitizePii("Authorization: Bearer authentication failed")
+        assertFalse("Authorization 请求头仍必须脱敏：$header", header.contains("authentication"))
+        assertTrue("请求头应保留脱敏标记：$header", header.contains("Authorization: [已脱敏]"))
+
+        val json = Logger.sanitizePii(
+            """{"authorization":"Bearer authentication failed","apiKey":"API Key 为空","message":"API Key 为空,降级"}""",
+        )
+        assertTrue("authorization 字段不能因失败描述而放行：$json", json.contains("\"authorization\":\"[已脱敏]\""))
+        assertTrue("apiKey 字段不能因失败描述而放行：$json", json.contains("\"apiKey\":\"[已脱敏]\""))
+        assertTrue("普通诊断消息仍应保留：$json", json.contains("\"message\":\"API Key 为空,降级\""))
+
+        val adjacent = Logger.sanitizePii(
+            "Bearer authentication failed; API Key 为空,降级; " +
+                "Authorization: Bearer live-token-123456; api_key=live-key-123456",
+        )
+        assertTrue("独立诊断句应原样保留：$adjacent", adjacent.contains("Bearer authentication failed"))
+        assertTrue("API Key 为空的诊断句应原样保留：$adjacent", adjacent.contains("API Key 为空,降级"))
+        assertFalse("相邻 Bearer token 漏了：$adjacent", adjacent.contains("live-token-123456"))
+        assertFalse("相邻 api_key 漏了：$adjacent", adjacent.contains("live-key-123456"))
+
+        val glued = Logger.sanitizePii("API Key 为空example777")
+        assertFalse("紧贴凭据字符不能按诊断句放行：$glued", glued.contains("example777"))
+        val gluedBearer = Logger.sanitizePii("Bearer authentication failedexample777")
+        assertFalse("Bearer 失败句紧贴凭据字符时仍须脱敏：$gluedBearer", gluedBearer.contains("authentication"))
+
+        listOf(
+            "Bearer authentication failed" to "authentication",
+            "API Key 为空" to "空",
+        ).forEach { (input, value) ->
+            val strict = VerificationPrivacy.readableDiagnostic(input)
+            assertFalse("未显式启用的诊断输出仍必须脱敏：$strict", strict.contains(value))
         }
     }
 

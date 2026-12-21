@@ -41,6 +41,7 @@ class BrowserSiteActionGateTest {
         val settings = BrowserSettingsStore.of(ApplicationProvider.getApplicationContext<FixtureApplication>())
         browser = mockk()
         every { browser.browserSettings } returns settings
+        every { browser.manualAccess } returns BrowserManualAccess()
         every { browser.currentUrl } returns MutableStateFlow("$shopOrigin/item")
     }
 

@@ -147,6 +147,7 @@ class ProviderWorkflowTest {
     fun deviceAuthorizationPersistsRefreshesAndStopsAfterDisconnect() = runBlocking {
         val bundles = mutableMapOf<String, TokenBundle>()
         val credentials = mockk<SecureCredentialStore>()
+        coEvery { credentials.canStore("fixture-credential") } returns true
         coEvery { credentials.storeOAuthToken(any(), any()) } coAnswers {
             bundles[firstArg()] = secondArg()
             true
@@ -209,6 +210,8 @@ class ProviderWorkflowTest {
     fun authCodeCancellationLeavesNoPendingCallbackAndRetryUsesNewState() = runBlocking {
         val tokens = mutableMapOf<String, TokenBundle>()
         val credentialStore = mockk<SecureCredentialStore>()
+        coEvery { credentialStore.canStore("abandoned") } returns true
+        coEvery { credentialStore.canStore("linked-auth-code") } returns true
         coEvery { credentialStore.storeOAuthToken(any(), any()) } coAnswers {
             tokens[firstArg()] = secondArg()
             true

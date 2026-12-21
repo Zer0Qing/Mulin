@@ -1,5 +1,7 @@
 package io.zer0.muse.ui.chat
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -100,7 +102,15 @@ class DrawingOwnershipTest {
             listOf("late")
         }
         coEvery { service.generate("second", any(), provider) } returns listOf("new")
-        val coordinator = ImageGenCoordinator(access, service, settings, repository, mockk(), mockk(), mockk())
+        val coordinator = ImageGenCoordinator(
+            access,
+            service,
+            settings,
+            repository,
+            mockk(),
+            mockk(),
+            ApplicationProvider.getApplicationContext<Context>(),
+        )
         val owner = DrawingOwner("A", "branch")
         fun draw(prompt: String) = coordinator.generateImage(
             prompt, owner, null, ImageGenParams(), ImageGenConfig(provider.id, "gpt-image-1"),
@@ -142,7 +152,15 @@ class DrawingOwnershipTest {
             started.complete(secondArg<ImageGenParams>())
             finish.await()
         }
-        val coordinator = ImageGenCoordinator(access, service, settings, repository, mockk(), mockk(), mockk())
+        val coordinator = ImageGenCoordinator(
+            access,
+            service,
+            settings,
+            repository,
+            mockk(),
+            mockk(),
+            ApplicationProvider.getApplicationContext<Context>(),
+        )
         val owner = DrawingOwner("A", "branch")
         val request = ImageGenParams(model = "gpt-image-1", n = 2, referenceImageUri = "A-image")
         val config = ImageGenConfig(providerId = provider.id, modelId = request.model)

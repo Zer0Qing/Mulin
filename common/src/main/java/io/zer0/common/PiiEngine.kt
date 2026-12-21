@@ -319,6 +319,7 @@ object PiiEngine {
             credentialField = logCredentialField::matches,
             credentialMarker = REDACTED_LOG_VALUE,
             scrubText = ::scrubLogText,
+            preserveExplicitFailureDescriptions = true,
         )
     }
 

@@ -4554,22 +4554,23 @@ class AgentBotViewModel(
         val generation = ProcessWriteGate.generation
         val epoch = botActionEpoch
         fun question() = transcript.value.lastOrNull { it.role == AgentBotUiState.Role.USER }?.messageId
-        val last = question()
         fun selected() = liveConversation.selectionFor(bot, session, space, generation)
         val selection = selected()
         fun current() = recipient == composerRecipient() && space == liveInputSpaceId && !restartingContext &&
-            session == boundSessionId.value && last == question() && selection == selected() &&
+            session == boundSessionId.value && selection == selected() &&
             botActionEpoch == epoch && ui.composer.value == draft && liveComposerAttachments.value.isEmpty()
         if (space == null || session.isBlank()) {
             showPreferenceMessage(R.string.task_inquiry_unknown)
             return true
         }
-        viewModelScope.launch {
+        launchInputAdmission {
+            if (!current()) return@launchInputAdmission
+            val last = question()
             val missions = resultOf {
                 repository.inquiryMissions(bot, session, space, generation, null, selection, last)
             }.onError { _, _ -> Logger.w("AgentBotVM", "Could not read task progress") }.getOrNull()
             val note = taskNotes.observe(session, bot, space, true, generation).firstOrNull()?.get(last)
-            if (!current()) return@launch
+            if (!current() || last != question()) return@launchInputAdmission
             val gate = botActionGate.pending.value?.takeIf { it.botId == bot && it.sessionId == session }
             val stream = streaming.value
             val pending = foregroundMcpApproval.value
@@ -4587,7 +4588,7 @@ class AgentBotViewModel(
             appContext?.let {
                 io.zer0.muse.ui.common.feedback.MuseToast.show(taskFeedback(it, missions, prompt, selection != null))
             }
-            if (submitted != null && current()) onComposerTextChange("")
+            if (submitted != null && current() && last == question()) onComposerTextChange("")
         }
         return true
     }

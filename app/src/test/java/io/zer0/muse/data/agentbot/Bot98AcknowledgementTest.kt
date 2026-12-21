@@ -10,22 +10,26 @@ import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import io.zer0.ai.core.ChatStreamEvent
 import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.UIMessage
 import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.ui.agentbot.AgentBotViewModel
-import io.zer0.muse.ui.theme.MuseDateFormats
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.util.withAppLanguage
-import java.util.Date
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -123,36 +127,146 @@ class Bot98AcknowledgementTest {
     fun tearDown() {
         viewModel.viewModelScope.cancel()
         graph.close()
+        MuseToast.clear()
         unmockkObject(BotLiveFeatures)
         Dispatchers.resetMain()
     }
 
     @Test
-    fun `research request and immediate status turn have one durable receipt before wake`() = runTest(dispatcher) {
+    fun `research request and immediate status inquiry keep one durable receipt before wake`() =
+        runTest(dispatcher) {
+            val session = bindChat()
+            val context = ApplicationProvider.getApplicationContext<Context>().withAppLanguage("en")
+            val probe = FeedbackProbe(context)
+            val expectedFeedback = "agent_bot_status_queued"
+            MuseToast.clear()
+            val baselineFeedback = probe.label(MuseToast.message.value?.text)
+            val baseline = snapshot(session)
+
+            send(research)
+            send("进度怎么样？")
+            val immediateFeedback = observeFeedback(probe)
+            val immediate = snapshot(session)
+
+            val persistedTasks = awaitTasks(1)
+            val wake = awaitBounded { wakeups.receive() }
+            val beforeSecondInquiry = snapshot(session)
+
+            MuseToast.clear()
+            send("进度怎么样？")
+            val persistedFeedback = observeFeedback(probe)
+            runCurrent()
+            val afterSecondInquiry = snapshot(session)
+            val extraWake = wakeups.tryReceive().getOrNull()
+
+            println(
+                "QA_INQUIRY test=Bot98 stage=baseline feedback=$baselineFeedback " +
+                    "tasks=${baseline.tasks.size} messages=${baseline.messages.size}",
+            )
+            println(
+                "QA_INQUIRY test=Bot98 stage=immediate feedback=$immediateFeedback " +
+                    "tasks=${immediate.tasks.size} messages=${immediate.messages.size}",
+            )
+            println(
+                "QA_INQUIRY test=Bot98 stage=persisted feedback=$persistedFeedback " +
+                    "tasks=${afterSecondInquiry.tasks.size} messages=${afterSecondInquiry.messages.size}",
+            )
+
+            assertEquals(0, baseline.tasks.size)
+            assertEquals(0, baseline.messages.size)
+            assertEquals(1, immediate.tasks.size)
+            assertEquals(2, immediate.messages.size)
+            assertNotNull(
+                "Research task was not persisted; tasks=${afterSecondInquiry.tasks.size} " +
+                    "messages=${afterSecondInquiry.messages.size}",
+                persistedTasks.singleOrNull(),
+            )
+            val task = persistedTasks.single()
+            val taskId = task.taskId
+            assertNotNull(
+                "No wake received after persistence; tasks=${afterSecondInquiry.tasks.size} " +
+                    "messages=${afterSecondInquiry.messages.size}",
+                wake,
+            )
+            assertEquals(taskId, wake)
+            val ledger = checkNotNull(repository.liveLedger)
+            val state = checkNotNull(ledger.get(taskId))
+            assertEquals(1, beforeSecondInquiry.tasks.size)
+            assertEquals(2, beforeSecondInquiry.messages.size)
+            assertEquals(1, afterSecondInquiry.tasks.size)
+            assertEquals(2, afterSecondInquiry.messages.size)
+            assertEquals(listOf(taskId), afterSecondInquiry.tasks.map { it.taskId })
+            assertEquals(research, afterSecondInquiry.tasks.single().goal)
+            val missions = repository.inquiryMissions(
+                bot,
+                session,
+                "default",
+                ProcessWriteGate.generation,
+                null,
+                null,
+                null,
+            )
+            assertEquals(listOf(taskId), missions?.map { it.task.taskId })
+            val messages = afterSecondInquiry.messages
+            assertEquals(listOf(MessageRole.USER, MessageRole.ASSISTANT), messages.map { it.role })
+            assertEquals(state.binding.requestMessageId, messages.first().id.toString())
+            assertEquals(research, messages.first().content)
+            assertFalse(messages.any { it.content == "进度怎么样？" })
+            val receipt = graph.db.messageDao().getById(session, messages[1].id.toString())
+            assertEquals(messages.first().id.toString(), receipt?.parentMessageId)
+            assertEquals(0, modelCalls)
+            assertNull(extraWake)
+            assertEquals(
+                feedbackFailure("immediate", immediateFeedback, expectedFeedback, immediate),
+                expectedFeedback,
+                immediateFeedback,
+            )
+            assertEquals(
+                feedbackFailure("persisted", persistedFeedback, expectedFeedback, afterSecondInquiry),
+                expectedFeedback,
+                persistedFeedback,
+            )
+            MuseToast.clear()
+        }
+
+    @Test
+    fun `queued status inquiry does not consume a later draft or resend`() = runTest(dispatcher) {
         val session = bindChat()
+        MuseToast.clear()
         send(research)
         send("进度怎么样？")
-        val taskId = wakeups.receive()
-        val context = ApplicationProvider.getApplicationContext<Context>().withAppLanguage("en")
-        val queued = context.getString(R.string.bot98_ack_status_queued)
-        val ledger = checkNotNull(repository.liveLedger)
-        val state = checkNotNull(ledger.get(taskId))
-        val confirmedAt = ledger.latestProgress(state.binding)?.createdAt ?: state.updatedAt
-        val time = MuseDateFormats.dateTimeShort(context.resources.configuration.locales[0]).format(Date(confirmedAt))
-        val expectedStatus = "$queued ${context.getString(R.string.bot98_ack_status_time, time)}"
-        val messages = graph.sessions.observeMessages(session).first { rows ->
-            rows.any { it.role == MessageRole.ASSISTANT && it.content == expectedStatus }
-        }
-        assertEquals(expectedStatus, messages.last().content)
-        assertFalse(research in messages.last().content)
-        assertEquals(state.binding.requestMessageId, messages.first().id.toString())
-        val tasks = repository.listTasks(bot)
-        assertEquals(listOf(taskId), tasks.map { it.taskId })
+        viewModel.onComposerTextChange("保留这份后来的草稿")
+
+        val tasks = awaitTasks(1)
+        awaitBounded { wakeups.receive() }
+        runCurrent()
+
+        assertNull(MuseToast.message.value)
+        assertEquals("保留这份后来的草稿", viewModel.composer.value.text)
+        assertEquals(1, tasks.size)
         assertEquals(research, tasks.single().goal)
+        assertFalse(graph.sessions.getRecentMessages(session, 10).any { it.content == "进度怎么样？" })
         assertEquals(0, modelCalls)
-        assertEquals(listOf(MessageRole.USER, MessageRole.ASSISTANT, MessageRole.USER, MessageRole.ASSISTANT), messages.map { it.role })
-        val receipt = graph.db.messageDao().getById(session, messages[1].id.toString())
-        assertEquals(messages.first().id.toString(), receipt?.parentMessageId)
+    }
+
+    @Test
+    fun `queued status inquiry is dropped after a session switch`() = runTest(dispatcher) {
+        bindChat()
+        MuseToast.clear()
+        send(research)
+        send("进度怎么样？")
+
+        val other = graph.sessions.createAgentSession(bot)
+        viewModel.bind(bot, other, preserveBinding = true)
+        viewModel.boundSessionId.first { it == other }
+        viewModel.onComposerTextChange("新会话草稿")
+        runCurrent()
+
+        assertNull(MuseToast.message.value)
+        assertEquals("新会话草稿", viewModel.composer.value.text)
+        assertTrue(repository.listTasks(bot).isEmpty())
+        assertTrue(graph.sessions.getRecentMessages(other, 10).isEmpty())
+        assertEquals(0, modelCalls)
     }
 
     @Test
@@ -333,7 +447,99 @@ class Bot98AcknowledgementTest {
         viewModel.send()
     }
 
+    private suspend fun snapshot(session: String) = InquirySnapshot(
+        tasks = repository.listTasks(bot),
+        messages = graph.sessions.getRecentMessages(session, 10),
+    )
+
+    private suspend fun awaitTasks(expected: Int): List<BotTaskEntity> =
+        awaitBounded {
+            var tasks = repository.listTasks(bot)
+            while (tasks.size < expected) {
+                delay(10)
+                tasks = repository.listTasks(bot)
+            }
+            tasks
+        } ?: repository.listTasks(bot)
+
+    private suspend fun observeFeedback(probe: FeedbackProbe): String {
+        val text = awaitBounded {
+            MuseToast.message.first { it != null }?.text
+        }
+        return probe.label(text)
+    }
+
+    private suspend fun <T> awaitBounded(action: suspend () -> T): T? =
+        withContext(Dispatchers.Default) {
+            withTimeoutOrNull(FEEDBACK_WINDOW_MS) { action() }
+        }
+
+    private fun feedbackFailure(
+        stage: String,
+        actual: String,
+        expected: String,
+        snapshot: InquirySnapshot,
+    ): String {
+        val detail = when (actual) {
+            NO_FEEDBACK -> "received no feedback"
+            UNMAPPED_FEEDBACK -> "received feedback that matches no known resource"
+            else -> "received resource=$actual"
+        }
+        return "QA_INQUIRY test=Bot98 stage=$stage $detail expected=$expected " +
+            "tasks=${snapshot.tasks.size} messages=${snapshot.messages.size}"
+    }
+
+    private data class InquirySnapshot(
+        val tasks: List<BotTaskEntity>,
+        val messages: List<UIMessage>,
+    )
+
+    private class FeedbackProbe(context: Context) {
+        private val candidates = listOf(
+            context,
+            context.withAppLanguage("en"),
+            context.withAppLanguage("zh"),
+        ).flatMap { localized ->
+            resources.map { (resource, label) -> localized.getString(resource) to label }
+        }.distinct()
+
+        fun label(text: String?): String {
+            if (text == null) return NO_FEEDBACK
+            return candidates.firstOrNull { (value, _) ->
+                text == value || text.startsWith("$value · ")
+            }?.second ?: UNMAPPED_FEEDBACK
+        }
+    }
+
     private companion object {
         const val research = "帮我研究一下目前主流 Android AI 客户端的特点，整理成一份详细的 Markdown 报告，保存到工作区。"
+        const val FEEDBACK_WINDOW_MS = 5_000L
+        const val NO_FEEDBACK = "NO_FEEDBACK"
+        const val UNMAPPED_FEEDBACK = "UNMAPPED_FEEDBACK"
+        val resources = listOf(
+            R.string.task_inquiry_unknown to "task_inquiry_unknown",
+            R.string.task_inquiry_running to "task_inquiry_running",
+            R.string.task_inquiry_choose to "task_inquiry_choose",
+            R.string.task_inquiry_waiting to "task_inquiry_waiting",
+            R.string.task_inquiry_site to "task_inquiry_site",
+            R.string.task_inquiry_interrupted to "task_inquiry_interrupted",
+            R.string.task_inquiry_timeout to "task_inquiry_timeout",
+            R.string.task_inquiry_confirmed to "task_inquiry_confirmed",
+            R.string.task_inquiry_ended to "task_inquiry_ended",
+            R.string.task_inquiry_notification to "task_inquiry_notification",
+            R.string.agent_bot_status_queued to "agent_bot_status_queued",
+            R.string.agent_bot_status_running to "agent_bot_status_running",
+            R.string.agent_bot_status_waiting_resource to "agent_bot_status_waiting_resource",
+            R.string.agent_bot_status_waiting_approval to "agent_bot_status_waiting_approval",
+            R.string.agent_bot_status_reviewing to "agent_bot_status_reviewing",
+            R.string.agent_bot_status_needs_user to "agent_bot_status_needs_user",
+            R.string.agent_bot_status_failed to "agent_bot_status_failed",
+            R.string.agent_bot_status_partial to "agent_bot_status_partial",
+            R.string.agent_bot_status_cancelled to "agent_bot_status_cancelled",
+            R.string.agent_bot_status_cancelling to "agent_bot_status_cancelling",
+            R.string.bot98_goalstore_completed to "bot98_goalstore_completed",
+            R.string.bot98_ack_status_queued to "bot98_ack_status_queued",
+            R.string.bot98_ack_status_running to "bot98_ack_status_running",
+        )
     }
 }

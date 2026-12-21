@@ -270,12 +270,12 @@ android {
             ?.toIntOrNull()
             ?: System.getenv("VERSION_CODE")?.takeIf { it.isNotBlank() }?.toIntOrNull()
             // 默认值跟随当前发行线；正式构建仍显式注入并与 tag 核对。
-            ?: 325
+            ?: 334
         versionName = (project.findProperty("versionName") as? String)
             ?.takeIf { it.isNotBlank() }
             ?: System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }
             // 名称与编号保持同一发行线，防止本地构建无意产生错配。
-            ?: "2.9.1"
+            ?: "2.9.12"
         val feedbackApiBaseUrl = providers.gradleProperty("mulinFeedbackApiBaseUrl")
             .orElse("https://getmulin.com")
             .get()

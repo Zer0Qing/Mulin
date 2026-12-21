@@ -16,6 +16,7 @@ import io.zer0.muse.tools.ExplicitDelegationTarget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -115,6 +116,8 @@ class ChatDelegationRoutingTest {
             }
             every { deps.maybeAutoRoute } returns { _, _, _ -> error("The regular chat already has a submitted route") }
             coEvery { repository.applyOutboxUserMessage(any(), any(), any(), any()) } answers { thirdArg<UIMessage>() }
+            every { generationManager.activeGenerations } returns
+                MutableStateFlow<Map<String, ChatGenerationManager.ActiveGeneration>>(emptyMap())
             every { generationManager.launchGeneration(any(), any(), any(), any(), any()) } answers {
                 Job().apply { complete() }
             }
