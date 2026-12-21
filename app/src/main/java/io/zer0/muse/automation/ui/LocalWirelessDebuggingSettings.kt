@@ -291,6 +291,7 @@ private fun SetupResult.messageRes(): Int? = when (this) {
     SetupResult.INVALID_INPUT -> R.string.local_adb_invalid_input
     SetupResult.DEBUGGING_OFF -> R.string.local_adb_switch_off
     SetupResult.NO_IDENTITY -> R.string.local_adb_not_paired
+    SetupResult.IDENTITY_ERROR -> R.string.local_adb_unauthorized
     SetupResult.SHELL_UNAVAILABLE -> R.string.local_adb_shell_unavailable
     SetupResult.PAIR_REJECTED -> R.string.local_adb_pair_rejected
     SetupResult.PAIR_FAILED -> R.string.local_adb_pair_failed
