@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -81,6 +82,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantOpeningOwner
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_ID
 import io.zer0.muse.data.assistant.openingOwner
 import io.zer0.muse.data.session.FolderEntity
 import io.zer0.muse.data.session.SessionEntity
@@ -102,6 +104,7 @@ import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseAvatarSize
 import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseDrawerSizes
 import io.zer0.muse.ui.theme.MuseElevation
@@ -129,9 +132,11 @@ internal fun drawerShortcut(
     assistants: List<AssistantEntity>,
     activeId: String?,
     previous: AssistantOpeningOwner?,
+    primaryId: String = BUILT_IN_ASSISTANT_ID,
 ): AssistantEntity? = assistants.firstOrNull { it.enabled && it.id == activeId }
     ?: assistants.firstOrNull { it.enabled && it.openingOwner == previous }
-    ?: assistants.firstOrNull { it.enabled && it.id == "default" }
+    ?: assistants.firstOrNull { it.enabled && it.id == primaryId }
+    ?: assistants.firstOrNull { it.enabled && it.id == BUILT_IN_ASSISTANT_ID }
     ?: assistants.firstOrNull { it.enabled }
 
 // Keep the exit frame in place while moving its hit targets outside the window.
@@ -181,7 +186,8 @@ internal fun DrawerHomeNavigationOverlay(
     unreadAssistantIds: Set<String> = emptySet(),
     activeAssistantId: String?,
     onOpenAssistant: (AssistantEntity) -> Unit,
-    previousAssistant: AssistantOpeningOwner? = null,
+    primaryAssistant: AssistantOpeningOwner? = drawerShortcut(assistants, activeAssistantId, null)?.openingOwner,
+    onOpenPrimary: (() -> Unit)? = null,
 ) {
     val scrimInteraction = remember { MutableInteractionSource() }
     val closeDrawer by rememberUpdatedState(onClose)
@@ -278,8 +284,8 @@ internal fun DrawerHomeNavigationOverlay(
                 unpinned.partition { Instant.ofEpochMilli(it.updatedAt).atZone(zone).toLocalDate() == today }
             }
             val destinations = tools()
-            val shortcut = drawerShortcut(assistants, activeAssistantId, previousAssistant)
-            val otherAssistants = assistants.filterNot { it.id == shortcut?.id }
+            val shortcut = assistants.firstOrNull { it.enabled && it.openingOwner == primaryAssistant }
+            val otherAssistants = assistants.filterNot { it.id == shortcut?.id }.distinctBy { it.id }
             val colors = MaterialTheme.colorScheme
             DrawerFloatingCircleButton(
                 icon = MuseIcons.chevronLeft,
@@ -375,26 +381,23 @@ internal fun DrawerHomeNavigationOverlay(
                                     onOpenBriefing = onOpenBriefing,
                                 )
                             }
-                            if (shortcut != null || otherAssistants.isNotEmpty()) {
-                                item(key = "assistant_heading") {
-                                    Text(
-                                        stringResource(R.string.drawer_assistants_title),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = MuseSpacing.xs, vertical = MuseSpacing.xs),
-                                    )
-                                }
+                            item(key = "assistant_heading") {
+                                Text(
+                                    stringResource(R.string.drawer_assistants_title),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = MuseSpacing.xs, vertical = MuseSpacing.xs)
+                                        .semantics { heading() },
+                                )
                             }
-                            if (shortcut != null) {
-                                item(key = "assistant_shortcut") {
-                                    DrawerAssistantRow(
-                                        assistant = shortcut,
-                                        current = shortcut.id == activeAssistantId,
-                                        unread = shortcut.id in unreadAssistantIds,
-                                        onClick = { onOpenAssistant(shortcut) },
-                                        pinned = true,
-                                    )
-                                }
+                            item(key = "assistant_shortcut") {
+                                DrawerAssistantRow(
+                                    assistant = shortcut,
+                                    current = shortcut != null && shortcut.id == activeAssistantId,
+                                    unread = shortcut != null && shortcut.id in unreadAssistantIds,
+                                    onClick = if (shortcut != null) ({ onOpenAssistant(shortcut) }) else onOpenPrimary,
+                                    pinned = true,
+                                )
                             }
                             if (otherAssistants.isNotEmpty()) {
                                 items(otherAssistants, key = { "assistant:${it.id}" }) { assistant ->
@@ -637,10 +640,10 @@ private fun DrawerNavShortcutRow(label: String, icon: ImageVector, enabled: Bool
 
 @Composable
 private fun DrawerAssistantRow(
-    assistant: AssistantEntity,
+    assistant: AssistantEntity?,
     current: Boolean,
     unread: Boolean,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     pinned: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -652,17 +655,26 @@ private fun DrawerAssistantRow(
             .then(if (pinned) Modifier.background(colors.surfaceContainer) else Modifier)
             .semantics {
                 selected = current
-                if (!assistant.enabled) stateDescription = disabled
+                if (assistant?.enabled == false) stateDescription = disabled
                 else if (unreadDescription != null) stateDescription = unreadDescription
             }
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = onClick != null, role = Role.Button) { onClick?.invoke() }
             .padding(if (pinned) MuseSpacing.sm else MuseSpacing.xs),
         horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AssistantAvatar(assistant = assistant, showBuiltInBotPortrait = true)
+        if (assistant != null) {
+            AssistantAvatar(assistant = assistant, showBuiltInBotPortrait = true)
+        } else {
+            Box(
+                Modifier.size(MuseAvatarSize.list).background(colors.surface, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(MuseIcons.robot, contentDescription = null, modifier = Modifier.size(MuseIconSizes.iconMedium))
+            }
+        }
         Text(
-            assistant.name,
+            assistant?.name ?: stringResource(R.string.home_drawer_mode_agent),
             style = MaterialTheme.typography.bodyLargeStrong,
             modifier = Modifier.weight(1f),
             maxLines = if (pinned) 2 else 1,
@@ -671,7 +683,7 @@ private fun DrawerAssistantRow(
         if (unread) io.zer0.muse.ui.common.HomeUnreadDot()
         if (current) {
             Icon(MuseIcons.check, contentDescription = stringResource(R.string.assistant_current), tint = colors.primary)
-        } else if (!assistant.enabled) {
+        } else if (assistant?.enabled == false) {
             Text(disabled, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
         }
     }

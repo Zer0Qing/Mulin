@@ -12,6 +12,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsSelected
@@ -63,8 +65,10 @@ import io.zer0.muse.data.agentbot.AgentConnectorHealthSnapshot
 import io.zer0.muse.data.agentbot.AgentModelRouter
 import io.zer0.muse.data.agentbot.AgentTeachRecorder
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantOpeningOwner
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_ID
+import io.zer0.muse.data.assistant.openingOwner
 import io.zer0.muse.data.assistant.UserPersonaSelection
 import io.zer0.muse.data.assistant.UserPersonaStore
 import io.zer0.muse.data.computenode.ComputeNodeStatus
@@ -381,6 +385,8 @@ class ClassicHomeNavigationTest {
         val dailySummary = mockk<DailySummaryService>(relaxed = true)
         val assistantRepository = mockk<AssistantRepository>(relaxed = true) {
             every { observeAll } returns flowOf(assistants)
+            coEvery { getAll() } returns assistants
+            coEvery { getById(any()) } answers { assistants.firstOrNull { it.id == firstArg<String>() } }
             every { observeHomeVisibility(any()) } returns homeVisibility
         }
         val app = koinApplication {
@@ -479,6 +485,164 @@ class ClassicHomeNavigationTest {
             favorites.assertDoesNotExist()
             if (page == agent) editor.assert(hasText(draft))
         }
+    }
+
+    @Test
+    fun ordinaryDrawerShowsOneAssistantAfterMoreBeforeHistoryEvenWhenChatRosterIsEmpty() = mockkObject(GlobalContext) {
+        val fixture = buildFixture(HomeLayoutMode.DRAWER, assistantUnread = flowOf(setOf("assistant-architect")))
+        val assistant = fixture.chatVm.state.value.assistants.last()
+        showTaskDrawer(fixture, assistant)
+        val row = assertTaskDrawerEntry(assistant.name)
+        row.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, label(R.string.agent_inbox_unread_state)))
+        compose.onNode(hasText(label(R.string.home_drawer_mode_agent)) and inDrawer()).assertDoesNotExist()
+        capture("ordinary-visible")
+        row.performClick()
+        assertOpenedAssistant(fixture, assistant)
+        capture("ordinary-visible-open")
+    }
+
+    @Test
+    fun ordinaryDrawerHidesPersonalDetailsAndUnreadButOpensTheConfiguredAssistantRoom() = mockkObject(GlobalContext) {
+        val fixture = buildFixture(HomeLayoutMode.DRAWER, assistantUnread = flowOf(setOf("assistant-architect")))
+        val assistant = fixture.chatVm.state.value.assistants.last()
+        val hidden = mapOf(assistant.openingOwner to false)
+        every { fixture.assistantRepository.observeHomeVisibility(any()) } returns flowOf(hidden)
+        showTaskDrawer(fixture, assistant, roster = MutableStateFlow(emptyList()), stored = assistant)
+        val row = assertTaskDrawerEntry(label(R.string.home_drawer_mode_agent))
+        compose.onNode(hasText(assistant.name) and inDrawer()).assertDoesNotExist()
+        val avatar = compose.activity.getString(R.string.common_avatar_cd, assistant.name)
+        compose.onNode(hasContentDescription(avatar) and inDrawer()).assertDoesNotExist()
+        row.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
+        capture("ordinary-hidden")
+        row.performClick()
+        assertOpenedAssistant(fixture, assistant)
+        capture("ordinary-hidden-open")
+        coVerify(exactly = 0) { fixture.assistantRepository.saveHomeVisibility(any(), any(), any()) }
+    }
+
+    @Test
+    fun ordinaryDrawerReplacesTheGenericRowOnlyAfterVisibilityResolvesAndRejectsStaleOwners() = mockkObject(GlobalContext) {
+        val visibility = kotlinx.coroutines.flow.MutableSharedFlow<Map<AssistantOpeningOwner, Boolean>>(replay = 1)
+        val fixture = buildFixture(HomeLayoutMode.DRAWER, homeVisibility = visibility)
+        val assistant = fixture.chatVm.state.value.assistants.last()
+        val roster = MutableStateFlow(emptyList<AssistantEntity>())
+        showTaskDrawer(fixture, assistant, roster)
+        val generic = label(R.string.home_drawer_mode_agent)
+        assertTaskDrawerEntry(generic).assertIsNotEnabled()
+        compose.runOnIdle { roster.value = listOf(assistant, assistant) }
+        assertTaskDrawerEntry(generic)
+        compose.onNode(hasText(assistant.name) and inDrawer()).assertDoesNotExist()
+        compose.runOnIdle { assertTrue(visibility.tryEmit(emptyMap())) }
+        val row = assertTaskDrawerEntry(assistant.name)
+        compose.onNode(hasText(generic) and inDrawer()).assertDoesNotExist()
+        coEvery { fixture.assistantRepository.getById(assistant.id) } returns assistant.copy(createdAt = assistant.createdAt + 1)
+        row.performClick()
+        compose.onNodeWithContentDescription(label(R.string.home_drawer_close_cd)).assertIsDisplayed()
+        coVerify(exactly = 0) { fixture.chatVm.openDrawerAssistant(any()) }
+        verify(exactly = 0) { fixture.chatVm.createNewSession() }
+        compose.runOnIdle { roster.value = listOf(assistant.copy(enabled = false)) }
+        assertTaskDrawerEntry(generic).assertIsNotEnabled()
+    }
+
+    private fun showTaskDrawer(
+        fixture: Fixture,
+        assistant: AssistantEntity,
+        roster: MutableStateFlow<List<AssistantEntity>> = MutableStateFlow(listOf(assistant)),
+        stored: AssistantEntity? = null,
+    ) {
+        val graph = fixture.app.koin
+        every { GlobalContext.getOrNull() } returns graph
+        graph.installDrawerTaskChat(fixture.chatVm)
+        val settings = graph.get<SettingsRepository>()
+        every { settings.proactiveMessageConfigFlow } returns flowOf(io.zer0.muse.data.ProactiveMessageConfig(agentId = assistant.id))
+        every { fixture.assistantRepository.observeAll } returns roster
+        coEvery { fixture.assistantRepository.getAll() } answers { roster.value }
+        coEvery { fixture.assistantRepository.getById(any()) } answers {
+            val id = firstArg<String>()
+            roster.value.firstOrNull { it.id == id } ?: stored?.takeIf { it.id == id }
+        }
+        val ordinary = fixture.chatVm.state.value
+        val task = ordinary.sessions.first().copy(pinned = false)
+        val current = MutableStateFlow(
+            ordinary.copy(sessions = listOf(task), currentAssistant = null, assistants = emptyList(), isAssistantsLoading = true),
+        )
+        every { fixture.chatVm.state } returns current
+        val bot = graph.get<AgentBotViewModel>()
+        val composer = MutableStateFlow(bot.composer.value)
+        every { bot.composer } returns composer
+        every { bot.bind(assistant.id, "bound-${assistant.id}", preserveBinding = true) } answers {
+            composer.value = composer.value.copy(botId = assistant.id)
+        }
+        coEvery { fixture.chatVm.openDrawerAssistant(assistant.id) } answers {
+            current.value = current.value.copy(isAgentMode = true, currentAssistant = assistant, agentSessionId = "bound-${assistant.id}")
+            true
+        }
+        fixture.briefings.value = emptyList()
+        fixture.homeSummaries.value = emptyList()
+        compose.setContent {
+            MuseTheme {
+                KoinIsolatedContext(fixture.app) {
+                    HomeScreen(
+                        onOpenSettings = {},
+                        onOpenAssistants = { error("Assistant manager opened") },
+                        onOpenAgentProfileDestination = { _, _ -> error("Assistant settings opened") },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText(task.title).assertIsDisplayed()
+        compose.onNodeWithContentDescription(label(R.string.home_drawer_open_cd)).performClick()
+    }
+
+    private fun inDrawer() =
+        hasAnyAncestor(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, label(R.string.search_section_sessions)))
+
+    private fun assertTaskDrawerEntry(name: String): androidx.compose.ui.test.SemanticsNodeInteraction {
+        val pane = inDrawer()
+        val entry = hasText(name) and pane
+        compose.onNode(hasScrollAction() and pane).performScrollToNode(hasText(label(R.string.search_suggestion_today)))
+        compose.onAllNodes(entry).assertCountEquals(1)
+        val row = compose.onNode(entry).assertIsDisplayed()
+        fun bounds(resource: Int) = compose.onNode(hasText(label(resource)) and pane).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val title = bounds(R.string.drawer_assistants_title)
+        val shortcut = row.fetchSemanticsNode().boundsInRoot
+        assertTrue(bounds(R.string.action_more).bottom <= title.top)
+        assertTrue(title.bottom <= shortcut.top)
+        assertTrue(shortcut.bottom <= bounds(R.string.search_suggestion_today).top)
+        return row
+    }
+
+    private fun assertOpenedAssistant(fixture: Fixture, assistant: AssistantEntity) {
+        compose.onNodeWithContentDescription(label(R.string.home_drawer_close_cd)).assertDoesNotExist()
+        compose.onNode(
+            hasText(assistant.name) and hasAnyAncestor(hasTestTag(AGENT_HEADER_NAME_TAG)),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        assertTrue(fixture.chatVm.state.value.isAgentMode)
+        assertEquals("bound-${assistant.id}", fixture.chatVm.state.value.agentSessionId)
+        coVerify(exactly = 1) { fixture.chatVm.openDrawerAssistant(assistant.id) }
+        verify(exactly = 0) { fixture.chatVm.createNewSession() }
+        val bot = fixture.app.koin.get<AgentBotViewModel>()
+        verify { bot.bind(assistant.id, "bound-${assistant.id}", preserveBinding = true) }
+    }
+
+    @Test
+    fun ordinaryDrawerNeverShowsAnIdentityFromAFailedVisibilityReadOrAnotherSpace() = mockkObject(GlobalContext) {
+        val fixture = buildFixture(
+            HomeLayoutMode.DRAWER,
+            homeVisibility = kotlinx.coroutines.flow.flow { throw java.io.IOException("fixture") },
+        )
+        val assistant = fixture.chatVm.state.value.assistants.last()
+        val space = MutableStateFlow("default")
+        val settings = fixture.app.koin.get<SettingsRepository>()
+        every { settings.currentSpaceIdFlow } returns space
+        showTaskDrawer(fixture, assistant)
+        val generic = label(R.string.home_drawer_mode_agent)
+        assertTaskDrawerEntry(generic)
+        compose.onNode(hasText(assistant.name) and inDrawer()).assertDoesNotExist()
+        compose.runOnIdle { space.value = "other-space" }
+        assertTaskDrawerEntry(generic).assertIsNotEnabled()
+        coVerify(exactly = 0) { fixture.chatVm.openDrawerAssistant(any()) }
     }
 
     @Test

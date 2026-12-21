@@ -205,9 +205,13 @@ class DrawerNavigationTest {
     @Test fun drawerHeaderDropsDuplicateWorkMenuAndKeepsSearch() {
         showDrawer("no-assistants")
         compose.onNodeWithText("小聆").assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.drawer_assistants_title)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.home_drawer_mode_agent)).assertIsDisplayed()
         compose.onNodeWithContentDescription(label(R.string.drawer_work_menu)).assertDoesNotExist()
         compose.onNodeWithContentDescription(label(R.string.classic_home_search_sessions)).performClick()
         compose.onNode(hasSetTextAction()).assertExists()
+        compose.onNodeWithText(label(R.string.drawer_assistants_title)).assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.home_drawer_mode_agent)).assertDoesNotExist()
     }
 
     private val services = koinApplication {

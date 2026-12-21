@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,11 +63,15 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
 import io.zer0.muse.data.HomeLaunchPreferences
 import io.zer0.muse.data.PageDisplaySettings
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantOpeningOwner
+import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.assistant.openingOwner
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.displaySessionTitle
 import io.zer0.muse.feature.FeatureFlags
@@ -350,9 +355,6 @@ internal fun DrawerHomeScreen(
     openRecentSessions: Boolean = false,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val homeAssistantEntries = io.zer0.muse.ui.common.rememberHomeAssistantEntries(
-        state.assistants, io.zer0.muse.data.HomeLayoutMode.DRAWER,
-    )
     val briefings by settings.dailyBriefingsForHomeFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val showBriefingMarkers by settings.appearance.pageDisplay.briefingUnreadMarkers
         .collectAsStateWithLifecycle(initialValue = PageDisplaySettings.DEFAULT_VISIBLE)
@@ -523,19 +525,24 @@ internal fun DrawerHomeScreen(
         }
     }
 
-    val openDrawerAssistant: (AssistantEntity) -> Unit = { assistant ->
-        if (!assistant.enabled || botViewModel == null) {
-            onOpenAgentProfileDestination(AgentProfileDestination.ASSISTANT_SETTINGS, assistant.id)
-        } else {
-            taskSelection?.cancel()
-            taskSelection = scope.launch {
-                if (viewModel.openDrawerAssistant(assistant.id)) {
-                    agentProfileOpen = false
-                    requestedWorkbenchTab = null
-                    selectDrawerCanvas(DrawerHomeCanvas.AGENT)
-                } else {
-                    MuseToast.show(localizedResources.getString(R.string.chat_open_session_failed))
-                }
+    val assistantRepository: AssistantRepository = koinInject()
+    val restoreRevision by ProcessWriteGate.restoreChanges.collectAsStateWithLifecycle()
+    val generation = remember(restoreRevision) { ProcessWriteGate.generation }
+    val assistantScope = key(preferences.spaceId, restoreRevision) { rememberCoroutineScope() }
+    val activeAssistant = state.currentAssistant?.openingOwner.takeIf {
+        state.isAgentMode && activeCanvas == DrawerHomeCanvas.AGENT && roomSpace == preferences.spaceId
+    }
+    fun openAssistantRoom(owner: AssistantOpeningOwner) {
+        if (!drawerOpen || botViewModel == null || ProcessWriteGate.restoring || generation != ProcessWriteGate.generation) return
+        taskSelection?.cancel()
+        taskSelection = assistantScope.launch {
+            val current = assistantRepository.canOpenDrawerAssistant(owner, settings, preferences.spaceId, generation)
+            if (current && viewModel.openDrawerAssistant(owner.id)) {
+                agentProfileOpen = false
+                requestedWorkbenchTab = null
+                selectDrawerCanvas(DrawerHomeCanvas.AGENT)
+            } else {
+                MuseToast.show(localizedResources.getString(R.string.chat_open_session_failed))
             }
         }
     }
@@ -549,6 +556,12 @@ internal fun DrawerHomeScreen(
         returnToDrawerArmed = false
         drawerCanvasReturn = false
         drawerOpen = true
+    }
+    val entries = key(restoreRevision) {
+        rememberDrawerAssistants(
+            assistantRepository, settings, preferences, activeAssistant, generation,
+            showing = drawerOpen || drawerMotion.isShowing,
+        )
     }
 
     // 退出帧只参与绘制。点击已经交还画布时，编辑器也必须能在首触获得焦点。
@@ -801,11 +814,18 @@ internal fun DrawerHomeScreen(
                     drawerOpen = false
                     onOpenBriefing()
                 },
-                assistants = homeAssistantEntries.assistants,
-                previousAssistant = preferences.previousAssistant(),
-                unreadAssistantIds = homeAssistantEntries.unreadIds,
-                activeAssistantId = state.currentAssistant?.id.takeIf { state.isAgentMode && activeCanvas == DrawerHomeCanvas.AGENT },
-                onOpenAssistant = openDrawerAssistant,
+                assistants = entries.visible,
+                primaryAssistant = entries.primary,
+                unreadAssistantIds = entries.unread,
+                activeAssistantId = entries.visible.firstOrNull { it.openingOwner == activeAssistant }?.id,
+                onOpenPrimary = entries.primary?.takeIf { botViewModel != null }?.let { owner -> { openAssistantRoom(owner) } },
+                onOpenAssistant = { assistant ->
+                    if (!assistant.enabled || botViewModel == null) {
+                        onOpenAgentProfileDestination(AgentProfileDestination.ASSISTANT_SETTINGS, assistant.id)
+                    } else {
+                        openAssistantRoom(assistant.openingOwner)
+                    }
+                },
                 drawerMotion = drawerMotion,
                 resumedTitleId = resumedTitleId,
                 visible = drawerOpen,
