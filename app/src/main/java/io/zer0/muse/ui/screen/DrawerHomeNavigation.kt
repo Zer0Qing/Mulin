@@ -366,17 +366,6 @@ internal fun DrawerHomeNavigationOverlay(
                         contentPadding = PaddingValues(horizontal = MuseSpacing.lg, vertical = MuseSpacing.xs),
                     ) {
                         if (page == DrawerPage.CONVERSATIONS) {
-                            item(key = "drawer_agent") {
-                                if (shortcut != null) {
-                                    DrawerAssistantRow(
-                                        assistant = shortcut,
-                                        current = shortcut.id == activeAssistantId,
-                                        unread = shortcut.id in unreadAssistantIds,
-                                        onClick = { onOpenAssistant(shortcut) },
-                                        pinned = true,
-                                    )
-                                }
-                            }
                             if (onOpenBriefing != null) item(key = "drawer_daily_summary") { HomeSummaryCard(compact = true) }
                             item(key = "drawer_destinations") {
                                 DrawerPrimaryNavigation(
@@ -386,7 +375,7 @@ internal fun DrawerHomeNavigationOverlay(
                                     onOpenBriefing = onOpenBriefing,
                                 )
                             }
-                            if (otherAssistants.isNotEmpty()) {
+                            if (shortcut != null || otherAssistants.isNotEmpty()) {
                                 item(key = "assistant_heading") {
                                     Text(
                                         stringResource(R.string.drawer_assistants_title),
@@ -395,6 +384,19 @@ internal fun DrawerHomeNavigationOverlay(
                                         modifier = Modifier.padding(horizontal = MuseSpacing.xs, vertical = MuseSpacing.xs),
                                     )
                                 }
+                            }
+                            if (shortcut != null) {
+                                item(key = "assistant_shortcut") {
+                                    DrawerAssistantRow(
+                                        assistant = shortcut,
+                                        current = shortcut.id == activeAssistantId,
+                                        unread = shortcut.id in unreadAssistantIds,
+                                        onClick = { onOpenAssistant(shortcut) },
+                                        pinned = true,
+                                    )
+                                }
+                            }
+                            if (otherAssistants.isNotEmpty()) {
                                 items(otherAssistants, key = { "assistant:${it.id}" }) { assistant ->
                                     DrawerAssistantRow(
                                         assistant = assistant,

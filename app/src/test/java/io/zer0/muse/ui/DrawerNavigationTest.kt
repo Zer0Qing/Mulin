@@ -130,7 +130,7 @@ class DrawerNavigationTest {
         showDrawer("destinations")
         val pinned = compose.onNodeWithText("小聆").assertIsDisplayed().assertIsSelected()
         val groups = compose.onNodeWithText(label(R.string.home_drawer_mode_groups))
-        assertTrue(pinned.fetchSemanticsNode().boundsInRoot.bottom <= groups.fetchSemanticsNode().boundsInRoot.top)
+        assertTrue(groups.fetchSemanticsNode().boundsInRoot.bottom <= pinned.fetchSemanticsNode().boundsInRoot.top)
         val primaryEntries = listOf(
             R.string.home_drawer_mode_groups to "onSelectGroupChats",
             R.string.settings_screen_memory_notification to "onOpenMemory",
